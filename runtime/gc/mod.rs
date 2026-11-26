@@ -76,6 +76,9 @@ pub unsafe trait GcLang: Sized {
     /// `obj` was just allocated, while `Gc::set_alloc_hook(true)`.  Must not allocate from the heap.
     #[inline(always)]
     fn allocated(&mut self, _obj: NonNull<Self::Obj>, _ctl: &Control) {}
+    /// A collection has ended (everything dead is finalized).
+    #[inline(always)]
+    fn collected(&mut self) {}
     /// Does a moving backend report this object's copy to `moved` (it has entries in address-keyed side tables)?
     #[inline(always)]
     fn wants_moved(_obj: &Self::Obj) -> bool { false }
@@ -190,6 +193,7 @@ impl Control {
     pub fn collect<L: GcLang, B: GcBackend<L>>(&mut self, b: &mut B, lang: &mut L, pending: Option<&mut L::Obj>) {
         let t0 = Instant::now();
         b.collect(lang, pending);
+        lang.collected();
         self.collections += 1;
         self.allocated_at_gc = b.stats().allocated;
         let t = t0.elapsed();

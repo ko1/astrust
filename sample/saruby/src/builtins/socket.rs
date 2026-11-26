@@ -350,13 +350,19 @@ fn getaddrinfo(c: &mut Ctx, host: Value, port: Value, mut h: (i32, i32, i32, i32
     if s != NIL && hp.is_some() && h.0 & k("AI_NUMERICHOST") == 0 {
         if let Some(res) = crate::builtins::thread::sched_hook(c, s, "address_resolve", &[host])? {
             let mut out = vec![];
-            let ips = if is_array(res) { c.ary(res).to_vec() } else { vec![] };
-            for ip in ips {
-                let mut x = 0;
-                let ib = host_str(c, ip, &mut x)?;
-                if let Some(r) = numeric_getaddrinfo(ib.as_deref(), pp.as_deref(), h) { out.extend(r); }
+            // the addresses re-read by index from the parked result (host_str's to_str runs Ruby code)
+            if is_array(res) {
+                c.park(1, |c, q| {
+                    q.set(0, res);
+                    // rb_scheduler_getaddrinfo: the length once, rb_ary_entry per step
+                    for i in 0..c.ary_len(res) {
+                        let (ip, mut x) = (c.ary_get(q.get(0), i), 0);
+                        let ib = host_str(c, ip, &mut x)?;
+                        if let Some(r) = numeric_getaddrinfo(ib.as_deref(), pp.as_deref(), h) { out.extend(r); }
+                    }
+                    Ok(())
+                })?;
             }
-            std::hint::black_box(res);   // keeps the addresses alive while they are read
             if out.is_empty() { return Err(resolution_error(c, reason, k("EAI_NONAME"), 0)); }
             return Ok(out);
         }

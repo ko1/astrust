@@ -432,15 +432,17 @@ pub fn write_op(c: &mut Ctx, fd: i32, mut buf: Vec<u8>) -> Result<Result<usize, 
 /// Forked child: only the forking thread survives, and it is the child's main thread (as CRuby).
 pub fn after_fork_child(c: &mut Ctx) {
     blop::after_fork(c);
-    let me = cur(c);
-    let l = LIST.get(c);
-    let others: Vec<Value> = c.ary(l).iter().copied().filter(|&t| t != me).collect();
-    for t in others {
+    // the others re-read by index from LIST (release_locks is a GC point; the list is cleared below)
+    for i in 0..c.ary_len(LIST.get(c)) {
+        let t = c.ary_get(LIST.get(c), i);
+        if t == cur(c) { continue; }
         let r = th_mut(c, t); r.dead = true; r.blop = None; r.waiting = false; r.pending = NIL;
         // their locks are abandoned (rb_mutex_abandon_all)
         let _ = release_locks(c, t);
         c.esc = EscKind::None;
     }
+    let me = cur(c);
+    let l = LIST.get(c);
     let q = th(c, me).pending;
     QUEUED.store(if q == NIL { 0 } else { c.ary_len(q) }, Relaxed);
     COOP.fetch_sub(c.ary_len(l), Relaxed);

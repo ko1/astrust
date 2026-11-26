@@ -10,7 +10,7 @@ use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::builtins::json_fpconv::dtoa;
-use crate::builtins::json_parser::{class_under, json_version, unknown_keywords};
+use crate::builtins::json_parser::{class_under, json_version, unknown_keywords, unknown_push};
 use crate::builtins::kernel::*;
 use crate::builtins::marshal::each_pair;
 use crate::hash::*;
@@ -702,7 +702,8 @@ fn configure(c: &mut Ctx, s: &mut Cfg, opts: Value) -> Result<(), Esc> {
     if !is_hash(opts) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, opts))); }
     if c.hash_len(opts) == 0 { return Ok(()); }
     let two = v2(c);
-    let mut unknown: Vec<Value> = vec![];
+    // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code
+    c.park(1, |c, q| {
     each_pair(c, opts, |c, k, v| {
         if sym_is(k, b"indent") { s.indent = string_config(c, v)?; }
         else if sym_is(k, b"space") { s.space = string_config(c, v)?; }
@@ -721,11 +722,12 @@ fn configure(c: &mut Ctx, s: &mut Cfg, opts: Value) -> Result<(), Esc> {
         else if !two && sym_is(k, b"rfc8785") { s.rfc8785 = v.truthy(); }
         else if sym_is(k, b"as_json") { s.as_json = if v.truthy() { as_json_config(c, v)? } else { FALSE }; }
         else if !two && sym_is(k, b"sort_keys") { s.sort_keys = normalize_sort_keys(c, v)?; }
-        else if !two { unknown.push(k); }
+        else if !two { unknown_push(c, q.slot(0), k); }
         Ok(())
     })?;
-    if !two { unknown_keywords(c, &unknown)?; validate_rfc8785(c, s)?; }
+    if !two { unknown_keywords(c, q.get(0))?; validate_rfc8785(c, s)?; }
     Ok(())
+    })
 }
 
 // ---- State methods ----------------------------------------------------------------------------

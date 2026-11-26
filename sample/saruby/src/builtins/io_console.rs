@@ -267,14 +267,19 @@ fn num2uint(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
     Ok(n as u32)
 }
 fn m_set_winsize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let size = crate::builtins::kernel::k_array(c, NIL, &[a[0]], Blk::NONE)?;
-    let sz = c.ary(size).to_vec();
-    if sz.len() != 2 && sz.len() != 4 { return arg_err(c, format!("wrong number of arguments (given {}, expected 2 or 4)", sz.len())); }
-    let fd = wfd(c, slf)?;
-    let mut b = [0u8; 64];
-    for (i, &x) in sz.iter().enumerate() { let n = if x == NIL { 0 } else { num2uint(c, x)? as u16 }; b[i * 2..i * 2 + 2].copy_from_slice(&n.to_ne_bytes()); }
-    if sys::ioctl_buf(fd, TIOCSWINSZ, &mut b) < 0 { let e = sys::errno(); return Err(sys_fail(c, slf, e)); }
-    Ok(slf)
+    // parked: 0 = self, 1.. = the elements as they are now (CRuby reads them before converting any; to_int runs Ruby code)
+    c.park(5, |c, q| {
+        q.set(0, slf);
+        let size = crate::builtins::kernel::k_array(c, NIL, &[a[0]], Blk::NONE)?;
+        let n = c.ary_len(size);
+        if n != 2 && n != 4 { return arg_err(c, format!("wrong number of arguments (given {}, expected 2 or 4)", n)); }
+        for i in 0..n { q.set(1 + i, c.ary_get(size, i)); }
+        let fd = wfd(c, q.get(0))?;
+        let mut b = [0u8; 64];
+        for i in 0..n { let x = q.get(1 + i); let v = if x == NIL { 0 } else { num2uint(c, x)? as u16 }; b[i * 2..i * 2 + 2].copy_from_slice(&v.to_ne_bytes()); }
+        if sys::ioctl_buf(fd, TIOCSWINSZ, &mut b) < 0 { let e = sys::errno(); return Err(sys_fail(c, q.get(0), e)); }
+        Ok(q.get(0))
+    })
 }
 fn tcflush(c: &mut Ctx, slf: Value, fd: i32, q: i64) -> Result<(), Esc> {
     if sys::ioctl_int(fd, TCFLSH, q) < 0 { let e = sys::errno(); return Err(sys_fail(c, slf, e)); }

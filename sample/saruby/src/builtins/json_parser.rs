@@ -85,7 +85,8 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
     if !is_hash(opts) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, opts))); }
     if c.hash_len(opts) == 0 { return Ok(cfg); }
     let three = !v2(c);
-    let mut unknown: Vec<Value> = vec![];
+    // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code
+    c.park(1, |c, q| {
     each_pair(c, opts, |c, k, v| {
         if sym_is(k, b"max_nesting") { cfg.max_nesting = if v.truthy() { if v.is_fixnum() { v.as_fix() as i32 as i64 } else { crate::builtins::numeric_methods::num_to_long(c, v)? as i32 as i64 } } else { 0 }; }
         else if sym_is(k, b"allow_nan") { cfg.allow_nan = v.truthy(); }
@@ -121,18 +122,30 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
                 }
             }
         }
-        else if three { unknown.push(k); }
+        else if three { unknown_push(c, q.slot(0), k); }
         Ok(())
     })?;
-    unknown_keywords(c, &unknown)?;
+    unknown_keywords(c, q.get(0))?;
     Ok(cfg)
+    })
+}
+
+/// Appends `k` to the Array in `list` (made on the first unknown key).
+pub fn unknown_push(c: &mut Ctx, list: &crate::slots::Slot, k: Value) {
+    if list.get() == NIL { let a = c.ary_new_from(&[k]); list.set(a); } else { c.ary_push(list.get(), k); }
 }
 
 /// raise_argument_error_on_unknown_keywords (json.h).
-pub fn unknown_keywords(c: &mut Ctx, unknown: &[Value]) -> Result<(), Esc> {
-    if unknown.is_empty() { return Ok(()); }
+/// `unknown`: nil or an Array of the keys, read by index (each to_s runs Ruby code).
+pub fn unknown_keywords(c: &mut Ctx, unknown: Value) -> Result<(), Esc> {
+    if unknown == NIL { return Ok(()); }
     let mut names = vec![];
-    for &k in unknown { let s = crate::rt::srb_tostr(c, k)?; names.push(String::from_utf8_lossy(c.str_bytes(s)).into_owned()); }
+    c.park(1, |c, q| {
+        q.set(0, unknown);
+        let mut i = 0;
+        while i < c.ary_len(q.get(0)) { let k = c.ary_get(q.get(0), i); let s = crate::rt::srb_tostr(c, k)?; names.push(String::from_utf8_lossy(c.str_bytes(s)).into_owned()); i += 1; }
+        Ok(())
+    })?;
     if names.len() == 1 { arg_err(c, format!("unknown keyword: {}", names[0])) } else { arg_err(c, format!("unknown keywords: {}", names.join(", "))) }
 }
 

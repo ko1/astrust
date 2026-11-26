@@ -2721,31 +2721,41 @@ fn method_missing_why(c: &mut Ctx, recv: Value, mid: Sym, base: Stk, argc: u32, 
         c.set_sp(base, 0);
         return r;
     }
-    let args: Vec<Value> = (0..argc as usize).map(|i| base[2 + i].get()).collect();
-    no_method_error_args(c, recv, mid, flags, &args)
+    no_method_error_slots(c, recv, mid, flags, &base[2..2 + argc as usize])
 }
 
 pub fn no_method_error(c: &mut Ctx, recv: Value, mid: Sym, flags: u32) -> RV { no_method_error_args(c, recv, mid, flags, &[]) }
 /// `args`: the call's arguments (NoMethodError#args).
 #[cold]
 pub fn no_method_error_args(c: &mut Ctx, recv: Value, mid: Sym, flags: u32, args: &[Value]) -> RV {
-    let desc = crate::builtins::kernel::nomethod_desc(c, recv)?;
-    let (cls, msg) = if flags & CF_VCALL != 0 {
-        (vm().c_name_error.get(), format!("undefined local variable or method '{}' for {}", sym_str(mid), desc))
-    } else if flags & CF_SUPER != 0 {
-        (vm().c_no_method_error.get(), format!("super: no superclass method '{}' for {}", sym_str(mid), desc))
-    } else {
-        (vm().c_no_method_error.get(), format!("undefined method '{}' for {}", sym_str(mid), desc))
-    };
-    let e = make_name_error(c, cls, &msg, Value::sym(mid), recv)?;
-    if flags & (CF_FCALL | CF_VCALL) != 0 { obj_set_flags(e, crate::object::FL_PRIVATE_CALL); }
-    // e parked while NoMethodError#args is made
-    let e = c.park(1, |c, p| {
+    let a = if args.is_empty() || flags & CF_VCALL != 0 { NIL } else { c.ary_new_from(args) };
+    no_method_error_ary(c, recv, mid, flags, a)
+}
+/// `args`: the call's argument slots; copied into NoMethodError#args's Array before any other GC point.
+#[cold]
+fn no_method_error_slots(c: &mut Ctx, recv: Value, mid: Sym, flags: u32, args: &[crate::slots::Slot]) -> RV {
+    let a = if args.is_empty() || flags & CF_VCALL != 0 { NIL } else { let v = crate::slots::to_vec(args); c.ary_new_from(&v) };
+    no_method_error_ary(c, recv, mid, flags, a)
+}
+/// `args`: nil or the Array for NoMethodError#args.  recv and it are parked (the message runs Ruby code).
+#[cold]
+fn no_method_error_ary(c: &mut Ctx, recv: Value, mid: Sym, flags: u32, args: Value) -> RV {
+    c.park(2, |c, p| {
+        p.set(0, recv); p.set(1, args);
+        let desc = crate::builtins::kernel::nomethod_desc(c, recv)?;
+        let (cls, msg) = if flags & CF_VCALL != 0 {
+            (vm().c_name_error.get(), format!("undefined local variable or method '{}' for {}", sym_str(mid), desc))
+        } else if flags & CF_SUPER != 0 {
+            (vm().c_no_method_error.get(), format!("super: no superclass method '{}' for {}", sym_str(mid), desc))
+        } else {
+            (vm().c_no_method_error.get(), format!("undefined method '{}' for {}", sym_str(mid), desc))
+        };
+        let e = make_name_error(c, cls, &msg, Value::sym(mid), p.get(0))?;
         p.set(0, e);
-        if !args.is_empty() && cls == vm().c_no_method_error.get() { let a = c.ary_new_from(args); ivar_set_raw(c, p.get(0), crate::symbol::intern(b"args"), a); }
-        Ok(p.get(0))
-    })?;
-    Err(raise_exc(c, e))
+        if flags & (CF_FCALL | CF_VCALL) != 0 { obj_set_flags(e, crate::object::FL_PRIVATE_CALL); }
+        if p.get(1) != NIL { ivar_set_raw(c, e, crate::symbol::intern(b"args"), p.get(1)); }
+        Err(raise_exc(c, p.get(0)))
+    })
 }
 
 #[inline(always)]

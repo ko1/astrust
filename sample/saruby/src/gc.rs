@@ -426,6 +426,10 @@ unsafe impl GcLang for Saruby {
         }
     }
 
+    // a value stack released by this collection's finalization holds Values the collection freed or moved:
+    // it must not pass for one released since (slots::slots_new compares epochs)
+    fn collected(&mut self) { crate::slots::slots_epoch_bump(); }
+
     #[inline(always)]
     fn wants_moved(o: &RObj) -> bool { o.flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0 }
     fn moved(&mut self, from: NonNull<RObj>, to: &mut RObj) { rekey(from.as_ptr() as usize, to as *mut RObj as usize, to.flags); }
