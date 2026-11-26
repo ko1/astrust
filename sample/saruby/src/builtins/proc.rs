@@ -474,7 +474,8 @@ fn def_key(c: &Ctx, me: *const MethodEntry) -> u64 {
         // a respond_to_missing? method is its name
         Some(MKind::Cfunc(f, _)) if f as *const () as usize == mm_forward as *const () as usize => c.me_ref(me).map_or(0, |m| (m.name.0 as u64) << 3 | 4),
         Some(MKind::Cfunc(f, _)) => f as usize as u64,
-        Some(MKind::Bmethod) => c.me_ref(me).map_or(0, |m| m.body.get().raw()),
+        // the Proc by its id: Method#hash must not change when the Proc moves
+        Some(MKind::Bmethod) => c.me_ref(me).map_or(0, |m| crate::vm::object_id(m.body.get())),
         Some(MKind::AttrReader(s)) => (s.0 as u64) << 3 | 1,
         Some(MKind::AttrWriter(s)) => (s.0 as u64) << 3 | 2,
         _ => me as u64,
@@ -490,7 +491,8 @@ fn meth_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 }
 fn meth_hash(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let m = mo(c, slf);
-    let r = if m.unbound { 0 } else { m.recv.raw() };
+    // the receiver by its id (immediates by their bits): a move keeps the hash
+    let r = if m.unbound { 0 } else if m.recv.is_heap() { crate::vm::object_id(m.recv) } else { m.recv.raw() };
     Ok(Value::fix((crate::astrust::hash_u64(r ^ def_key(c, m.me).rotate_left(17)) >> 2) as i64))
 }
 fn meth_super_method(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {

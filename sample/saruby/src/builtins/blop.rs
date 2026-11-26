@@ -339,6 +339,8 @@ pub fn take(c: &mut Ctx, id: Id) -> (Option<Op>, Res) {
 }
 /// Complete a pending op with Err(errno) (Thread#raise / #kill / #wakeup): its waiter becomes runnable.
 pub fn interrupt(c: &mut Ctx, id: Id, errno: i64) { with(c, |b| b.slab.complete(id, Err(errno))) }
+/// Some op waits for a notify (a notifier may skip computing its key).
+pub fn has_waiters(c: &Ctx) -> bool { c.vm().blop.borrow().as_ref().is_some_and(|b| !b.waiters.is_empty()) }
 /// Complete every Wake(key) op.
 #[inline]
 /// true: a fiber blocked through its scheduler is to be unblocked (thread::run_unblocks).

@@ -187,7 +187,7 @@ fn finish_thread(c: &mut Ctx, t: Value) -> Result<(), Esc> {
     r.dead = true;
     list_remove(c, t);
     release_locks(c, t)?;
-    wake_all(c, t.raw())?;
+    wake_all_on(c, t, 0)?;
     if FORKED.load(Relaxed) && t == MAIN.get(c) { forked_main_exit(c, is_err, v); }
     if !is_err { th_mut(c, t).value = v; return Ok(()); }
     if is_kind_of(c, v, C_KILL.get(c)) { return Ok(()); }
@@ -323,7 +323,7 @@ fn deadlock_message_of(c: &mut Ctx, main_op: Id, q: &crate::gc::Park<'_>) -> Str
         }
         // join_list: the latest joiner first
         let us: Vec<Value> = c.ary(q.get(0)).to_vec();
-        for &u in us.iter().rev() { if wait_key(c, u, main_op) == Some(t.raw()) { m.push_str(&format!("\n    depended by: tb_thread_id:0x{:016x}", u.raw())); } }
+        for &u in us.iter().rev() { if wait_key(c, u, main_op) == Some(wkey(t)) { m.push_str(&format!("\n    depended by: tb_thread_id:0x{:016x}", u.raw())); } }
         let t = c.ary_get(q.get(0), ti);
         let lines = if t == cur(c) { backtrace_locs_n(c, 0, None) } else {
             let r = th(c, t);
@@ -337,14 +337,14 @@ fn deadlock_message_of(c: &mut Ctx, main_op: Id, q: &crate::gc::Park<'_>) -> Str
     }
     m
 }
-/// The key of the Wake op a parked thread waits on (Thread#join's is the joined Thread's address).
+/// The key of the Wake op a parked thread waits on (Thread#join's is the joined Thread's wkey).
 fn wait_key(c: &Ctx, t: Value, main_op: Id) -> Option<u64> {
     let id = if t == MAIN.get(c) { Some(main_op) } else { th(c, t).blop };
     id.and_then(|id| blop::wake_key(c, id))
 }
 fn thread_root(c: &Ctx, t: Value) -> Value { if t == MAIN.get(c) { crate::fiber::thread_root_of(c, crate::fiber::main_thread_fiber(c)) } else { th(c, t).fiber } }
 /// Block the current thread until cond holds (Ok(true)) or the deadline passes (Ok(false)).
-/// `key`: what blop::notify ends the wait (an object's address; None: only time or an interrupt does).
+/// `key`: what blop::notify ends the wait (an object's wkey; None: only time or an interrupt does).
 pub fn block_on(c: &mut Ctx, cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, key: Option<u64>, deadline: Option<Instant>, deadlockable: bool) -> Result<bool, Esc> {
     block_on_by(c, Hook::None, NIL, cond, key, deadline, deadlockable)
 }
@@ -651,7 +651,7 @@ pub fn terminate_all(c: &mut Ctx) {
         for i in 0..n { let t = c.ary_get(q.get(0), i); if kill_thread(c, t).is_err() { c.esc = EscKind::None; } }
         for i in 0..n {
             let t = c.ary_get(q.get(0), i);
-            if block_on_by(c, Hook::Join(t), NIL, |c| Ok(th(c, c.ary_get(q.get(0), i)).dead), Some(t.raw()), None, true).is_err() { c.esc = EscKind::None; }
+            if block_on_by(c, Hook::Join(t), NIL, |c| Ok(th(c, c.ary_get(q.get(0), i)).dead), Some(wkey(t)), None, true).is_err() { c.esc = EscKind::None; }
         }
         Ok(())
     });
@@ -688,7 +688,7 @@ pub fn sched_io_wait_v(c: &mut Ctx, s: Value, io: Value, events: i16, timeout: V
     let r = funcall(c, s, intern(b"io_wait"), &[io, Value::fix(events as i64), timeout], std::ptr::null());
     c.ary_mut(l).retain(|&e| e != ent);
     // an IO#close waiting for this fiber to leave io_wait goes on
-    if CLOSING.load(Relaxed) != 0 { pass_on_all(c, io.raw() | 2); }
+    if CLOSING.load(Relaxed) != 0 { pass_on_all(c, wkey(io) | 2); }
     r
 }
 static CLOSING: AtomicUsize = AtomicUsize::new(0);   // IO#close calls waiting in io_close_interrupt
@@ -716,7 +716,7 @@ pub fn io_close_interrupt(c: &mut Ctx, io: Value) -> Result<(), Esc> {
     if !any { return Ok(()); }
     CLOSING.fetch_add(1, Relaxed);
     let hook = if scheduler_current(c) != NIL { Hook::Sleep(NIL) } else { Hook::None };
-    let r = block_on_by(c, hook, NIL, |c| Ok(!fio_waiting(c, io)), Some(io.raw() | 2), None, false);
+    let r = block_on_by(c, hook, NIL, |c| Ok(!fio_waiting(c, io)), Some(wkey(io) | 2), None, false);
     CLOSING.fetch_sub(1, Relaxed);
     r.map(|_| ())
 }
@@ -783,6 +783,12 @@ fn sched_unblock(c: &mut Ctx, id: blop::Id) -> Result<(), Esc> {
 /// Wake the oldest waiter on `key`; a fiber blocked through its scheduler is unblocked now, in the waker (as CRuby).
 #[inline(always)]
 fn wake_one(c: &mut Ctx, key: u64) -> Result<(), Esc> { if blop::notify_one(c, key) { run_unblocks_now(c)?; } Ok(()) }
+/// The blop key of a wait on object v: its id, which a move keeps (ids are multiples of 8: tags go in
+/// the low bits; bit 62 keeps them apart from feature-name keys).
+pub fn wkey(v: Value) -> u64 { crate::vm::object_id(v) | 1 << 62 }
+/// wake_one / wake_all on object v's key (tag in the low bits), computed only when someone waits.
+fn wake_one_on(c: &mut Ctx, v: Value, tag: u64) -> Result<(), Esc> { if blop::has_waiters(c) { wake_one(c, wkey(v) | tag) } else { Ok(()) } }
+fn wake_all_on(c: &mut Ctx, v: Value, tag: u64) -> Result<(), Esc> { if blop::has_waiters(c) { wake_all(c, wkey(v) | tag) } else { Ok(()) } }
 /// Wake every waiter on `key`.
 #[inline(always)]
 fn wake_all(c: &mut Ctx, key: u64) -> Result<(), Esc> { if blop::notify(c, key) { run_unblocks_now(c)?; } Ok(()) }
@@ -885,7 +891,7 @@ fn th_join(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if slf == MAIN.get(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be main thread"); }
     check_argc(c, a, 0, 1)?;
     let deadline = match a.first() { Some(&t) if t != NIL => { let f = crate::builtins::numeric_methods::num2dbl(c, t)?; Some(Instant::now() + secs(f)) } _ => None };
-    if !block_on_by(c, Hook::Join(slf), NIL, |c| Ok(th(c, slf).dead), Some(slf.raw()), deadline, true)? { return Ok(NIL); }
+    if !block_on_by(c, Hook::Join(slf), NIL, |c| Ok(th(c, slf).dead), Some(wkey(slf)), deadline, true)? { return Ok(NIL); }
     let e = th(c, slf).exc;
     if e != NIL { return Err(raise_exc(c, e)); }
     Ok(slf)
@@ -944,7 +950,7 @@ fn kill_thread(c: &mut Ctx, t: Value) -> RV {
         let f = r.fiber;
         r.start = NIL;
         list_remove(c, t);
-        wake_all(c, t.raw())?;
+        wake_all_on(c, t, 0)?;
         if f != NIL { crate::fiber::discard(c, f); }
         return Ok(t);
     }
@@ -1138,7 +1144,7 @@ fn release_locks_of(c: &mut Ctx, t: Value) -> Result<(), Esc> {
     let mut owned = vec![];
     crate::gc::each_object(|v| { if let Some(l) = c.data::<RLock>(v) { if l.owner != NIL { owned.push(v); } } });
     let mut freed = vec![];
-    for v in owned { if crate::fiber::thread_root_of(c, lk(c, v).owner) == root { let l = lk_mut(c, v); l.owner = NIL; l.count = 0; held_dec(); freed.push(v.raw()); } }
+    for v in owned { if crate::fiber::thread_root_of(c, lk(c, v).owner) == root { let l = lk_mut(c, v); l.owner = NIL; l.count = 0; held_dec(); freed.push(wkey(v)); } }
     for k in freed { wake_one(c, k)?; }
     Ok(())
 }
@@ -1163,7 +1169,7 @@ fn lock_wait(c: &mut Ctx, m: Value) -> Result<(), Esc> {
     }
     let me = cur(c);
     th_mut(c, me).locking = m;
-    let r = block_on_by(c, Hook::Block(m), m, |c| Ok(lk(c, m).owner == NIL), Some(m.raw()), None, true);
+    let r = block_on_by(c, Hook::Block(m), m, |c| Ok(lk(c, m).owner == NIL), Some(wkey(m)), None, true);
     th_mut(c, me).locking = NIL;
     r.map(|_| ())
 }
@@ -1173,7 +1179,7 @@ fn release(c: &mut Ctx, m: Value) -> Result<(), Esc> {
     if l.owner != cur_fiber(c) { return err(c, c.vm().c_thread_error.get(), if l.monitor { "current fiber not owner" } else { "Attempt to unlock a mutex which is locked by another thread/fiber" }); }
     let l = lk_mut(c, m);
     l.count -= 1;
-    if l.count == 0 { l.owner = NIL; held_dec(); wake_one(c, m.raw())?; }
+    if l.count == 0 { l.owner = NIL; held_dec(); wake_one_on(c, m, 0)?; }
     Ok(())
 }
 fn mx_lock(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { acquire(c, s)?; Ok(s) }
@@ -1242,7 +1248,7 @@ fn sleep_wait(c: &mut Ctx, token: Value, t: Value, dur: Option<f64>, ublocker: V
     th_mut(c, me).wake = false;
     let deadline = dur.map(|d| Instant::now() + secs(d));
     let hook = if sch != NIL { Hook::Sleep(t) } else { Hook::None };
-    let key = if token == NIL { None } else { Some(token.raw()) };
+    let key = if token == NIL { None } else { Some(wkey(token)) };
     block_on_by(c, hook, ublocker, |c| Ok((token != NIL && c.ary_get(token, 0).truthy()) || std::mem::take(&mut th_mut(c, me).wake)), key, deadline, true)
 }
 fn mon_check_owner(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
@@ -1255,7 +1261,7 @@ fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let l = lk_mut(c, s);
     l.owner = NIL; l.count = 0;
     held_dec();
-    wake_one(c, s.raw())?;
+    wake_one_on(c, s, 0)?;
     let r = cv_wait_raw(c, a[0], a[1], s);
     let (ek, ev) = (c.esc, c.esc_val);
     let waited = relock(c, s)?;
@@ -1307,7 +1313,7 @@ fn cv_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {
     c.ary_mut(token)[0] = TRUE;
     if !c.ary_get(token, 2).truthy() { let t = c.ary_get(token, 1); if !th(c, t).dead { th_mut(c, t).wake = true; kick(c, t); } }
-    wake_all(c, token.raw())
+    wake_all_on(c, token, 0)
 }
 fn cv_signal(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let w = cv_waiters(c, s);
@@ -1374,7 +1380,7 @@ fn q_opts(c: &mut Ctx, a: &[Value]) -> Result<(bool, Option<Instant>), Esc> {
     Ok((nb, deadline))
 }
 /// SizedQueue pushers wait on this key, poppers on the queue's address (heap addresses are 8-aligned).
-fn space_key(q: Value) -> u64 { q.raw() | 1 }
+fn space_key(q: Value) -> u64 { wkey(q) | 1 }
 fn q_closed_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_closed_queue_error.get(), "queue closed") }
 fn q_push(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if a.is_empty() { let mx = if qu(c, s).max == 0 { 1 } else { 2 }; return argc_err(c, 0, 1, mx); }
@@ -1395,7 +1401,7 @@ fn q_push(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     }
     let items = qu(c, s).items;
     c.ary_push(items, a[0]);
-    wake_one(c, s.raw())?;
+    wake_one_on(c, s, 0)?;
     Ok(s)
 }
 fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
@@ -1404,7 +1410,7 @@ fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         if nb { return err(c, c.vm().c_thread_error.get(), "queue empty"); }
         if qu(c, s).closed { return Ok(NIL); }
         qu_mut(c, s).waiting += 1;
-        let r = block_on_by(c, Hook::Block(s), s, |c| Ok(qu(c, s).closed || q_len(c, s) > 0), Some(s.raw()), deadline, true);
+        let r = block_on_by(c, Hook::Block(s), s, |c| Ok(qu(c, s).closed || q_len(c, s) > 0), Some(wkey(s)), deadline, true);
         qu_mut(c, s).waiting -= 1;
         if !r? || q_len(c, s) == 0 { return Ok(NIL); }
     }
@@ -1416,13 +1422,13 @@ fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let head = if head == v.len() { v.clear(); 0 } else if head >= 64 && head * 2 >= v.len() { v.drain(..head); 0 } else { head };
     let q = qu_mut(c, s);
     q.head = head;
-    if q.max > 0 { wake_one(c, space_key(s))?; }
+    if q.max > 0 { wake_one_on(c, s, 1)?; }
     Ok(x)
 }
 fn q_size(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(q_len(c, s) as i64)) }
 fn q_empty(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(q_len(c, s) == 0)) }
-fn q_clear(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let items = qu(c, s).items; c.ary_mut(items).clear(); qu_mut(c, s).head = 0; wake_all(c, space_key(s))?; Ok(s) }
-fn q_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { qu_mut(c, s).closed = true; wake_all(c, s.raw())?; wake_all(c, space_key(s))?; Ok(s) }
+fn q_clear(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let items = qu(c, s).items; c.ary_mut(items).clear(); qu_mut(c, s).head = 0; wake_all_on(c, s, 1)?; Ok(s) }
+fn q_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { qu_mut(c, s).closed = true; wake_all_on(c, s, 0)?; wake_all_on(c, s, 1)?; Ok(s) }
 fn q_closed(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(qu(c, s).closed)) }
 fn q_num_waiting(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(qu(c, s).waiting as i64)) }
 fn q_freeze(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { type_err(c, format!("cannot freeze #<{}:0x{:016x}>", class_path(c, real_class_of(c, s)), s.raw())) }
@@ -1431,7 +1437,7 @@ fn sq_set_max(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let m = num_to_long(c, a[0])?;
     if m <= 0 { return arg_err(c, "queue size must be positive"); }
     qu_mut(c, s).max = m as usize;
-    wake_all(c, space_key(s))?;
+    wake_all_on(c, s, 1)?;
     Ok(a[0])
 }
 

@@ -11,7 +11,7 @@ use crate::heap::no_legacy_hn::*;
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::builtins::thread;
-use crate::fxhash::{HashMap, HashSet};
+use crate::fxhash::HashSet;
 use crate::hash::*;
 use crate::heap::{is_frozen, obj_clear_flags, obj_flags, obj_klass, obj_set_flags, obj_set_klass, Global};
 use crate::object::{FL_CHILLED, FL_EXIVAR, FL_FROZEN, FL_KWHASH, FL_SHAREABLE, FL_TMPLOCK};
@@ -86,7 +86,7 @@ pub fn current(c: &Ctx) -> Value { let r = thread::current_ractor(c); if r == NI
 /// Thread.main in a non-main Ractor.
 pub fn main_thread(c: &Ctx, r: Value) -> Value { rr(c, r).thread }
 /// What a Ractor wait waits on: every send, close and Ractor end notifies it (waiters re-check).
-fn evt(c: &Ctx) -> u64 { MAIN_R.get(c).raw() | 2 }
+fn evt(c: &Ctx) -> u64 { thread::wkey(MAIN_R.get(c)) | 2 }
 
 // ---- errors ---------------------------------------------------------------------------------
 
@@ -150,6 +150,7 @@ fn kids(c: &mut Ctx, v: Value, out: &mut Vec<Value>) {
 pub fn shareable(c: &mut Ctx, v: Value) -> bool {
     if !v.is_heap() || obj_flags(v) & FL_SHAREABLE != 0 { return true; }
     if !crate::object::is_class_or_module(v) && !frozen(c, v) && !internal(c, v) { return false; }
+    // keyed by address: nothing below collects (the helpers take &Ctx; kids allocates no object)
     let mut seen: HashSet<u64> = HashSet::default();
     let mut order = vec![];
     let mut work = vec![v];
@@ -170,17 +171,17 @@ pub fn shareable(c: &mut Ctx, v: Value) -> bool {
 
 /// rb_ractor_make_shareable: freeze everything reachable (calling #freeze), procs isolated.
 pub fn make_shareable(c: &mut Ctx, v: Value) -> Result<(), Esc> {
-    let mut seen: HashSet<u64> = HashSet::default();
     let mut ks = vec![];
-    // q0: the work stack, q1: the objects to flag, q2: the current one (#freeze runs Ruby code)
-    c.park(3, |c, q| {
+    // q0: the work stack, q1: the objects to flag, q2: the current one, q3: the seen set's keys (#freeze runs Ruby code)
+    c.park(4, |c, q| {
+        let mut seen = crate::addrtab::AddrTable::new(c, q.slot(3));
         let w = c.ary_new_from(&[v]);
         q.set(0, w);
         let o = c.ary_new();
         q.set(1, o);
         while let Some(x) = c.ary_mut(q.get(0)).pop() {
             if !x.is_heap() || obj_flags(x) & FL_SHAREABLE != 0 { continue; }
-            if !seen.insert(x.raw()) || internal(c, x) { continue; }
+            if !seen.insert(c, x, ()) || internal(c, x) { continue; }
             if shareable(c, x) { continue; }
             q.set(2, x);
             if !frozen_shareable_kind(c, x) {
@@ -242,43 +243,63 @@ fn proc_make_shareable(c: &mut Ctx, p: Value) -> Result<(), Esc> {
 /// A reference slot of an object.
 #[derive(Clone, Copy)]
 enum Slot { Iv(Sym), El(usize), HKey(usize), HVal(usize), HDef, HProc, RBeg, REnd }
-fn slots(c: &Ctx, v: Value) -> Vec<(Slot, Value)> {
-    let mut out: Vec<(Slot, Value)> = vec![];
-    if obj_flags(v) & FL_EXIVAR != 0 || crate::object::is_object(v) { out.extend(ivar_list(c, v).into_iter().map(|(n, x)| (Slot::Iv(n), x))); }
+/// v's reference slots, kinds only: each value is read when the cursor reaches it (a GC point in between may move it).
+fn slots(c: &Ctx, v: Value) -> Vec<Slot> {
+    let mut out: Vec<Slot> = vec![];
+    if obj_flags(v) & FL_EXIVAR != 0 || crate::object::is_object(v) { out.extend(ivar_list(c, v).into_iter().map(|(n, _)| Slot::Iv(n))); }
     match c.body_of(v) {
-        Body::Array(_) => out.extend(c.ary(v).iter().enumerate().map(|(i, &x)| (Slot::El(i), x))),
+        Body::Array(_) => out.extend((0..c.ary_len(v)).map(Slot::El)),
         Body::Hash(_) => {
-            let h = c.hash(v);
-            for (i, e) in h.entries.iter().enumerate() { if e.key != UNDEF { out.push((Slot::HKey(i), e.key)); out.push((Slot::HVal(i), e.val)); } }
-            out.push((Slot::HDef, h.default)); out.push((Slot::HProc, h.default_proc));
+            for (i, e) in c.hash(v).entries.iter().enumerate() { if e.key != UNDEF { out.push(Slot::HKey(i)); out.push(Slot::HVal(i)); } }
+            out.push(Slot::HDef); out.push(Slot::HProc);
         }
-        Body::Range(b, e, _) => { out.push((Slot::RBeg, *b)); out.push((Slot::REnd, *e)); }
+        Body::Range(..) => { out.push(Slot::RBeg); out.push(Slot::REnd); }
         _ => {}
     }
     out
 }
+/// The slot's current value; None when Ruby code removed it meanwhile.
+fn get_slot(c: &Ctx, v: Value, s: Slot) -> Option<Value> {
+    match s {
+        Slot::Iv(n) => Some(ivar_get(c, v, n)),
+        Slot::El(i) => c.ary(v).get(i).copied(),
+        Slot::HKey(i) | Slot::HVal(i) => c.hash(v).entries.get(i).filter(|e| e.key != UNDEF).map(|e| if matches!(s, Slot::HKey(_)) { e.key } else { e.val }),
+        Slot::HDef => Some(c.hash(v).default),
+        Slot::HProc => Some(c.hash(v).default_proc),
+        Slot::RBeg | Slot::REnd => match c.body_of(v) { Body::Range(b, e, _) => Some(if matches!(s, Slot::RBeg) { *b } else { *e }), _ => None },
+    }
+}
 fn set_slot(c: &mut Ctx, v: Value, s: Slot, x: Value) {
     match s {
         Slot::Iv(n) => ivar_set_raw(c, v, n, x),
-        Slot::El(i) => c.ary_mut(v)[i] = x,
-        Slot::HKey(i) => c.hash_mut(v).entries[i].key = x,
-        Slot::HVal(i) => c.hash_mut(v).entries[i].val = x,
+        Slot::El(i) => if let Some(y) = c.ary_mut(v).get_mut(i) { *y = x },
+        Slot::HKey(i) => if let Some(e) = c.hash_mut(v).entries.get_mut(i) { e.key = x },
+        Slot::HVal(i) => if let Some(e) = c.hash_mut(v).entries.get_mut(i) { e.val = x },
         Slot::HDef => c.hash_mut(v).default = x,
         Slot::HProc => c.hash_mut(v).default_proc = x,
         Slot::RBeg | Slot::REnd => if let Body::Range(b, e, _) = c.body_mut_of(v) { if matches!(s, Slot::RBeg) { *b = x } else { *e = x } },
     }
 }
 
-/// Copy or move of an object graph (obj_traverse_replace_i): identity and cycles are kept.
-struct Replace { mv: bool, rec: HashMap<u64, Value>, keep: Value, stack: Vec<(Value, Value, Vec<(Slot, Value)>, usize)> }
-impl Replace {
-    fn enter(&mut self, c: &mut Ctx, v: Value) -> RV {
+// Park slots of a Replace: the copies (rec maps an original to its index here), rec's keys, the stack's
+// originals and copies, the object being entered.
+const R_COPIES: usize = 0;
+const R_KEYS: usize = 1;
+const R_ORIG: usize = 2;
+const R_COPY: usize = 3;
+const R_CUR: usize = 4;
+/// Copy or move of an object graph (obj_traverse_replace_i): identity and cycles are kept.  obj_dup runs Ruby
+/// code, so no Value is held in Rust across it: they are parked, a frame keeps slot kinds and a cursor.
+struct Replace<'s> { mv: bool, rec: crate::addrtab::AddrTable<'s, usize>, frames: Vec<(Vec<Slot>, usize)> }
+impl Replace<'_> {
+    fn enter(&mut self, c: &mut Ctx, q: &crate::gc::Park<'_>, v: Value) -> RV {
         // Set is T_DATA in CRuby: copied only when its elements are shareable, never moved
         let set = const_get_at(c, c.vm().c_object.get(), intern(b"Set")).unwrap_or(NIL);
         if is_class_or_module(set) && is_kind_of(c, v, set) && (self.mv || !set_elems_shareable(c, v)) {
             let k = class_path(c, real_class_of(c, v));
             return error(c, &E_ERROR, format!("can not {} {} object.", if self.mv { "move" } else { "copy" }, k));
         }
+        q.set(R_CUR, v);
         let n = if self.mv {
             if !matches!(c.body_of(v), Body::Object(_) | Body::String(_) | Body::Array(_) | Body::Hash(_) | Body::Range(..) | Body::Float(_) | Body::Bignum(_)) {
                 let k = class_path(c, real_class_of(c, v));
@@ -292,8 +313,10 @@ impl Replace {
             }
             crate::builtins::object::obj_dup(c, v, true, None)?
         };
-        self.rec.insert(v.raw(), n);
-        c.ary_push(self.keep, n);
+        let v = q.get(R_CUR);
+        let i = c.ary_len(q.get(R_COPIES));
+        c.ary_push(q.get(R_COPIES), n);
+        self.rec.insert(c, v, i);
         // a copy's references are fixed in the clone, a move's in the original (its body moves at leave)
         let at = if self.mv { v } else { n };
         if !self.mv && matches!(c.body_of(n), Body::Data(_)) && !refers_only_shareables(c, n) {
@@ -301,21 +324,34 @@ impl Replace {
             return error(c, &E_ERROR, format!("can not copy {} object.", k));
         }
         let sl = slots(c, at);
-        self.stack.push((v, n, sl, 0));
+        c.ary_push(q.get(R_ORIG), v);
+        c.ary_push(q.get(R_COPY), n);
+        self.frames.push((sl, 0));
         Ok(n)
     }
-    fn run(&mut self, c: &mut Ctx, v: Value) -> RV {
+    fn run(&mut self, c: &mut Ctx, q: &crate::gc::Park<'_>, v: Value) -> RV {
         if !v.is_heap() || shareable(c, v) { return Ok(v); }
-        let root = self.enter(c, v)?;
-        while let Some(top) = self.stack.last_mut() {
-            let (orig, n, i) = (top.0, top.1, top.3);
-            if i == top.2.len() { self.stack.pop(); if self.mv { leave_move(c, orig, n); } continue; }
-            let (slot, x) = top.2[i];
-            top.3 += 1;
-            let r = if !x.is_heap() || shareable(c, x) { x } else if let Some(&r) = self.rec.get(&x.raw()) { r } else { self.enter(c, x)? };
-            if r != x { set_slot(c, if self.mv { orig } else { n }, slot, r); }
+        self.enter(c, q, v)?;
+        let side = if self.mv { R_ORIG } else { R_COPY };
+        while let Some(d) = self.frames.len().checked_sub(1) {
+            let top = &mut self.frames[d];
+            if top.1 == top.0.len() {
+                self.frames.pop();
+                let (orig, n) = (c.ary_get(q.get(R_ORIG), d), c.ary_get(q.get(R_COPY), d));
+                c.ary_mut(q.get(R_ORIG)).truncate(d);
+                c.ary_mut(q.get(R_COPY)).truncate(d);
+                if self.mv { leave_move(c, orig, n); }
+                continue;
+            }
+            let slot = top.0[top.1];
+            top.1 += 1;
+            let Some(x) = get_slot(c, c.ary_get(q.get(side), d), slot) else { continue };
+            if !x.is_heap() { continue; }
+            // the record first: a moved original is a frozen MovedObject, which counts as shareable
+            let r = match self.rec.get(c, x) { Some(i) => c.ary_get(q.get(R_COPIES), i), None if shareable(c, x) => continue, None => self.enter(c, q, x)? };
+            set_slot(c, c.ary_get(q.get(side), d), slot, r);
         }
-        Ok(root)
+        Ok(c.ary_get(q.get(R_COPIES), 0))
     }
 }
 fn set_elems_shareable(c: &mut Ctx, v: Value) -> bool {
@@ -342,9 +378,15 @@ fn leave_move(c: &mut Ctx, v: Value, n: Value) {
     obj_set_klass(v, m);
 }
 fn deep(c: &mut Ctx, v: Value, mv: bool) -> RV {
-    let keep = c.ary_new();   // roots what is made: the record table is not traced
-    let mut r = Replace { mv, rec: HashMap::default(), keep, stack: vec![] };
-    r.run(c, v)
+    if !v.is_heap() || shareable(c, v) { return Ok(v); }
+    c.park(5, |c, q| {
+        q.set(R_CUR, v);
+        for i in [R_COPIES, R_ORIG, R_COPY] { let a = c.ary_new(); q.set(i, a); }
+        let rec = crate::addrtab::AddrTable::new(c, q.slot(R_KEYS));
+        let mut r = Replace { mv, rec, frames: vec![] };
+        let v = q.get(R_CUR);
+        r.run(c, &q, v)
+    })
 }
 /// What a send delivers: the object itself when shareable, else a deep copy or the moved graph.
 pub fn payload(c: &mut Ctx, v: Value, mv: bool) -> RV { deep(c, v, mv) }

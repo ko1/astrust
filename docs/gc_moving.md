@@ -206,6 +206,44 @@ edges (the edges are rewritten, the object stays); after evacuation the non-movi
 | `data_free_hooks: Vec<fn(*mut RObj)>` | no user (it is never pushed); remove. |
 | `inspect`'s `0x...` addresses | change after a move, as in CRuby with compaction; nothing depends on them. |
 
+### 5.1 `GcLang::moved`: the rekey hook (spec for the copy backends)
+
+Done on the saruby side (address-keyed tables C1–C3 and after): identity hashes, `Kernel#hash`, `Method#hash`,
+the blop wait keys and pack `p` / `P` come from the object id; the recursion guard holds Values; Marshal.dump's
+link table, Ractor.make_shareable's seen set and the Ractor deep copy / move record table are `addrtab::AddrTable`s
+(keys in a parked Array, the map rebuilt when `gc::collections()` has advanced under a `MOVING` backend).  What is
+left keyed by address are three side tables, all keyed by the object's address and flagged in its header:
+
+| table | flag | entry |
+|---|---|---|
+| `Vm.gen_ivars` | `FL_EXIVAR` | the generic ivars of a non-`Object` |
+| `Vm.object_ids` | `FL_HAS_ID` | address → id (the id never changes; `_id2ref` looks up by id) |
+| objspace tracer `TABLE` | `FL_TRACED` | allocation site |
+
+The hook (runtime/gc/mod.rs):
+
+* `fn wants_moved(obj: &Obj) -> bool`: the backend tests it on each object it copies, on the copied header.
+  saruby: `flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0`, the same test as `gc.rs finalize` / `forget`.
+* `fn moved(&mut self, from: NonNull<Obj>, to: &mut Obj)`: for each table the flags name, remove the entry at
+  `from` and insert it at `to`.  Default: nothing (non-moving backends never call it).
+
+Contract:
+
+1. Called once per copy, at copy time (6.2 step 2/3), before `to` is scanned and before any finalization.  So when
+   `finalize` / `forget` later runs on the dead objects of from-space, the entries left at from-space addresses
+   are exactly the dead objects' own.
+2. It must not allocate, run Ruby code or touch other heap objects; `from` is an address only (its first word
+   holds the forwarding pointer).
+3. No `to` address may still carry an entry: a copy only goes to a page whose earlier occupants were finalized
+   (fresh or recycled pool pages; never a pinned page that still holds unfinalized dead objects).
+4. A non-moved object (non-moving space, pinned page) keeps its entries; nothing is called for it.
+5. The weak tables need no hook: their stored hashes are id-based, and `sweep_weak`'s `alive(&mut key)` rewrites
+   a forwarded key in place.  AddrTable needs only `MOVING = true` and `collections()` advancing once per
+   collection.
+
+Implemented by the copy-backend work (`gc.rs rekey`, branch of phase 2); `copy_gen` (phase 3) calls it for the
+nursery-to-old copy too.
+
 ## 6. Backend `copy`
 
 `runtime/gc/copy.rs`.  Cheney semi-space over pages, as ASTro's `gc_copy.c` but on 64 KiB pages
