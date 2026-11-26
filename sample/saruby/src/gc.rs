@@ -697,9 +697,11 @@ impl Ctx {
         let m = self.sp_mark();
         let st = crate::stack::stage(self, n)?;
         for i in 0..n { st[i].set(NIL); }
-        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| p.push((self.stack_id(), self.top_addr())));
+        #[cfg(feature = "gc_check")] let id = self.stack_id();
+        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| p.push((id, self.top_addr())));
         let r = f(self, Park { st, _brand: std::marker::PhantomData });
-        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| p.pop());
+        // this stack's innermost park: fibers / threads on this OS thread interleave their parks in PARKS
+        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| if let Some(i) = p.iter().rposition(|e| e.0 == id) { p.remove(i); });
         self.sp_reset(m);
         r
     }
