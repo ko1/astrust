@@ -1,7 +1,7 @@
 # saruby (ASTrust): node.def -> src/node_*.rs (astrustgen) -> cargo (libsaruby.so + saruby)
 GEN = src/node_head.rs src/node_eval.rs src/node_dispatch.rs src/node_hash.rs src/node_specialize.rs src/node_dump.rs src/node_replace.rs
 PROFILE ?= release
-# GC backend (../../runtime/gc, ../../docs/gc.md): marksweep | bitmap
+# GC backend (../../runtime/gc, ../../docs/gc.md): marksweep | bitmap | copy
 GC ?= marksweep
 SHELL = /bin/bash
 

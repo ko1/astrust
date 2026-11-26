@@ -9,6 +9,8 @@ runtime/gc/pages.rs        fixed-size slot pages + "which slot does this word po
 runtime/gc/stack.rs        ambiguous roots from machine stacks (register dump, stack words)
 runtime/gc/mark_sweep.rs   backend "marksweep": mark/free bits in the object header, free list
 runtime/gc/mark_bitmap.rs  backend "bitmap":    mark/live bitmaps per page, header untouched
+runtime/gc/copy.rs         backend "copy":      Cheney copying over pages + a non-moving space (docs/gc_moving.md 13)
+runtime/gc_test/           unit tests of the backends with a toy language (cargo test)
 sample/saruby/src/gc.rs    saruby's binding (the only user so far)
 ```
 
@@ -224,7 +226,8 @@ Gc<Saruby, Backend>`, `gc::alloc(c, klass, body)` (through `Ctx::alloc`), `gc::c
   queue.  `dup` / `clone` copy the entry with the copy's id (`rb_gc_copy_finalizer`).
 * Allocation hook: `GcLang::allocated` records file / line / method / class path / GC count of
   the object in objspace's table (`builtins/objspace.rs`) and flags it `FL_TRACED`.
-* Backend: `make` (marksweep) or `make GC=bitmap`.  `SARUBY_GC_STRESS=n` arms stress mode once
+* Backend: `make` (marksweep), `make GC=bitmap` or `make GC=copy` (moving; the machine stack still pins what it
+  designates: `docs/gc_moving.md` 13.3).  `SARUBY_GC_STRESS=n` arms stress mode once
   the VM has booted.
 
 State under `SARUBY_GC_STRESS=1` (t/hand `gc* array* hash* str*`, 246 files, output compared

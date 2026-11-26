@@ -146,5 +146,9 @@ pub fn with_args<R>(st: Stk, argc: usize, f: impl FnOnce(&[Value]) -> R) -> R {
     if argc == 0 { return f(&[]); }
     if argc <= 2 { if let Some(a) = copy::<2>(st) { return f(&a[..argc]); } }
     if argc <= 6 { if let Some(a) = copy::<6>(st) { return f(&a[..argc]); } }
+    // GC=copy, until the cfunc ABI passes slots (phase 1c): a Vec is not scanned, so its Values go stale when
+    // their objects move; an array on the machine stack pins them.  More than 32 arguments still take the Vec.
+    #[cfg(feature = "gc-copy")]
+    if argc <= 32 { if let Some(a) = copy::<32>(st) { return f(&a[..argc]); } }
     f(&to_vec(&st[2..2 + argc]))
 }
