@@ -491,37 +491,48 @@ fn setup_cause(c: &mut Ctx, e: Value, cause: Value) -> Result<(), Esc> {
 /// rb_exception_setup: the exception of a cross-context raise (Thread#raise, Fiber#raise); `cause:`
 /// is taken out (other keywords stay as a Hash argument) and the cause is the caller's `$!` unless given.
 pub fn exception_setup(c: &mut Ctx, args: &[Value]) -> RV {
-    let mut a = args.to_vec();
-    let mut cause = UNDEF;
-    // the copied options Hash is held here (a Value only in `a` is no root)
-    let mut opts = NIL;
-    if let Some(h) = kw_arg(c, args) {
-        a.pop();
-        let k = crate::vm::sym_value("cause");
-        if let Some(v) = hash_get_opt(c, h, k)? {
-            cause = v;
-            if c.hash_len(h) > 1 { opts = c.hash_dup(h); hash_delete(c, opts, k)?; a.push(opts); }
-        } else if c.hash_len(h) > 0 { opts = c.hash_dup(h); a.push(opts); }
-    }
-    if a.is_empty() && cause != UNDEF { return arg_err(c, "only cause is given with no arguments"); }
-    let mut e = if a.is_empty() { let k = c.vm().c_runtime_error.get(); make_exception(c, k, "") } else { make_exception_from_args(c, &a)? };
-    let resolved = if cause == UNDEF {
-        if c.errinfo == e { NIL } else { c.errinfo }
-    } else if cause == NIL { NIL } else {
-        if !is_exception(c, cause) { return type_err(c, "exception object expected"); }
-        if cause == e { NIL } else {
-            let mut x = cause;
-            while x != NIL && is_exception(c, x) {
-                if x == e { return arg_err(c, "circular causes"); }
-                x = ivar_get(c, x, s::cause);
-            }
-            cause
+    let kw = kw_arg(c, args).is_some();
+    let npos = args.len() - kw as usize;
+    // parked: 0 = the cause, 1 = the copied options Hash, then the exception; 2.. = the positional arguments
+    c.park(2 + npos, |c, p| {
+        for (i, &v) in args[..npos].iter().enumerate() { p.set(2 + i, v); }
+        let (mut has_cause, mut has_opts) = (false, false);
+        if kw {
+            let k = crate::vm::sym_value("cause");
+            if let Some(v) = hash_get_opt(c, args[npos], k)? {
+                has_cause = true;
+                p.set(0, v);
+                if c.hash_len(args[npos]) > 1 { let o = c.hash_dup(args[npos]); p.set(1, o); hash_delete(c, o, k)?; has_opts = true; }
+            } else if c.hash_len(args[npos]) > 0 { let o = c.hash_dup(args[npos]); p.set(1, o); has_opts = true; }
         }
-    };
-    if crate::heap::is_frozen(e) { e = crate::builtins::object::obj_dup(c, e, false, None)?; }
-    ivar_set_raw(c, e, s::cause, resolved);
-    std::hint::black_box(opts);
-    Ok(e)
+        let n = npos + has_opts as usize;
+        if n == 0 && has_cause { return arg_err(c, "only cause is given with no arguments"); }
+        let e = if n == 0 { let k = c.vm().c_runtime_error.get(); make_exception(c, k, "") } else {
+            // read from the park after its last GC point
+            let mut a: Vec<Value> = (0..npos).map(|i| p.get(2 + i)).collect();
+            if has_opts { a.push(p.get(1)); }
+            make_exception_from_args(c, &a)?
+        };
+        p.set(1, e);
+        let cause = p.get(0);
+        let resolved = if !has_cause {
+            if c.errinfo == e { NIL } else { c.errinfo }
+        } else if cause == NIL { NIL } else {
+            if !is_exception(c, cause) { return type_err(c, "exception object expected"); }
+            if cause == e { NIL } else {
+                let mut x = cause;
+                while x != NIL && is_exception(c, x) {
+                    if x == e { return arg_err(c, "circular causes"); }
+                    x = ivar_get(c, x, s::cause);
+                }
+                cause
+            }
+        };
+        p.set(0, resolved);
+        if crate::heap::is_frozen(e) { let d = crate::builtins::object::obj_dup(c, e, false, None)?; p.set(1, d); }
+        ivar_set_raw(c, p.get(1), s::cause, p.get(0));
+        Ok(p.get(1))
+    })
 }
 
 fn k_raise(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {

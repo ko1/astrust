@@ -104,21 +104,26 @@ fn check_regexp_type(c: &mut Ctx, v: Value) -> RV {
 fn re_s_try_convert(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_regexp_type(c, a[0]) }
 fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     use crate::builtins::encoding as en;
-    let list: Vec<Value> = if a.len() == 1 && is_array(a[0]) { c.ary(a[0]).to_vec() } else { a.to_vec() };
+    let one = a.len() == 1 && is_array(a[0]);
+    let n = if one { c.ary_len(a[0]) } else { a.len() };
     let k = c.vm().c_regexp.get();
-    if list.is_empty() { let s = c.str_new(b"(?!)"); return crate::builtins::object::c_new(c, k, &[s], Blk::NONE); }
-    let keep = c.ary_new_from(&list);   // to_str may run Ruby code; list is not scanned
-    if list.len() == 1 {
-        let r = check_regexp_type(c, list[0])?;
-        if r != NIL { return Ok(r); }
-        let q = re_s_escape(c, NIL, &[list[0]], Blk::NONE)?;
-        return crate::builtins::object::c_new(c, k, &[q], Blk::NONE);
+    if n == 0 { let s = c.str_new(b"(?!)"); return crate::builtins::object::c_new(c, k, &[s], Blk::NONE); }
+    // the patterns, copied into an Array and re-read by index from its park (to_str / to_regexp may run Ruby code)
+    let keep = if one { let v = c.ary(a[0]).to_vec(); c.ary_new_from(&v) } else { c.ary_new_from(a) };
+    if n == 1 {
+        return c.park(1, |c, q| {
+            q.set(0, keep);
+            let x = c.ary_get(q.get(0), 0);
+            let r = check_regexp_type(c, x)?;
+            if r != NIL { return Ok(r); }
+            let x = c.ary_get(q.get(0), 0);
+            let e = re_s_escape(c, NIL, &[x], Blk::NONE)?;
+            crate::builtins::object::c_new(c, k, &[e], Blk::NONE)
+        });
     }
     let (mut asciionly, mut fixed, mut incompat): (bool, Option<u8>, Option<u8>) = (false, None, None);
     let mut src: Vec<u8> = vec![];
     let mismatch = |c: &mut Ctx, x: u8, y: u8| -> Esc { raise_msg(c, c.vm().c_argument_error.get(), &format!("incompatible encodings: {} and {}", en::enc_name(x), en::enc_name(y))) };
-    // the patterns re-read by index from the parked keep Array (to_str / to_regexp may run Ruby code)
-    let n = list.len();
     c.park(1, |c, q| {
         q.set(0, keep);
         for i in 0..n {
