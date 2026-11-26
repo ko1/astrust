@@ -150,6 +150,7 @@ fn kids(c: &mut Ctx, v: Value, out: &mut Vec<Value>) {
 pub fn shareable(c: &mut Ctx, v: Value) -> bool {
     if !v.is_heap() || obj_flags(v) & FL_SHAREABLE != 0 { return true; }
     if !crate::object::is_class_or_module(v) && !frozen(c, v) && !internal(c, v) { return false; }
+    // keyed by address: nothing below collects (the helpers take &Ctx; kids allocates no object)
     let mut seen: HashSet<u64> = HashSet::default();
     let mut order = vec![];
     let mut work = vec![v];
@@ -170,17 +171,17 @@ pub fn shareable(c: &mut Ctx, v: Value) -> bool {
 
 /// rb_ractor_make_shareable: freeze everything reachable (calling #freeze), procs isolated.
 pub fn make_shareable(c: &mut Ctx, v: Value) -> Result<(), Esc> {
-    let mut seen: HashSet<u64> = HashSet::default();
     let mut ks = vec![];
-    // q0: the work stack, q1: the objects to flag, q2: the current one (#freeze runs Ruby code)
-    c.park(3, |c, q| {
+    // q0: the work stack, q1: the objects to flag, q2: the current one, q3: the seen set's keys (#freeze runs Ruby code)
+    c.park(4, |c, q| {
+        let mut seen = crate::addrtab::AddrTable::new(c, q.slot(3));
         let w = c.ary_new_from(&[v]);
         q.set(0, w);
         let o = c.ary_new();
         q.set(1, o);
         while let Some(x) = c.ary_mut(q.get(0)).pop() {
             if !x.is_heap() || obj_flags(x) & FL_SHAREABLE != 0 { continue; }
-            if !seen.insert(x.raw()) || internal(c, x) { continue; }
+            if !seen.insert(c, x, ()) || internal(c, x) { continue; }
             if shareable(c, x) { continue; }
             q.set(2, x);
             if !frozen_shareable_kind(c, x) {

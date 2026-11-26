@@ -15,6 +15,7 @@ use crate::fxhash::HashMap;
 use crate::hash::*;
 use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes};
+use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
 
@@ -55,7 +56,7 @@ fn float_repr(f: f64) -> String {
 
 /// encoding_name(): nil, US-ASCII / UTF-8 as false / true, or the name String.
 #[derive(Clone, Copy, PartialEq)]
-enum EncName { None, Short(bool), Name(Value) }
+enum EncName { None, Short(bool), Name(usize) }   // Name: its String's index in `keep`
 
 fn data_class(c: &Ctx) -> Value { const_get_at(c, c.vm().c_object.get(), intern(b"Data")).unwrap_or(NIL) }
 /// T_STRUCT in CRuby: Struct and Data instances (saruby keeps their members as hidden ivars).
@@ -145,21 +146,23 @@ fn extend_object(c: &mut Ctx, v: Value, m: Value) -> Result<(), Esc> {
     Ok(())
 }
 
-struct Dumper { out: Vec<u8>, syms: HashMap<Sym, usize>, objs: HashMap<u64, usize>, n: usize, keep: Value, encs: HashMap<u8, Value>, userdefs: Vec<u64> }
+// keep, userdefs (the objects inside their _dump, an Array) and the object table's keys are parked: dumping runs Ruby code
+struct Dumper<'s> { out: Vec<u8>, syms: HashMap<Sym, usize>, objs: crate::addrtab::AddrTable<'s, usize>, n: usize, keep: &'s Slot, encs: HashMap<u8, usize>, userdefs: &'s Slot }
 
-impl Dumper {
-    fn remember(&mut self, v: Value) { self.objs.insert(v.raw(), self.n); self.n += 1; }
+impl Dumper<'_> {
+    fn remember(&mut self, c: &mut Ctx, v: Value) { let n = self.n; self.objs.insert(c, v, n); self.n += 1; }
     fn enc_name(&mut self, c: &mut Ctx, e: u8) -> EncName {
         match e {
             ENC_BINARY => EncName::None,
             ENC_ASCII => EncName::Short(false),
             ENC_UTF8 => EncName::Short(true),
             e => {
-                if let Some(&v) = self.encs.get(&e) { return EncName::Name(v); }
+                if let Some(&i) = self.encs.get(&e) { return EncName::Name(i); }
                 let v = c.str_from_vec_enc(crate::builtins::encoding::enc_name(e).as_bytes().to_vec(), ENC_BINARY);
-                c.ary_push(self.keep, v);
-                self.encs.insert(e, v);
-                EncName::Name(v)
+                let i = c.ary_len(self.keep.get());
+                c.ary_push(self.keep.get(), v);
+                self.encs.insert(e, i);
+                EncName::Name(i)
             }
         }
     }
@@ -173,7 +176,7 @@ impl Dumper {
         match en {
             EncName::None => Ok(0),
             EncName::Short(b) => { self.sym(c, intern(b"E"))?; self.obj(c, Value::bool(b), limit)?; Ok(1) }
-            EncName::Name(v) => { self.sym(c, intern(b"encoding"))?; self.obj(c, v, limit)?; Ok(1) }
+            EncName::Name(i) => { self.sym(c, intern(b"encoding"))?; let v = c.ary_get(self.keep.get(), i); self.obj(c, v, limit)?; Ok(1) }
         }
     }
     /// w_encivar + the bytes + w_encname, for a class path.
@@ -227,8 +230,8 @@ impl Dumper {
     }
     /// The ivars' values pushed to `keep` (read back by index: dumping calls out); their names and first index.
     fn keep_ivars(&mut self, c: &mut Ctx, ivs: Vec<(Sym, Value)>) -> (Vec<Sym>, usize) {
-        let base = c.ary_len(self.keep);
-        for &(_, x) in &ivs { c.ary_push(self.keep, x); }
+        let base = c.ary_len(self.keep.get());
+        for &(_, x) in &ivs { c.ary_push(self.keep.get(), x); }
         (ivs.into_iter().map(|(n, _)| n).collect(), base)
     }
     /// has_ivars: (count incl. the encoding, the ivar names, the index of their values in `keep`).
@@ -251,7 +254,7 @@ impl Dumper {
                 continue;
             }
             self.sym(c, n)?;
-            let x = c.ary_get(self.keep, j);
+            let x = c.ary_get(self.keep.get(), j);
             j += 1;
             self.obj(c, x, limit)?;
         }
@@ -270,21 +273,21 @@ impl Dumper {
             return Ok(());
         }
         if v.is_sym() { return self.sym(c, v.as_sym()); }
-        if let Some(&i) = self.objs.get(&v.raw()) { self.out.push(b'@'); w_long(&mut self.out, i as i64); return Ok(()); }
+        if let Some(i) = self.objs.get(c, v) { self.out.push(b'@'); w_long(&mut self.out, i as i64); return Ok(()); }
         let limit = if limit > 0 { limit - 1 } else { limit };
-        if v.is_flonum() { self.remember(v); self.out.push(b'f'); w_bytes(&mut self.out, float_repr(float_val(v)).as_bytes()); return Ok(()); }
+        if v.is_flonum() { self.remember(c, v); self.out.push(b'f'); w_bytes(&mut self.out, float_repr(float_val(v)).as_bytes()); return Ok(()); }
         if respond_to(c, v, intern(b"marshal_dump"), true) {
-            self.remember(v);
+            self.remember(c, v);
             let d = funcall(c, v, intern(b"marshal_dump"), &[], std::ptr::null())?;
-            c.ary_push(self.keep, d);
+            c.ary_push(self.keep.get(), d);
             self.w_class(c, b'U', v, false)?;
             return self.obj(c, d, limit);
         }
         if respond_to(c, v, intern(b"_dump"), true) {
-            if self.userdefs.contains(&v.raw()) { return err(c, c.vm().c_runtime_error.get(), "can't dump recursive object using _dump()"); }
+            if c.ary(self.userdefs.get()).contains(&v) { return err(c, c.vm().c_runtime_error.get(), "can't dump recursive object using _dump()"); }
             let d = funcall(c, v, intern(b"_dump"), &[Value::fix(limit)], std::ptr::null())?;
             if !is_string(d) { return type_err(c, "_dump() must return string"); }
-            c.ary_push(self.keep, d);
+            c.ary_push(self.keep.get(), d);
             let en = self.encoding_name(c, v);
             let mut iv = self.has_ivars(c, v, en, !matches!(c.body_of(v), Body::Object(_) | Body::Class(_)));
             let mut en = en;
@@ -295,15 +298,15 @@ impl Dumper {
             self.w_class(c, b'u', v, false)?;
             w_bytes(&mut self.out, c.str_bytes(d));
             if iv.0 != 0 {
-                self.userdefs.push(v.raw());
+                c.ary_push(self.userdefs.get(), v);
                 let r = self.w_ivar(c, iv.0, en, &iv.1, iv.2, limit);
-                self.userdefs.retain(|&x| x != v.raw());
+                let u = self.userdefs.get(); if let Some(i) = c.ary(u).iter().rposition(|&x| x == v) { c.ary_mut(u).remove(i); }
                 r?;
             }
-            self.remember(v);
+            self.remember(c, v);
             return Ok(());
         }
-        self.remember(v);
+        self.remember(c, v);
         let en = self.encoding_name(c, v);
         // the kind and the fields needed, by value: the arms below call out
         enum K { Big, Class(bool, bool), Str, Re, Ary, Hash(Value, Value, bool), Range(Value, Value, bool), Struct, Obj, Float, Data }
@@ -367,7 +370,7 @@ impl Dumper {
                 let ivs = dump_ivars(c, v);
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64 + 3);
-                for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep, base + i); self.obj(c, x, limit)?; }
+                for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
                 self.sym(c, intern(b"excl"))?; self.obj(c, Value::bool(excl), limit)?;
                 self.sym(c, intern(b"begin"))?; self.obj(c, b, limit)?;
                 self.sym(c, intern(b"end"))?; self.obj(c, e, limit)?;
@@ -376,7 +379,7 @@ impl Dumper {
                 self.w_class(c, b'S', v, true)?;
                 let k = real_class_of(c, v);
                 let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
-                c.ary_push(self.keep, mem);
+                c.ary_push(self.keep.get(), mem);
                 w_long(&mut self.out, c.ary_len(mem) as i64);
                 let mut i = 0;
                 while let Some(&m) = c.ary(mem).get(i) {
@@ -392,7 +395,7 @@ impl Dumper {
                 let ivs = dump_ivars(c, v);
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64);
-                for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep, base + i); self.obj(c, x, limit)?; }
+                for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
             }
             K::Data => {
                 let k = real_class_of(c, v);
@@ -405,7 +408,7 @@ impl Dumper {
                     return type_err(c, format!("can't dump {}", class_path(c, k)));
                 } else if respond_to(c, v, intern(b"_dump_data"), true) {
                     let d = funcall(c, v, intern(b"_dump_data"), &[], std::ptr::null())?;
-                    c.ary_push(self.keep, d);
+                    c.ary_push(self.keep.get(), d);
                     self.w_class(c, b'd', v, true)?;
                     self.obj(c, d, limit)?;
                 } else {
@@ -458,10 +461,17 @@ fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if !respond_to(c, port, intern(b"write"), false) { return io_needed(c); }
         if respond_to(c, port, intern(b"binmode"), true) { funcall(c, port, intern(b"binmode"), &[], std::ptr::null())?; }
     }
-    let keep = c.ary_new();
-    let mut d = Dumper { out: vec![4, 8], syms: HashMap::default(), objs: HashMap::default(), n: 0, keep, encs: HashMap::default(), userdefs: vec![] };
-    d.obj(c, a[0], limit)?;
-    let out = c.str_from_vec_enc(std::mem::take(&mut d.out), ENC_BINARY);
+    let out = c.park(4, |c, q| {
+        q.set(0, a[0]);
+        let keep = c.ary_new();
+        q.set(1, keep);
+        let u = c.ary_new();
+        q.set(2, u);
+        let objs = crate::addrtab::AddrTable::new(c, q.slot(3));
+        let mut d = Dumper { out: vec![4, 8], syms: HashMap::default(), objs, n: 0, keep: q.slot(1), encs: HashMap::default(), userdefs: q.slot(2) };
+        d.obj(c, q.get(0), limit)?;
+        Ok(c.str_from_vec_enc(std::mem::take(&mut d.out), ENC_BINARY))
+    })?;
     if port != NIL {
         funcall(c, port, intern(b"write"), &[out], std::ptr::null())?;
         return Ok(port);
@@ -472,7 +482,7 @@ fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 // ---- load -------------------------------------------------------------------------------------
 
 // `data`: the source String's bytes, copied once (hooks run while reading may change the String)
-struct Loader { src: Value, data: Vec<u8>, io: bool, pos: usize, syms: Vec<Sym>, objs: Value, partial: Option<Vec<u64>>, proc_: Value, freeze: bool }
+struct Loader { src: Value, data: Vec<u8>, io: bool, pos: usize, syms: Vec<Sym>, objs: Value, partial: Option<Value>, proc_: Value, freeze: bool }
 const TOO_SHORT: &str = "marshal data too short";
 
 fn ps(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
@@ -520,7 +530,7 @@ impl Loader {
     fn r_string(&mut self, c: &mut Ctx) -> RV { let b = self.rbytes(c)?; Ok(c.str_from_vec_enc(b, ENC_BINARY)) }
     fn entry0(&mut self, c: &mut Ctx, v: Value, idx: usize) -> Value {
         if idx == c.ary_len(self.objs) { c.ary_push(self.objs, v); } else { c.ary_mut(self.objs)[idx] = v; }
-        if let Some(p) = self.partial.as_mut() { p.push(v.raw()); }
+        if let Some(p) = self.partial { c.ary_push(p, v); }
         v
     }
     fn entry(&mut self, c: &mut Ctx, v: Value) -> Value { let i = c.ary_len(self.objs); self.entry0(c, v, i) }
@@ -531,7 +541,7 @@ impl Loader {
     }
     fn leave(&mut self, c: &mut Ctx, v: Value, partial: bool) -> RV {
         if partial { return Ok(v); }
-        if let Some(p) = self.partial.as_mut() { if let Some(i) = p.iter().rposition(|&x| x == v.raw()) { p.swap_remove(i); } }
+        if let Some(p) = self.partial { if let Some(i) = c.ary(p).iter().rposition(|&x| x == v) { c.ary_mut(p).remove(i); } }
         let mut v = v;
         if self.freeze && v.is_heap() && !is_class_or_module(v) {
             if is_string(v) { v = interned_str(c, v); } else { obj_set_flags(v, FL_FROZEN); }
@@ -635,7 +645,7 @@ impl Loader {
                 let Some(&v) = usize::try_from(id).ok().and_then(|i| c.ary(self.objs).get(i)) else { return arg_err(c, "dump format error (unlinked)") };
                 if v == UNDEF { return arg_err(c, "dump format error (bad link)"); }
                 let mut v = v;
-                if self.partial.as_ref().is_some_and(|p| !p.contains(&v.raw())) {
+                if self.partial.is_some_and(|p| !c.ary(p).contains(&v)) {
                     if self.freeze && is_string(v) { v = interned_str(c, v); }
                     v = self.post_proc(c, v)?;
                 }
@@ -946,7 +956,7 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         else if respond_to(c, l.src, intern(b"getbyte"), false) && respond_to(c, l.src, intern(b"read"), false) { l.io = true; if respond_to(c, l.src, intern(b"binmode"), true) { funcall(c, l.src, intern(b"binmode"), &[], std::ptr::null())?; } }
         else { return io_needed(c); }
     }
-    if l.proc_ != NIL || l.freeze { l.partial = Some(vec![]); }
+    if l.proc_ != NIL || l.freeze { let p = c.ary_new(); l.partial = Some(p); }
     if !l.io { l.data = c.str_bytes(l.src).to_vec(); }
     let major = l.byte(c)?;
     let minor = l.byte(c)?;
