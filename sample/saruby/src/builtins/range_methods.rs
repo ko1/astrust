@@ -313,8 +313,9 @@ fn range_to_s(c: &mut Ctx, slf: Value, insp: bool) -> RV {
     let acc = if !insp || b != NIL || e == NIL { let s = f(c, b)?; c.str_dup(s) } else { c.str_new_enc(b"", ENC_BINARY) };
     obj_set_klass(acc, c.vm().c_string.get());
     c.rstring_mut(acc).b.extend_from_slice(if x { b"..." } else { b".." });
-    if !insp || b == NIL || e != NIL { let s = f(c, e)?; crate::string::str_append_str(c, acc, s)?; }
-    Ok(acc)
+    if insp && b != NIL && e == NIL { return Ok(acc); }
+    // the first part parked while the second is converted
+    c.park(1, |c, p| { p.set(0, acc); let s = f(c, e)?; crate::string::str_append_str(c, p.get(0), s)?; Ok(p.get(0)) })
 }
 cfn!(r_to_s, |c, slf, a, blk| range_to_s(c, slf, false));
 cfn!(r_inspect, |c, slf, a, blk| range_to_s(c, slf, true));

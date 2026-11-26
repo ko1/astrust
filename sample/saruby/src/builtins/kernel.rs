@@ -530,16 +530,21 @@ fn k_raise(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         if cause != UNDEF { return arg_err(c, "only cause is given with no arguments"); }
         if c.errinfo != NIL { let e = c.errinfo; c.ary_push(arr, e); }
     }
-    let a = c.ary(arr).to_vec();   // the values stay in arr
-    let e = if a.is_empty() { let k = c.vm().c_runtime_error.get(); make_exception(c, k, "") } else { make_exception_from_args(c, &a)? };
-    std::hint::black_box(arr);
-    setup_cause(c, e, cause)?;
-    // the backtrace starts at the caller of raise
-    if ivar_get(c, e, s::bt) == NIL {
-        let bt = make_backtrace_lazy(c, 1);
-        ivar_set_raw(c, e, s::bt, bt);
-        if user_set_backtrace(c, e) { call_set_backtrace(c, e); }
-    }
+    // the arguments (in arr), the cause and the exception parked: making them runs Ruby code
+    let e = c.park(3, |c, p| {
+        p.set(0, arr); p.set(1, cause);
+        let a = c.ary(arr).to_vec();   // the values stay in arr
+        let e = if a.is_empty() { let k = c.vm().c_runtime_error.get(); make_exception(c, k, "") } else { make_exception_from_args(c, &a)? };
+        p.set(2, e);
+        setup_cause(c, e, p.get(1))?;
+        // the backtrace starts at the caller of raise
+        if ivar_get(c, p.get(2), s::bt) == NIL {
+            let bt = make_backtrace_lazy(c, 1);
+            ivar_set_raw(c, p.get(2), s::bt, bt);
+            if user_set_backtrace(c, p.get(2)) { call_set_backtrace(c, p.get(2)); }
+        }
+        Ok(p.get(2))
+    })?;
     Err(raise_exc(c, e))
 }
 

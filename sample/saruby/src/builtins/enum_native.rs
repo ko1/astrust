@@ -155,11 +155,22 @@ fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 =
 /// `f` gets `blk` as its last argument: the Cfunc block's outer block, promoted with it if #each keeps it.
 fn run_each(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, args: &[Value], blk: Blk) -> Result<bool, Esc> {
     let r = if let (true, Some((lo, hi))) = (args.is_empty(), int_range(c, recv)) {
-        // Integer ranges: no #each dispatch, no Ruby block frames
-        let mut i = lo;
-        let mut r = Ok(NIL);
-        while i <= hi { if let Err(e) = f(c, data, &[Value::fix(i)], Blk::NONE, blk) { r = Err(e); break; } i += 1; }
-        r
+        // Integer ranges: no #each dispatch, no Ruby block frames.  Feature `precise`: `data` parked (a Block's data is
+        // visited from its frame); not in the default build, where gc_check found this park under sp with threads
+        // (t/hand flipflop_thread_1125, todo)
+        if crate::gc::PRECISE {
+            c.park(1, |c, p| {
+                p.set(0, data);
+                let mut i = lo;
+                while i <= hi { f(c, p.get(0), &[Value::fix(i)], Blk::NONE, blk)?; i += 1; }
+                Ok(NIL)
+            })
+        } else {
+            let mut i = lo;
+            let mut r = Ok(NIL);
+            while i <= hi { if let Err(e) = f(c, data, &[Value::fix(i)], Blk::NONE, blk) { r = Err(e); break; } i += 1; }
+            r
+        }
     } else {
         let b = Block::cfunc_for(c, f, data, blk);
         let kw = kw_arg(c, args).is_some();
@@ -172,6 +183,17 @@ fn run_each(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, args: &[Value], 
             Err(e)
         }
     }
+}
+/// run_each's data Array: `fresh` new Arrays, then `rest` (each Array is in it before the next allocation).
+fn data_new(c: &mut Ctx, fresh: usize, rest: &[Value]) -> Value {
+    let mut v = vec![NIL; fresh];
+    v.extend_from_slice(rest);
+    let r = c.park(1, |c, p| {
+        p.set(0, c.ary_from_vec(v));
+        for i in 0..fresh { let a = c.ary_new(); c.ary_mut(p.get(0))[i] = a; }
+        Ok(p.get(0))
+    });
+    r.unwrap_or(NIL)
 }
 /// First and last element of an Integer Range whose #each is Range's own.
 fn int_range(c: &Ctx, recv: Value) -> Option<(i64, i64)> {
@@ -202,9 +224,9 @@ fn run_each_stop(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, blk: Blk) -
 /// Array#zip's take_items for a non-Array: the first n values of obj.each (packed); None if no #each.
 pub fn take_items(c: &mut Ctx, obj: Value, n: usize) -> Result<Option<Value>, Esc> {
     if !crate::rt::check_respond(c, obj, s::each)? { return Ok(None); }
-    let out = c.ary_new();
-    if n == 0 { return Ok(Some(out)); }
-    let d = c.ary_new_from(&[out, Value::fix(n as i64)]);
+    if n == 0 { return Ok(Some(c.ary_new())); }
+    let d = data_new(c, 1, &[Value::fix(n as i64)]);
+    let out = c.ary_get(d, 0);
     run_each_stop(c, obj, |c, d, args, _, _| {
         let v = pack(c, args);
         let out = c.ary_get(d, 0);
@@ -229,18 +251,20 @@ fn no_blk(c: &mut Ctx, slf: Value, mid: &str, a: &[Value]) -> RV {
 /// Enumerable#map on a Range of fixnums whose #each is the builtin, yielding through `y` (inline_iter.rs);
 /// None: another receiver.
 #[inline(always)]
-pub fn en_map_range_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+pub fn en_map_range_loop(c: &mut Ctx, slf: Value, st: &crate::slots::Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     let (lo, hi) = int_range(c, slf)?;
-    // the result in a local: the generic path reads it and the block out of `d` at every element
+    // the result in the caller's slot `st` (the block may collect)
     let out = c.ary_new();
+    st.set(out);
     let mut i = lo;
-    while i <= hi { match y(c, &[Value::fix(i)]) { Ok(r) => c.ary_push(out, r), Err(e) => return Some(Err(e)) } i += 1; }
-    Some(Ok(out))
+    while i <= hi { match y(c, &[Value::fix(i)]) { Ok(r) => c.ary_push(crate::gc::kept(st, out), r), Err(e) => return Some(Err(e)) } i += 1; }
+    Some(Ok(crate::gc::kept(st, out)))
 }
 #[inline(never)]
 fn en_map_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf, "map", a); }
-    if let Some(r) = en_map_range_loop(c, slf, &mut |c, a| yield_block(c, blk, a)) { return r; }
+    let r = crate::gc::result_slot(c, |c, st| Ok(en_map_range_loop(c, slf, st, &mut |c, a| yield_block(c, blk, a))))?;
+    if let Some(r) = r { return r; }
     let d = c.ary_new();
     run_each(c, slf, map_blk, d, &[], blk)?;
     Ok(d)
@@ -266,8 +290,7 @@ fn en_filter_map_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     Ok(d)
 }
 fn select_impl(c: &mut Ctx, slf: Value, blk: Blk, want: bool) -> RV {
-    let acc0 = c.ary_new();
-    let d = c.ary_new_from(&[acc0, Value::bool(want)]);
+    let d = data_new(c, 1, &[Value::bool(want)]);
     run_each(c, slf, |c, d, args, _, o| {
         let v = pack(c, args);
         if enum_yield(c, o, args.len(), v)?.truthy() == c.ary_get(d, 1).truthy() { c.ary_push(c.ary_get(d, 0), v); }
@@ -286,8 +309,7 @@ fn en_reject(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
 #[inline(never)]
 fn en_to_a_gen(c: &mut Ctx, slf: Value, a: &[Value], _blk: Blk) -> RV {
     if a.is_empty() { if let Some(r) = crate::builtins::enumerator::arith_to_a_direct(c, slf) { return r; } }
-    let acc0 = c.ary_new();
-    let d = c.ary_new_from(&[acc0]);
+    let d = data_new(c, 1, &[]);
     run_each(c, slf, |c, d, args, _, _o| { let v = pack(c, args); c.ary_push(c.ary_get(d, 0), v); Ok(NIL) }, d, a, Blk::NONE)?;
     Ok(c.ary_get(d, 0))
 }
@@ -503,8 +525,7 @@ fn slice_cons(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, cons: bool) -> RV 
     // limit_by_enum_size / enum_size_over_p: rb_check_funcall(obj, :size); each_cons stops on a short one
     let sz = if respond_to(c, slf, s::size, true) { funcall(c, slf, s::size, &[], std::ptr::null())? } else { NIL };
     if cons && sz.is_fixnum() && (n as u64) > sz.as_fix() as u64 { return Ok(slf); }
-    let acc0 = c.ary_new();
-    let d = c.ary_new_from(&[acc0, Value::fix(n.min(1 << 60)), Value::bool(cons)]);
+    let d = data_new(c, 1, &[Value::fix(n.min(1 << 60)), Value::bool(cons)]);
     run_each(c, slf, |c, d, args, _, o| {
         let v = pack(c, args);
         let buf = c.ary_get(d, 0);
@@ -588,15 +609,14 @@ pub fn direct_body(c: &Ctx, me: *const MethodEntry, klass: Value) -> Option<(CFu
 // enum.c partition_i / tally_i (no Ruby-level packing: ENUM_WANT_SVALUE is `pack`)
 fn en_partition(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf, "partition", a); }
-    let (t, f) = (c.ary_new(), c.ary_new());
-    let d = c.ary_new_from(&[t, f]);
+    let d = data_new(c, 2, &[]);
     run_each(c, slf, |c, d, args, _, o| {
         let v = pack(c, args);
         let i = if enum_yield(c, o, args.len(), v)?.truthy() { 0 } else { 1 };
         c.ary_push(c.ary_get(d, i), v);
         Ok(NIL)
     }, d, &[], blk)?;
-    Ok(c.ary_new_from(&[t, f]))
+    Ok(d)
 }
 fn en_tally(c: &mut Ctx, slf: Value, a: &[Value], _blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
@@ -615,10 +635,9 @@ fn en_take(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let n = num_to_long(c, a[0])?;
     if n < 0 { return arg_err(c, "attempt to take negative size"); }
     if n >= 1 << 60 { return arg_err(c, "array size too big"); }
-    let out = c.ary_new();
-    if n == 0 { return Ok(out); }
+    if n == 0 { return Ok(c.ary_new()); }
     let fib = crate::fiber::current(c);
-    let d = c.ary_new_from(&[out, Value::fix(n), fib]);
+    let d = data_new(c, 1, &[Value::fix(n), fib]);
     run_each(c, slf, |c, d, args, _, _o| {
         let v = pack(c, args);
         let out = c.ary_get(d, 0);
@@ -634,7 +653,7 @@ fn en_take(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         Ok(NIL)
     }, d, &[], Blk::NONE)?;
     c.ary_mut(d)[2] = NIL;
-    Ok(out)
+    Ok(c.ary_get(d, 0))
 }
 fn en_first(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;

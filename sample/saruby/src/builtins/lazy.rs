@@ -398,13 +398,19 @@ fn add(c: &mut Ctx, slf: Value, kind: Kind, blk: Blk, memo: Value, args: Value, 
     let k = c.vm().c_lazy.get();
     if real_class_of(c, slf) != k { return type_err(c, "initialize_copy should take same class object"); }
     if crate::fiber::enum_fiber_live(c, slf) { return type_err(c, "can't copy execution context"); }
-    let (root, procs) = if en.procs != NIL && en.lz & LZ_DUP == 0 { let p = c.ary(en.procs).to_vec(); (en.recv, c.ary_from_vec(p)) } else { (slf, c.ary_new()) };
-    let ok = c.vm().c_object.get();
-    let ent = c.alloc(ok, Body::Data(Box::new(Entry { proc_, memo, kind, mid, args })));
-    c.ary_push(procs, ent);
-    let l = new_enum(c, k, root, s::each, &[], NIL);
-    renum_mut(c, l).procs = procs;
-    Ok(l)
+    // the Proc and the new procs Array parked while the entry and the Lazy are allocated
+    c.park(2, |c, p| {
+        p.set(0, proc_);
+        let en = renum(c, slf);
+        let (root, procs) = if en.procs != NIL && en.lz & LZ_DUP == 0 { let pr = c.ary(en.procs).to_vec(); (en.recv, c.ary_from_vec(pr)) } else { (slf, c.ary_new()) };
+        p.set(1, procs);
+        let ok = c.vm().c_object.get();
+        let ent = c.alloc(ok, Body::Data(Box::new(Entry { proc_: p.get(0), memo, kind, mid, args })));
+        c.ary_push(p.get(1), ent);
+        let l = new_enum(c, k, root, s::each, &[], NIL);
+        renum_mut(c, l).procs = p.get(1);
+        Ok(l)
+    })
 }
 macro_rules! need_block {
     ($c:expr, $b:expr, $name:literal) => { if $b.is_null() { return arg_err($c, concat!("tried to call lazy ", $name, " without a block")); } };

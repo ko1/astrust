@@ -131,13 +131,16 @@ pub fn enum_each_with(c: &mut Ctx, e: Value, blk: Blk) -> RV {
             arith_each_calls(c, b, en_, st, excl, blk)?;
             return Ok(e);
         }
-        let r = c.range_new(b, en_, excl);
-        let bp = block_to_proc(c, blk)?;
-        let fwd = Block::cfunc(c, |c, d, args, _b, _o| { let bb = c.proc_data(d).blk.clone(); invoke_block_full(c, &bb, args, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), false) }, bp);
-        if en.mid == s::step && !en.recv.is_heap() || (en.mid == s::step && crate::numeric::is_numeric(en.recv)) {
-            return funcall(c, b, s::step, &[en_, st], &fwd);
-        }
-        return funcall(c, r, s::step, &[st], &fwd);
+        // the Range parked while the block's Proc is made
+        return c.park(1, |c, p| {
+            p.set(0, c.range_new(b, en_, excl));
+            let bp = block_to_proc(c, blk)?;
+            let fwd = Block::cfunc(c, |c, d, args, _b, _o| { let bb = c.proc_data(d).blk.clone(); invoke_block_full(c, &bb, args, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), false) }, bp);
+            if en.mid == s::step && !en.recv.is_heap() || (en.mid == s::step && crate::numeric::is_numeric(en.recv)) {
+                return funcall(c, b, s::step, &[en_, st], &fwd);
+            }
+            funcall(c, p.get(0), s::step, &[st], &fwd)
+        });
     }
     if en.gen != NIL {
         let p = block_to_proc(c, blk)?;

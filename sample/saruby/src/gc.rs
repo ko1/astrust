@@ -613,6 +613,84 @@ impl<'s> Park<'s> {
     #[inline(always)] pub fn slot(&self, i: usize) -> &crate::slots::Slot { &self.st[i] }
 }
 
+/// Feature `precise`: generated node code keeps no Value only in a Rust local (docs/gc_moving.md 12.7).
+pub const PRECISE: bool = cfg!(feature = "precise");
+
+/// `v`, which is also in `slot` (its root): read back from the slot only where objects move (feature
+/// `precise`); elsewhere the copy in a register stays valid, as the slot keeps the object alive.
+#[inline(always)]
+pub fn kept(slot: &crate::slots::Slot, v: Value) -> Value { if PRECISE { slot.get() } else { v } }
+
+/// `f` with a slot for a loop's result (`kept` reads it back): parked under feature `precise`, else a local
+/// that nothing reads (a park there cost mapreduce --plain 0.4 % instructions).
+#[inline(always)]
+pub fn result_slot<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &crate::slots::Slot) -> Result<R, crate::vm::Esc>) -> Result<R, crate::vm::Esc> {
+    if PRECISE { c.park(1, |c, p| f(c, p.slot(0))) } else { let s = crate::slots::Slot::new(NIL); f(c, &s) }
+}
+
+/// A value of node code held across GC points: in a staged slot under feature `precise`, else nothing (the
+/// machine-stack scan finds the caller's copy, so the default build's code is the plain value's).
+#[cfg(feature = "precise")]
+pub struct Held(crate::stack::Stk);
+#[cfg(not(feature = "precise"))]
+pub struct Held;
+impl Held {
+    #[inline(always)]
+    pub fn new(c: &mut Ctx, v: Value) -> Result<Held, crate::vm::Esc> {
+        #[cfg(feature = "precise")] { let st = crate::stack::stage(c, 1)?; st[0].set(v); Ok(Held(st)) }
+        #[cfg(not(feature = "precise"))] { let _ = (c, v); Ok(Held) }
+    }
+    /// The held value now; `v` is the caller's copy (what it is without `precise`).
+    #[inline(always)]
+    pub fn get(&self, v: Value) -> Value {
+        #[cfg(feature = "precise")] { let _ = v; self.0[0].get() }
+        #[cfg(not(feature = "precise"))] { v }
+    }
+    /// sp back below the slot.
+    #[inline(always)]
+    pub fn release(self, c: &mut Ctx) {
+        #[cfg(feature = "precise")] c.set_sp(self.0, 0);
+        #[cfg(not(feature = "precise"))] let _ = c;
+    }
+}
+
+/// Feature `precise`: an @child value of generated node code while a later child is evaluated, in a slot staged
+/// above sp (saruby_gen.rb's child_keep! / child_reread!, docs/gc_moving.md 12.7).
+#[cfg(feature = "precise")]
+pub struct Keep(crate::stack::Stk);
+#[cfg(feature = "precise")]
+impl Keep {
+    #[inline(always)]
+    pub fn new(c: &mut Ctx, v: Value) -> Result<Keep, crate::vm::Esc> { let st = crate::stack::stage(c, 1)?; st[0].set(v); Ok(Keep(st)) }
+    #[inline(always)]
+    pub fn get(&self) -> Value { self.0[0].get() }
+    /// The first Keep of a node, when its body returned: sp back below its slot (and the later Keeps').
+    #[inline(always)]
+    pub fn release(self, c: &mut Ctx) { c.set_sp(self.0, 0); }
+}
+/// An @child evaluated before another @child: kept in a slot (feature `precise`), else the value as it was.
+/// Macros, so that the default build's code is the plain `let` (baked code expands them with libsaruby's features).
+#[cfg(feature = "precise")]
+#[macro_export]
+macro_rules! child_keep { ($c:ident, $v:expr) => {{ let v = $v; $crate::gc::Keep::new($c, v)? }} }
+#[cfg(not(feature = "precise"))]
+#[macro_export]
+macro_rules! child_keep { ($c:ident, $v:expr) => { $v } }
+/// After the last @child: the kept ones read back; `$k` keeps the first Keep for child_done!.
+#[cfg(feature = "precise")]
+#[macro_export]
+macro_rules! child_reread { ($c:ident, $k:ident, $first:ident $(, $rest:ident)*) => { let $k = $first; let $first = $k.get(); $(let $rest = $rest.get();)* } }
+#[cfg(not(feature = "precise"))]
+#[macro_export]
+macro_rules! child_reread { ($c:ident, $k:ident $(, $x:ident)*) => {} }
+/// The node body's result `$e`, the slots of the Keeps released after it (they root the children while it runs).
+#[cfg(feature = "precise")]
+#[macro_export]
+macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => {{ let r = $e; $k.release($c); r }} }
+#[cfg(not(feature = "precise"))]
+#[macro_export]
+macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => { $e } }
+
 impl Ctx {
     /// Reserve `n` nil slots above sp for `f`; sp is restored when `f` returns.
     pub fn park<R>(&mut self, n: usize, f: impl for<'s> FnOnce(&mut Ctx, Park<'s>) -> Result<R, crate::vm::Esc>) -> Result<R, crate::vm::Esc> {

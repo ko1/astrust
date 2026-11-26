@@ -102,6 +102,9 @@ pub fn stage(c: &mut Ctx, n: usize) -> Result<Stk, Esc> {
 }
 
 #[inline(always)]
+pub fn stage_low(c: &mut Ctx, n: usize) -> Option<Stk> { stage(c, n).ok() }
+
+#[inline(always)]
 pub fn at_entry(_c: &mut Ctx, _st: Stk, _argc: usize) {}
 
 /// Method entry: the overflow check, and sp goes above the frame's n slots.

@@ -210,8 +210,8 @@ cfn!(h_each_with_index, |c, slf, a, blk| enum_or(c, slf, "each_with_index", a, b
     let mut i = 0;
     each_entry(c, slf, |c, k, v| { let p = c.ary_new_from(&[k, v]); yield_block(c, blk, &[p, Value::fix(i)])?; i += 1; Ok(true) })?; Ok(slf)
 }));
-cfn!(h_map, |c, slf, a, blk| enum_or(c, slf, "map", a, blk, |c| { let out = c.ary_new(); let two = map_wants_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; c.ary_push(out, r); Ok(true) })?; Ok(out) }));
-cfn!(h_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| { let out = c.ary_new(); let two = pair_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; if is_array(r) { c.ary_concat(out, r) } else { match check_array(c, r)? { Some(ra) => c.ary_concat(out, ra), None => c.ary_push(out, r) } } Ok(true) })?; Ok(out) }));
+cfn!(h_map, |c, slf, a, blk| enum_or(c, slf, "map", a, blk, |c| c.park(1, |c, p| { p.set(0, c.ary_new()); let two = map_wants_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; c.ary_push(p.get(0), r); Ok(true) })?; Ok(p.get(0)) })));
+cfn!(h_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| c.park(1, |c, p| { p.set(0, c.ary_new()); let two = pair_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; let out = p.get(0); if is_array(r) { c.ary_concat(out, r) } else { match check_array(c, r)? { Some(ra) => c.ary_concat(p.get(0), ra), None => c.ary_push(p.get(0), r) } } Ok(true) })?; Ok(p.get(0)) })));
 /// rb_hash_select / reject: the copy is iterated (and pruned), so the receiver may change meanwhile.
 fn sel(c: &mut Ctx, slf: Value, blk: Blk, want: bool) -> RV {
     let out = dup_with_identity(c, slf);
@@ -284,10 +284,13 @@ cfn!(h_to_hash, |c, slf, a, blk| Ok(slf));
 pub fn hash_inspect(c: &mut Ctx, slf: Value) -> RV {
     if c.hash_len(slf) == 0 { return Ok(c.str_new_enc(b"{}", ENC_ASCII)); }
     if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new_enc(b"{...}", ENC_ASCII)); }
-    // inspect_hash: the first key's inspect gives the encoding, the rest is appended (rb_str_buf_append)
-    let out = c.str_new_enc(b"{", ENC_BINARY);
+    // inspect_hash: the first key's inspect gives the encoding, the rest is appended (rb_str_buf_append).
+    // The result parked: the inspects collect
+    let r = c.park(1, |c, p| {
+    p.set(0, c.str_new_enc(b"{", ENC_BINARY));
     let mut first = true;
     let r = each_entry(c, slf, |c, k, v| {
+        let out = p.get(0);
         if !first { c.rstring_mut(out).b.extend_from_slice(b", "); }
         let ks = if k.is_sym() {
             let nm = crate::symbol::sym_bytes(k.as_sym());
@@ -310,17 +313,20 @@ pub fn hash_inspect(c: &mut Ctx, slf: Value) -> RV {
             crate::string::str_append_str(c, out, ks)?;
             c.str_new_enc(b" => ", ENC_ASCII)
         };
+        let out = p.get(0);
         if first && k.is_sym() { let e = c.str_enc(ks); c.rstring_mut(out).set_enc(e); }
         first = false;
         crate::string::str_append_str(c, out, ks)?;
         let vs = inspect_value(c, v)?;
-        crate::string::str_append_str(c, out, vs)?;
+        crate::string::str_append_str(c, p.get(0), vs)?;
         Ok(true)
     });
-    rec_leave(c, slf, s::inspect);
     r?;
-    c.rstring_mut(out).b.extend_from_slice(b"}");
-    Ok(out)
+    c.rstring_mut(p.get(0)).b.extend_from_slice(b"}");
+    Ok(p.get(0))
+    });
+    rec_leave(c, slf, s::inspect);
+    r
 }
 cfn!(h_inspect, |c, slf, a, blk| hash_inspect(c, slf));
 cfn!(h_eq, |c, slf, a, blk| hash_equal(c, slf, a[0], false));

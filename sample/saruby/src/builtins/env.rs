@@ -246,9 +246,12 @@ fn env_clone(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 
 pub fn init(c: &mut Ctx) {
     let env = new_object(c, c.vm().c_object.get());
+    // parked: nothing refers to ENV before its constant is set
+    let _ = c.park(1, |c, p| {
+    p.set(0, env);
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
-    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, env, n, f, a);
+    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p.get(0), n, f, a);
     d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
     for n in ["key?", "has_key?", "include?", "member?"] { d(c, n, env_key_p, 1); }
     for n in ["value?", "has_value?"] { d(c, n, env_value_p, 1); }
@@ -261,6 +264,8 @@ pub fn init(c: &mut Ctx) {
     d(c, "invert", env_invert, 0); d(c, "to_a", env_to_a, 0); d(c, "shift", env_shift, 0); d(c, "replace", env_replace, 1);
     d(c, "update", env_update, -1); d(c, "merge!", env_update, -1);
     d(c, "freeze", env_freeze, 0); d(c, "dup", env_dup, 0); d(c, "clone", env_clone, -1); d(c, "rehash", |_c, _s, _a, _b| Ok(NIL), 0);
-    obj_set_flags(env, crate::object::FL_SHAREABLE);   // as CRuby's (Ractor.shareable?)
-    const_set(c, c.vm().c_object.get(), intern(b"ENV"), env);
+    obj_set_flags(p.get(0), crate::object::FL_SHAREABLE);   // as CRuby's (Ractor.shareable?)
+    const_set(c, c.vm().c_object.get(), intern(b"ENV"), p.get(0));
+    Ok(())
+    });
 }

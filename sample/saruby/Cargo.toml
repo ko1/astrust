@@ -26,6 +26,9 @@ gc-copy = []
 # rooting checks for the moving-GC migration (docs/gc_moving.md 2.5, 11): quarantined + poisoned
 # dead slots (marksweep only) and precise zones in the machine-stack scan.  make FEATURES=gc_check
 gc_check = []
+# no Value kept only in a Rust local by generated node code: an @child evaluated before another one is kept in a
+# value-stack slot (docs/gc_moving.md 12.7).  For collectors without a machine-stack scan.  make FEATURES=precise
+precise = []
 
 [[bin]]
 name = "saruby"

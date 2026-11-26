@@ -348,28 +348,30 @@ pub fn a_each_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value
     while let Some(&x) = c.ary(slf).get(i) { y(c, &[x])?; i += 1; }
     Ok(slf)
 }
-/// Array#map
+/// Array#map; the result is kept in `st` (a slot of the caller's: the block may collect)
 #[inline(always)]
-pub fn a_map_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+pub fn a_map_loop(c: &mut Ctx, slf: Value, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
     let out = c.ary_new_capa(c.ary_len(slf));
+    st.set(out);
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let r = y(c, &[x])?; c.ary_push(out, r); i += 1; }
-    Ok(out)
+    while let Some(&x) = c.ary(slf).get(i) { let r = y(c, &[x])?; c.ary_push(crate::gc::kept(st, out), r); i += 1; }
+    Ok(crate::gc::kept(st, out))
 }
-/// Array#select (keep: true) / #reject (false)
+/// Array#select (keep: true) / #reject (false); the result is kept in `st`
 #[inline(always)]
-pub fn a_select_loop(c: &mut Ctx, slf: Value, keep: bool, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+pub fn a_select_loop(c: &mut Ctx, slf: Value, keep: bool, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
     let out = c.ary_new();
+    st.set(out);
     let mut i = 0;
     while let Some(&x) = c.ary(slf).get(i) {
         if y(c, &[x])?.truthy() == keep {
             // as CRuby: select reads the element again after the block (rb_ary_elt), nil if it is gone
             let v = if keep { c.ary(slf).get(i).copied().unwrap_or(NIL) } else { x };
-            c.ary_push(out, v);
+            c.ary_push(crate::gc::kept(st, out), v);
         }
         i += 1;
     }
-    Ok(out)
+    Ok(crate::gc::kept(st, out))
 }
 /// Array#each_with_index
 #[inline(always)]
@@ -393,15 +395,15 @@ cfn!(a_each, |c, slf, a, blk| {
 cfn!(a_each_index, |c, slf, a, blk| enum_or(c, slf, "each_index", a, blk, |c| { let mut i = 0; while i < c.ary_len(slf) { yield1(c, blk, Value::fix(i as i64))?; i += 1; } Ok(slf) }));
 cfn!(a_each_with_index, |c, slf, a, blk| enum_or(c, slf, "each_with_index", a, blk, |c| a_each_wi_loop(c, slf, &mut |c, a| yield_block(c, blk, a))));
 cfn!(a_reverse_each, |c, slf, a, blk| enum_or(c, slf, "reverse_each", a, blk, |c| { let mut i = c.ary_len(slf); while i > 0 { i -= 1; if i >= c.ary_len(slf) { i = c.ary_len(slf); continue; } let x = c.ary_get(slf, i); yield1(c, blk, x)?; } Ok(slf) }));
-cfn!(a_map, |c, slf, a, blk| enum_or(c, slf, "map", a, blk, |c| a_map_loop(c, slf, &mut |c, a| yield1(c, blk, a[0]))));
+cfn!(a_map, |c, slf, a, blk| enum_or(c, slf, "map", a, blk, |c| crate::gc::result_slot(c, |c, st| a_map_loop(c, slf, st, &mut |c, a| yield1(c, blk, a[0])))));
 cfn!(a_map_b, |c, slf, a, blk| enum_or(c, slf, "map!", a, blk, |c| {
     c.ary_modify(slf)?;
     let mut i = 0;
     while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; c.ary_modify(slf)?; if i < c.ary_len(slf) { c.ary_mut(slf)[i] = y; } i += 1; }
     Ok(slf)
 }));
-cfn!(a_select, |c, slf, a, blk| enum_or(c, slf, "select", a, blk, |c| a_select_loop(c, slf, true, &mut |c, a| yield1(c, blk, a[0]))));
-cfn!(a_reject, |c, slf, a, blk| enum_or(c, slf, "reject", a, blk, |c| a_select_loop(c, slf, false, &mut |c, a| yield1(c, blk, a[0]))));
+cfn!(a_select, |c, slf, a, blk| enum_or(c, slf, "select", a, blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, slf, true, st, &mut |c, a| yield1(c, blk, a[0])))));
+cfn!(a_reject, |c, slf, a, blk| enum_or(c, slf, "reject", a, blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, slf, false, st, &mut |c, a| yield1(c, blk, a[0])))));
 // Precise (docs/gc_moving.md 2.2): park p0 = self; q0 = the kept elements (an Array, not a Vec), q1 = the one tested.
 fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Result<bool, Esc> {
     c.ary_modify(slf)?;
@@ -685,22 +687,23 @@ cfn!(a_to_h, |c, slf, a, blk| {
 pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
     if c.ary_len(slf) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
     if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new_enc(b"[...]", ENC_ASCII)); }
-    let out = c.str_new_enc(b"[", ENC_BINARY);
-    let mut i = 0;
-    let r: Result<(), Esc> = (|| {
+    // the result parked: each element's inspect may collect
+    let r = c.park(1, |c, p| {
+        p.set(0, c.str_new_enc(b"[", ENC_BINARY));
+        let mut i = 0;
         while i < c.ary_len(slf) {
             let s2 = inspect_value(c, c.ary_get(slf, i))?;
+            let out = p.get(0);
             if i > 0 { c.rstring_mut(out).b.extend_from_slice(b", "); }
             else { let e = c.str_enc(s2); c.rstring_mut(out).set_enc(e); }
             crate::string::str_append_str(c, out, s2)?;
             i += 1;
         }
-        Ok(())
-    })();
+        c.rstring_mut(p.get(0)).b.extend_from_slice(b"]");
+        Ok(p.get(0))
+    });
     rec_leave(c, slf, s::inspect);
-    r?;
-    c.rstring_mut(out).b.extend_from_slice(b"]");
-    Ok(out)
+    r
 }
 cfn!(a_inspect, |c, slf, a, blk| ary_inspect(c, slf));
 cfn!(a_eq, |c, slf, a, blk| {

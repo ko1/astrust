@@ -287,6 +287,10 @@ module ASTrustGen
       #   def child_storage_expr(op) = "*fp.add(#{base + child_index(op)})"
       def child_storage_stmt(op, value) = "let v_#{op.name} = #{value};"
       def child_storage_expr(op) = "v_#{op.name}"
+      # Text around the EVAL call of DISPATCH and SD glue (no braces): what keeps the children stored by
+      # child_storage_stmt until the body returns.  Default: nothing.
+      def child_eval_pre = ""
+      def child_eval_post = ""
       # Position of `op` among this node's @child operands.
       def child_index(op) = @operands.select(&:child?).index(op)
 
@@ -481,7 +485,7 @@ module ASTrustGen
         pub fn DISPATCH_#{@name}(#{@prefix_params.join(', ')}) -> #{result_type} {
         #{dispatch_prologue}    let u = node_u::<#{struct_name}>(#{prefix_names[1]});
         #{child_eval_stmts(->(_) { "Dyn" }).join("\n")}
-            EVAL_#{@name}#{turbofish(ty)}(#{eval_call_args})
+            #{child_eval_pre}EVAL_#{@name}#{turbofish(ty)}(#{eval_call_args})#{child_eval_post}
         }
         RS
       end
@@ -562,7 +566,7 @@ module ASTrustGen
             body.push_str(&format!("    #[inline(always)]\\n    fn test(#{params}) -> #{test_type} {{\\n"));
             body.push_str(&format!("        let u = node_u::<#{struct_name}>({});\\n", "#{prefix_names[1]}"));
         #{child_glue.join("\n")}
-            body.push_str(&format!("        EVAL_TEST_#{@name}{}({})\\n    }}\\n", #{tf}, a.join(", ")));
+            body.push_str(&format!("        #{child_eval_pre}EVAL_TEST_#{@name}{}({})#{child_eval_post}\\n    }}\\n", #{tf}, a.join(", ")));
         RS
       end
 
@@ -575,7 +579,7 @@ module ASTrustGen
             body.push_str(&format!("    #[inline(always)]\\n    fn spec(#{params}, #{op.name}: #{op.type}) -> #{result_type} {{\\n"));
             body.push_str(&format!("        let u = node_u::<#{struct_name}>({});\\n", "#{prefix_names[1]}"));
         #{child_glue.join("\n")}
-            body.push_str(&format!("        EVAL_#{@name}{}({})\\n    }}\\n", #{tf}, a_spec.join(", ")));
+            body.push_str(&format!("        #{child_eval_pre}EVAL_#{@name}{}({})#{child_eval_post}\\n    }}\\n", #{tf}, a_spec.join(", ")));
         RS
       end
 
@@ -627,7 +631,7 @@ module ASTrustGen
             body.push_str(&format!("impl Disp for @SELF@ {{\\n    #[inline(always)]\\n    fn call(#{params}) -> #{result_type} {{\\n"));
             body.push_str(&format!("        let u = node_u::<#{struct_name}>({});\\n", "#{prefix_names[1]}"));
         #{child_glue.join("\n")}
-            body.push_str(&format!("        EVAL_#{@name}{}({})\\n    }}\\n", #{tf}, a.join(", ")));
+            body.push_str(&format!("        #{child_eval_pre}EVAL_#{@name}{}({})#{child_eval_post}\\n    }}\\n", #{tf}, a.join(", ")));
         #{build_specialize_test(params, child_glue, tf)}
         #{build_specialize_spec(params, child_glue, tf)}
             body.push_str("}\n");

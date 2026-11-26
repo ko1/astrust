@@ -463,13 +463,16 @@ pub fn hash_rehash(c: &mut Ctx, h: Value) -> Result<(), Esc> {
 }
 
 pub fn hash_to_a(c: &mut Ctx, h: Value) -> RV {
-    let a = c.ary_new_capa(c.hash_len(h));
-    let mut i = 0;
-    while let Some((k, v)) = c.hash_entry_at(h, i) {
-        if k != UNDEF { let p = c.ary_new_from(&[k, v]); c.ary_push(a, p); }
-        i += 1;
-    }
-    Ok(a)
+    // the result parked while the pairs are made
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new_capa(c.hash_len(h)));
+        let mut i = 0;
+        while let Some((k, v)) = c.hash_entry_at(h, i) {
+            if k != UNDEF { let pr = c.ary_new_from(&[k, v]); c.ary_push(p.get(0), pr); }
+            i += 1;
+        }
+        Ok(p.get(0))
+    })
 }
 
 /// Implicit conversion to Hash (to_hash).
