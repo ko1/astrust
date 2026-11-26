@@ -83,11 +83,12 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - C2（`src/addrtab.rs`。Marshal.dump の表、Ractor の seen）: C3 の AOT が済めばマージ候補。AOT は 2400 s で時間切れになり、reuse_test / aot_fork_test は未実行
   - C3（Thread / Mutex / Queue / IO / Ractor の待ちキーと Method#hash を object id に）: AOT と gc_check + stress の掃引が未実行
   - 次: C3 の AOT を長めの時間制限で回す、Ractor の deep copy / move の表を作り直す、pack `p` / `P`（番地を書く）を直す、copy backend に `GcLang::moved`（gen_ivars / object_ids / objspace の表を付け替える）の仕様を渡す
-- [ ] CodeQL（Rust）の rooting 検査（user 依頼 2026-11-26「そうだね、試してもらえますか」）。2026-11-27 checkpoint: branch `worktree-agent-a9ac85aa025addbf9`（e714e56、wip）、~/ruby/src/trials/2026-11-26-saruby-codeql-rust/（再開の手順は README の末尾）、ideas measuring/saruby-codeql-rust-rooting.md。
-  - DB は約 1m44s・105MB で作れる。呼び出しの 68 % が解決される。std のマクロ（`format!`、`vec!` など）は展開されないので、その引数の中の GC 呼び出しは見えない。
-  - Vec の検査: 修正前の木では、手で直した 40 か所のうち 15 か所を正確な位置で拾う。master では 19 行が出て、うち 11 が本物。
-  - 値の検査（2013 行）と引数の検査（3747 行）は、まだ誤検出が多い。クラスと、エラーの経路でしか GC しない呼び出しを除く必要がある。
-  - 案: Vec の検査を 19 から増やさない ratchet にする。他の 2 つは絞り込みができてから
+- [ ] CodeQL（Rust）の rooting 検査（user 依頼 2026-11-26）。CQ-1 完了（2026-11-27）: 道具は `sample/saruby/codeql/`（gate.sh、run.sh、クエリ、fixture、baseline）、記録は ~/ruby/src/trials/2026-11-26-saruby-codeql-rust/、台帳は ideas/ready/saruby-codeql-rust-rooting.md。残りは「gate を関門に入れるか」の判断（lead / user）。
+  - gate（`codeql/gate.sh`、idle で約 15 分）: ① `vec_after_gc` の行が `vec_after_gc.baseline`（26 行、真 13・偽 13、理由つき）から増えたら失敗（exit 1）、② `clean_files.txt` の 56 ファイル（value / param / vec のどれの行も無い）に行が出たら失敗。DB 構築・クエリの失敗や、解決された呼び出しの少なさは exit 2 / 3 で、「0 件」としては通らない。seeded bug（`push` で作った Vec と clean ファイルの param）で exit 1 になることを確かめた。
+  - 検出力（修正前 c142133 の 40 か所）: vec は正確な位置で 26 / 40（checkpoint は 15。`c.hash_pairs(h)` が型推論で型なしになるのを直して +10、`v.push(..)` が SSA の write として保持を切っていたのを直して k39 が加わり +1）。取りこぼし 14: k01 k02 k05 k19 k20 k21 k24 k26 k28 k30 k33 k34 k37 k38（`vec!` が未展開、struct フィールド、closure など）。
+  - value（807 行、class / boot の 136 行は別）と param（1368 行）は絞り込みでは小さくならない。標本 20 件ずつで 19 / 20、15 / 20 が本物（moving 規律に対する本物であって、今は conservative scan で動いている）。変換作業のバックログとして使い、ファイルが 0 行になったら `clean_files.txt` に足す。
+  - 本物の Vec（moving では壊れる。今の master は conservative なので現状のバグではない）13 行・8 関数: `io_console.rs:275 m_set_winsize`（`sz`）、`json_generator.rs:727 configure` と `json_parser.rs:127 config_init`（`unknown`）、`regexp_methods.rs:112, 114 re_s_union`（`list[0]`）、`socket.rs:354 getaddrinfo`（`ips`）、`thread.rs:438 after_fork_child`（`others`）、`vm.rs:807 name_class`（`consts`）、`kernel.rs:503-507 exception_setup`（`a = args.to_vec()`）。
+  - 残り: 新しい CLI で std マクロが展開されるか確かめる（展開されれば取りこぼしが減る）、vec の取りこぼし k19 k20 k21 k24 k26 k28 k30 k34 k37 k38 の理由を調べる、value / param を site 単位で読む。
 - [ ] `while` の中で、Hash リテラルや呼び出し引数の中の `next` が、1 回ごとに値スタックの slot を 1 つ漏らす（`node_while` が sp を戻さない）。長いループは SystemStackError になる。hot loop なので、性能を測ってから直す（phase 1f agent が見つけた、2026-11-27）
 - [ ] phase 3: `copy_gen`（write barrier、`Member` 型で store 漏れを compile error に）
 - [ ] phase 2 / 3 の方針を koruby_precise に揃える（user 2026-11-26「細かい拡張戦略とか、Astro Koruby に揃えられると比較しやすいね」）。値は ~/ruby/astro/runtime/precise_gc/gc_copy.c と gc_copy_gen.c から取る。

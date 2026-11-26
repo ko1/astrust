@@ -51,4 +51,4 @@ where
   or
   exists(ForExpr f | forOverBuf(f, at) and
     msg = "for over a Value buffer whose body has a GC point: the elements not yet visited are no roots")
-select at, loc(at) + " " + msg
+select at, loc(at) + " [" + fnName(at) + "] " + msg
