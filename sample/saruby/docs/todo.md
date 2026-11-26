@@ -93,7 +93,10 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - 残り: 新しい CLI で std マクロが展開されるか確かめる（展開されれば取りこぼしが減る）、vec の取りこぼし k19 k20 k21 k24 k26 k28 k30 k34 k37 k38 の理由を調べる、value / param を site 単位で読む。
   - 2026-11-27 master に merge（branch worktree-agent-a5bad5366ac8d8839、道具だけ）。本物の Vec 8 関数のうち name_class 以外の 7 つは copy stress の agent（CS）が修正中、name_class は phase 1f の agent の担当
   - [ ] 要判断（lead の案: まず夜間、時間が安定したら関門へ）: `codeql/gate.sh` をマージの関門に入れるか夜間に回すか。負荷のある機械で 1 回 8m42s（agent の計測）
-- [ ] `while` の中で、Hash リテラルや呼び出し引数の中の `next` が、1 回ごとに値スタックの slot を 1 つ漏らす（`node_while` が sp を戻さない）。長いループは SystemStackError になる。hot loop なので、性能を測ってから直す（phase 1f agent が見つけた、2026-11-27）
+- [x] `while` の中で、Hash リテラルや呼び出し引数の中の `next` が、1 回ごとに値スタックの slot を 1 つ漏らす（`node_while` が sp を戻さない）。長いループは SystemStackError になる。hot loop なので、性能を測ってから直す（phase 1f agent が見つけた、2026-11-27）
+  - 2026-11-27 修正を master に merge（branch pf2 378630d）: 本体に next / break / redo を持つ while / until だけ `node_while_sp` / `node_dowhile_sp`（sp を戻す）にし、他の loop は元の node のまま。sp4 は fannkuch AOT +0.232 %（5 回、ばらつき 0.000 %。agent の計測。lead が受け入れ: 互換 > 性能）、他の行は ±0.005 % 以内。lead がマージ後に確かめたこと: 6 構成で警告 0、heap_audit 396、trial の t/pf_core.rb（各 1000 万回）が AOT / --plain / CRuby master で一致（39d4b2c は SystemStackError）、GC=copy と gc_check + stress（PF_N=10000）でも一致、t/hand 2248 本は既定でも GC=copy でも panic 0・abort 0、AOT 282 本、reuse / aot_fork PASS、t/cov 31 pass / 7 fail
+  - [ ] trial の t/e1_stack.rb は GC=copy + gc_check + stress で 900 s に収まらない（phase 2 だけの build でも同じ: 2 本とも 901 s で kill。marksweep の gc_check + stress は 97 s。lead 2026-11-27、load 20 台）。copy の collection 毎の固定費が下がってから流し直す
+  - [ ] t/hand gem_w19_signal_replaces_raise_1028s は GC=copy の全件実行（6 並列）で 1 度だけ KzSigX が捕まらずに終了した。単独では GC=copy で 5 回・既定で 2 回とも正しい（lead 2026-11-27）。負荷の下の signal と raise の順序とみるが、原因は未確認
 - [ ] phase 3: `copy_gen`（write barrier、`Member` 型で store 漏れを compile error に）
 - [ ] phase 2 / 3 の方針を koruby_precise に揃える（user 2026-11-26「細かい拡張戦略とか、Astro Koruby に揃えられると比較しやすいね」）。値は ~/ruby/astro/runtime/precise_gc/gc_copy.c と gc_copy_gen.c から取る。
   - copy: `GC_THRESHOLD_MIN` 16 MB、`GC_THRESHOLD_FACTOR` 2、large object は 4096 バイトから。

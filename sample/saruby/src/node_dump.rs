@@ -490,6 +490,26 @@ fn DUMP_node_dowhile(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_while_sp(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_while_sp_struct>(n);
+    out.push_str("(node_while_sp");
+    out.push(' '); dump_node(out, u.cond);
+    out.push(' '); dump_node(out, u.body);
+    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_dowhile_sp(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_dowhile_sp_struct>(n);
+    out.push_str("(node_dowhile_sp");
+    out.push(' '); dump_node(out, u.cond);
+    out.push(' '); dump_node(out, u.body);
+    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
 fn DUMP_node_loop_break(out: &mut String, n: NodePtr) {
     let u = node_u::<node_loop_break_struct>(n);
     out.push_str("(node_loop_break");

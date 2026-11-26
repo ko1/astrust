@@ -652,6 +652,22 @@ pub struct node_dowhile_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
+pub struct node_while_sp_struct {
+    pub cond: NodePtr,
+    pub body: NodePtr,
+    pub until: bool,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+pub struct node_dowhile_sp_struct {
+    pub cond: NodePtr,
+    pub body: NodePtr,
+    pub until: bool,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
 pub struct node_loop_break_struct {
     pub v: NodePtr,
 }
@@ -1382,6 +1398,16 @@ pub fn ALLOC_node_dowhile(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr 
 }
 
 #[allow(non_snake_case)]
+pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
+    node_allocate_with(&KIND_node_while_sp, node_while_sp_struct { cond, body, until }, |_| { })
+}
+
+#[allow(non_snake_case)]
+pub fn ALLOC_node_dowhile_sp(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
+    node_allocate_with(&KIND_node_dowhile_sp, node_dowhile_sp_struct { cond, body, until }, |_| { })
+}
+
+#[allow(non_snake_case)]
 pub fn ALLOC_node_loop_break(v: NodePtr) -> NodePtr {
     node_allocate_with(&KIND_node_loop_break, node_loop_break_struct { v }, |_| { })
 }
@@ -1988,6 +2014,20 @@ fn CHILDREN_node_while(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_dowhile(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_dowhile_struct>(n);
+    f(&mut u.cond);
+    f(&mut u.body);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_while_sp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_while_sp_struct>(n);
+    f(&mut u.cond);
+    f(&mut u.body);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_dowhile_sp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_dowhile_sp_struct>(n);
     f(&mut u.cond);
     f(&mut u.body);
 }
@@ -3216,6 +3256,38 @@ pub static KIND_node_dowhile: NodeKind = NodeKind {
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_struct>>() <= 8);
 impl NodeStruct for node_dowhile_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_while_sp: NodeKind = NodeKind {
+    name: "node_while_sp",
+    default_dispatcher: DISPATCH_node_while_sp,
+    hash_func: HASH_node_while_sp,
+    profile: PROF_node_while_sp,
+    specializer: SPECIALIZE_node_while_sp,
+    dumper: DUMP_node_while_sp,
+    replacer: REPLACE_node_while_sp,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_while_sp_struct>>(),
+    children: CHILDREN_node_while_sp,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_while_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_while_sp_struct>>() <= 8);
+impl NodeStruct for node_while_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_while_sp } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_dowhile_sp: NodeKind = NodeKind {
+    name: "node_dowhile_sp",
+    default_dispatcher: DISPATCH_node_dowhile_sp,
+    hash_func: HASH_node_dowhile_sp,
+    profile: PROF_node_dowhile_sp,
+    specializer: SPECIALIZE_node_dowhile_sp,
+    dumper: DUMP_node_dowhile_sp,
+    replacer: REPLACE_node_dowhile_sp,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>(),
+    children: CHILDREN_node_dowhile_sp,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_sp_struct>>() <= 8);
+impl NodeStruct for node_dowhile_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile_sp } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_loop_break: NodeKind = NodeKind {

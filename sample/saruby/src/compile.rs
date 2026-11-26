@@ -106,6 +106,8 @@ struct Scope {
     env_size: u32,
     captured: HashSet<Sym>,
     loop_depth: u32,
+    /// next / break / redo compiled inside a while loop (node_while_sp)
+    loop_escs: u32,
     zsuper: Vec<(u8, Sym)>,       // method scopes: how to forward params for bare `super`
     fwd: bool,
     transparent: bool,            // `for` body: shares the enclosing scope's variables
@@ -123,7 +125,7 @@ struct Scope {
 
 impl Scope {
     fn new(kind: SK, captured: HashSet<Sym>) -> Scope {
-        Scope { kind, vars: HashMap::default(), names: vec![], nslots: 2, env_size: 0, captured, loop_depth: 0,
+        Scope { kind, vars: HashMap::default(), names: vec![], nslots: 2, env_size: 0, captured, loop_depth: 0, loop_escs: 0,
                 zsuper: vec![], fwd: false, transparent: kind == SK::For, param_env: vec![], children: vec![], params_seen: HashSet::default(), param_names: vec![], needs_id: false, end_line: 0, trace_line: 0, cov_line: 0, cov_pending: false, cov_leaf: u32::MAX }
     }
     fn has_env(&self) -> bool { self.env_size > 0 }
@@ -941,22 +943,29 @@ impl<'a> Compiler<'a> {
                 let cnd = self.cond(predicate);
                 let bb = self.bbase(if until { "until" } else { "while" }, n);
                 self.cur().loop_depth += 1;
+                let escs = self.cur().loop_escs;
                 let body = self.stmts_flat(statements.as_deref(), n.loc.start >= predicate.loc.start);
+                let esc = self.cur().loop_escs != escs;
                 self.cur().loop_depth -= 1;
                 let body = self.btarget(bb, "body", |c| match statements { Some(s) => c.ploc(s), None => c.ploc(n) }, body);
                 let body = if loop_needs_no_poll(cnd, body) { body } else { ALLOC_node_poll(self.line(predicate.loc), body) };
-                if n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0 { ALLOC_node_dowhile(cnd, body, until) } else { ALLOC_node_while(cnd, body, until) }
+                match (n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0, esc) {
+                    (true, false) => ALLOC_node_dowhile(cnd, body, until),
+                    (true, true) => ALLOC_node_dowhile_sp(cnd, body, until),
+                    (false, false) => ALLOC_node_while(cnd, body, until),
+                    (false, true) => ALLOC_node_while_sp(cnd, body, until),
+                }
             }
             Kind::ForNode { index, collection, statements } => self.for_loop(n, index, collection, statements.as_deref(), line),
             Kind::BreakNode { arguments } => {
                 let v = self.args_value(arguments.as_deref());
-                if self.cur().loop_depth > 0 { ALLOC_node_loop_break(v) } else { ALLOC_node_break(v) }
+                if self.cur().loop_depth > 0 { self.cur().loop_escs += 1; ALLOC_node_loop_break(v) } else { ALLOC_node_break(v) }
             }
             Kind::NextNode { arguments } => {
                 let v = self.args_value(arguments.as_deref());
-                if self.cur().loop_depth > 0 { ALLOC_node_loop_next(v) } else { ALLOC_node_next(v) }
+                if self.cur().loop_depth > 0 { self.cur().loop_escs += 1; ALLOC_node_loop_next(v) } else { ALLOC_node_next(v) }
             }
-            Kind::RedoNode => ALLOC_node_redo(),
+            Kind::RedoNode => { if self.cur().loop_depth > 0 { self.cur().loop_escs += 1; } ALLOC_node_redo() }
             Kind::RetryNode => ALLOC_node_retry(),
             Kind::ReturnNode { arguments } => {
                 if arguments.is_some() && self.scopes.last().is_some_and(|s| s.kind == SK::Top) {

@@ -898,6 +898,44 @@ fn PROF_node_dowhile(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_while_sp(n: NodePtr) -> u64 {
+    let u = node_u::<node_while_sp_struct>(n);
+    let mut h = hash_str("node_while_sp");
+    h = hash_merge(h, hash_node(u.cond));
+    h = hash_merge(h, hash_node(u.body));
+    h = hash_merge(h, hash_u64(u.until as u64));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_while_sp(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_while_sp_struct>(n);
+    let mut h = hash_str("node_while_sp");
+    h = hash_merge(h, profile_node(pc, u.cond));
+    h = hash_merge(h, profile_node(pc, u.body));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_dowhile_sp(n: NodePtr) -> u64 {
+    let u = node_u::<node_dowhile_sp_struct>(n);
+    let mut h = hash_str("node_dowhile_sp");
+    h = hash_merge(h, hash_node(u.cond));
+    h = hash_merge(h, hash_node(u.body));
+    h = hash_merge(h, hash_u64(u.until as u64));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_dowhile_sp(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_dowhile_sp_struct>(n);
+    let mut h = hash_str("node_dowhile_sp");
+    h = hash_merge(h, profile_node(pc, u.cond));
+    h = hash_merge(h, profile_node(pc, u.body));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
 fn HASH_node_loop_break(n: NodePtr) -> u64 {
     let u = node_u::<node_loop_break_struct>(n);
     let mut h = hash_str("node_loop_break");

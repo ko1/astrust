@@ -326,6 +326,20 @@ fn REPLACE_node_dowhile(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_while_sp(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_while_sp_struct>(n);
+    if u.cond == old { u.cond = new; }
+    if u.body == old { u.body = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_dowhile_sp(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_dowhile_sp_struct>(n);
+    if u.cond == old { u.cond = new; }
+    if u.body == old { u.body = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_loop_break(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_loop_break_struct>(n);
     if u.v == old { u.v = new; }
