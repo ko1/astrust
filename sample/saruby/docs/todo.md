@@ -89,6 +89,7 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - 今の marksweep の方針（ヒープを生存量の 3 倍以上、1/4 割り当てで collect）は koruby の mark とも違う。合わせるかは比較の要否を見て決める。
   - 比較は GC 回数と GC 時間をベンチ毎に並べる（平均は出さない）。
 - [ ] moving で壊れる番地キーの表: `Ractor.make_shareable` / `shareable` の `seen: HashSet<u64>`（ractor.rs:153 / 173）は `#freeze` で GC が走り番地が変わると重複・取りこぼしになる。phase 2 の前に、番地を表のキーにしている所（再帰検査 rec_enter、Marshal の object 表、identity Hash など）を洗い、object_id か GC が更新する表にする
+  - 2026-11-26 session 5（~/ruby/src/trials/2026-11-25-astrust-moving-gc/ Session 5, part 4 に全箇所の表）: 再帰ガードを visit される Value に、identity hash・Kernel#hash・Method#hash を object id から（C1 / C3）、Marshal.dump の object 表・_dump の再帰・make_shareable の seen を addrtab::AddrTable（鍵を park した Array に置き、moving backend の GC 後に作り直す）に、Marshal.load の partial を Array に（C2）、blop の wake key（join / Mutex / CV / Queue / IO / Ractor）を object id に（C3）。残り: gen_ivars / object_ids / objspace TABLE は copy backend の `GcLang::moved` hook で rekey（README に仕様）、Ractor の deep copy / move（`Replace` の rec と stack）は設計が要る、pack の `p` / `P` は番地を書き出す
 
 ## 2. unsafe
 
@@ -313,6 +314,7 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] （直す）t/cov/*_1126d.rb が見つけて直していない差（tests は saruby でこの行だけ失敗）: `Kid.new.public_methods(false)` が prepend したモジュールのメソッドを含む（module_const_visibility_1126d の public_methods_false: master は `[:k]`、saruby は `[:k, :m2]`）。`("a".."c")` でなく begin が #to_str を持つ非 String の Range#each（range_each_clamp_1126d の each_to_str: master は ["a","b","c"]、saruby は TypeError）
 - [ ] （直す）Kernel の private メソッド `instance_variables_to_inspect`（arity 0、nil を返す。CRuby 4.0.10 / master とも）が無い: `Object.new.respond_to?(:instance_variables_to_inspect, true)` が CRuby は true、saruby は false（t/hand inspect_ivars_hook の respond 行、Kernel#inspect が呼ぶ hook 自体はユーザ定義なら効く。2026-11-26 moving-gc session 5 で確認）
 - [ ] （直す）`system` / `spawn` / `IO.popen` のコマンド語が #to_path を受け付ける（process.rs cstring）: CRuby 4.0.10 / master は to_str だけで `system("echo", obj_with_to_path)` は TypeError (no implicit conversion of P into String)。redirect のパスは to_path で正しい（trials/2026-11-25-astrust-moving-gc/t/s5_b8.rb の system to_path word、2026-11-26 で確認）
+- [ ] （直す）再帰した Array#hash が要素を見ない: `x = [E.new]; x << x; y = [E.new]; y << y; x.hash == y.hash` が saruby は true（CRuby 4.0.10 / master は false: E は既定の #hash）。無名 Struct の再帰 inspect が `#<struct :...>`（CRuby は `#<struct #<Class:0x…>:...>`）。trials/2026-11-25-astrust-moving-gc/t/s5_c1.rb、2026-11-26 に master saruby でも同じことを確認
 - [ ] （直す）死んだコード（この弾で呼び出し元の無い builtins の関数 7 つと kernel の rand / srand（random.rs が後から上書き）を削除。残り、hot path 側は触らなかった）: vm.rs の `site_fast`（45 行）・`spec_callee`（35 行）・`site_kind`、rt.rs の `srb_yield_miss`・`srb_call_kw_spec`・`srb_unsupported`、hash_methods.rs の `h_group_by` ほか `let _ = (...)` で警告を黙らせている fallback 群、math.rs の cbrt（extras.rs が上書き）、`Vm::rand_state`（読む所が無くなった）。AOT 経路でだけ使うものがあるか確認してから削る
 
 - [ ] AOT: t/hand io_fd_numbers_1121 が 4 並列の AOT 比較（焼いた直後の実行、patch 束縛あり）で fd 番号が 1 つずれた（plain は 5 / [6, 7]、AOT は 6 / [7, 8]。`SARUBY_PATCH=0` の実行は一致）。単独で流すと master 39d4b2c でも 6ed246e でも一致するので再現条件は未特定（2026-11-27、C1 のマージ後の関門で lead が観測）
