@@ -17,11 +17,11 @@ use crate::vm::*;
 
 const NATSTR: &[u8] = b"sSiIlLqQjJ";
 const TOO_FEW: &str = "too few arguments";
-// p / P: the "pointer" is the String's object address; the packed String keeps the Strings in a hidden
-// ivar (str_associate), and unpack hands back only those
+// p / P: the "pointer" is the String's object id (an address would go stale under a moving GC); the packed
+// String keeps the Strings in a hidden ivar (str_associate), and unpack hands back only those
 fn assoc_sym() -> crate::value::Sym { crate::symbol::intern(b"__pack_associated") }
 fn associated_pointer(c: &mut Ctx, assoc: Value, t: u64) -> RV {
-    if crate::object::is_array(assoc) { for i in 0..c.ary_len(assoc) { let s = c.ary_get(assoc, i); if is_string(s) && s.raw() as u64 == t { return Ok(s); } } }
+    if crate::object::is_array(assoc) { for i in 0..c.ary_len(assoc) { let s = c.ary_get(assoc, i); if is_string(s) && object_id(s) == t { return Ok(s); } } }
     arg_err(c, "no associated pointer")
 }
 
@@ -310,7 +310,7 @@ pub fn pack(c: &mut Ctx, ary: Value, a: &[Value]) -> RV {
                 }
                 for _ in 0..len {
                     let from = nextfrom!();
-                    let t = if from == NIL { 0 } else { expect_str(c, from)?.raw() as u64 };
+                    let t = if from == NIL { 0 } else { object_id(expect_str(c, from)?) };
                     if assoc == NIL { assoc = c.ary_new(); }
                     c.ary_push(assoc, from);
                     res.extend_from_slice(&t.to_le_bytes());
