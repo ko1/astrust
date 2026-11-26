@@ -399,7 +399,7 @@ fn run_main(o: Opts) -> i32 {
     }
     if o.verbose_astro {
         let st = gc::stats();
-        eprintln!("saruby: sd_hits={} gc={} gc_count={} gc_time={:?} heap_slots={} allocated={}", vm.sd_hits.get(), gc::backend_name(), gc::collections(), gc::total_time(), st.slots, st.allocated);
+        eprintln!("saruby: sd_hits={} gc={} gc_count={} gc_time={:?} heap_slots={} allocated={}{}", vm.sd_hits.get(), gc::backend_name(), gc::collections(), gc::total_time(), st.slots, st.allocated, gc::backend_note());
     }
     status
 }

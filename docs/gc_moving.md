@@ -478,3 +478,89 @@ earlier child of a multi-child node in a frame or value-stack slot costs a store
 fib's `fib(n - 1) + fib(n - 2)` and `n < 2` alone that is about 10 of the ~84 instructions per call of the baked
 code (an estimate from the node shapes, not measured), far over 0.3 %.  So it goes under cargo feature `precise` (with `GC=copy`), as section 9 planned; a test that
 skips the store for immediates (`if a.is_heap()`) still costs a test and a branch per child.  Not implemented yet.
+
+## 13. Phase 2: backend `copy` as implemented
+
+`runtime/gc/copy.rs`; `make GC=copy` in sample/saruby (`FEATURES=gc_check` gives the checking variant).  Unit tests with
+a toy language: `runtime/gc_test` (`cargo test`).  Trial record: the README's "Phase 2 (copy)".
+
+### 13.1 Heap
+
+* One arena (64 GiB of address space reserved PROT_NONE, as ASTro's `ARO_GC_REGION_VIRT_BYTES`), cut into 64 KiB
+  pages of `Obj` slots.  A byte per page, in a table outside the arena, says what the page is: free, moving space of
+  this collection (1 or 2, alternating), or non-moving (3).  "Is this address an object of the old space" is one
+  subtraction, one shift and one load from a dense table, and never touches heap memory, so it can be asked about an
+  ambiguous word that points at a PROT_NONE page.  This replaces section 6's page pool (`pages.rs` with page headers).
+* Allocation: bump `top..end` in the last page of the moving space.  The fast path is the compare and the store of
+  the object; the slow path (a page is full) accounts the page, tests the threshold and takes a page.
+* Non-moving space: pages with a free list, `alloc_fixed` (`GcBackend` / `Gc`; other backends map it to `alloc`).
+  saruby allocates `Body::Class` there (`gc::alloc_by` looks at the body it is given, so no call site changed).
+* `Gc::pin(obj)` makes the object's page non-moving where it stands: the objects on it keep their addresses, the
+  unused tail goes to the non-moving free list.
+
+### 13.2 A collection
+
+1. The moving pages become the old space (the alternating state byte: no pass over the pages).
+2. **Pin pass** (only with `GcLang::AMBIGUOUS_ROOTS`): `visit_roots` with a visitor that ignores exact slots and, for
+   every ambiguous word that designates an allocated slot of an old-space page, makes that page non-moving
+   (`fix_page`).  The words are kept: they are roots.  Then, if `GcLang::owns_ambiguous()`, every object is asked for
+   the ambiguous words it owns (`GcLang::scan_ambiguous`: saruby's suspended fibers' machine stacks).  This is
+   Bartlett's promotion of a page, done before anything is copied, and without his retention of the page's garbage:
+   the objects of a pinned page are marked like any non-moving object, and the unmarked ones are finalized.
+3. Trace: `visit_roots` and the pending object with the forwarding visitor (old space: copy and leave a forwarding
+   address; non-moving: mark and push), then Cheney's scan of the copies interleaved with the grey stack.
+   `GcLang::moved(from, to)` is called for copies whose `wants_moved` is true, before the copy is scanned.
+4. `sweep_weak` (`alive` rewrites a weak slot whose referent moved).
+5. Old pages: `finalize` what was not forwarded, release the page.  Non-moving pages: sweep (finalize the unmarked);
+   a page with no object left is released.
+6. Policy: threshold = max(`threshold_min`, 2 x live bytes).
+
+A slot that holds a reference into a released page is a root the collector was not shown: the forwarding visitor
+aborts with the address ("a stale reference").  With PURGE this catches at the next collection what did not fault
+in between.
+
+### 13.3 Ambiguous roots under `copy` (temporary)
+
+The machine stack is the only ambiguous root left (12.2).  `copy` runs with it: pages designated by stack words are
+pinned by step 2, so a Value in a Rust local stays valid, as under marksweep.  That is the mostly-copying step of
+section 10 without its second trace, and it is temporary: `SARUBY_GC_PRECISE_ALL=1` (now also read by `GC=copy`
+builds) scans no machine stack, which is the end state, and what breaks under it with `SARUBY_GC_STRESS=1` +
+`ASTRO_GC_PURGE=1` is the work list of phases 1c / 1d.  When that list is empty `Saruby::AMBIGUOUS_ROOTS` becomes
+false and the pin pass is compiled out; `pin` and the non-moving space stay.
+
+Cost of the temporary step: a second `visit_roots` per collection, the walk over the heap's objects when a fiber
+holds a stack, and every page a stack word points into (typically the youngest) stays non-moving until its objects
+die; its holes serve only fixed allocations.
+
+### 13.4 Address as identity (section 5) in saruby
+
+* `gen_ivars`, `object_ids`, the objspace tracer: rekeyed by `GcLang::moved` (flags `FL_EXIVAR | FL_TRACED |
+  FL_HAS_ID` on the copy).
+* Identity hashes (`hash.rs identity_hash`, `Kernel#hash`'s table hash and `Kernel#hash` itself) go through
+  `gc::identity_key`: the bits of the Value, or under `GC=copy` the object id of a heap object.
+* Literals and other objects nodes hold by address (`node_values`, `frozen_lits`, `symproc_cache`, `sym_names`,
+  `enc_objs`): `gc::visit_held_by_address` passes the tables as ambiguous words at each collection, so their pages
+  are pinned before the first collection that could move them.  Todo: allocate them with `alloc_fixed` at their
+  sites; pinning keeps a 64 KiB page per group of literals with its holes unused.
+* `ConstCache.val`: `const_serial` is bumped by each collection of a `GC=copy` build, so every cache refills.
+* Address-keyed tables that live across a GC point (Ractor `seen`, marshal tables...): the builtins audit; the hook
+  on the collector's side is `sweep_weak` — `w.alive(&mut slot)` gives a weak slot's new address, and a strong table
+  keeps its keys in visited slots and rehashes there (it runs after tracing and before anything is finalized).
+
+### 13.5 Policy, aligned with koruby_precise (`~/ruby/astro/runtime/precise_gc/gc_copy.c`)
+
+| | ASTro `gc_copy.c` | `copy.rs` |
+|---|---|---|
+| trigger | bytes since GC + external bytes > threshold, tested at each allocation | the same sum, tested when a page fills (every 64 KiB) and when `account_external` passes the threshold |
+| threshold | max(`GC_THRESHOLD_MIN` 16 MiB, 2 x live bytes) | the same constants; live bytes = live slots x slot size |
+| `ASTRO_GC_THRESHOLD_MIN` | bytes | the same |
+| `ASTRO_GC_STRESS[=N]` | a collection every N-th allocation (1 if absent or not a number) | the same, through `Gc::set_stress` (`SARUBY_GC_STRESS` wins when both are set) |
+| `ASTRO_GC_PURGE` | retired semispace PROT_NONE, round robin over the 64 GiB arena | released pages PROT_NONE; reused only after every never-used page of the arena |
+| `ASTRO_GC_RELEASE_FROM` | `madvise(DONTNEED)` the retired semispace | the same for released pages |
+| large objects (4096 bytes) | malloc'd, non-moving | none: every object is one 56-byte slot, payloads are Rust-owned and counted as external bytes (`malloc_increase`) |
+| banner | printed under STRESS / PURGE | only with `ASTRO_GC_BANNER=1` (t/hand compares stderr) |
+| GC.disable | grows | grows |
+
+Deliberate differences: no large-object space (nothing is large); "live bytes" does not include payloads (saruby
+reports only increases of external memory, not what is live), so with payload-heavy heaps the threshold is lower
+than koruby's for the same program; the trigger's 64 KiB granularity.

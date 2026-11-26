@@ -17,6 +17,7 @@ pub mod pages;
 pub mod stack;
 pub mod mark_sweep;
 pub mod mark_bitmap;
+pub mod copy;
 
 /// One word in every object, owned by the backend (mark / free bits today,
 /// forwarding state for a moving backend).  Only `new()` makes one, so an object
@@ -75,6 +76,23 @@ pub unsafe trait GcLang: Sized {
     /// `obj` was just allocated, while `Gc::set_alloc_hook(true)`.  Must not allocate from the heap.
     #[inline(always)]
     fn allocated(&mut self, _obj: NonNull<Self::Obj>, _ctl: &Control) {}
+    /// Does a moving backend report this object's copy to `moved` (it has entries in address-keyed side tables)?
+    #[inline(always)]
+    fn wants_moved(_obj: &Self::Obj) -> bool { false }
+    /// The object that was at `from` (now only an address) lives at `to`: rekey its side-table entries.
+    /// Called before `to` is scanned and before any object is finalized.  Must not allocate or touch
+    /// other heap objects.
+    #[inline(always)]
+    fn moved(&mut self, _from: NonNull<Self::Obj>, _to: &mut Self::Obj) {}
+    /// With `AMBIGUOUS_ROOTS`: may some object's `scan_edges` call `visit_ambiguous` now?  `false` spares
+    /// a moving backend its walk of the heap before it copies.
+    #[inline(always)]
+    fn owns_ambiguous(&self) -> bool { Self::AMBIGUOUS_ROOTS }
+    /// With `AMBIGUOUS_ROOTS`: pass the ambiguous words `obj` owns (what its `scan_edges` would) to
+    /// `visit_ambiguous`.  A moving backend asks every object, dead ones not yet finalized included,
+    /// before it moves anything; exact slots need not be visited.
+    #[inline(always)]
+    fn scan_ambiguous<V: RootVisitor<Self>>(&mut self, _obj: &mut Self::Obj, _v: &mut V) {}
 }
 
 /// What `GcLang::sweep_weak` asks the backend.
@@ -112,6 +130,9 @@ pub trait GcBackend<L: GcLang>: Sized {
     /// `make` builds the object: called after the fast-path check so it is written straight into the
     /// slot (an object built first sits on the stack and is copied with loads its stores cannot forward to).
     fn alloc<F: FnOnce() -> L::Obj>(&mut self, lang: &mut L, ctl: &mut Control, make: F) -> NonNull<L::Obj>;
+    /// As `alloc`, for an object whose address must never change (a moving backend's non-moving space).
+    #[inline(always)]
+    fn alloc_fixed<F: FnOnce() -> L::Obj>(&mut self, lang: &mut L, ctl: &mut Control, make: F) -> NonNull<L::Obj> { self.alloc(lang, ctl, make) }
     /// One full collection (called through `Control::collect` only).  `pending` is an
     /// object being allocated and not in the heap yet: its slots are roots.
     fn collect(&mut self, lang: &mut L, pending: Option<&mut L::Obj>);
@@ -187,9 +208,12 @@ pub struct Gc<L: GcLang, B: GcBackend<L>> {
 impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     const CHECK: () = assert!(!L::AMBIGUOUS_ROOTS || B::AMBIGUOUS_ROOTS, "this backend cannot pin the referents of ambiguous roots");
 
-    pub fn new() -> Self {
+    pub fn new() -> Self { Self::with_backend(B::new()) }
+
+    /// A heap over a backend built by hand (its own configuration instead of the environment's).
+    pub fn with_backend(backend: B) -> Self {
         let () = Self::CHECK;
-        Gc { ctl: Control { slow: false, hook: false, stress: 0, stress_count: 0, disabled: false, collections: 0, minors: 0, allocated_at_gc: 0, time: Duration::ZERO, profile: None }, backend: B::new(), _lang: PhantomData }
+        Gc { ctl: Control { slow: false, hook: false, stress: 0, stress_count: 0, disabled: false, collections: 0, minors: 0, allocated_at_gc: 0, time: Duration::ZERO, profile: None }, backend, _lang: PhantomData }
     }
 
     /// Put `obj` in the heap.  May collect: everything the caller still needs must be
@@ -199,6 +223,17 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     pub fn alloc<F: FnOnce() -> L::Obj>(&mut self, lang: &mut L, make: F) -> NonNull<L::Obj> {
         if self.ctl.slow { return self.alloc_slow(lang, make()); }
         self.backend.alloc(lang, &mut self.ctl, make)
+    }
+
+    /// As `alloc`, for an object whose address is kept outside visited slots: it never moves.
+    #[inline]
+    pub fn alloc_fixed<F: FnOnce() -> L::Obj>(&mut self, lang: &mut L, make: F) -> NonNull<L::Obj> {
+        if !B::MOVING { return self.alloc(lang, make); }
+        let obj = make();
+        let obj = if self.ctl.stress != 0 { self.stress_alloc(lang, obj) } else { obj };
+        let p = self.backend.alloc_fixed(lang, &mut self.ctl, move || obj);
+        if self.ctl.hook { lang.allocated(p, &self.ctl); }
+        p
     }
 
     // stress mode and the allocation hook share the one test on the fast path
@@ -265,6 +300,7 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     pub fn each_object<F: FnMut(NonNull<L::Obj>)>(&mut self, f: F) { self.backend.each_object(f) }
     pub fn stats(&self) -> HeapStats { self.backend.stats() }
     pub fn backend_name(&self) -> &'static str { B::NAME }
+    pub fn backend(&self) -> &B { &self.backend }
 }
 
 /// The header of the object in slot `p`.

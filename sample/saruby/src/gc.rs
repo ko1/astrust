@@ -22,11 +22,16 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 /// context through the caller's borrow.
 pub type Saruby = Ctx;
 
-#[cfg(all(not(feature = "gc-bitmap"), not(feature = "gc_check")))]
+#[cfg(all(not(feature = "gc-bitmap"), not(feature = "gc-copy"), not(feature = "gc_check")))]
 pub type Backend = rt::mark_sweep::MarkSweep<Saruby>;
 // make FEATURES=gc_check: quarantine + poison, and precise zones (docs/gc_moving.md 2.5, 11)
-#[cfg(all(not(feature = "gc-bitmap"), feature = "gc_check"))]
+#[cfg(all(not(feature = "gc-bitmap"), not(feature = "gc-copy"), feature = "gc_check"))]
 pub type Backend = rt::mark_sweep::MarkSweep<Saruby, true>;
+// make GC=copy (docs/gc_moving.md 6); with FEATURES=gc_check: PURGE on, dead non-moving slots poisoned
+#[cfg(all(feature = "gc-copy", not(feature = "gc_check")))]
+pub type Backend = rt::copy::Copy<Saruby>;
+#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+pub type Backend = rt::copy::Copy<Saruby, true>;
 #[cfg(feature = "gc-bitmap")]
 pub type Backend = rt::mark_bitmap::MarkBitmap<Saruby>;
 
@@ -67,7 +72,14 @@ pub fn init(stack_base: usize) {
     START.get_or_init(std::time::Instant::now);
     unsafe { HEAP = Some(Heap::new()); }
     STACK_BASE.store(stack_base, Relaxed);
-    if let Ok(s) = std::env::var("SARUBY_GC_STRESS") { STRESS.store(s.parse().unwrap_or(1).max(1), Relaxed); }
+    // ASTRO_GC_STRESS: the name ASTro's runtime reads (N > 1: every N-th allocation; anything else: every one)
+    if let Ok(s) = std::env::var("SARUBY_GC_STRESS").or_else(|_| std::env::var("ASTRO_GC_STRESS")) { STRESS.store(s.parse().unwrap_or(1).max(1), Relaxed); }
+    #[cfg(feature = "gc-copy")]
+    if std::env::var_os("ASTRO_GC_BANNER").is_some() {
+        let mut s = Scope;
+        let b = heap(&mut s).backend();
+        eprintln!("saruby gc={} threshold_min={} purge={} stress={} precise_all={}", backend_name_of(), b.threshold(), b.purge(), STRESS.load(Relaxed), precise_all());
+    }
 }
 
 /// The VM has booted: SARUBY_GC_STRESS=n (collect at every n-th allocation) takes effect.
@@ -85,8 +97,47 @@ pub fn alloc_with(c: &mut Ctx, klass: Value, make: impl FnOnce() -> Body) -> Val
 #[inline(always)]
 pub fn alloc_with_flags(c: &mut Ctx, klass: Value, flags: u32, make: impl FnOnce() -> Body) -> Value { alloc_with_by(c, klass, flags, make) }
 
+/// Backend-specific counters for the --verbose exit line.
+pub fn backend_note() -> String {
+    #[cfg(feature = "gc-copy")]
+    { let mut s = Scope; let b = heap(&mut s).backend(); return format!(" fixed_pages={} pinned_pages={} purge={}", b.fixed_pages(), b.pinned_pages, b.purge()); }
+    #[cfg(not(feature = "gc-copy"))]
+    String::new()
+}
+
+#[cfg(feature = "gc-copy")]
+fn backend_name_of() -> &'static str { <Backend as rt::GcBackend<Saruby>>::NAME }
+
+/// Allocate in the non-moving space (docs/gc_moving.md 4): the address is held outside visited slots.
+pub fn alloc_fixed(c: &mut Ctx, klass: Value, body: Body) -> Value {
+    let p = heap(&mut Scope).alloc_fixed(c, move || RObj { klass, flags: 0, gc: GcHeader::new(), body });
+    <Saruby as GcLang>::from_object(p)
+}
+
+/// `v` keeps its address from now on (a node, a cache or a table holds it by address).
+/// Nothing to do unless the backend moves objects.
+#[inline(always)]
+pub fn pin(v: Value) {
+    #[cfg(feature = "gc-copy")]
+    if let Some(p) = <Saruby as GcLang>::as_object(v) { heap(&mut Scope).pin(p); }
+    #[cfg(not(feature = "gc-copy"))]
+    let _ = v;
+}
+
+/// What identity hashing and address-keyed tables use for `v`: its bits, or under a moving backend
+/// the object id of a heap object (docs/gc_moving.md 5).
+#[inline(always)]
+pub fn identity_key(v: Value) -> u64 {
+    #[cfg(feature = "gc-copy")]
+    if v.is_heap() { return crate::vm::object_id(v); }
+    v.raw()
+}
+
 #[inline]
 fn alloc_by(c: &mut Ctx, klass: Value, body: Body) -> Value {
+    // classes do not move: caches and baked code hold their addresses
+    #[cfg(feature = "gc-copy")]
+    if matches!(body, Body::Class(_)) { return alloc_fixed(c, klass, body); }
     let p = heap(&mut Scope).alloc(c, move || RObj { klass, flags: 0, gc: GcHeader::new(), body });
     // SAFETY: the object just allocated
     unsafe { Value::from_ptr(p.as_ptr()) }
@@ -223,6 +274,36 @@ fn rare_edges<V: EdgeVisitor<Saruby>>(o: &mut RObj, v: &mut V) -> bool {
     true
 }
 
+// Objects that nodes and caches hold by address (literals, dynamic Symbols' names, Encodings): the tables that keep
+// them alive are passed as ambiguous words, so the backend keeps their pages where they are (docs/gc_moving.md 4).
+// Todo (phase 2): allocate them in the non-moving space at their sites instead (a pinned page keeps its holes).
+#[cfg(feature = "gc-copy")]
+#[inline(never)]
+fn visit_held_by_address<V: RootVisitor<Saruby>>(v: &mut V) {
+    let vm = crate::vm::vm();
+    let mut w: Vec<usize> = vm.node_values.borrow().iter().map(|x| x.raw() as usize).collect();
+    w.extend(vm.frozen_lits.borrow().values().map(|x| x.raw() as usize));
+    w.extend(vm.symproc_cache.borrow().values().map(|x| x.raw() as usize));
+    w.extend(vm.sym_names.borrow().values().map(|x| x.raw() as usize));
+    w.extend(vm.enc_objs.borrow().iter().map(|x| x.raw() as usize));
+    v.visit_ambiguous(&w);
+}
+
+// A moved object's entries in the address-keyed side tables follow it (GcLang::moved).
+#[cold]
+#[inline(never)]
+fn rekey(from: usize, to: usize, flags: u32) {
+    let vm = crate::vm::vm();
+    if flags & FL_EXIVAR != 0 { let mut g = vm.gen_ivars.borrow_mut(); if let Some(iv) = g.remove(&from) { g.insert(to, iv); } }
+    if flags & FL_TRACED != 0 { crate::builtins::objspace::rekey(from, to); }
+    if flags & FL_HAS_ID != 0 { let mut t = vm.object_ids.borrow_mut(); if let Some(id) = t.remove(&(from as u64)) { t.insert(to as u64, id); } }
+}
+
+// The ambiguous words of an RData payload only (GcLang::scan_ambiguous).
+struct AmbiguousOnly<'a, V>(&'a mut V);
+impl<V: RootVisitor<Saruby>> EdgeVisitor<Saruby> for AmbiguousOnly<'_, V> { #[inline(always)] fn visit(&mut self, _: &mut Value) {} }
+impl<V: RootVisitor<Saruby>> RootVisitor<Saruby> for AmbiguousOnly<'_, V> { fn visit_ambiguous(&mut self, w: &[usize]) { self.0.visit_ambiguous(w) } }
+
 // What a dead object leaves in side tables (generic ivars, the allocation tracer, object ids).
 #[cold]
 #[inline(never)]
@@ -329,6 +410,8 @@ unsafe impl GcLang for Saruby {
         let top = crate::fiber::current_stack_top();
         unsafe { rt::stack::with_current_stack(top, |w| scan_running_stack(v, w, top)); }
         crate::vm::visit_roots(v, self);
+        #[cfg(feature = "gc-copy")]
+        visit_held_by_address(v);
     }
 
     #[inline(always)]
@@ -341,12 +424,24 @@ unsafe impl GcLang for Saruby {
     /// Weak tables (WeakMap, WeakKeyMap) lose the entries whose weak key or value died.
     fn sweep_weak<W: WeakVisitor<Self>>(&mut self, w: &mut W) {
         COLLECTING.set(false);
+        // ConstCache.val holds any object by address: every constant cache refills after a move
+        #[cfg(feature = "gc-copy")]
+        { let vm = crate::vm::vm(); vm.const_serial.set(vm.const_serial.get() + 1); }
         let seen = WEAK_SEEN.take();
         for t in seen {
             if t == crate::builtins::misc::fin_table_value(self) { sweep_finalizers(self, t, w); continue; }
             let vals = obj_flags(t) & FL_WEAK_VALS != 0;
             self.hash_mut(t).prune(|e| w.alive(&mut e.key) && (!vals || w.alive(&mut e.val)));
         }
+    }
+
+    #[inline(always)]
+    fn wants_moved(o: &RObj) -> bool { o.flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0 }
+    fn moved(&mut self, from: NonNull<RObj>, to: &mut RObj) { rekey(from.as_ptr() as usize, to as *mut RObj as usize, to.flags); }
+    // suspended fibers' machine stacks (their value stacks are exact)
+    fn owns_ambiguous(&self) -> bool { crate::fiber::stacks() != 0 && !precise_all() }
+    fn scan_ambiguous<V: RootVisitor<Self>>(&mut self, o: &mut RObj, v: &mut V) {
+        if let Body::Data(d) = &mut o.body { crate::fiber::visit_machine_stack(&mut **d, &mut AmbiguousOnly(v)); }
     }
 
     #[inline(never)]
@@ -373,13 +468,16 @@ unsafe impl GcLang for Saruby {
     }
 }
 
-/// gc_check, SARUBY_GC_PRECISE_ALL=1: no machine stack is scanned (running or suspended), as a moving collector
+/// gc_check or GC=copy, SARUBY_GC_PRECISE_ALL=1: no machine stack is scanned (running or suspended), as a moving collector
 /// would have it; with SARUBY_GC_STRESS what breaks is what still relies on that scan (docs/gc_moving.md 12.6).
-#[cfg(feature = "gc_check")]
+#[cfg(any(feature = "gc_check", feature = "gc-copy"))]
 pub fn precise_all() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *P.get_or_init(|| std::env::var_os("SARUBY_GC_PRECISE_ALL").is_some_and(|v| v == "1"))
 }
+#[cfg(not(any(feature = "gc_check", feature = "gc-copy")))]
+#[inline(always)]
+pub fn precise_all() -> bool { false }
 
 // ---- value stacks (docs/gc_moving.md 12.2) ----------------------------------------------------
 
@@ -480,7 +578,7 @@ fn zone<R>(c: &mut Ctx, precise: bool, f: impl FnOnce(&mut Ctx) -> R) -> R {
 // The ambiguous words of the running stack (`w` runs from the collector's frame up to `top`).
 #[inline(always)]
 fn scan_running_stack<V: RootVisitor<Saruby>>(v: &mut V, w: &[usize], top: usize) {
-    #[cfg(not(feature = "gc_check"))] { let _ = top; v.visit_ambiguous(w); }
+    #[cfg(not(feature = "gc_check"))] { let _ = top; if !precise_all() { v.visit_ambiguous(w); } }
     #[cfg(feature = "gc_check")] {
         if precise_all() { return; }
         let lo = w.as_ptr() as usize;

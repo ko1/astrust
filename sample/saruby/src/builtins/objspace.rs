@@ -77,6 +77,8 @@ fn opt_insn(c: &Ctx, m: &MethodEntry) -> bool {
 
 /// A traced object died (gc.rs finalize).
 pub fn forget(addr: usize) { TABLE.with_borrow_mut(|t| t.remove(&addr)); }
+/// A traced object moved (gc.rs rekey).
+pub fn rekey(from: usize, to: usize) { TABLE.with_borrow_mut(|t| if let Some(i) = t.remove(&from) { t.insert(to, i); }); }
 
 fn with_info<R>(v: Value, f: impl FnOnce(&Info) -> R) -> Option<R> {
     if !v.is_heap() || obj_flags(v) & FL_TRACED == 0 { return None; }

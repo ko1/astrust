@@ -1,0 +1,7 @@
+# Unit tests of the GC backends (runtime/gc) with a toy language: cargo test
+[package]
+name = "astrust_gc_test"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]

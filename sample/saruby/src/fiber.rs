@@ -60,6 +60,23 @@ impl FiberData {
     /// Being switched out: where the switch saves the stack pointer.
     fn suspend(&mut self) -> *mut usize { self.running = false; &raw mut self.sp }
 }
+impl FiberData {
+    // the machine stack while switched out: ambiguous words
+    fn visit_stack(&self, m: &mut crate::gc::Visitor) {
+        if self.running || self.sp == 0 || crate::gc::precise_all() { return; }
+        match &self.stack {
+            Some(s) => m.visit_ambiguous(s.words(self.sp)),
+            None if self.main => m.visit_ambiguous(os::main_stack_words(self.sp, crate::gc::stack_base(), crate::STACK_BYTES)),
+            None => {}
+        }
+    }
+}
+/// The suspended machine stack of the fiber in `d`, if it is one (GcLang::scan_ambiguous).
+pub fn visit_machine_stack(d: &mut dyn RData, m: &mut crate::gc::Visitor) {
+    if let Some(f) = d.as_any_mut().downcast_mut::<FiberData>() { f.visit_stack(m); }
+}
+/// Fibers holding stacks.
+pub fn stacks() -> usize { STACKS.load(Relaxed) }
 impl RData for FiberData {
     fn visit(&mut self, m: &mut crate::gc::Visitor) {
         for v in [&mut self.proc_, &mut self.xfer, &mut self.prev, &mut self.resuming, &mut self.storage, &mut self.locals, &mut self.owner] { m.visit(v); }
@@ -70,13 +87,7 @@ impl RData for FiberData {
                 if self.vdirty && crate::gc::collecting() { c.get().clear_free(crate::gc::stack_fill()); self.vdirty = false; }
             }
         }
-        if self.running || self.sp == 0 { return; }
-        #[cfg(feature = "gc_check")] if crate::gc::precise_all() { return; }
-        match &self.stack {
-            Some(s) => m.visit_ambiguous(s.words(self.sp)),
-            None if self.main => m.visit_ambiguous(os::main_stack_words(self.sp, crate::gc::stack_base(), crate::STACK_BYTES)),
-            None => {}
-        }
+        self.visit_stack(m);
     }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
