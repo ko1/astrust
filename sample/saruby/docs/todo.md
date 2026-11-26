@@ -62,7 +62,13 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - [x] backend（2026-11-26、`runtime/gc/copy.rs`、`make GC=copy`、`FEATURES=gc_check` で PURGE 既定 on）: 64 GiB の arena を 64 KiB ページに切り、ページ毎の状態 1 バイト。bump 確保、Cheney、non-moving 空間（`alloc_fixed` / `pin`）、旧ページの finalize、`GcLang::moved` で番地キーの表（gen_ivars / object_ids / objspace tracer）を付け替え。方針と環境変数は koruby の gc_copy.c（16 MiB、2 倍、ASTRO_GC_THRESHOLD_MIN / STRESS / PURGE / RELEASE_FROM）。単体テスト `runtime/gc_test`（`cargo test`、17 本）
   - [x] 機械スタック（唯一残る ambiguous root）の扱い: copy の前に、スタックの語が指すページを丸ごと non-moving にする（pin pass。ページ内のごみは保持しない）。これで今の t/hand が GC=copy で通る。**暫定**: 終着は `SARUBY_GC_PRECISE_ALL=1`（GC=copy でも読む）だけで動くこと
   - [ ] `SARUBY_GC_PRECISE_ALL=1` + `SARUBY_GC_STRESS=1` + `ASTRO_GC_PURGE=1` で落ちる箇所を潰す（phase 1c / 1d）。小プログラム 24 本中 19 本（marksweep gc_check は 15 本。moving だけが捕まえる 4 本: `a + "y"` の srb_binop、yield、Fiber の start、Enumerator の new_enum）。落ちる位置は trial `logs/p2-pa-bt.txt`: `rt.rs srb_binop`→`call_cached`、`srb_dstr_lead`、`a_map_loop`、`ary_inspect`、`hash_methods each_entry`、`EVAL_node_hash`→`hash_aset_at`、`ivar_set_raw`、`fiber.rs start`、`ary_of_strs`、`enumerator.rs new_enum`
-  - [ ] 機械スタック走査ありでも GC=copy + stress + PURGE で壊れる所（Rust のヒープバッファにある Value。marksweep では生きているので見えない）: `vm.rs method_missing_why` が引数を `Vec<Value>` に取ったまま `nomethod_desc` / `make_name_error` を呼ぶ（t/hand bigdecimal_basic_1122d、erubi_template_paths_1114）。ほかは trial README「Full stress run」
+  - [ ] 機械スタック走査ありでも GC=copy + stress + PURGE で壊れる所（Rust のヒープバッファにある Value。marksweep では生きているので見えない）。CS agent（2026-11-27、trial README「Copy stress breakages」）:
+    - [x] `vm.rs method_missing_why`: NoMethodError#args の Array を先に作り、receiver と park（t/hand bigdecimal_basic_1122d、erubi_template_paths_1114、binding_escape_yield_1121、env_fixes_1017 が stress で通る）
+    - [x] fiber_gc_suspended_1121 の stale abort: finalize で返った値スタックが同じ epoch のまま再利用されていた。collection の終わりにも epoch を進める（`GcLang::collected`）。master は 15–16 s で abort、修正後は abort 位置を越えて進む
+    - [x] CodeQL vec_after_gc の 7 か所（io_console m_set_winsize、json configure / config_init、re_s_union、socket getaddrinfo、thread after_fork_child、kernel exception_setup）を park / index 再読に。試験 trial `t/cs_*.rb`（CRuby master / 4.0.10 と同じ）。修正前に stress で落ちたのは cs_mm だけ（他は機械スタック走査のページ pin で見えない）
+    - [ ] GC=copy の stress で 1 collection が重い: fiber_gc_suspended_1121 は 1500 s で終わらない（marksweep gc_check は 28 s）。perf では 85 % が `copy.rs sweep_fixed`（non-moving ページの全走査）。stress 掃引の timeout の多くはこれの可能性（未確認）
+    - [ ] `kernel.rs make_exception_from_args` は args[1..] / args[2] を GC 点（respond_to / `exception`）の後に読む。`k_raise` の `a = c.ary(arr).to_vec()` も同じ（raise-rescue の担当へ）
+    - [ ] `exception.rs raise_errno`（→ make_exception → ivar_set_raw）は precise zone の中で root にならない（m_set_winsize を precise_cfunc にしたら gc_check + stress で SIGSEGV）。raise_msg と同じく conservative zone に
   - [ ] cfunc の引数が 7 個以上のとき `with_args` が Vec に複製する（走査されない）。GC=copy では暫定で 32 個まで機械スタック上の配列に（`stack.rs`、feature gc-copy の中だけ）。33 個以上はまだ Vec。phase 1c（cfunc ABI を slot 渡しに）で消す
   - [ ] ノードが番地で持つオブジェクト（`node_values` / `frozen_lits` / `symproc_cache` / `sym_names` / `enc_objs`）は、今は表を ambiguous な語として渡してページごと pin している（`gc::visit_held_by_address`）。確保の場所で `gc::alloc_fixed` に変える（pin したページの穴は fixed 確保にしか使われない）
   - [x] identity hash: つなぎの `gc::identity_key` は phase 2 のマージ時に消した（2026-11-27。C1 の `vm::object_id` を使う）
@@ -71,7 +77,7 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - [ ] 確保窓 16 MiB（koruby と同じ既定）は小さいベンチで不利: nesteddata 47.3 ms（marksweep）→ 64.8（16 MiB）/ 49.4（`ASTRO_GC_THRESHOLD_MIN` 1 MiB）、page fault 2055 → 11620 / 2298。既定値をどうするかは koruby と並べて決める
   - [ ] koruby_precise 自身の GC 回数・GC 時間を同じベンチで取り、saruby の表（trial README）の隣に置く
   - 2026-11-27 lead が f3b1121 + 9db301c を master に merge。branch `worktree-agent-ad6baa31169120e8b` の先頭 36e8752（wip、fiber の abort 対策。`GcLang::collected`）はビルドも試験もしていないので入れていない
-  - stress + PURGE の全件実行は 894 / 2241 本で止めてある。stale abort が 5 本: 4 本は `vm.rs method_missing_why` の `Vec<Value>`、1 本は fiber_gc_suspended_1121（trial README「Phase 2 (copy)」の Checkpoint に次の手順）
+  - stress + PURGE の全件実行は 894 / 2241 本で止めてある。stale abort が 5 本: 4 本は `vm.rs method_missing_why` の `Vec<Value>`、1 本は fiber_gc_suspended_1121（trial README「Phase 2 (copy)」の Checkpoint に次の手順）。2026-11-27 CS agent が 5 本とも直した（上）
   - [ ] 要判断: copy の閾値。gc_copy.c の既定は 16 MiB、koruby_precise の Makefile は 4 MiB で build している。koruby に揃えるなら、実際に動いている 4 MiB。nesteddata は 4 MiB で 49.6 ms、16 MiB で 63–65 ms（marksweep は 47.3 ms）。
 - [ ] phase 1f（PRECISE_ALL）: 2026-11-27 checkpoint（branch `worktree-agent-a2fb21fbeb8f38cea`、trial README「Phase 1f (precise-all)」）。
   - 状況: F-1 / F-1b / F-2 で 24 本すべてが PRECISE_ALL で通る。ただし F-1 は性能の予算超え（mapreduce AOT +3.8 %、fib plain 約 +0.7 %）で、まだマージできない。
