@@ -426,6 +426,22 @@ pub fn DISPATCH_node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_while_sp");
+    let u = node_u::<node_while_sp_struct>(n);
+
+    EVAL_node_while_sp::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+}
+
+#[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_dowhile_sp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_dowhile_sp");
+    let u = node_u::<node_dowhile_sp_struct>(n);
+
+    EVAL_node_dowhile_sp::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+}
+
+#[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_loop_break");
     let u = node_u::<node_loop_break_struct>(n);

@@ -1630,6 +1630,70 @@ fn SPECIALIZE_node_dowhile(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
+fn SPECIALIZE_node_while_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
+    let own_hash = hash_node(n);
+    let was_open = !sc.open.insert(own_hash);
+    let u = node_u::<node_while_sp_struct>(n);
+    let t_cond = specialize_node(sc, u.cond);
+    let t_body = specialize_node(sc, u.body);
+    let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
+    a.push(child_ptr_expr(n, u.cond));
+    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("{}", u.until));
+    if !was_open { sc.open.remove(&own_hash); }
+    // named by its code (children's names, baked operands, bound holes are in it): equal code is
+    // one item, whichever entry or position it was reached from
+    let mut body = String::new();
+    body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
+    body.push_str(&format!("        let u = node_u::<node_while_sp_struct>({});\n", "n"));
+
+    body.push_str(&format!("        EVAL_node_while_sp{}({})\n    }}\n", format!("::<{}, {}>", t_cond, t_body), a.join(", ")));
+
+
+    body.push_str("}
+");
+    let name = format!("T_{:016x}", hash_str(&body));
+    if sc.emitted.insert(name.clone()) {
+        sc.out.push_str(&format!("pub struct {};\n", name));
+        if sc.comments { sc.out.push_str("// "); dump_node(&mut sc.out, n); sc.out.push('\n'); }
+        sc.out.push_str(&body.replace("@SELF@", &name));
+    }
+    name
+}
+
+#[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
+fn SPECIALIZE_node_dowhile_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
+    let own_hash = hash_node(n);
+    let was_open = !sc.open.insert(own_hash);
+    let u = node_u::<node_dowhile_sp_struct>(n);
+    let t_cond = specialize_node(sc, u.cond);
+    let t_body = specialize_node(sc, u.body);
+    let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
+    a.push(child_ptr_expr(n, u.cond));
+    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("{}", u.until));
+    if !was_open { sc.open.remove(&own_hash); }
+    // named by its code (children's names, baked operands, bound holes are in it): equal code is
+    // one item, whichever entry or position it was reached from
+    let mut body = String::new();
+    body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
+    body.push_str(&format!("        let u = node_u::<node_dowhile_sp_struct>({});\n", "n"));
+
+    body.push_str(&format!("        EVAL_node_dowhile_sp{}({})\n    }}\n", format!("::<{}, {}>", t_cond, t_body), a.join(", ")));
+
+
+    body.push_str("}
+");
+    let name = format!("T_{:016x}", hash_str(&body));
+    if sc.emitted.insert(name.clone()) {
+        sc.out.push_str(&format!("pub struct {};\n", name));
+        if sc.comments { sc.out.push_str("// "); dump_node(&mut sc.out, n); sc.out.push('\n'); }
+        sc.out.push_str(&body.replace("@SELF@", &name));
+    }
+    name
+}
+
+#[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
 fn SPECIALIZE_node_loop_break(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);

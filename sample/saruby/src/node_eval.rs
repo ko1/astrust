@@ -105,6 +105,8 @@ use crate::symbol::s;
 
 
 
+
+
 // begin/rescue: clauses are node_resbody, which answer UNDEF when they do not match
 
 // matches: list of class expressions (empty = StandardError); splats flagged in kinds
@@ -706,6 +708,53 @@ pub fn EVAL_node_dowhile<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp
                 EscKind::LoopBreak => { c.esc = EscKind::None; return Ok(c.esc_val); }
                 // redo re-runs the body without testing the condition
                 EscKind::Redo => { c.esc = EscKind::None; continue; }
+                _ => return Err(e),
+            }
+        }
+        let t = <D_cond as Disp>::test(c, cond, fp)?;
+        if t == until { break; }
+    }
+    Ok(NIL)
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+    // node_while for a body with next / break / redo of this loop (compile.rs): they leave the slots the body had
+    // staged (a call's arguments, a Hash literal's items).  Its own node: the mark cost other loops' baked code
+    let m = c.sp_mark();
+    loop {
+        let t = <D_cond as Disp>::test(c, cond, fp)?;
+        if t == until { break; }
+        loop {
+            match <D_body as Disp>::call(c, body, fp) {
+                Ok(_) => break,
+                Err(e) => match c.esc {
+                    EscKind::LoopNext => { c.esc = EscKind::None; c.sp_reset(m); break; }
+                    EscKind::LoopBreak => { c.esc = EscKind::None; c.sp_reset(m); return Ok(c.esc_val); }
+                    EscKind::Redo => { c.esc = EscKind::None; c.sp_reset(m); }
+                    _ => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(NIL)
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_dowhile_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+    let m = c.sp_mark();
+    loop {
+        match <D_body as Disp>::call(c, body, fp) {
+            Ok(_) => {}
+            Err(e) => match c.esc {
+                EscKind::LoopNext => { c.esc = EscKind::None; c.sp_reset(m); }
+                EscKind::LoopBreak => { c.esc = EscKind::None; c.sp_reset(m); return Ok(c.esc_val); }
+                // redo re-runs the body without testing the condition
+                EscKind::Redo => { c.esc = EscKind::None; c.sp_reset(m); continue; }
                 _ => return Err(e),
             }
         }
