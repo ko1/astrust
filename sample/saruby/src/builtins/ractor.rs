@@ -86,7 +86,7 @@ pub fn current(c: &Ctx) -> Value { let r = thread::current_ractor(c); if r == NI
 /// Thread.main in a non-main Ractor.
 pub fn main_thread(c: &Ctx, r: Value) -> Value { rr(c, r).thread }
 /// What a Ractor wait waits on: every send, close and Ractor end notifies it (waiters re-check).
-fn evt(c: &Ctx) -> u64 { MAIN_R.get(c).raw() | 2 }
+fn evt(c: &Ctx) -> u64 { thread::wkey(MAIN_R.get(c)) | 2 }
 
 // ---- errors ---------------------------------------------------------------------------------
 
