@@ -2,7 +2,7 @@
 // (docs/gc_moving.md 4, 6).  Policy and environment variables follow ASTro's
 // runtime/precise_gc/gc_copy.c so the two can be compared.
 //
-// Heap: one reserved arena cut into pages; a byte per page says what the page is (free, moving
+// Heap: one arena of reserved address space cut into pages; a byte per page says what the page is (free, moving
 // space of this or the previous collection, non-moving).  Allocation bumps through the pages of
 // the moving space.  A collection copies what the roots reach into fresh pages, marks what they
 // reach in the non-moving space, finalizes the rest of both, and releases the old pages.
@@ -30,7 +30,6 @@ const P_FREE: u8 = 0;                // never used, pooled or quarantined
 const P_FIXED: u8 = 3;               // non-moving; 1 and 2 are the moving space of alternate collections
 const NONE: usize = usize::MAX;
 const PAGE_SHIFT: u32 = PAGE_BYTES.trailing_zeros();
-const COMMIT_PAGES: usize = 16;
 
 /// ASTro's GC_THRESHOLD_MIN / GC_THRESHOLD_FACTOR (gc_copy.c).
 pub const THRESHOLD_MIN: usize = 16 << 20;
@@ -89,7 +88,6 @@ struct Arena {
     state: Vec<u8>,
     used: Vec<u16>,            // slots in use from the page's start (moving pages: the bump extent)
     fresh: usize,              // the first page never handed out
-    committed: usize,          // pages below this are readable (unless quarantined)
     pool: Vec<u32>,
     quar: VecDeque<u32>,       // PURGE: released pages, PROT_NONE, oldest first
     purge: bool,
@@ -100,13 +98,15 @@ struct Arena {
 
 impl Arena {
     fn new(cfg: &Config) -> Arena {
-        let npages = (cfg.arena_bytes / PAGE_BYTES).max(COMMIT_PAGES);
+        let npages = (cfg.arena_bytes / PAGE_BYTES).max(16);
         let map_len = (npages + 1) * PAGE_BYTES;
-        // SAFETY: a fresh anonymous PROT_NONE reservation; nothing else knows the range
-        let map = unsafe { sys::mmap(std::ptr::null_mut(), map_len, sys::PROT_NONE, sys::MAP_RESERVE, -1, 0) } as usize;
+        // readable from the start (MAP_NORESERVE: memory is taken when a page is first touched), as ASTro's
+        // semispaces: an mprotect per commit showed in profiles (gc_wb 0.8 %)
+        // SAFETY: a fresh anonymous reservation; nothing else knows the range
+        let map = unsafe { sys::mmap(std::ptr::null_mut(), map_len, sys::PROT_RW, sys::MAP_RESERVE, -1, 0) } as usize;
         if map == usize::MAX || map == 0 { die("cannot reserve the heap arena"); }
         let base = (map + PAGE_BYTES - 1) & !(PAGE_BYTES - 1);
-        Arena { base, npages, state: vec![P_FREE; npages], used: vec![0; npages], fresh: 0, committed: 0, pool: vec![], quar: VecDeque::new(),
+        Arena { base, npages, state: vec![P_FREE; npages], used: vec![0; npages], fresh: 0, pool: vec![], quar: VecDeque::new(),
                 purge: cfg.purge, release: cfg.release_from, map, map_len }
     }
 
@@ -127,11 +127,6 @@ impl Arena {
     fn take(&mut self) -> usize {
         if !self.purge { if let Some(p) = self.pool.pop() { return p as usize; } }
         if self.fresh < self.npages {
-            if self.fresh == self.committed {
-                let n = COMMIT_PAGES.min(self.npages - self.committed);
-                self.protect(self.committed, n, sys::PROT_RW);
-                self.committed += n;
-            }
             self.fresh += 1;
             return self.fresh - 1;
         }

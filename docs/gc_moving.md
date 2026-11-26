@@ -486,7 +486,8 @@ a toy language: `runtime/gc_test` (`cargo test`).  Trial record: the README's "P
 
 ### 13.1 Heap
 
-* One arena (64 GiB of address space reserved PROT_NONE, as ASTro's `ARO_GC_REGION_VIRT_BYTES`), cut into 64 KiB
+* One arena (64 GiB of address space, `MAP_NORESERVE`, readable from the start as ASTro's semispaces: memory is
+  taken when a page is first touched; the size is ASTro's `ARO_GC_REGION_VIRT_BYTES`), cut into 64 KiB
   pages of `Obj` slots.  A byte per page, in a table outside the arena, says what the page is: free, moving space of
   this collection (1 or 2, alternating), or non-moving (3).  "Is this address an object of the old space" is one
   subtraction, one shift and one load from a dense table, and never touches heap memory, so it can be asked about an
