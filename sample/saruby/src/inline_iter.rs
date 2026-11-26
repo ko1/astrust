@@ -102,8 +102,9 @@ pub fn put_args(c: &mut Ctx, bb: Stk, bfp: Fp, np: usize, a: &[Value]) {
 
 /// The builtin's own loop for iterator `it` (baked) on r0 with the site's arguments `a`, its block called
 /// through `y`; None: a case that loop does not take (nothing has run), which the site calls out of line.
+/// `st`: a slot below the block's frame for the loop's result (the site's staged env slot, which no cfunc uses).
 #[inline(always)]
-pub fn iter_loop(c: &mut Ctx, it: u32, r0: Value, a: &[Value], y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+pub fn iter_loop(c: &mut Ctx, it: u32, r0: Value, a: &[Value], st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     use crate::builtins::{array_methods as am, enum_native as en, hash_methods as hm, numeric_methods as nm, range_methods as rm};
     match it & 0xff {
         IT_TIMES => nm::int_times_loop(c, r0, y),
@@ -111,11 +112,11 @@ pub fn iter_loop(c: &mut Ctx, it: u32, r0: Value, a: &[Value], y: &mut impl FnMu
         IT_DOWNTO => nm::int_upto_loop(c, r0, a[0], -1, y),
         IT_STEP => nm::num_step_loop(c, r0, a[0], a[1], y),
         IT_RANGE_EACH => rm::r_each_loop(c, r0, y),
-        IT_RANGE_MAP => en::en_map_range_loop(c, r0, y),
+        IT_RANGE_MAP => en::en_map_range_loop(c, r0, st, y),
         IT_ARY_EACH => Some(am::a_each_loop(c, r0, y)),
-        IT_ARY_MAP => Some(am::a_map_loop(c, r0, y)),
-        IT_ARY_SELECT => Some(am::a_select_loop(c, r0, true, y)),
-        IT_ARY_REJECT => Some(am::a_select_loop(c, r0, false, y)),
+        IT_ARY_MAP => Some(am::a_map_loop(c, r0, st, y)),
+        IT_ARY_SELECT => Some(am::a_select_loop(c, r0, true, st, y)),
+        IT_ARY_REJECT => Some(am::a_select_loop(c, r0, false, st, y)),
         // Enumerable methods: a redefined Array#each is theirs to call (the cfunc out of line)
         IT_ARY_INJECT | IT_ARY_EACH_WI if crate::rt::redef(crate::rt::R_ARY_EACH) => None,
         IT_ARY_INJECT => am::a_inject_loop(c, r0, a, y),

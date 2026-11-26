@@ -269,17 +269,21 @@ pub fn EVAL_node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_dstr<D_parts: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, parts: NodeList, enc: u32, cap: u32) -> RV {
     let acc = c.str_with_capa(cap as usize, enc as u8);
+    // held while the parts run (a slot under feature `precise`, docs/gc_moving.md 12.7)
+    let hd = crate::gc::Held::new(c, acc)?;
     let mut i = 0;
     if enc & 0x100 != 0 {
         let v = <D_parts as DispList>::nth(c, parts, 0, fp)?;
-        srb_dstr_lead(c, acc, v)?;
+        srb_dstr_lead(c, &hd, hd.get(acc), v)?;
         i = 1;
     }
     while i < <D_parts as DispList>::len(parts) {
         let v = <D_parts as DispList>::nth(c, parts, i, fp)?;
-        srb_dstr_append(c, acc, v)?;
+        srb_dstr_append(c, &hd, hd.get(acc), v)?;
         i += 1;
     }
+    let acc = hd.get(acc);
+    hd.release(c);
     Ok(acc)
 }
 
@@ -327,8 +331,9 @@ pub fn EVAL_node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCa
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_ary<D_elems: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, elems: NodeList) -> RV {
     let k = <D_elems as DispList>::len(elems);
-    // in locals, stored from registers: staged slots are read back with a wide load that stalls on their stores
-    if k <= crate::avec::INLINE {
+    // in locals, stored from registers: staged slots are read back with a wide load that stalls on their stores.
+    // Feature `precise`: staged (a later element may collect)
+    if k <= crate::avec::INLINE && !crate::gc::PRECISE {
         let mut x = [NIL; crate::avec::INLINE];
         <D_elems as DispList>::each(c, elems, fp,  |c, i, v| { x[i] = v; Ok(()) })?;
         return Ok(c.ary_new_small(k, x));
@@ -360,24 +365,28 @@ pub fn EVAL_node_ary_build<D_elems: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, e
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_hash<D_items: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, items: NodeList, kinds: Str) -> RV {
     let h = c.hash_new_capa(kinds.len());
-    let base = stage(c, 2)?;
+    // the Hash and a key staged; under feature `precise` also the value, and h / key read back (hash_aset may
+    // dup the key, and a key's #hash runs code)
+    let base = stage(c, 2 + crate::gc::PRECISE as usize)?;
     base[0].set(h);
     let mut i = 0;
     let mut k = 0;
     while i < <D_items as DispList>::len(items) {
         if kinds[k] == 1 {
             let v = <D_items as DispList>::nth(c, items, i, fp)?;
-            srb_hash_merge_kw(c, h, v)?;
+            srb_hash_merge_kw(c, crate::gc::kept(&base[0], h), v)?;
             i += 1;
         } else {
             let key = <D_items as DispList>::nth(c, items, i, fp)?;
             base[1].set(key);
             let val = <D_items as DispList>::nth(c, items, i + 1, fp)?;
-            crate::hash::hash_aset(c, h, key, val)?;
+            if crate::gc::PRECISE { base[2].set(val); }
+            crate::hash::hash_aset(c, crate::gc::kept(&base[0], h), crate::gc::kept(&base[1], key), val)?;
             i += 2;
         }
         k += 1;
     }
+    let h = crate::gc::kept(&base[0], h);
     c.set_sp(base, 0);
     Ok(h)
 }
@@ -831,8 +840,10 @@ pub fn EVAL_node_redo(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_rescue<D_body: Disp, D_clauses: DispList, D_else_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, body: NodePtr, clauses: NodeList, else_b: NodePtr, has_else: bool) -> RV {
+    // the enclosing $! parked while the body and the clauses run (both may collect); the caught exception is $!
+    c.park(1, |c, p| {
+    p.set(0, c.errinfo);
     let saved_sp = c.sp_mark();
-    let saved_err = c.errinfo;
     loop {
         match <D_body as Disp>::call(c, body, fp) {
             Ok(v) => { return if has_else { <D_else_b as Disp>::call(c, else_b, fp) } else { Ok(v) }; }
@@ -853,17 +864,19 @@ pub fn EVAL_node_rescue<D_body: Disp, D_clauses: DispList, D_else_b: Disp>(c: &m
                     }
                 }
                 if !matched {
-                    c.errinfo = saved_err;
+                    // exc, re-read: still $! (a clause that ran code restored it)
+                    c.esc_val = c.errinfo;
+                    c.errinfo = p.get(0);
                     c.esc = EscKind::Raise;
-                    c.esc_val = exc;
                     return Err(e);
                 }
-                if result.is_err() && c.esc == EscKind::Retry { c.esc = EscKind::None; c.errinfo = saved_err; continue; }
-                if result.is_ok() || c.esc != EscKind::Raise { c.errinfo = saved_err; }
+                if result.is_err() && c.esc == EscKind::Retry { c.esc = EscKind::None; c.errinfo = p.get(0); continue; }
+                if result.is_ok() || c.esc != EscKind::Raise { c.errinfo = p.get(0); }
                 return result;
             }
         }
     }
+    })
 }
 
 
@@ -888,15 +901,19 @@ pub fn EVAL_node_resbody<D_classes: DispList, D_assign: Disp, D_body: Disp>(c: &
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_ensure<D_body: Disp, D_ens: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, body: NodePtr, ens: NodePtr) -> RV {
     let r = <D_body as Disp>::call(c, body, fp);
-    let (k, v, t, tv) = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v);
-    let saved_err = c.errinfo;
-    // Thread#kill unwinds without setting $!
-    if r.is_err() && k == EscKind::Raise && !srb_is_kill(c, v) { c.errinfo = v; }
-    c.esc = EscKind::None;
-    <D_ens as Disp>::call(c, ens, fp)?;
-    c.errinfo = saved_err;
-    c.esc = k; c.esc_val = v; c.esc_tag = t; c.esc_tag_v = tv;
-    r
+    // the body's value, the escape's values and $! parked while the ensure clause runs
+    c.park(4, |c, p| {
+        let (k, t) = (c.esc, c.esc_tag);
+        p.set(0, match r { Ok(x) => x, Err(_) => NIL });
+        p.set(1, c.esc_val); p.set(2, c.esc_tag_v); p.set(3, c.errinfo);
+        // Thread#kill unwinds without setting $!
+        if r.is_err() && k == EscKind::Raise && !srb_is_kill(c, p.get(1)) { c.errinfo = p.get(1); }
+        c.esc = EscKind::None;
+        <D_ens as Disp>::call(c, ens, fp)?;
+        c.errinfo = p.get(3);
+        c.esc = k; c.esc_val = p.get(1); c.esc_tag = t; c.esc_tag_v = p.get(2);
+        match r { Ok(_) => Ok(p.get(0)), Err(e) => Err(e) }
+    })
 }
 
 
@@ -1050,7 +1067,7 @@ pub fn EVAL_node_call_blk<D_recv: Disp, D_args: DispList, H_line: crate::vm::Lin
                 let mut bfr = block_frame(&b, bfp, frp, blk);
                 c.frame = if share { &mut bfr.h } else { frp };
                 let a = [if k > 0 { base[2].get() } else { NIL }, if k > 1 { base[3].get() } else { NIL }];
-                let r = iter_loop(c, it, r0, &a[..k.min(2)], &mut |c: &mut Ctx, v: &[Value]| {
+                let r = iter_loop(c, it, r0, &a[..k.min(2)], &base[1], &mut |c: &mut Ctx, v: &[Value]| {
                     put_args(c, bb, bfp, np, v);
                     // a step starts at the block's line
                     if share { c.frame_mut().pos = Pos::info(&blk.info.line); }

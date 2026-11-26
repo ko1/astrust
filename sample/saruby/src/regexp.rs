@@ -784,8 +784,15 @@ pub fn match_at_gpos_e(c: &Ctx, re: Value, bytes: &[u8], pos: usize, gpos: usize
 
 pub fn match_new(c: &mut Ctx, re: Value, s: Value, groups: Vec<Option<(usize, usize)>>) -> Value {
     // CRuby's MatchData keeps a frozen snapshot: a String changed after the match must not move its groups
-    let s = if is_frozen(s) { s } else { let d = c.str_dup(s); obj_set_flags(d, FL_FROZEN); d };
-    c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: s, groups })))
+    if is_frozen(s) { return c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: s, groups }))); }
+    // the snapshot parked while the MatchData is allocated
+    let r = c.park(1, |c, p| {
+        let d = c.str_dup(s);
+        obj_set_flags(d, FL_FROZEN);
+        p.set(0, d);
+        Ok(c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: p.get(0), groups }))))
+    });
+    r.unwrap_or(NIL)
 }
 
 /// The span of group `n` (negative from the end) of MatchData `m`, and its string.

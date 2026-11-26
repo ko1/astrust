@@ -262,7 +262,8 @@ pub fn srb_fstr(c: &mut Ctx, s: Str, enc: u32, lc: &LitCache) -> Value {
 }
 
 /// Append an interpolated value to the string being built (acc is fresh: mutable, unshared).
-pub fn srb_dstr_append(c: &mut Ctx, acc: Value, v: Value) -> Result<(), Esc> {
+// hd holds acc (read again after srb_tostr, a GC point)
+pub fn srb_dstr_append(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
     if is_string(v) {
         let (a, others) = c.str_mut_and(acc);
         let n = match others.rstring(v) {
@@ -287,14 +288,14 @@ pub fn srb_dstr_append(c: &mut Ctx, acc: Value, v: Value) -> Result<(), Esc> {
         }
     }
     let s = srb_tostr(c, v)?;
-    dstr_append_slow(c, acc, s)
+    dstr_append_slow(c, hd.get(acc), s)
 }
 
 /// The first part of a dstr that starts with an interpolation: the result takes its encoding.
-pub fn srb_dstr_lead(c: &mut Ctx, acc: Value, v: Value) -> Result<(), Esc> {
+pub fn srb_dstr_lead(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
     let s = srb_tostr(c, v)?;
     let e = c.str_enc(s);
-    c.str_append_enc(acc, s, e);
+    c.str_append_enc(hd.get(acc), s, e);
     Ok(())
 }
 
@@ -367,18 +368,24 @@ pub fn splat_to_array(c: &mut Ctx, v: Value) -> RV {
 
 pub fn srb_hash_merge_kw(c: &mut Ctx, h: Value, v: Value) -> Result<(), Esc> {
     if v == NIL { return Ok(()); }
-    let src = if is_hash(v) { v } else {
+    let src = if is_hash(v) { v } else { srb_kw_to_hash(c, v)? };
+    crate::hash::hash_copy_entries(c, h, src)
+}
+
+// **v of a non-Hash: v parked while #respond_to? / #to_hash run
+fn srb_kw_to_hash(c: &mut Ctx, v: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, v);
         if !respond_to(c, v, s::to_hash, true) {
-            return type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, v)));
+            return type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, p.get(0))));
         }
-        let r = funcall(c, v, s::to_hash, &[], std::ptr::null())?;
+        let r = funcall(c, p.get(0), s::to_hash, &[], std::ptr::null())?;
         if !is_hash(r) {
-            let cls = class_path(c, real_class_of(c, v));
+            let cls = class_path(c, real_class_of(c, p.get(0)));
             return type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, real_class_of(c, r))));
         }
-        r
-    };
-    crate::hash::hash_copy_entries(c, h, src)
+        Ok(r)
+    })
 }
 
 pub fn srb_range_new(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {

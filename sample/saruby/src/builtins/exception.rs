@@ -178,9 +178,13 @@ pub fn raise_errno(c: &mut Ctx, no: i64, detail: &str) -> Esc {
     let k = errno_class(c, no);
     let base = errno_text(Value::fix(no));
     let msg = if detail.is_empty() { base } else { format!("{} @ {}", base, detail) };
-    let e = make_exception(c, k, "");
+    errno_exc(c, k, no, &msg)
+}
+
+// the message made first: make_exception_with parks it while the exception is allocated
+fn errno_exc(c: &mut Ctx, k: Value, no: i64, msg: &str) -> Esc {
     let m = c.str_new_enc(msg.as_bytes(), crate::builtins::io::errno_msg_enc(msg.as_bytes(), ENC_UTF8));
-    ivar_set_raw(c, e, s::mesg, m);
+    let e = crate::vm::make_exception_with(c, k, m);
     ivar_set_raw(c, e, s::errno, Value::fix(no));
     raise_exc(c, e)
 }
@@ -190,11 +194,7 @@ pub fn raise_errno_plain(c: &mut Ctx, no: i64, detail: &str) -> Esc {
     let k = errno_class(c, no);
     let base = errno_text(Value::fix(no));
     let msg = format!("{} - {}", base, detail);
-    let e = make_exception(c, k, "");
-    let m = c.str_new_enc(msg.as_bytes(), crate::builtins::io::errno_msg_enc(msg.as_bytes(), ENC_UTF8));
-    ivar_set_raw(c, e, s::mesg, m);
-    ivar_set_raw(c, e, s::errno, Value::fix(no));
-    raise_exc(c, e)
+    errno_exc(c, k, no, &msg)
 }
 
 pub fn io_err_to_errno(e: &std::io::Error) -> i64 { e.raw_os_error().map(|x| x as i64).unwrap_or(5) }

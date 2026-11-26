@@ -97,17 +97,21 @@ NODE_DEF
 node_dstr(c: &mut Ctx, n: NodePtr, fp: Fp, parts: NODES, enc: u32, cap: u32)
 {
     let acc = c.str_with_capa(cap as usize, enc as u8);
+    // held while the parts run (a slot under feature `precise`, docs/gc_moving.md 12.7)
+    let hd = crate::gc::Held::new(c, acc)?;
     let mut i = 0;
     if enc & 0x100 != 0 {
         let v = EVAL_NTH!(c, parts, 0)?;
-        srb_dstr_lead(c, acc, v)?;
+        srb_dstr_lead(c, &hd, hd.get(acc), v)?;
         i = 1;
     }
     while i < EVAL_LEN!(parts) {
         let v = EVAL_NTH!(c, parts, i)?;
-        srb_dstr_append(c, acc, v)?;
+        srb_dstr_append(c, &hd, hd.get(acc), v)?;
         i += 1;
     }
+    let acc = hd.get(acc);
+    hd.release(c);
     Ok(acc)
 }
 
@@ -149,8 +153,9 @@ NODE_DEF
 node_ary(c: &mut Ctx, n: NodePtr, fp: Fp, elems: NODES)
 {
     let k = EVAL_LEN!(elems);
-    // in locals, stored from registers: staged slots are read back with a wide load that stalls on their stores
-    if k <= crate::avec::INLINE {
+    // in locals, stored from registers: staged slots are read back with a wide load that stalls on their stores.
+    // Feature `precise`: staged (a later element may collect)
+    if k <= crate::avec::INLINE && !crate::gc::PRECISE {
         let mut x = [NIL; crate::avec::INLINE];
         EVAL_EACH!(c, elems, |c, i, v| { x[i] = v; Ok(()) })?;
         return Ok(c.ary_new_small(k, x));
@@ -182,24 +187,28 @@ NODE_DEF
 node_hash(c: &mut Ctx, n: NodePtr, fp: Fp, items: NODES, kinds: Str)
 {
     let h = c.hash_new_capa(kinds.len());
-    let base = stage(c, 2)?;
+    // the Hash and a key staged; under feature `precise` also the value, and h / key read back (hash_aset may
+    // dup the key, and a key's #hash runs code)
+    let base = stage(c, 2 + crate::gc::PRECISE as usize)?;
     base[0].set(h);
     let mut i = 0;
     let mut k = 0;
     while i < EVAL_LEN!(items) {
         if kinds[k] == 1 {
             let v = EVAL_NTH!(c, items, i)?;
-            srb_hash_merge_kw(c, h, v)?;
+            srb_hash_merge_kw(c, crate::gc::kept(&base[0], h), v)?;
             i += 1;
         } else {
             let key = EVAL_NTH!(c, items, i)?;
             base[1].set(key);
             let val = EVAL_NTH!(c, items, i + 1)?;
-            crate::hash::hash_aset(c, h, key, val)?;
+            if crate::gc::PRECISE { base[2].set(val); }
+            crate::hash::hash_aset(c, crate::gc::kept(&base[0], h), crate::gc::kept(&base[1], key), val)?;
             i += 2;
         }
         k += 1;
     }
+    let h = crate::gc::kept(&base[0], h);
     c.set_sp(base, 0);
     Ok(h)
 }
@@ -625,8 +634,10 @@ node_redo(c: &mut Ctx, n: NodePtr, fp: Fp)
 NODE_DEF
 node_rescue(c: &mut Ctx, n: NodePtr, fp: Fp, body: NODE, clauses: NODES, else_b: NODE, has_else: bool)
 {
+    // the enclosing $! parked while the body and the clauses run (both may collect); the caught exception is $!
+    c.park(1, |c, p| {
+    p.set(0, c.errinfo);
     let saved_sp = c.sp_mark();
-    let saved_err = c.errinfo;
     loop {
         match EVAL_ARG!(c, body) {
             Ok(v) => { return if has_else { EVAL_ARG!(c, else_b) } else { Ok(v) }; }
@@ -647,17 +658,19 @@ node_rescue(c: &mut Ctx, n: NodePtr, fp: Fp, body: NODE, clauses: NODES, else_b:
                     }
                 }
                 if !matched {
-                    c.errinfo = saved_err;
+                    // exc, re-read: still $! (a clause that ran code restored it)
+                    c.esc_val = c.errinfo;
+                    c.errinfo = p.get(0);
                     c.esc = EscKind::Raise;
-                    c.esc_val = exc;
                     return Err(e);
                 }
-                if result.is_err() && c.esc == EscKind::Retry { c.esc = EscKind::None; c.errinfo = saved_err; continue; }
-                if result.is_ok() || c.esc != EscKind::Raise { c.errinfo = saved_err; }
+                if result.is_err() && c.esc == EscKind::Retry { c.esc = EscKind::None; c.errinfo = p.get(0); continue; }
+                if result.is_ok() || c.esc != EscKind::Raise { c.errinfo = p.get(0); }
                 return result;
             }
         }
     }
+    })
 }
 
 // matches: list of class expressions (empty = StandardError); splats flagged in kinds
@@ -681,15 +694,19 @@ NODE_DEF
 node_ensure(c: &mut Ctx, n: NodePtr, fp: Fp, body: NODE, ens: NODE)
 {
     let r = EVAL_ARG!(c, body);
-    let (k, v, t, tv) = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v);
-    let saved_err = c.errinfo;
-    // Thread#kill unwinds without setting $!
-    if r.is_err() && k == EscKind::Raise && !srb_is_kill(c, v) { c.errinfo = v; }
-    c.esc = EscKind::None;
-    EVAL_ARG!(c, ens)?;
-    c.errinfo = saved_err;
-    c.esc = k; c.esc_val = v; c.esc_tag = t; c.esc_tag_v = tv;
-    r
+    // the body's value, the escape's values and $! parked while the ensure clause runs
+    c.park(4, |c, p| {
+        let (k, t) = (c.esc, c.esc_tag);
+        p.set(0, match r { Ok(x) => x, Err(_) => NIL });
+        p.set(1, c.esc_val); p.set(2, c.esc_tag_v); p.set(3, c.errinfo);
+        // Thread#kill unwinds without setting $!
+        if r.is_err() && k == EscKind::Raise && !srb_is_kill(c, p.get(1)) { c.errinfo = p.get(1); }
+        c.esc = EscKind::None;
+        EVAL_ARG!(c, ens)?;
+        c.errinfo = p.get(3);
+        c.esc = k; c.esc_val = p.get(1); c.esc_tag = t; c.esc_tag_v = p.get(2);
+        match r { Ok(_) => Ok(p.get(0)), Err(e) => Err(e) }
+    })
 }
 
 // case/when: one `when` clause's test against the subject in a hidden local
@@ -841,7 +858,7 @@ node_call_blk(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym
                 let mut bfr = block_frame(&b, bfp, frp, blk);
                 c.frame = if share { &mut bfr.h } else { frp };
                 let a = [if k > 0 { base[2].get() } else { NIL }, if k > 1 { base[3].get() } else { NIL }];
-                let r = iter_loop(c, it, r0, &a[..k.min(2)], &mut |c: &mut Ctx, v: &[Value]| {
+                let r = iter_loop(c, it, r0, &a[..k.min(2)], &base[1], &mut |c: &mut Ctx, v: &[Value]| {
                     put_args(c, bb, bfp, np, v);
                     // a step starts at the block's line
                     if share { c.frame_mut().pos = Pos::info(&blk.info.line); }

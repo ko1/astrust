@@ -54,7 +54,7 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - [x] value stack を exact に（2026-11-26、branch moving-gc-e1-vstack）: 各 collection で全 context の sp より上を nil に戻す（stage の nil-fill は 1 呼び出し 2+k store なので使わない）。gc_check では毒値＋park の下に sp を下げたら abort（koruby P1 の検査、`GC.__check_rooting(3)`）。sp4 全行 ≤ +0.047 %
   - [x] koruby P1（yield が park を落とす）: 監査では無し。Rust からの yield はすべて `c.top()` に block の frame を置く。危ういのは node_call_blk の inline iterator だけ（`bb` を先に取り、各 step で sp を bb に戻す）: `*_loop` が park すると block の frame が park を上書きする。gc_check の検査で検出できる
   - [x] Frame.blk: Block の Value を Cell、BlockKind の Value を `Block.data` へ、frame 鎖から visit（branch moving-gc-e1-blk、sp4 全行 ≤ +0.159 %）
-  - [ ] `@child` を slot へ: 費用見積りで fib の焼き版 1 呼び出し約 84 命令中 約 10（見積り）、feature `precise` の中でだけ。未着手
+  - [x] `@child` を slot へ: feature `precise` の中でだけ（phase 1f PF-1、2026-11-27）。すべての @child を評価時に slot に置き、node の body が返るまで持つ（`child_keep!` / `child_reread!` / `child_done!`）。既定 build では macro が素の値に展開され、生成コードは master と同じ
   - [ ] `SARUBY_GC_PRECISE_ALL=1`（gc_check、機械スタックを一切走査しない）＋ stress で、まだ機械スタック走査に頼る箇所の一覧を取る
 - [ ] Ctx.sp をレジスタに: 値スタックの先頭の正本が `Ctx.sp`（メモリ上の 1 つ）なので、`&mut Ctx` を渡す呼び出しのたびに書き戻し / 読み直しが入る（koruby_precise は sp を引数で引き回し、`c->sp_top` は korb_alloc だけが書く）。まず呼び出し経路（メソッド呼び出し・yield・stage）の Ctx.sp の load/store を機械語と perf で数える → 一部経路で sp を値として引き回す試作。正本が 2 つになる危険は型で縛る（確保関数だけが sp を受け取って Ctx に書ける、他は書けない＝「sp_top を書くのは korb_alloc だけ」をコンパイラで守らせる）。phase 1e と合わせて設計（user 2026-11-26「ctx の参照がふえちゃうとレジスタにのらないんじゃないの？」）
   - 2026-11-26 計測（sp4、master 0f77f68、`docs/gc_moving.md` 12.5）: 焼き版 method_call の loop は 1 呼び出し約 53 命令のうち Ctx.sp の load / store が 3（stage の load と store、set_sp の store。間に呼び出しも GC 点も無い）、引き回せば上限 約 5.7 %。インタプリタは 1 呼び出し約 4 命令（命令サンプルで fib 1.00 %、method_call 1.40 %、tak 1.58 %、binary_trees 1.81 %）。store を遅い経路へ移すには全 EVAL と out-of-line 呼び出しが sp を持つ生成器の ABI 変更が要る。試作は未着手、決定は試作の sp4 の数字で（user「sp 引き回すかは性能を見て判断して」）。それまで Ctx.sp のまま
@@ -73,10 +73,13 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - 2026-11-27 lead が f3b1121 + 9db301c を master に merge。branch `worktree-agent-ad6baa31169120e8b` の先頭 36e8752（wip、fiber の abort 対策。`GcLang::collected`）はビルドも試験もしていないので入れていない
   - stress + PURGE の全件実行は 894 / 2241 本で止めてある。stale abort が 5 本: 4 本は `vm.rs method_missing_why` の `Vec<Value>`、1 本は fiber_gc_suspended_1121（trial README「Phase 2 (copy)」の Checkpoint に次の手順）
   - [ ] 要判断: copy の閾値。gc_copy.c の既定は 16 MiB、koruby_precise の Makefile は 4 MiB で build している。koruby に揃えるなら、実際に動いている 4 MiB。nesteddata は 4 MiB で 49.6 ms、16 MiB で 63–65 ms（marksweep は 47.3 ms）。
-- [ ] phase 1f（PRECISE_ALL）: 2026-11-27 checkpoint（branch `worktree-agent-a2fb21fbeb8f38cea`、trial README「Phase 1f (precise-all)」）。
-  - 状況: F-1 / F-1b / F-2 で 24 本すべてが PRECISE_ALL で通る。ただし F-1 は性能の予算超え（mapreduce AOT +3.8 %、fib plain 約 +0.7 %）で、まだマージできない。
-  - 次の手順: fib の費用が `stage_park` から来ているかを切り分ける。b108507（wip）はビルドしていない。
-  - inventory: master の t/hand は 2119 / 2240 本が落ちる。最初の 456 本の backtrace から 67 か所を特定した。
+- [ ] phase 1f（PRECISE_ALL）: PF agent（2026-11-27、branch `worktree-agent-a6cf72d9610e09b18`、trial README「Phase 1f, PF agent」）。
+  - [ ] PF-1（branch `pf1-only` b07e2f0、master 3c412e0 の上）: precise roots。sp4 で全ベンチ行 ≤ +0.015 %（命令数、b4）。fib の +0.63 % は `stage_park`（park 専用の上限）が node_call の機械語を変えていたもので、Keep ではなかった（撤回を README に記録）。関門の結果は README
+  - [ ] PF-2（branch `pf2` 378630d、master 3c412e0 の上）: `next` / `break` / `redo` を持つ while だけ `node_while_sp`（sp を戻す）。fannkuch AOT +0.232 %（内側の loop に `break`）は lead が受け入れ（正しさ優先）
+  - [x] gc_check の「sp moved below a live park」（t/hand flipflop_thread_1125、thread_fiber_scope_stacks、stress で）: 検査側の不具合だった。`park` が PARKS の最後の記録を stack を見ずに pop していたので、同じ OS thread で交互に動く fiber / thread の park が互いの記録を消していた。自分の stack の記録を消すように直した（PF-1 の 2 つ目の commit。直す前 3/3 panic、直した後 0/3）
+  - [ ] koruby は深い再帰で SystemStackError にならず segfault する（`def deep(n) = deep(n + 1)`、trials t/pf_sse.rb）。koruby 側の問題として ASTro に伝える
+  - [ ] 残り: PRECISE_ALL の inventory（`logs/pf-sites-*.txt`）の大きい順。node_call_x の kw Hash（`srb_callx_arg`、Rust の local と tmp の予備 slot だけが持つ）、srb_kw_to_hash の v、exc_inspect、exc_backtrace_locations / locations_from_locs、`str_key` の h、Proc#parameters の rows_to_ary、join_str、Marshal、gdb の breakpoint で止まらない panic（string_methods.rs:265 `=~`、thread.rs:106、binding.rs:31）
+  - [ ] moving 用: `precise` でも node の body は child を register から使う（GC 点の後に読み直さない）。phase 1c の stale-copy と同じ類
 - [ ] 番地キーの表: 2026-11-27 checkpoint（branch moving-gc-s5-c1 61b3a8b → c2 79444f3 → c3 c99655a、master 0eed29e の上に積んである。trial README「Session 5, part 4」）。
   - [x] C1（再帰検査を GC が訪れる Value に、identity hash / Kernel#hash を object id から）: 2026-11-27 master に merge（6ed246e）。lead がマージ後に確かめたこと: 4 構成とも警告 0、heap_audit 396、t/hand 2241 本はマージ前の master と同じ（番地・pid・一時ディレクトリを均すと残る差は乱数の sample_nil と、両方で 60 s を超える gem_w19_core_fixes_1027 だけ）、gc_check + stress で t/s5_c1.rb が通常実行と同じ、AOT 281 本、reuse / aot_fork PASS、t/cov はマージ前と同じ（31 pass / 7 fail）
   - [ ] C1 の後に測ること: 既定の `#hash`（Kernel#hash）のオブジェクトを Hash のキーにすると、hash のたびに `vm::object_id` の HashMap を引く（初回は挿入）。sp4 の 42 行は ±0.004 % だったが、この経路を通るベンチがあるかは未確認。オブジェクトをキーにする小ベンチで命令数を master 39d4b2c と比べる

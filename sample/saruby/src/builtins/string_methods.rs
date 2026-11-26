@@ -1075,28 +1075,33 @@ cfn!(s_scan, |c, slf, a, blk| {
     if is_string(p) { compat(c, slf, p)?; }
     check_valid(c, slf)?;
     let re = regexp::to_regexp(c, p)?;
+    // parked: the Regexp (maybe new), the result, the match and a groups Array (each allocates more)
+    c.park(4, |c, pk| {
+    pk.set(0, re);
     let md = regexp::prepare_valid(c, re, slf)?;
     let src = c.str_bytes(slf).to_vec();
-    let out = c.ary_new();
+    pk.set(1, c.ary_new());
     let mut i = 0;
     let mut any = false;
     let mut last = None;   // without a block only the last match becomes $~ (each MatchData snapshots the string)
     while i <= src.len() {
-        let Some(g) = regexp::search_raw_e(c, re, &src, i, md) else { break };
+        let Some(g) = regexp::search_raw_e(c, pk.get(0), &src, i, md) else { break };
         let (ms, me) = g[0].unwrap();
-        let m = if blk.is_null() { last = Some(g.clone()); NIL } else { let m = regexp::match_new(c, re, slf, g.clone()); crate::builtins::svar::set_last_match(c, m); m };
+        let m = if blk.is_null() { last = Some(g.clone()); NIL } else { let m = regexp::match_new(c, pk.get(0), slf, g.clone()); crate::builtins::svar::set_last_match(c, m); m };
+        pk.set(2, m);
         let item = if g.len() == 1 { c.str_new_like(slf, src[ms..me].to_vec()) } else {
-            let arr = c.ary_new();
-            for gi in g.iter().skip(1) { let it = match gi { Some((x, y)) => c.str_new_like(slf, src[*x..*y].to_vec()), None => NIL }; c.ary_push(arr, it); }
-            arr
+            pk.set(3, c.ary_new());
+            for gi in g.iter().skip(1) { let it = match gi { Some((x, y)) => c.str_new_like(slf, src[*x..*y].to_vec()), None => NIL }; c.ary_push(pk.get(3), it); }
+            pk.get(3)
         };
-        if !blk.is_null() { yield1(c, blk, item)?; str_mod_check(c, slf, src.len())?; crate::builtins::svar::set_last_match(c, m); any = true; } else { c.ary_push(out, item); }
+        if !blk.is_null() { yield1(c, blk, item)?; str_mod_check(c, slf, src.len())?; crate::builtins::svar::set_last_match(c, pk.get(2)); any = true; } else { c.ary_push(pk.get(1), item); }
         i = if me == ms { me + if me < src.len() { char_len_at(&src, me) } else { 1 } } else { me };
     }
     if !any && last.is_none() { crate::builtins::svar::set_last_match(c, NIL); }   // CRuby: no match leaves $~ nil
     if !blk.is_null() { return Ok(slf); }
-    if let Some(g) = last { let m = regexp::match_new(c, re, slf, g); crate::builtins::svar::set_last_match(c, m); }
-    Ok(out)
+    if let Some(g) = last { let m = regexp::match_new(c, pk.get(0), slf, g); crate::builtins::svar::set_last_match(c, m); }
+    Ok(pk.get(1))
+    })
 });
 /// tr-style character set: (negated, codes).
 type TrSet = (bool, Vec<u32>);

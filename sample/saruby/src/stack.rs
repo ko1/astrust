@@ -99,6 +99,15 @@ pub fn stage(c: &mut Ctx, n: usize) -> Result<Stk, Esc> {
     Ok(&s[s.len() - room..])
 }
 
+/// stage() without the room kept for frames and without raising: for raise_stack_overflow's own slots.
+#[inline(always)]
+pub fn stage_low(c: &mut Ctx, n: usize) -> Option<Stk> {
+    let (s, room) = (c.stk, c.sp);
+    if room < n || room > s.len() { return None; }
+    c.sp = room - n;
+    Some(&s[s.len() - room..])
+}
+
 /// Before running a method entry node on the frame at `st`: it expects sp just above the
 /// argc staged arguments, where stage() left it (so a baked call that just staged skips this).
 #[inline(always)]

@@ -141,7 +141,13 @@ fn set(c: &mut Ctx, which: usize, v: Value) {
 fn set_slow(c: &mut Ctx, which: usize, v: Value, addr: usize, id: u64, fresh: bool) {
     let mut t = c.last_match;
     let (fa, fi) = (Value::fix(addr as i64), Value::fix(id as i64));
-    if t == NIL { if fresh && v == NIL { return; } t = c.ary_new(); c.last_match = t; }
+    let mut v = v;
+    if t == NIL {
+        if fresh && v == NIL { return; }
+        // v parked while the table is allocated
+        let Ok((nt, nv)) = c.park(1, |c, p| { p.set(0, v); let t = c.ary_new(); Ok((t, p.get(0))) }) else { return };
+        t = nt; v = nv; c.last_match = t;
+    }
     // entries are pushed in call order: the returned frames' are at the end
     let low = c.cur_frame().map_or(0, |f| f as *const Frame as usize);
     let a = c.ary_mut(t);

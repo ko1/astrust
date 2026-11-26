@@ -509,13 +509,33 @@ fibers').  `make FEATURES=gc_check` + `SARUBY_GC_PRECISE_ALL=1` scans neither; w
 is what still keeps a Value only in a Rust local: generated node code's `@child` values (phase 1e, 12.7), cfuncs on
 the old ABI (phase 1c / 1d), and helpers in rt.rs / vm.rs.  The default build keeps the scan.
 
-### 12.7 `@child` values in slots: cost estimated, under feature `precise` only
+### 12.7 `@child` values in slots: under feature `precise` only
 
 `a + b` keeps `a` in a register while `b` (a call) runs; a moving collector needs `a` in a slot.  Storing every
 earlier child of a multi-child node in a frame or value-stack slot costs a store and a load per such child: in
 fib's `fib(n - 1) + fib(n - 2)` and `n < 2` alone that is about 10 of the ~84 instructions per call of the baked
 code (an estimate from the node shapes, not measured), far over 0.3 %.  So it goes under cargo feature `precise` (with `GC=copy`), as section 9 planned; a test that
-skips the store for immediates (`if a.is_heap()`) still costs a test and a branch per child.  Not implemented yet.
+skips the store for immediates (`if a.is_heap()`) still costs a test and a branch per child.
+
+Implemented in phase 1f (PF-1, trial README "Phase 1f, PF"):
+
+* Generated code: every @child goes into a slot staged above sp when it is evaluated (`child_keep!`), all of them
+  are read back after the last one (`child_reread!`), and the slots are released when the node body returns
+  (`child_done!` around the EVAL call, astrustgen's `child_eval_pre` / `child_eval_post`).  The body may allocate
+  (Hash#[]= dups a String key), so releasing before it (the first version) left the children in registers only.
+  Without `precise` the three macros expand to the plain value: the default build's generated code is token for
+  token master's.
+* Hand-written EVAL bodies and builtins that hold a new object in a local while they allocate: where the default
+  build pays for it on a hot path, the slot exists only under `precise` (`gc::Held` for node_dstr,
+  `2 + PRECISE as usize` slots in node_hash, `gc::result_slot` / `gc::kept` for map / select); elsewhere a park.
+* Reads back after a GC point are done only under `precise` (`gc::kept`); the default build keeps using the
+  register copy, which the slot keeps alive.  A moving collector built with `precise` still needs the bodies to
+  re-read their children after a GC point; that is not done (the stale-copy class of 12.6, phase 1c).
+* Codegen side effects found while measuring (callgrind, then disassembly): a park with its own stage bound
+  (`stage_park`) changed node_call's code although node_call has no park (fib --plain +0.63 %, raise_stack_overflow
+  now takes its slots itself, `stage_low`); an exception helper inlined into yield_block_raw changed its block
+  layout (one jmp more per yield, mapreduce --plain +0.25 %; moved out of line).
+
 
 ## 13. Phase 2: backend `copy` as implemented
 

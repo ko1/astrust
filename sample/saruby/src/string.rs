@@ -178,9 +178,13 @@ impl Ctx {
         self.str_from_vec(out)
     }
     pub fn ary_of_strs(&mut self, items: Vec<Vec<u8>>, enc: u8) -> Value {
-        let a = self.ary_new_capa(items.len());
-        for it in items { let s = self.str_from_vec_enc(it, enc); self.ary_push(a, s); }
-        a
+        // the Array parked while its Strings are made
+        let r = self.park(1, |c, p| {
+            p.set(0, c.ary_new_capa(items.len()));
+            for it in items { let s = c.str_from_vec_enc(it, enc); c.ary_push(p.get(0), s); }
+            Ok(p.get(0))
+        });
+        r.unwrap_or(NIL)
     }
 }
 

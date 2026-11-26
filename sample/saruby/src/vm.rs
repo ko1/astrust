@@ -739,15 +739,17 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
         let sup = c.class(v).superclass;
         if sup == NIL { vm.c_class.get() } else { singleton_class(c, sup) }
     } else { k };
+    // the metaclass's own class: the next level of Class's metaclass chain (self for the top one),
+    // an object's singleton class: its class's metaclass (CRuby's METACLASS_OF).  Made first: the new
+    // metaclass is referred to by nothing until v's klass is set
+    let mk = if is_class {
+        if k == v { NIL } else { singleton_class(c, k) }
+    } else { let r = real_class_of(c, v); singleton_class(c, r) };
     let a = c.class(superclass).alloc;
     let meta = alloc_class(c, vm.c_class.get(), superclass, false, a);
     c.class_mut(meta).is_singleton = true;
     c.class_mut(meta).attached = v;
-    // the metaclass's own class: the next level of Class's metaclass chain (self for the top one),
-    // an object's singleton class: its class's metaclass (CRuby's METACLASS_OF)
-    let mk = if is_class {
-        if k == v { meta } else { singleton_class(c, k) }
-    } else { let r = real_class_of(c, v); singleton_class(c, r) };
+    let mk = if is_class && k == v { meta } else { mk };
     obj_set_klass(meta, mk);
     obj_set_klass(v, meta);
     if is_frozen(v) { obj_set_flags(meta, obj_flags(meta) | crate::object::FL_FROZEN); }
@@ -767,18 +769,24 @@ pub fn class_name_sym(c: &Ctx, k: Value) -> Option<Value> { c.class(k).name }
 
 pub fn define_class_under(c: &mut Ctx, outer: Value, name: &str, superclass: Value) -> Value {
     let k = new_class(c, superclass);
-    name_class(c, k, outer, intern_str(name));
-    const_set(c, outer, intern_str(name), k);
-    k
+    name_and_set(c, k, outer, name)
+}
+// k parked while its name is made (nothing refers to it before the constant)
+fn name_and_set(c: &mut Ctx, k: Value, outer: Value, name: &str) -> Value {
+    let r = c.park(1, |c, p| {
+        p.set(0, k);
+        name_class(c, k, outer, intern_str(name));
+        const_set(c, outer, intern_str(name), p.get(0));
+        Ok(p.get(0))
+    });
+    r.unwrap_or(k)
 }
 /// How instances of class `k` are allocated (boot-time setup of builtin classes).
 pub fn class_set_alloc(c: &mut Ctx, k: Value, a: AllocKind) { c.class_mut(k).alloc = a; }
 pub fn define_class(c: &mut Ctx, name: &str, superclass: Value) -> Value { define_class_under(c, vm().c_object.get(), name, superclass) }
 pub fn define_module_under(c: &mut Ctx, outer: Value, name: &str) -> Value {
     let m = new_module(c);
-    name_class(c, m, outer, intern_str(name));
-    const_set(c, outer, intern_str(name), m);
-    m
+    name_and_set(c, m, outer, name)
 }
 pub fn define_module(c: &mut Ctx, name: &str) -> Value { define_module_under(c, vm().c_object.get(), name) }
 
@@ -795,18 +803,23 @@ pub fn name_class(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
     let path = if outer == vm.c_object.get() || outer == NIL { sym_str(name).to_string() } else {
         match c.class(outer).name { Some(n) => format!("{}::{}", String::from_utf8_lossy(c.str_bytes(n)), sym_str(name)), None => format!("{}::{}", class_path(c, outer), sym_str(name)) }
     };
-    let s = c.str_new_frozen(path.as_bytes());
-    let cd = c.class_mut(k);
-    cd.name = Some(s);
-    cd.temp_name = !perm;
-    cd.base_name = name;
-    cd.lexical_parent = outer;
-    if !perm { return; }
-    // name nested modules too (still in k's table: rooted while name_class allocates)
-    let consts: Vec<(Sym, Value)> = cd.consts.iter().map(|(a, b)| (*a, *b)).collect();
-    for (cn, cv) in consts {
-        if is_class_or_module(cv) && !has_perm_name(c, cv) { name_class(c, cv, k, cn); }
-    }
+    // k parked: a new class is referred to by nothing yet (its nested modules are in its table)
+    let _ = c.park(1, |c, p| {
+        p.set(0, k);
+        let s = c.str_new_frozen(path.as_bytes());
+        let cd = c.class_mut(k);
+        cd.name = Some(s);
+        cd.temp_name = !perm;
+        cd.base_name = name;
+        cd.lexical_parent = outer;
+        if !perm { return Ok(()); }
+        // name nested modules too
+        let consts: Vec<(Sym, Value)> = cd.consts.iter().map(|(a, b)| (*a, *b)).collect();
+        for (cn, cv) in consts {
+            if is_class_or_module(cv) && !has_perm_name(c, cv) { name_class(c, cv, k, cn); }
+        }
+        Ok(())
+    });
 }
 
 pub fn class_path(c: &Ctx, k: Value) -> String {
@@ -1508,19 +1521,28 @@ pub fn on_free_data(p: *mut RObj) {
 
 // ---- exceptions -----------------------------------------------------------------------------
 
-#[inline]
+// the backtrace, cause and hooks of a raise; e parked: they allocate (docs/gc_moving.md 2.2)
+#[cold]
+#[inline(never)]
 pub fn raise_exc(c: &mut Ctx, e: Value) -> Esc {
-    if ivar_get(c, e, s::bt) == NIL && is_exception(c, e) {
-        let bt = make_backtrace_lazy(c, 0);
-        ivar_set_raw(c, e, s::bt, bt);
-        if user_set_backtrace(c, e) { call_set_backtrace(c, e); }
-    }
-    if c.errinfo != NIL && c.errinfo != e && is_exception(c, e) { implicit_cause(c, e); }
-    // one test here (raise_exc is inlined everywhere): $DEBUG or a raise hook
-    if vm().raise_hooks.get() && is_exception(c, e) { raise_hooks(c, e); }
-    c.esc = EscKind::Raise;
-    c.esc_val = e;
-    Esc
+    match raise_prepare(c, e) { Ok(e) => { c.esc = EscKind::Raise; c.esc_val = e; Esc } Err(x) => x }
+}
+
+#[inline(always)]
+fn raise_prepare(c: &mut Ctx, e: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, e);
+        if ivar_get(c, e, s::bt) == NIL && is_exception(c, e) {
+            let bt = make_backtrace_lazy(c, 0);
+            ivar_set_raw(c, p.get(0), s::bt, bt);
+            if user_set_backtrace(c, p.get(0)) { call_set_backtrace(c, p.get(0)); }
+        }
+        let e = p.get(0);
+        if c.errinfo != NIL && c.errinfo != e && is_exception(c, e) { implicit_cause(c, e); }
+        // $DEBUG or a raise hook
+        if vm().raise_hooks.get() && is_exception(c, e) { raise_hooks(c, e); }
+        Ok(p.get(0))
+    })
 }
 
 /// Some method named set_backtrace was defined after boot (raise then looks for a user-defined one).
@@ -1589,10 +1611,20 @@ pub fn is_kind_of(c: &Ctx, v: Value, k: Value) -> bool {
 }
 
 pub fn make_exception(c: &mut Ctx, klass: Value, msg: &str) -> Value {
-    let e = new_object(c, klass);
     let m = c.str_new(msg.as_bytes());
-    ivar_set_raw(c, e, s::mesg, m);
-    e
+    exc_with_mesg(c, klass, m)
+}
+
+/// An exception of `klass` with the message String `m` (parked while the exception is allocated).
+pub fn make_exception_with(c: &mut Ctx, klass: Value, m: Value) -> Value { exc_with_mesg(c, klass, m) }
+fn exc_with_mesg(c: &mut Ctx, klass: Value, m: Value) -> Value {
+    let r = c.park(1, |c, p| {
+        p.set(0, m);
+        let e = new_object(c, klass);
+        ivar_set_raw(c, e, s::mesg, p.get(0));
+        Ok(e)
+    });
+    r.unwrap_or_else(|_| c.esc_val)
 }
 
 /// rb_sprintf's result: ASCII text is BINARY, else UTF-8.
@@ -1600,12 +1632,10 @@ pub fn str_new_rb(c: &mut Ctx, s: &str) -> Value { c.str_new_enc(s.as_bytes(), i
 
 /// rb_raise's message: ASCII text is BINARY (NameError's lazily built message: US-ASCII), else UTF-8.
 pub fn make_exception_rb(c: &mut Ctx, klass: Value, msg: &str) -> Value {
-    let e = new_object(c, klass);
     let enc = if !msg.is_ascii() { ENC_UTF8 }
         else if klass == vm().c_name_error.get() || klass == vm().c_no_method_error.get() { ENC_ASCII } else { ENC_BINARY };
     let m = c.str_new_enc(msg.as_bytes(), enc);
-    ivar_set_raw(c, e, s::mesg, m);
-    e
+    exc_with_mesg(c, klass, m)
 }
 
 pub fn make_name_error(c: &mut Ctx, klass: Value, msg: &str, name: Value, recv: Value) -> RV {
@@ -1631,17 +1661,21 @@ pub fn compile_error_exc(c: &mut Ctx, ce: crate::compile::CompileError, path: &s
     use crate::builtins::encoding as en;
     let vmr = vm();
     let klass = match ce.level { 1 => vmr.c_argument_error.get(), 2 => vmr.c_load_error.get(), _ => vmr.c_syntax_error.get() };
-    let e = new_object(c, klass);
     let enc = if ce.level == 2 { en::locale_enc() } else { en::find_enc(ce.enc.as_bytes()).unwrap_or(crate::object::ENC_UTF8) };
     let m = c.str_new_enc(&ce.msg, enc);
-    ivar_set_raw(c, e, s::mesg, m);
-    if ce.compile { let p = c.str_new(path.as_bytes()); let bt = c.ary_new_from(&[p]); let _ = crate::builtins::exception::exc_set_backtrace(c, e, &[bt], Blk::NONE); }
-    match ce.level {
-        0 => { let p = c.str_new(path.as_bytes()); ivar_set_raw(c, e, crate::symbol::intern(b"path"), p); }
-        2 => ivar_set_raw(c, e, crate::symbol::intern(b"path"), NIL),
-        _ => {}
-    }
-    e
+    let e = make_exception_with(c, klass, m);
+    // e parked while its backtrace and path are made
+    let r = c.park(1, |c, pk| {
+        pk.set(0, e);
+        if ce.compile { let p = c.str_new(path.as_bytes()); let bt = c.ary_new_from(&[p]); let _ = crate::builtins::exception::exc_set_backtrace(c, pk.get(0), &[bt], Blk::NONE); }
+        match ce.level {
+            0 => { let p = c.str_new(path.as_bytes()); ivar_set_raw(c, pk.get(0), crate::symbol::intern(b"path"), p); }
+            2 => ivar_set_raw(c, pk.get(0), crate::symbol::intern(b"path"), NIL),
+            _ => {}
+        }
+        Ok(pk.get(0))
+    });
+    r.unwrap_or(e)
 }
 pub fn arg_err<T>(c: &mut Ctx, msg: impl AsRef<str>) -> Result<T, Esc> { err(c, vm().c_argument_error.get(), msg) }
 pub fn type_err<T>(c: &mut Ctx, msg: impl AsRef<str>) -> Result<T, Esc> { err(c, vm().c_type_error.get(), msg) }
@@ -1813,13 +1847,17 @@ pub fn exc_bt(c: &mut Ctx, e: Value) -> Value {
     let v = ivar_get(c, e, s::bt);
     let Some(raw) = c.data::<RawBt>(v) else { return v };
     let lines = format_frames_n(c, &raw.frames, raw.skip, usize::MAX, false).unwrap_or_default();
-    let a = c.ary_new_capa(lines.len());
-    let ns = c.ary_new_capa(lines.len());
-    for l in &lines { let s = c.str_new(l.to_string().as_bytes()); c.ary_push(a, s); c.ary_push(ns, nid_value(l.nid)); }
-    ivar_set_raw(c, e, s::bt, a);
-    ivar_set_raw(c, e, intern(b"__bt_nids"), ns);
-    crate::builtins::exception::keep_raw_bt(c, e, v);
-    a
+    // both Arrays parked while the lines' Strings are made
+    let r = c.park(2, |c, p| {
+        p.set(0, c.ary_new_capa(lines.len()));
+        p.set(1, c.ary_new_capa(lines.len()));
+        for l in &lines { let s = c.str_new(l.to_string().as_bytes()); c.ary_push(p.get(0), s); c.ary_push(p.get(1), nid_value(l.nid)); }
+        ivar_set_raw(c, e, s::bt, p.get(0));
+        ivar_set_raw(c, e, intern(b"__bt_nids"), p.get(1));
+        crate::builtins::exception::keep_raw_bt(c, e, v);
+        Ok(p.get(0))
+    });
+    r.unwrap_or(NIL)
 }
 
 fn capture_frames(c: &Ctx) -> Vec<RawFrame> {
@@ -1990,10 +2028,34 @@ pub fn stack_check(c: &mut Ctx, need: usize) -> Result<(), Esc> {
 #[cold]
 #[inline(never)]
 pub fn raise_stack_overflow(c: &mut Ctx) -> Esc {
-    let e = make_exception(c, vm().c_system_stack_error.get(), "stack level too deep");
+    // stage() failed, so no park (its stage would fail again): the message and the exception in slots of the
+    // room kept for frames.  A park with its own bound there changed node_call's codegen (fib --plain +0.6 %)
+    let m = c.sp_mark();
+    let Some(st) = crate::stack::stage_low(c, 2) else { return raise_stack_overflow_unrooted(c) };
+    st[0].set(c.str_new(b"stack level too deep"));
+    st[1].set(new_object(c, vm().c_system_stack_error.get()));
+    ivar_set_raw(c, st[1].get(), s::mesg, st[0].get());
+    let bt = c.ary_new();
+    ivar_set_raw(c, st[1].get(), s::bt, bt);
+    let e = st[1].get();
+    if c.errinfo != NIL && c.errinfo != e { implicit_cause(c, e); }
+    if vm().raise_hooks.get() { raise_hooks(c, st[1].get()); }
+    c.esc = EscKind::Raise;
+    c.esc_val = st[1].get();
+    c.sp_reset(m);
+    Esc
+}
+// not even 2 slots left: rooted by the machine-stack scan only
+#[cold]
+fn raise_stack_overflow_unrooted(c: &mut Ctx) -> Esc {
+    let e = new_object(c, vm().c_system_stack_error.get());
+    let msg = c.str_new(b"stack level too deep");
+    ivar_set_raw(c, e, s::mesg, msg);
     let bt = c.ary_new();
     ivar_set_raw(c, e, s::bt, bt);
-    raise_exc(c, e)
+    c.esc = EscKind::Raise;
+    c.esc_val = e;
+    Esc
 }
 
 /// Call a method from Rust.  args are copied into the VM stack.
@@ -2677,7 +2739,12 @@ pub fn no_method_error_args(c: &mut Ctx, recv: Value, mid: Sym, flags: u32, args
     };
     let e = make_name_error(c, cls, &msg, Value::sym(mid), recv)?;
     if flags & (CF_FCALL | CF_VCALL) != 0 { obj_set_flags(e, crate::object::FL_PRIVATE_CALL); }
-    if !args.is_empty() && cls == vm().c_no_method_error.get() { let a = c.ary_new_from(args); ivar_set_raw(c, e, crate::symbol::intern(b"args"), a); }
+    // e parked while NoMethodError#args is made
+    let e = c.park(1, |c, p| {
+        p.set(0, e);
+        if !args.is_empty() && cls == vm().c_no_method_error.get() { let a = c.ary_new_from(args); ivar_set_raw(c, p.get(0), crate::symbol::intern(b"args"), a); }
+        Ok(p.get(0))
+    })?;
     Err(raise_exc(c, e))
 }
 
@@ -3086,10 +3153,14 @@ pub fn is_lambda_block_raw(c: &Ctx, b: *const Block) -> bool {
 /// and an #[inline] copy per unit made a builtin's instruction count depend on how cargo split them.
 #[inline(always)]
 pub fn yield_block(c: &mut Ctx, blk: impl BlkArg, args: &[Value]) -> RV { yield_block_raw(c, blk.ptr(), args) }
+// out of line: inlined, its exception's code decided yield_block_raw's block layout (an extra jmp per yield)
+#[cold]
+#[inline(never)]
+fn no_block_yield(c: &mut Ctx) -> RV { err(c, vm().c_local_jump_error.get(), "no block given (yield)") }
 #[inline(never)]
 pub fn yield_block_raw(c: &mut Ctx, blk: *const Block, args: &[Value]) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("yield: from a builtin (yield_block)");
-    if blk.is_null() { return err(c, vm().c_local_jump_error.get(), "no block given (yield)"); }
+    if blk.is_null() { return no_block_yield(c); }
     let b = unsafe { &*blk };
     if let Some(is) = block_fast(c, b, args.len()) {
         let base = c.top();
