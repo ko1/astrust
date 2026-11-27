@@ -20,6 +20,7 @@ use crate::symbol::{intern, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
 use std::collections::VecDeque;
+use crate::gc::Park;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// One port's queue (struct ractor_queue); messages are already copied / moved.
@@ -470,16 +471,19 @@ fn move_kw<'a>(c: &mut Ctx, a: &'a [Value]) -> Result<(&'a [Value], bool), Esc> 
 
 // ---- Ractor ---------------------------------------------------------------------------------
 
-fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, name: Value, loc: Value) -> Value {
+/// name / loc are read from the caller's park after hash_new (they may not survive it in a local).
+fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, q: &Park<'_>) -> Value {
     let l = c.hash_new();
+    let (name, loc) = (q.get(1), q.get(0));
     let r = c.alloc_with(klass, move || Body::Data(Box::new(RRactor {
         id, name, loc, thread: NIL, start: NIL, ports: vec![], next_port: 0, default_port: NIL, monitors: vec![],
         done: false, aborted: false, value: NIL, successor: NIL, locals: l,
     })));
     obj_set_flags(r, FL_SHAREABLE);
+    q.set(3, r);
     let dp = new_port(c, r);
-    rr_mut(c, r).default_port = dp;
-    r
+    rr_mut(c, q.get(3)).default_port = dp;
+    q.get(3)
 }
 
 /// Ractor.new(*args, name: nil) { |*args| }: the block runs isolated, self = the new Ractor.
@@ -496,39 +500,43 @@ fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if !STARTED.swap(true, Relaxed) {
         category_warn(c, "Ractor API is experimental and may change in future versions of Ruby.", 1, "experimental")?;
     }
-    let loc = match c.caller_frame() { Some(f) => { let s = format!("{}:{}", frame_file(f), f.line()); c.str_new(s.as_bytes()) } None => NIL };
-    if name != NIL {
-        let s = expect_str(c, name)?;
-        if c.str_bytes(s).contains(&0) { return arg_err(c, "string contains null byte"); }
-        let n = c.str_copy(s);
-        obj_set_flags(n, FL_FROZEN | FL_SHAREABLE);
-        name = n;
-    }
-    if loc != NIL { obj_set_flags(loc, FL_FROZEN | FL_SHAREABLE); }
-    let id = NEXT_ID.fetch_add(1, Relaxed);
-    let p = block_to_proc(c, b)?;
-    let p = isolate(c, p)?;
-    let r = alloc_ractor(c, slf, id, name, loc);
-    c.proc_data_mut(p).blk.self_.set(r);
-    // the arguments travel as messages do (rb_ractor_send_parameters)
-    let mut av = Vec::with_capacity(args.len());
-    let keep = c.ary_new_from(&[r]);
-    for &x in args { let y = payload(c, x, false)?; c.ary_push(keep, y); av.push(y); }
-    let av = c.ary_from_vec(av);
-    let st = c.ary_new_from(&[p, av]);
-    rr_mut(c, r).start = st;
-    let blk = Block::cfunc(c, ractor_main, r);
-    let tp = block_to_proc(c, &blk)?;
-    if LIVE.fetch_add(1, Relaxed) == 0 {
-        // constant caches may hold values a non-main Ractor must not see (rt::srb_const_get)
-        let m = c.vm();
-        m.const_serial.set(m.const_serial.get() + 1);
-    }
-    let t = thread::spawn_ractor_thread(c, tp, r)?;
-    rr_mut(c, r).thread = t;
+    // parked: 0 loc, 1 name, 2 the isolated Proc, 3 the Ractor, 4 the payloads
+    let r = c.park(5, |c, q| {
+        q.set(1, name);
+        let loc = match c.caller_frame() { Some(f) => { let s = format!("{}:{}", frame_file(f), f.line()); c.str_new(s.as_bytes()) } None => NIL };
+        q.set(0, loc);
+        if q.get(1) != NIL {
+            let s = expect_str(c, q.get(1))?;
+            if c.str_bytes(s).contains(&0) { return arg_err(c, "string contains null byte"); }
+            let n = c.str_copy(s);
+            obj_set_flags(n, FL_FROZEN | FL_SHAREABLE);
+            q.set(1, n);
+        }
+        if q.get(0) != NIL { obj_set_flags(q.get(0), FL_FROZEN | FL_SHAREABLE); }
+        let id = NEXT_ID.fetch_add(1, Relaxed);
+        let p = block_to_proc(c, b)?;
+        let p = isolate(c, p)?;
+        q.set(2, p);
+        let r = alloc_ractor(c, slf, id, &q);
+        c.proc_data_mut(q.get(2)).blk.self_.set(r);
+        // the arguments travel as messages do (rb_ractor_send_parameters)
+        q.set(4, c.ary_new_capa(args.len()));
+        for &x in args { let y = payload(c, x, false)?; c.ary_push(q.get(4), y); }
+        let st = c.ary_new_from(&[q.get(2), q.get(4)]);
+        rr_mut(c, q.get(3)).start = st;
+        let blk = Block::cfunc(c, ractor_main, q.get(3));
+        let tp = block_to_proc(c, &blk)?;
+        if LIVE.fetch_add(1, Relaxed) == 0 {
+            // constant caches may hold values a non-main Ractor must not see (rt::srb_const_get)
+            let m = c.vm();
+            m.const_serial.set(m.const_serial.get() + 1);
+        }
+        let t = thread::spawn_ractor_thread(c, tp, q.get(3))?;
+        rr_mut(c, q.get(3)).thread = t;
+        Ok(q.get(3))
+    })?;
     // it starts at once, as CRuby's runs in parallel: its status is not "created" after this
-    thread::pass(c)?;
-    Ok(r)
+    c.park(1, |c, q| { q.set(0, r); thread::pass(c)?; Ok(q.get(0)) })
 }
 
 /// rb_proc_isolate_bang: the block may not use outer variables or `yield`; a copy runs.
@@ -872,7 +880,7 @@ pub fn init(c: &mut Ctx) {
     let pk = define_class_under(c, k, "Port", ob);
     class_set_alloc(c, pk, AllocKind::None);
     C_PORT.set(c, pk);
-    let main = alloc_ractor(c, k, 1, NIL, NIL);   // after Port: it has a default port
+    let main = c.park_low(5, |c, q| alloc_ractor(c, k, 1, &q));   // after Port: it has a default port
     MAIN_R.set(c, main);
     define_singleton_cfunc(c, pk, "new", p_s_new, 0);
     let dp = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, pk, n, f, a);
