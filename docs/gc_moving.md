@@ -732,7 +732,12 @@ Values read from `~/ruby/astro/runtime/precise_gc/gc_copy_gen.c`, `gc.h` and `sa
 
 Same decision applied to `copy` in this unit: `THRESHOLD_MIN` 16 MiB → 4 MiB (13.5).  Stress: `SARUBY_GC_STRESS=n` asks
 for a collection at every n-th allocation and the backend chooses as above, so it runs minors until the promoted bytes
-pass the threshold; `ARO_GC_MAJOR_EVERY=k` mixes majors in.
+pass the threshold; `ARO_GC_MAJOR_EVERY=k` mixes majors in (200 allocations under stress: 201 minors; with k = 4, 151
+minors and 50 majors).  Under stress with the machine stack still scanned, an object that a stack word designates at
+its first minor is made old in place (14.2 step 5), and the promotion age is reached after 4 allocations: nearly
+everything turns old and then waits for a major.  So a stress run without `ARO_GC_MAJOR_EVERY` tests minors and
+promotion but frees little (finalizers of such objects run only at the next major), and with the stand-in each minor
+scans an old space that keeps growing; the stress gate runs both forms.
 
 ### 14.5 The barrier contract, and the stand-in
 
