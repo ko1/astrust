@@ -530,6 +530,53 @@ mod tests {
         assert_eq!(t.l.poisoned.len(), dead);
     }
 
+    // a pinned page's tail is not initialized (it is bumped into by alloc_fixed): an ambiguous word pointing
+    // there designates nothing, and the tail serves fixed allocations after the free list
+    #[test]
+    fn pinned_tail_is_bumped_into() {
+        let mut t = T::with(Copy::<Toy>::with_config(Config { purge: true, ..cfg() }));
+        let x = t.obj(5, 0, 0);
+        let y = t.obj(7, 0, 0);
+        let base = x & !0xffff;
+        // into the tail, far past the two objects
+        t.l.ambiguous.extend([x, base + 1000 * OBJ + 8]);
+        t.l.roots.push(x);
+        t.collect();
+        assert_eq!(t.l.finalized, vec![o(y).id]);
+        assert_eq!(t.ids(), vec![1]);
+        let s = t.gc.stats();
+        assert_eq!(s.slots - s.free, 1, "{s:?}");
+        // y's slot first (free list), then the tail in order
+        let f1 = t.fixed(0, 0);
+        let f2 = t.fixed(0, 0);
+        assert_eq!((f1, f2), (y, base + 2 * OBJ));
+        t.collect();
+        assert_eq!(t.ids(), vec![1]);
+        assert_eq!(t.l.finalized.len(), 3);
+    }
+
+    // PURGE: released pages are made PROT_NONE by runs; a stale reference into the middle of a run faults
+    #[test]
+    fn purge_faults_inside_a_released_run() {
+        if std::env::var_os("ASTRUST_GC_TEST_PURGE_RUN_CHILD").is_some() {
+            let mut t = T::with(Copy::<Toy>::with_config(Config { purge: true, ..cfg() }));
+            let all: Vec<usize> = (0..5 * 65536 / OBJ).map(|i| t.obj(2 * i + 1, 0, 0)).collect();
+            let mid = all[all.len() / 2];
+            t.l.roots.push(all[0]);
+            t.collect();
+            assert_eq!(o(t.l.roots[0]).a, 1);
+            eprintln!("child: reading the stale address");
+            std::process::exit(if std::hint::black_box(o(mid)).a != 0 { 3 } else { 4 });
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::purge_faults_inside_a_released_run", "--nocapture", "--test-threads=1"])
+            .env("ASTRUST_GC_TEST_PURGE_RUN_CHILD", "1").output().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("child: reading the stale address"), "{err}");
+        assert_eq!(out.status.signal(), Some(11), "status {:?}\n{err}", out.status);
+    }
+
     // PURGE: a stale reference faults.  The child half runs only when re-executed by the parent.
     #[test]
     fn purge_faults_on_a_stale_reference() {
