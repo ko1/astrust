@@ -558,7 +558,7 @@ cfn!(int_divmod, |c, s, a| {
     if is_float(a[0]) { let f = c.float_new(c.num_to_f64(s).unwrap()); return flo_divmod(c, f, a, Blk::NONE); }
     if !is_integer(a[0]) { return coerce_bin(c, s, a[0], s::divmod, false); }
     let q = int_arith(c, s, a[0], Op::Div)?;
-    pair_after(c, q, |c| int_arith(c, s, a[0], Op::Mod))
+    pair_after(c, q, move |c| int_arith(c, s, a[0], Op::Mod))
 });
 cfn!(int_idiv, |c, s, a| {
     if is_float(a[0]) {
@@ -705,12 +705,12 @@ cfn!(int_coerce, |c, s, a| {
     if is_integer(a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
     let x = rb_float(c, a[0])?;
     let x = c.float_new(x);
-    Ok(pair_after_v(c, x, |c| c.float_new(c.num_to_f64(s).unwrap())))
+    Ok(pair_after_v(c, x, move |c| c.float_new(c.num_to_f64(s).unwrap())))
 });
 cfn!(int_gcdlcm, |c, s, a| {
     if !is_integer(a[0]) { return type_err(c, "not an integer"); }
     let g = int_gcd(c, s, a, Blk::NONE)?;
-    pair_after(c, g, |c| int_lcm(c, s, a, Blk::NONE))
+    pair_after(c, g, move |c| int_lcm(c, s, a, Blk::NONE))
 });
 cfn!(int_allbits, |c, s, a| { let m = to_integer(c, a[0])?; let r = int_bitop(c, s, m, b'&')?; Ok(Value::bool(c.to_big(r) == c.to_big(m))) });
 cfn!(int_anybits, |c, s, a| { let m = to_integer(c, a[0])?; let r = int_bitop(c, s, m, b'&')?; Ok(Value::bool(r != Value::fix(0))) });
@@ -807,7 +807,7 @@ fn flo_divmod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (q, m) = flodivmod(c, x, y)?;
     check_finite(c, q)?;
     let q = f64_to_int(c, q);
-    Ok(pair_after_v(c, q, |c| c.float_new(m)))
+    Ok(pair_after_v(c, q, move |c| c.float_new(m)))
 }
 /// CRuby's flodivmod
 fn flodivmod(c: &mut Ctx, x: f64, y: f64) -> Result<(f64, f64), Esc> {
@@ -1079,7 +1079,7 @@ cfn!(num_coerce, |c, s, a| {
     if real_class_of(c, s) == real_class_of(c, a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
     let x = rb_float(c, a[0])?; let y = rb_float(c, s)?;
     let x = c.float_new(x);
-    Ok(pair_after_v(c, x, |c| c.float_new(y)))
+    Ok(pair_after_v(c, x, move |c| c.float_new(y)))
 });
 cfn!(num_floor, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_floor(c, f, a, Blk::NONE) });
 cfn!(num_ceil, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_ceil(c, f, a, Blk::NONE) });
@@ -1097,7 +1097,7 @@ cfn!(num_modulo, |c, s, a| {
 });
 cfn!(num_divmod, |c, s, a| {
     let q = funcall(c, s, intern(b"div"), &[a[0]], std::ptr::null())?;
-    pair_after(c, q, |c| funcall(c, s, s::modulo, &[a[0]], std::ptr::null()))
+    pair_after(c, q, move |c| funcall(c, s, s::modulo, &[a[0]], std::ptr::null()))
 });
 /// [a, b()] with `a` in a slot while b is made: a park under feature precise; the default build's stack scan roots
 /// it, and its code is the plain pair (result_slot's local slot cost num_divmod +0.10 / +0.16 %).
