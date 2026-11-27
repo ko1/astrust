@@ -281,24 +281,6 @@ impl DispList for DynList {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_nil_struct {
-
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct node_true_struct {
-
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct node_false_struct {
-
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
 pub struct node_internal_struct {
 
 }
@@ -1133,21 +1115,6 @@ pub struct node_special_struct {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_nil() -> NodePtr {
-    node_allocate_with(&KIND_node_nil, node_nil_struct {  }, |_| { })
-}
-
-#[allow(non_snake_case)]
-pub fn ALLOC_node_true() -> NodePtr {
-    node_allocate_with(&KIND_node_true, node_true_struct {  }, |_| { })
-}
-
-#[allow(non_snake_case)]
-pub fn ALLOC_node_false() -> NodePtr {
-    node_allocate_with(&KIND_node_false, node_false_struct {  }, |_| { })
-}
-
-#[allow(non_snake_case)]
 pub fn ALLOC_node_internal() -> NodePtr {
     node_allocate_with(&KIND_node_internal, node_internal_struct {  }, |_| { })
 }
@@ -1690,24 +1657,6 @@ pub fn ALLOC_node_unsupported(what: Str) -> NodePtr {
 #[allow(non_snake_case)]
 pub fn ALLOC_node_special(kind: u32, arg: NodePtr) -> NodePtr {
     node_allocate_with(&KIND_node_special, node_special_struct { kind, arg }, |_| { })
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_nil(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_nil_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_true(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_true_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_false(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_false_struct>(n);
-
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -2408,54 +2357,6 @@ fn CHILDREN_node_special(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr))
     let u = node_u_mut::<node_special_struct>(n);
     f(&mut u.arg);
 }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_nil: NodeKind = NodeKind {
-    name: "node_nil",
-    default_dispatcher: DISPATCH_node_nil,
-    hash_func: HASH_node_nil,
-    profile: PROF_node_nil,
-    specializer: SPECIALIZE_node_nil,
-    dumper: DUMP_node_nil,
-    replacer: REPLACE_node_nil,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_nil_struct>>(),
-    children: CHILDREN_node_nil,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_nil_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_nil_struct>>() <= 8);
-impl NodeStruct for node_nil_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_nil } }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_true: NodeKind = NodeKind {
-    name: "node_true",
-    default_dispatcher: DISPATCH_node_true,
-    hash_func: HASH_node_true,
-    profile: PROF_node_true,
-    specializer: SPECIALIZE_node_true,
-    dumper: DUMP_node_true,
-    replacer: REPLACE_node_true,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_true_struct>>(),
-    children: CHILDREN_node_true,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_true_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_true_struct>>() <= 8);
-impl NodeStruct for node_true_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_true } }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_false: NodeKind = NodeKind {
-    name: "node_false",
-    default_dispatcher: DISPATCH_node_false,
-    hash_func: HASH_node_false,
-    profile: PROF_node_false,
-    specializer: SPECIALIZE_node_false,
-    dumper: DUMP_node_false,
-    replacer: REPLACE_node_false,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_false_struct>>(),
-    children: CHILDREN_node_false,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_false_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_false_struct>>() <= 8);
-impl NodeStruct for node_false_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_false } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_internal: NodeKind = NodeKind {

@@ -14,7 +14,7 @@ impl<'a> Compiler<'a> {
                     let traced = self.trace && !flat && !elided && !matches!(x.kind, Kind::BeginNode { .. }) && std::mem::replace(&mut self.cur().trace_line, l) != l;
                     self.cov_popped = i < last;
                     // defined?(...) whose value is unused is not evaluated at all (CRuby)
-                    let r = if i < last && matches!(x.kind, Kind::DefinedNode { .. }) { if self.cov.is_some() { self.cov_event(x, true); } ALLOC_node_nil() }
+                    let r = if i < last && matches!(x.kind, Kind::DefinedNode { .. }) { if self.cov.is_some() { self.cov_event(x, true); } ALLOC_node_lit(NIL) }
                         else if elided { self.trace = false; let r = self.c(x); self.trace = true; r } else { self.c(x) };
                     self.cov_popped = false;
                     if traced { ALLOC_node_trace(EV_LINE, l, r) }
@@ -37,7 +37,7 @@ impl<'a> Compiler<'a> {
                 let pe = predicate.loc.start + predicate.loc.len;
                 let t = self.btarget(bb, "then", |c| match statements { Some(s) => c.ploc(s), None => c.pos4(pe, pe) }, t);
                 self.cov = if cond_never(predicate, false) { None } else { saved_cov };
-                let e = match subsequent { Some(x) => { self.flat_stmts = flat; let e = self.else_body(x); self.flat_stmts = false; e } None => ALLOC_node_nil() };
+                let e = match subsequent { Some(x) => { self.flat_stmts = flat; let e = self.else_body(x); self.flat_stmts = false; e } None => ALLOC_node_lit(NIL) };
                 let e = self.btarget(bb, "else", |c| match subsequent { Some(x) => c.else_loc(x, x), None => c.ploc(n) }, e);
                 self.cov = saved_cov;
                 ALLOC_node_if(cnd, t, e)
@@ -52,7 +52,7 @@ impl<'a> Compiler<'a> {
                 if cond_never(predicate, false) { self.cov = None; }
                 let t = self.stmts_flat(statements, n.loc.start >= predicate.loc.start);
                 self.cov = if cond_never(predicate, true) { None } else { saved_cov };
-                let e = match else_clause { Some(x) => self.else_body(x), None => ALLOC_node_nil() };
+                let e = match else_clause { Some(x) => self.else_body(x), None => ALLOC_node_lit(NIL) };
                 self.cov = saved_cov;
                 let e = self.btarget(bb, "else", |c| match else_clause { Some(x) => c.else_loc(x, n), None => c.ploc(n) }, e);
                 let t = self.btarget(bb, "then", |c| match statements { Some(s) => c.ploc(s), None => c.ploc(n) }, t);
@@ -179,7 +179,7 @@ impl<'a> Compiler<'a> {
     pub(super) fn clause_bodies(&mut self, bb: Option<usize>, label: &'static str, case: &PNode, conds: &[PNode], els: Option<&PNode>, no_else: NodePtr) -> (Vec<NodePtr>, NodePtr) {
         let mut v = vec![];
         for w in conds {
-            let (Kind::WhenNode { statements, .. } | Kind::InNode { statements, .. }) = &w.kind else { v.push(ALLOC_node_nil()); continue };
+            let (Kind::WhenNode { statements, .. } | Kind::InNode { statements, .. }) = &w.kind else { v.push(ALLOC_node_lit(NIL)); continue };
             let b = self.stmts(statements.as_deref());
             v.push(self.btarget(bb, label, |c| match statements { Some(s) => c.ploc(s), None => c.ploc(w) }, b));
         }

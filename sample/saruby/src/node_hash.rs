@@ -1,53 +1,5 @@
 // This file is auto-generated from node.def by astrustgen. Do not edit.
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_nil(n: NodePtr) -> u64 {
-    let u = node_u::<node_nil_struct>(n);
-    let mut h = hash_str("node_nil");
-
-    h
-}
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_nil(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_nil_struct>(n);
-    let mut h = hash_str("node_nil");
-
-    h
-}
-
-
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_true(n: NodePtr) -> u64 {
-    let u = node_u::<node_true_struct>(n);
-    let mut h = hash_str("node_true");
-
-    h
-}
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_true(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_true_struct>(n);
-    let mut h = hash_str("node_true");
-
-    h
-}
-
-
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_false(n: NodePtr) -> u64 {
-    let u = node_u::<node_false_struct>(n);
-    let mut h = hash_str("node_false");
-
-    h
-}
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_false(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_false_struct>(n);
-    let mut h = hash_str("node_false");
-
-    h
-}
-
-
-#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
 fn HASH_node_internal(n: NodePtr) -> u64 {
     let u = node_u::<node_internal_struct>(n);
     let mut h = hash_str("node_internal");

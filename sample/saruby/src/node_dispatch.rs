@@ -1,29 +1,5 @@
 // This file is auto-generated from node.def by astrustgen. Do not edit.
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_nil(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_nil");
-    let u = node_u::<node_nil_struct>(n);
-
-    EVAL_node_nil(c, n, fp)
-}
-
-#[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_true(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_true");
-    let u = node_u::<node_true_struct>(n);
-
-    EVAL_node_true(c, n, fp)
-}
-
-#[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_false(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_false");
-    let u = node_u::<node_false_struct>(n);
-
-    EVAL_node_false(c, n, fp)
-}
-
-#[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_internal(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_internal");
     let u = node_u::<node_internal_struct>(n);

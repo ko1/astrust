@@ -1,23 +1,5 @@
 // This file is auto-generated from node.def by astrustgen. Do not edit.
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_nil(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_nil_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_true(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_true_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_false(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_false_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_internal(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_internal_struct>(n);
 
