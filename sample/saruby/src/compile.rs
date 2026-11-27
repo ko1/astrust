@@ -2597,23 +2597,38 @@ fn nocall_body(body: NodePtr) -> bool {
         | "node_lvar_set" | "node_ivar_get" | "node_ivar_set" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
 }
 
-/// A loop whose condition reads only variables, literals, constants and operators, one of the variables
-/// a local its body assigns (a counter), ends or not by itself: it needs no time-slice check point
-/// (node_poll).  A spin on another thread's state does, unless its condition always calls.
+/// A loop needs no check point of its own (node_poll) when every iteration runs a call site: the interrupt
+/// bit makes the site's cache compare miss and call_slow polls.  Every other loop gets one, as CRuby checks
+/// at every back edge: a counting loop too (signals, Timeout, Thread#raise / #kill, the time slice).
 fn loop_needs_no_poll(cond: NodePtr, body: NodePtr) -> bool {
-    let mut dc = String::new();
-    dump_node(&mut dc, cond);
-    let ok = dc.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).filter(|w| w.starts_with("node_"))
-        .all(|w| w.starts_with("node_opt_") || matches!(w, "node_lvar_get" | "node_dvar_get" | "node_lit" | "node_const" | "node_and" | "node_or" | "node_opt_not" | "node_line"));
-    if ok {
-        let mut db = String::new();
-        dump_node(&mut db, body);
-        // "(node_lvar_get 3)" is written as "(node_lvar_set 3 ...", "(node_dvar_get 1 2)" as "(node_dvar_set 1 2 ..."
-        let assigned = |kind: &str, set: &str| dc.split(kind).skip(1).filter_map(|r| r.split(')').next()).any(|v| db.contains(&format!("{}{} ", set, v)));
-        return assigned("(node_lvar_get ", "(node_lvar_set ") || assigned("(node_dvar_get ", "(node_dvar_set ");
+    // redo re-runs the body without the condition
+    (always_calls(cond) && all_kinds(body, &|w| w != "node_redo")) || always_calls(body)
+}
+
+fn node_children(n: NodePtr) -> Vec<NodePtr> {
+    let mut v = vec![];
+    (node_kind(n).children)(n, false, &mut |c| v.push(*c));
+    v
+}
+
+/// Does every run of the tree reach a call site (one that compares the method serial) before it can leave?
+fn always_calls(n: NodePtr) -> bool {
+    if n.is_null() { return false; }
+    let w = node_kind(n).name;
+    match w {
+        "node_call" | "node_call_blk" | "node_call_kw" | "node_call_x" | "node_attrasgn" => true,
+        "node_if" => { let k = node_children(n); always_calls(k[0]) || (always_calls(k[1]) && always_calls(k[2])) }
+        "node_and" | "node_or" => always_calls(node_children(n)[0]),
+        // children run in order, each to its end unless it escapes
+        _ if w.starts_with("node_opt_") || matches!(w, "node_block" | "node_line" | "node_poll" | "node_lvar_set" | "node_dvar_set" | "node_ivar_set") => {
+            for k in node_children(n) {
+                if always_calls(k) { return true; }
+                if !all_kinds(k, &|w| !matches!(w, "node_loop_next" | "node_loop_break" | "node_redo" | "node_next" | "node_break" | "node_return" | "node_retry")) { return false; }
+            }
+            false
+        }
+        _ => false,
     }
-    // a call site the condition always runs is a check point already (call_slow)
-    dc.contains("(node_call ") && !["(node_and ", "(node_or ", "(node_if "].iter().any(|w| dc.contains(w))
 }
 
 /// Statements that can raise without passing through a node that records the line.
