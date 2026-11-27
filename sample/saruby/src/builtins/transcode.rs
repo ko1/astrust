@@ -84,8 +84,10 @@ fn econv_exception_p(c: &mut Ctx, ec: &Econv, q: &crate::gc::Park<'_>) -> Option
         }
         _ => return None,
     };
-    let (sn, dn) = (c.str_new_enc(le.src.as_bytes(), ENC_BINARY), c.str_new_enc(le.dst.as_bytes(), ENC_BINARY));
+    // each name stored as soon as it is made (the second allocation could free the first)
+    let sn = c.str_new_enc(le.src.as_bytes(), ENC_BINARY);
     set(c, e, b"__tc_src_name", sn);
+    let dn = c.str_new_enc(le.dst.as_bytes(), ENC_BINARY);
     set(c, e, b"__tc_dst_name", dn);
     let (se, de) = (encobj(c, le.src), encobj(c, le.dst));
     if se != NIL { set(c, e, b"__tc_src", se); }
@@ -552,35 +554,45 @@ fn ec_primitive_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 fn ec_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let s = expect_str(c, a[0])?;
     ecm(c, slf)?;
-    let src = c.str_copy(s);
-    let dst = c.str_new_enc(b"", ENC_BINARY);
-    let r = ec_primitive_convert(c, slf, &[src, dst, NIL, NIL, Value::fix(ev::PARTIAL_INPUT as i64)], Blk::NONE)?;
+    // parked: 0 the source copy, 1 the destination (primitive_convert gets them from a Rust array)
+    c.park(2, |c, q| {
+    q.set(0, c.str_copy(s));
+    q.set(1, c.str_new_enc(b"", ENC_BINARY));
+    let dst = q.get(1);
+    let r = ec_primitive_convert(c, slf, &[q.get(0), dst, NIL, NIL, Value::fix(ev::PARTIAL_INPUT as i64)], Blk::NONE)?;
     if r == res_sym(Res::InvalidByteSequence) || r == res_sym(Res::UndefinedConversion) || r == res_sym(Res::IncompleteInput) {
         let ec = ec_of(c, slf)?.clone();
         let e = econv_exception(c, &ec).unwrap();
         return Err(raise_exc(c, e));
     }
     if r == res_sym(Res::Finished) { return arg_err(c, "converter already finished"); }
-    Ok(dst)
+    Ok(q.get(1))
+    })
 }
 fn ec_finish(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     ecm(c, slf)?;
-    let dst = c.str_new_enc(b"", ENC_BINARY);
-    let r = ec_primitive_convert(c, slf, &[NIL, dst, NIL, NIL, Value::fix(0)], Blk::NONE)?;
+    // the destination parked (primitive_convert gets it from a Rust array)
+    c.park(1, |c, q| {
+    q.set(0, c.str_new_enc(b"", ENC_BINARY));
+    let r = ec_primitive_convert(c, slf, &[NIL, q.get(0), NIL, NIL, Value::fix(0)], Blk::NONE)?;
     if r == res_sym(Res::InvalidByteSequence) || r == res_sym(Res::UndefinedConversion) || r == res_sym(Res::IncompleteInput) {
         let ec = ec_of(c, slf)?.clone();
         let e = econv_exception(c, &ec).unwrap();
         return Err(raise_exc(c, e));
     }
-    Ok(dst)
+    Ok(q.get(0))
+    })
 }
 fn ec_primitive_errinfo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let le = ec_of(c, slf)?.last_error.clone();
     let r = res_sym(le.result.unwrap_or(Res::SourceBufferEmpty));
-    let s = if le.error_tc.is_none() { NIL } else { c.str_new_enc(le.src.as_bytes(), ENC_BINARY) };
-    let d = if le.error_tc.is_none() { NIL } else { c.str_new_enc(le.dst.as_bytes(), ENC_BINARY) };
-    let (eb, ra) = if le.error_tc.is_some() { (c.str_new_enc(&le.error_bytes, ENC_BINARY), c.str_new_enc(&le.readagain, ENC_BINARY)) } else { (NIL, NIL) };
-    Ok(c.ary_from_vec(vec![r, s, d, eb, ra]))
+    // [result, src, dst, error_bytes, readagain]: each String pushed into the parked Array as it is made
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_from(&[r]));
+        if le.error_tc.is_none() { for _ in 0..4 { c.ary_push(q.get(0), NIL); } return Ok(q.get(0)); }
+        for b in [le.src.as_bytes(), le.dst.as_bytes(), &le.error_bytes[..], &le.readagain[..]] { let x = c.str_new_enc(b, ENC_BINARY); c.ary_push(q.get(0), x); }
+        Ok(q.get(0))
+    })
 }
 fn ec_insert_output(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let s = expect_str(c, a[0])?;
