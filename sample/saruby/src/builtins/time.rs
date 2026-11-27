@@ -40,8 +40,11 @@ fn is_time(c: &Ctx, v: Value) -> bool { c.data::<RTime>(v).is_some() }
 fn new_time(c: &mut Ctx, klass: Value, w: Value, mode: u8, off: Value) -> Value {
     c.alloc_with(klass, move || Body::Data(Box::new(RTime { w, mode, off, zone: NIL, dst: false })))
 }
-/// whole seconds of w (ns)
-fn secs_of(c: &mut Ctx, w: Value) -> Value { let x = ex_div(c, w, ns()); ex_floor(c, x) }
+/// whole seconds of w (ns); a Fixnum w allocates nothing
+fn secs_of(c: &mut Ctx, w: Value) -> Value {
+    if w.is_fixnum() { return Value::fix(w.as_fix().div_euclid(NS)); }
+    let x = ex_div(c, w, ns()); ex_floor(c, x)
+}
 /// a new Time at w in the same zone mode as src (zone objects are asked again)
 fn copy_time(c: &mut Ctx, klass: Value, src: Value, w: Value) -> RV {
     let s = rt(c, src);
@@ -60,7 +63,7 @@ fn extract_time(c: &mut Ctx, v: Value) -> RV {
     let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
     crate::builtins::numeric_methods::rb_to_int(c, r)
 }
-/// extract_vtm: the wall clock seconds (as if UTC) of a value returned by #utc_to_local
+/// extract_vtm: the wall clock seconds (as if UTC) of a value returned by #utc_to_local (v rooted by the caller)
 fn extract_vtm(c: &mut Ctx, v: Value) -> RV {
     if is_time(c, v) {
         let t = rt(c, v);
@@ -76,30 +79,41 @@ fn zone_dst(c: &mut Ctx, zone: Value, tm: Value) -> Result<bool, Esc> {
     Ok(r.truthy())
 }
 /// zone_localtime: t (whose w is UTC) to zone mode by zone.utc_to_local; false when zone has none
+// slots: t zone secs tm local off (the zone's methods are Ruby calls)
 fn zone_localtime(c: &mut Ctx, t: Value, zone: Value) -> Result<bool, Esc> {
-    let secs = secs_of(c, rt(c, t).w);
-    let w = ex_mul(c, secs, ns());
-    let tm = new_time(c, c.vm().c_time.get(), w, UTC, NIL);
-    let Some(local) = crate::string::check_funcall_args(c, zone, intern(b"utc_to_local"), &[tm])? else { return Ok(false) };
-    let ls = extract_vtm(c, local)?;
-    let off = ex_sub(c, ls, secs);
-    validate_off(c, off)?;
-    let dst = zone_dst(c, zone, tm)?;
-    let r = rt_mut(c, t); r.mode = ZONE; r.off = off; r.zone = zone; r.dst = dst;
-    Ok(true)
+    c.park(6, |c, p| {
+        p.set(0, t); p.set(1, zone);
+        p.set(2, secs_of(c, rt(c, t).w));
+        let w = ex_mul(c, p.get(2), ns());
+        p.set(3, new_time(c, c.vm().c_time.get(), w, UTC, NIL));
+        let Some(local) = crate::string::check_funcall_args(c, p.get(1), intern(b"utc_to_local"), &[p.get(3)])? else { return Ok(false) };
+        p.set(4, local);
+        let ls = extract_vtm(c, local)?;
+        p.set(5, ex_sub(c, ls, p.get(2)));
+        validate_off(c, p.get(5))?;
+        let dst = zone_dst(c, p.get(1), p.get(3))?;
+        let (off, zone) = (p.get(5), p.get(1));
+        let r = rt_mut(c, p.get(0)); r.mode = ZONE; r.off = off; r.zone = zone; r.dst = dst;
+        Ok(true)
+    })
 }
 /// zone_timelocal: wall clock seconds l (+ subsec) in zone -> t by zone.local_to_utc; false when zone has none
+// slots: t zone l sub tm u off
 fn zone_timelocal(c: &mut Ctx, t: Value, zone: Value, l: Value, sub: Value) -> Result<bool, Esc> {
-    let w = ex_mul(c, l, ns());
-    let tm = new_time(c, c.vm().c_time.get(), w, UTC, NIL);
-    let Some(utc) = crate::string::check_funcall_args(c, zone, intern(b"local_to_utc"), &[tm])? else { return Ok(false) };
-    let u = extract_time(c, utc)?;
-    let off = ex_sub(c, l, u);
-    validate_off(c, off)?;
-    let x = ex_add(c, u, sub); let w = ex_mul(c, x, ns());
-    let dst = zone_dst(c, zone, tm)?;
-    let r = rt_mut(c, t); r.w = w; r.mode = ZONE; r.off = off; r.zone = zone; r.dst = dst;
-    Ok(true)
+    c.park(7, |c, p| {
+        p.set(0, t); p.set(1, zone); p.set(2, l); p.set(3, sub);
+        let w = ex_mul(c, l, ns());
+        p.set(4, new_time(c, c.vm().c_time.get(), w, UTC, NIL));
+        let Some(utc) = crate::string::check_funcall_args(c, p.get(1), intern(b"local_to_utc"), &[p.get(4)])? else { return Ok(false) };
+        p.set(5, extract_time(c, utc)?);
+        p.set(6, ex_sub(c, p.get(2), p.get(5)));
+        validate_off(c, p.get(6))?;
+        let dst = zone_dst(c, p.get(1), p.get(4))?;
+        let x = ex_add(c, p.get(5), p.get(3)); let w = ex_mul(c, x, ns());
+        let (off, zone) = (p.get(6), p.get(1));
+        let r = rt_mut(c, p.get(0)); r.w = w; r.mode = ZONE; r.off = off; r.zone = zone; r.dst = dst;
+        Ok(true)
+    })
 }
 /// find_timezone: the class's .find_timezone(zone), or nil
 fn find_timezone(c: &mut Ctx, t: Value, zone: Value) -> RV {
@@ -111,8 +125,12 @@ fn cache_local(c: &mut Ctx, t: Value) {
     let r = rt(c, t);
     if r.mode != LOCAL || r.off != NIL { return; }
     let (o, d, z) = local_info(secs_floor(c, r.w));
-    let zs = c.str_new_enc(z.as_bytes(), crate::object::ENC_ASCII);
-    let r = rt_mut(c, t); r.off = Value::fix(o); r.dst = d; r.zone = zs;
+    // t parked while the zone name is made (Time.local's t is new)
+    c.park_low(1, |c, p| {
+        p.set(0, t);
+        let zs = c.str_new_enc(z.as_bytes(), crate::object::ENC_ASCII);
+        let r = rt_mut(c, p.get(0)); r.off = Value::fix(o); r.dst = d; r.zone = zs;
+    })
 }
 /// (seconds, nanoseconds) of a Time (subnanosecond part dropped)
 pub fn time_to_ns(c: &mut Ctx, v: Value) -> Option<(i64, i64)> {
@@ -156,14 +174,16 @@ fn local_info(t: i128) -> (i64, bool, String) {
     crate::builtins::sys::local_tm(s2 as i64)
 }
 fn secs_floor(c: &mut Ctx, w: Value) -> i128 {
+    if w.is_fixnum() { return w.as_fix().div_euclid(NS) as i128; }
     let f = secs_of(c, w);
     if f.is_fixnum() { f.as_fix() as i128 } else { c.to_big(f).to_string_radix(10).parse::<i128>().unwrap_or(if isneg(c, f) { i128::MIN / 4 } else { i128::MAX / 4 }) }
 }
 fn int_of(c: &mut Ctx, v: i128) -> Value { c.int_from_i128(v) }
 fn i128_of(c: &Ctx, v: Value) -> i128 { if v.is_fixnum() { v.as_fix() as i128 } else { c.to_big(v).to_string_radix(10).parse::<i128>().unwrap_or(0) } }
 
+// t's w and off are held by its Time; the local seconds are made after the offset (secs_floor allocates for a
+// Rational w), each intermediate consumed before the next allocation
 fn vtm_of(c: &mut Ctx, t: RTime) -> Vtm {
-    let secs = ex_div(c, t.w, ns());
     let (off, isdst, zone) = match t.mode {
         UTC => (Value::fix(0), false, Some("UTC".to_string())),
         FIXED => (t.off, false, if is_string(t.zone) { Some(String::from_utf8_lossy(c.str_bytes(t.zone)).into_owned()) } else { None }),
@@ -171,8 +191,11 @@ fn vtm_of(c: &mut Ctx, t: RTime) -> Vtm {
         _ if t.off != NIL => (t.off, t.dst, Some(String::from_utf8_lossy(c.str_bytes(t.zone)).into_owned())),
         _ => { let (o, d, z) = local_info(secs_floor(c, t.w)); (Value::fix(o), d, Some(z)) }
     };
-    let x = ex_add(c, secs, off); let local = ex_floor(c, x);
-    let s = i128_of(c, local);
+    let s = if t.w.is_fixnum() && off.is_fixnum() { t.w.as_fix().div_euclid(NS) as i128 + off.as_fix() as i128 } else {
+        let secs = ex_div(c, t.w, ns());
+        let x = ex_add(c, secs, off); let local = ex_floor(c, x);
+        i128_of(c, local)
+    };
     let days = s.div_euclid(86400); let rem = s.rem_euclid(86400);
     let (y, m, d) = civil_from_days(days);
     let yday = days - days_from_civil(y, 1, 1) + 1;
@@ -309,10 +332,15 @@ fn time_arg(c: &mut Ctx, argv: &[Value]) -> Result<Args, Esc> {
     validate(c, &a)?;
     Ok(a)
 }
+/// off is rooted by the caller; a Rational subsecond is parked while the seconds are made
 fn args_to_w(c: &mut Ctx, a: &Args, off: Option<Value>) -> Value {
+    if a.sub.is_fixnum() { args_to_w_p(c, a, off, a.sub, None) } else { c.park_low(1, |c, p| { p.set(0, a.sub); args_to_w_p(c, a, off, a.sub, Some(p.slot(0))) }) }
+}
+fn args_to_w_p(c: &mut Ctx, a: &Args, off: Option<Value>, sub: Value, ps: Option<&crate::slots::Slot>) -> Value {
     let l = timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec);
     let secs = match off { Some(o) => { let x = int_of(c, l); ex_sub(c, x, o) } None => int_of(c, local_to_utc(l, a.isdst)) };
-    let x = ex_add(c, secs, a.sub); ex_mul(c, x, ns())
+    let sub = ps.map_or(sub, |s| s.get());
+    let x = ex_add(c, secs, sub); ex_mul(c, x, ns())
 }
 fn t_mk(c: &mut Ctx, slf: Value, a: &[Value], utc: bool) -> RV {
     let args = time_arg(c, a)?;
@@ -384,8 +412,17 @@ fn t_now(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     let w = c.int_from_i128(d.as_secs() as i128 * NS as i128 + d.subsec_nanos() as i128);
     let t = new_time(c, slf, w, LOCAL, NIL);
-    if let Some(h) = kw_arg(c, a) { if let Some(z) = crate::hash::hash_get_opt(c, h, sym_value("in"))? { if z != NIL { zonelocal(c, t, z)?; } } }
-    Ok(t)
+    match kw_arg(c, a) { Some(h) => in_zone(c, t, h), None => Ok(t) }
+}
+/// a new Time t with the `in:` of keywords h applied (t parked across the zone's calls)
+#[cold]
+#[inline(never)]
+fn in_zone(c: &mut Ctx, t: Value, h: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, t);
+        if let Some(z) = crate::hash::hash_get_opt(c, h, sym_value("in"))? { if z != NIL { zonelocal(c, p.get(0), z)?; } }
+        Ok(p.get(0))
+    })
 }
 fn get_scale(c: &mut Ctx, unit: Value) -> Result<i64, Esc> {
     if unit.is_sym() {
@@ -402,36 +439,44 @@ fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 3)?;
     let t = if a.len() >= 2 {
         let scale = get_scale(c, a.get(2).copied().unwrap_or(sym_value("microsecond")))?;
-        let x = num_exact(c, a[0])?; let sub = num_exact(c, a[1])?;
-        let xw = ex_mul(c, x, ns()); let sw = ex_mul(c, sub, ns()); let sw = ex_div(c, sw, Value::fix(scale));
-        let w = ex_add(c, xw, sw);
-        new_time(c, slf, w, LOCAL, NIL)
+        // slots: x sub xw (num_exact makes a Rational of a Float)
+        c.park(3, |c, p| {
+            p.set(0, num_exact(c, a[0])?); p.set(1, num_exact(c, a[1])?);
+            p.set(2, ex_mul(c, p.get(0), ns()));
+            let sw = ex_mul(c, p.get(1), ns()); let sw = ex_div(c, sw, Value::fix(scale));
+            let w = ex_add(c, p.get(2), sw);
+            Ok(new_time(c, slf, w, LOCAL, NIL))
+        })?
     } else if is_time(c, a[0]) {
         let w = rt(c, a[0]).w; copy_time(c, slf, a[0], w)?
     } else {
         let x = num_exact(c, a[0])?;
         let w = ex_mul(c, x, ns()); new_time(c, slf, w, LOCAL, NIL)
     };
-    if let Some(h) = kw { if let Some(z) = crate::hash::hash_get_opt(c, h, sym_value("in"))? { if z != NIL { zonelocal(c, t, z)?; } } }
-    Ok(t)
+    match kw { Some(h) => in_zone(c, t, h), None => Ok(t) }
 }
 
-fn init_vtm(c: &mut Ctx, slf: Value, mut a: Args, zone: Value) -> RV {
+// slots: sub zone off l (an offset or a zone object's result may be new; the zone's methods are Ruby calls)
+fn init_vtm(c: &mut Ctx, slf: Value, a: Args, zone: Value) -> RV {
+    c.park(4, |c, p| { p.set(0, a.sub); p.set(1, zone); init_vtm_p(c, slf, a, p) })
+}
+fn init_vtm_p(c: &mut Ctx, slf: Value, mut a: Args, p: crate::gc::Park<'_>) -> RV {
     a.isdst = None;
-    let mut off = None; let mut utc = false;
+    let zone = p.get(1);
+    let mut off = false; let mut utc = false;
     if zone != NIL {
         if zone == sym_value("dst") { a.isdst = Some(true); }
         else if zone == sym_value("std") { a.isdst = Some(false); }
         else if maybe_tzobj_p(zone) {
             validate(c, &a)?;
-            let l = int_of(c, timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec));
-            if zone_timelocal(c, slf, zone, l, a.sub)? { return Ok(slf); }
-            match utc_offset_arg(c, zone)? {
+            p.set(3, int_of(c, timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec)));
+            if zone_timelocal(c, slf, p.get(1), p.get(3), p.get(0))? { return Ok(slf); }
+            match utc_offset_arg(c, p.get(1))? {
                 Some(Off::Utc) => utc = true,
-                Some(Off::Fixed(o)) => off = Some(o),
+                Some(Off::Fixed(o)) => { p.set(2, o); off = true; }
                 None => {
-                    let z = find_timezone(c, slf, zone)?;
-                    if z == NIL || !zone_timelocal(c, slf, z, l, a.sub)? { return invalid_utc_offset(c, zone); }
+                    let z = find_timezone(c, slf, p.get(1))?;
+                    if z == NIL || !zone_timelocal(c, slf, z, p.get(3), p.get(0))? { return invalid_utc_offset(c, p.get(1)); }
                     return Ok(slf);
                 }
             }
@@ -439,28 +484,33 @@ fn init_vtm(c: &mut Ctx, slf: Value, mut a: Args, zone: Value) -> RV {
         else {
             match utc_offset_arg(c, zone)? {
                 Some(Off::Utc) => utc = true,
-                Some(Off::Fixed(o)) => off = Some(o),
+                Some(Off::Fixed(o)) => { p.set(2, o); off = true; }
                 None => {
-                    let z = find_timezone(c, slf, zone)?;
-                    if z == NIL { return invalid_utc_offset(c, zone); }
+                    let z = find_timezone(c, slf, p.get(1))?;
+                    if z == NIL { return invalid_utc_offset(c, p.get(1)); }
+                    p.set(3, z);
                     validate(c, &a)?;
                     let l = int_of(c, timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec));
-                    if !zone_timelocal(c, slf, z, l, a.sub)? { return invalid_utc_offset(c, zone); }
+                    if !zone_timelocal(c, slf, p.get(3), l, p.get(0))? { return invalid_utc_offset(c, p.get(1)); }
                     return Ok(slf);
                 }
             }
         }
     }
+    a.sub = p.get(0);
     validate(c, &a)?;
-    if let Some(o) = off { validate_off(c, o)?; }
-    let (mode, o) = if utc { (UTC, Some(Value::fix(0))) } else if off.is_some() { (FIXED, off) } else { (LOCAL, None) };
+    if off { validate_off(c, p.get(2))?; }
+    let (mode, o) = if utc { (UTC, Some(Value::fix(0))) } else if off { (FIXED, Some(p.get(2))) } else { (LOCAL, None) };
     let w = args_to_w(c, &a, o);
-    let t = rt_mut(c, slf); t.w = w; t.mode = mode; t.off = if mode == FIXED { o.unwrap_or(NIL) } else { NIL };
+    let o = if mode == FIXED { p.get(2) } else { NIL };
+    let t = rt_mut(c, slf); t.w = w; t.mode = mode; t.off = o;
     cache_local(c, slf);
     Ok(slf)
 }
 fn parse_err<T>(c: &mut Ctx, s2: Value) -> Result<T, Esc> { let ins = inspect_str(c, s2)?; arg_err(c, format!("can't parse: {}", ins)) }
-fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>) -> RV {
+// the subsecond (and its power of ten) in ps while the zone name is made
+fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>) -> RV { c.park(1, |c, p| init_parse_p(c, slf, sv, zone, prec, p.slot(0))) }
+fn init_parse_p(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>, ps: &crate::slots::Slot) -> RV {
     if !crate::builtins::encoding::ascii_compat(c.str_enc(sv)) { return arg_err(c, "time string should have ASCII compatible encoding"); }
     let b = c.str_bytes(sv).to_vec();
     let sp = |x: u8| matches!(x, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
@@ -511,8 +561,9 @@ fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usiz
                 while i < b.len() && b[i].is_ascii_digit() && prec.map(|p| n < p).unwrap_or(true) { i += 1; n += 1; }
                 if n == 0 { let e = (i + 1).min(b.len()); return arg_err(c, format!("subsecond expected after dot: {}", String::from_utf8_lossy(&b[tp..e]))); }
                 let digits = String::from_utf8_lossy(&b[st..i]).into_owned();
+                ps.set(ipow(c, Value::fix(10), n as u64));
                 let v = c.big_to_value(BigInt::parse(&digits, 10).unwrap());
-                let p = ipow(c, Value::fix(10), n as u64); sub = ex_div(c, v, p);
+                sub = ex_div(c, v, ps.get()); ps.set(sub);
                 while i < b.len() && b[i].is_ascii_digit() { i += 1; }
             }
             break;
@@ -524,7 +575,7 @@ fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usiz
         let mut zone = zone;
         if ze > zs { zone = c.str_new(&b[zs..ze]); }
         else if hour == -1 { return arg_err(c, "no time information"); }
-        let a = Args { year, mon: if mon < 0 { 1 } else { mon }, mday: if mday < 0 { 1 } else { mday }, hour: hour.max(0), min: min.max(0), sec: sec.max(0), sub: if sub == NIL { Value::fix(0) } else { sub }, isdst: None };
+        let a = Args { year, mon: if mon < 0 { 1 } else { mon }, mday: if mday < 0 { 1 } else { mday }, hour: hour.max(0), min: min.max(0), sec: sec.max(0), sub: if sub == NIL { Value::fix(0) } else { ps.get() }, isdst: None };
         return init_vtm(c, slf, a, zone);
     }
     let a = Args { year, mon: 1, mday: 1, hour: 0, min: 0, sec: 0, sub: Value::fix(0), isdst: None };
@@ -618,7 +669,7 @@ fn t_localtime(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 fn t_getlocal(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     // time_dup, then localtime
     let n = dup_data(c, slf)?.expect("a Time");
-    t_localtime(c, n, a, b)
+    c.park(1, |c, p| { p.set(0, n); t_localtime(c, n, a, b)?; Ok(p.get(0)) })
 }
 
 // ---- arithmetic / comparison ----------------------------------------------------------------
@@ -668,16 +719,20 @@ fn ndigits_den(c: &mut Ctx, a: &[Value]) -> RV {
         }
     }
 }
+// slots: den v (x = w / ns is made after den, h after v)
 fn t_round_impl(c: &mut Ctx, slf: Value, a: &[Value], mode: u8) -> RV {
     let den = ndigits_den(c, a)?;
-    let x = ex_div(c, rt(c, slf).w, ns());
-    let v = ex_mod(c, x, den);
-    let up = |c: &mut Ctx| { let d = ex_sub(c, den, v); time_add(c, slf, d, 1) };
-    match mode {
-        b'f' => time_add(c, slf, v, -1),
-        b'c' => { if ex_cmp(c, v, Value::fix(0)) == Ordering::Equal { time_add(c, slf, v, 1) } else { up(c) } }
-        _ => { let h = ex_div(c, den, Value::fix(2)); if ex_cmp(c, v, h) == Ordering::Less { time_add(c, slf, v, -1) } else { up(c) } }
-    }
+    c.park(2, |c, p| {
+        p.set(0, den);
+        let x = ex_div(c, rt(c, slf).w, ns());
+        p.set(1, ex_mod(c, x, p.get(0)));
+        let up = |c: &mut Ctx| { let d = ex_sub(c, p.get(0), p.get(1)); time_add(c, slf, d, 1) };
+        match mode {
+            b'f' => time_add(c, slf, p.get(1), -1),
+            b'c' => { if ex_cmp(c, p.get(1), Value::fix(0)) == Ordering::Equal { time_add(c, slf, p.get(1), 1) } else { up(c) } }
+            _ => { let h = ex_div(c, p.get(0), Value::fix(2)); if ex_cmp(c, p.get(1), h) == Ordering::Less { time_add(c, slf, p.get(1), -1) } else { up(c) } }
+        }
+    })
 }
 fn t_round(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { t_round_impl(c, slf, a, b'r') }
 fn t_floor(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { t_round_impl(c, slf, a, b'f') }
@@ -687,12 +742,14 @@ fn t_ceil(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { t_round_impl(c,
 
 fn off_secs_rounded(c: &mut Ctx, off: Value) -> i64 {
     if off.is_fixnum() { return off.as_fix(); }
-    // Rational#round: half away from zero
-    let half = rat_raw(c, Value::fix(1), Value::fix(2));
+    // Rational#round: half away from zero; off is held by its Time, |off| parked while 1/2 is made
     let neg = ex_cmp(c, off, Value::fix(0)) == Ordering::Less;
-    let a = if neg { ex_sub(c, Value::fix(0), off) } else { off };
-    let x = ex_add(c, a, half);
-    let f = ex_floor(c, x);
+    let f = c.park_low(1, |c, p| {
+        p.set(0, if neg { ex_sub(c, Value::fix(0), off) } else { off });
+        let half = rat_raw(c, Value::fix(1), Value::fix(2));
+        let x = ex_add(c, p.get(0), half);
+        ex_floor(c, x)
+    });
     let f = if f.is_fixnum() { f.as_fix() } else { 0 };
     if neg { -f } else { f }
 }
@@ -883,9 +940,14 @@ fn strftime_into(c: &mut Ctx, out: &mut Out, t: &RTime, v: &Vtm, fmt: &[u8]) -> 
 }
 /// floor(subsecond * 10**p)
 fn subsec_digits(c: &mut Ctx, t: RTime, p: usize) -> Value {
-    let n = subns(c, t); let sub = ex_div(c, n, ns());
-    let m = ipow(c, Value::fix(10), p as u64); let x = ex_mul(c, sub, m);
-    ex_floor(c, x)
+    if t.w.is_fixnum() && p <= 9 { return Value::fix(t.w.as_fix().rem_euclid(NS) / 10i64.pow(9 - p as u32)); }
+    // 10**p parked while the subsecond is made
+    c.park_low(1, |c, s| {
+        s.set(0, ipow(c, Value::fix(10), p as u64));
+        let n = subns(c, t); let sub = ex_div(c, n, ns());
+        let x = ex_mul(c, sub, s.get(0));
+        ex_floor(c, x)
+    })
 }
 /// %Z of a zone object (4.0.10): the result takes the name's encoding when compatible, else the name is
 /// converted to the format's encoding (undef / invalid replaced).
@@ -905,10 +967,13 @@ fn zone_for(c: &mut Ctx, out: &mut Out, z: Value) -> Result<Vec<u8>, Esc> {
 fn zone_abbr(c: &mut Ctx, t: &RTime) -> Result<Option<Value>, Esc> {
     let z = t.zone;
     let r = if is_string(z) { z } else {
-        let tm = new_time(c, c.vm().c_time.get(), t.w, UTC, NIL);
-        if respond_to(c, z, intern(b"abbr"), true) { funcall(c, z, intern(b"abbr"), &[tm], std::ptr::null())? }
-        else if respond_to(c, z, intern(b"strftime"), true) { { let f = c.str_new(b"%Z"); funcall(c, z, intern(b"strftime"), &[f, tm], std::ptr::null())? } }
-        else if respond_to(c, z, s::name, true) { funcall(c, z, s::name, &[], std::ptr::null())? } else { NIL }
+        // tm parked across respond_to? and the format String
+        c.park(1, |c, p| {
+            p.set(0, new_time(c, c.vm().c_time.get(), t.w, UTC, NIL));
+            Ok(if respond_to(c, z, intern(b"abbr"), true) { funcall(c, z, intern(b"abbr"), &[p.get(0)], std::ptr::null())? }
+            else if respond_to(c, z, intern(b"strftime"), true) { { let f = c.str_new(b"%Z"); funcall(c, z, intern(b"strftime"), &[f, p.get(0)], std::ptr::null())? } }
+            else if respond_to(c, z, s::name, true) { funcall(c, z, s::name, &[], std::ptr::null())? } else { NIL })
+        })?
     };
     let sv = funcall(c, r, s::to_s, &[], std::ptr::null())?;
     Ok(if is_string(sv) { Some(sv) } else { None })
@@ -958,30 +1023,36 @@ fn t_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn t_to_a(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let v = vtm_of(c, rt(c, slf));
-    let z = t_zone(c, slf, &[], Blk::NONE)?;
-    let y = int_of(c, v.year);
-    Ok(c.ary_from_vec(vec![Value::fix(v.sec), Value::fix(v.min), Value::fix(v.hour), Value::fix(v.mday), Value::fix(v.mon), y, Value::fix(v.wday), Value::fix(v.yday), Value::bool(v.isdst), z]))
+    // the zone name parked while the year (a Bignum when large) and the Array are made
+    c.park(1, |c, p| {
+        p.set(0, t_zone(c, slf, &[], Blk::NONE)?);
+        let y = int_of(c, v.year);
+        Ok(c.ary_from_vec(vec![Value::fix(v.sec), Value::fix(v.min), Value::fix(v.hour), Value::fix(v.mday), Value::fix(v.mon), y, Value::fix(v.wday), Value::fix(v.yday), Value::bool(v.isdst), p.get(0)]))
+    })
 }
 fn t_deconstruct_keys(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let v = vtm_of(c, rt(c, slf));
     let keys = ["year", "month", "day", "yday", "wday", "hour", "min", "sec", "subsec", "dst", "zone"];
-    let h = c.hash_new();
     let want = a[0];
     if want != NIL && !is_array(want) { let cn = class_name_for_err(c, want); return type_err(c, format!("wrong argument type {} (expected Array or nil)", cn)); }
     // the requested keys in their order
     let order: Vec<&str> = if want == NIL { keys.to_vec() } else {
         c.ary(want).to_vec().into_iter().filter_map(|w| keys.iter().copied().find(|k| sym_value(k) == w)).collect()
     };
-    for k in order {
-        let ks = sym_value(k);
-        let val = match k {
-            "year" => int_of(c, v.year), "month" => Value::fix(v.mon), "day" => Value::fix(v.mday), "yday" => Value::fix(v.yday), "wday" => Value::fix(v.wday),
-            "hour" => Value::fix(v.hour), "min" => Value::fix(v.min), "sec" => Value::fix(v.sec), "subsec" => t_subsec(c, slf, &[], Blk::NONE)?,
-            "dst" => Value::bool(v.isdst), _ => t_zone(c, slf, &[], Blk::NONE)?,
-        };
-        crate::hash::hash_set(c, h, ks, val)?;
-    }
-    Ok(h)
+    // the Hash parked while its values are made
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        for k in order {
+            let ks = sym_value(k);
+            let val = match k {
+                "year" => int_of(c, v.year), "month" => Value::fix(v.mon), "day" => Value::fix(v.mday), "yday" => Value::fix(v.yday), "wday" => Value::fix(v.wday),
+                "hour" => Value::fix(v.hour), "min" => Value::fix(v.min), "sec" => Value::fix(v.sec), "subsec" => t_subsec(c, slf, &[], Blk::NONE)?,
+                "dst" => Value::bool(v.isdst), _ => t_zone(c, slf, &[], Blk::NONE)?,
+            };
+            crate::hash::hash_set(c, p.get(0), ks, val)?;
+        }
+        Ok(p.get(0))
+    })
 }
 fn t_xmlschema(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
