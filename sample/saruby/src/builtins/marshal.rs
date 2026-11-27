@@ -734,16 +734,22 @@ impl Loader<'_> {
             b'"' => { let s = self.r_string(c)?; let v = self.entry(c, s); self.leave(c, v, partial)? }
             b'/' => {
                 let str = self.r_string(c)?;
-                let opts = self.byte(c)? as u32;
-                let idx = self.prepare(c);
-                let mut has_enc = false;
-                if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, str, &mut has_enc)?; *iv = false; }
-                let b = if has_enc { c.str_bytes(str).to_vec() } else { strip_18_escapes(c.str_bytes(str)) };
-                let e = c.str_enc(str);
-                let re = crate::regexp::regexp_new_enc(c, &b, e, opts)?;
-                if klass != NIL { obj_set_klass(re, klass); }
-                for (n, x) in ivar_list(c, str) { if !ivar_defined(c, re, n) { ivar_set_raw(c, re, n, x); } }
-                let v = self.entry0(c, re, idx);
+                // the source String (in no table) is kept while its ivars are read and the Regexp is made
+                let v = crate::gc::result_slot(c, |c, ss| {
+                    ss.set(str);
+                    let opts = self.byte(c)? as u32;
+                    let idx = self.prepare(c);
+                    let mut has_enc = false;
+                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, str, &mut has_enc)?; *iv = false; }
+                    let str = crate::gc::kept(ss, str);
+                    let b = if has_enc { c.str_bytes(str).to_vec() } else { strip_18_escapes(c.str_bytes(str)) };
+                    let e = c.str_enc(str);
+                    let re = crate::regexp::regexp_new_enc(c, &b, e, opts)?;
+                    if klass != NIL { obj_set_klass(re, klass); }
+                    let str = crate::gc::kept(ss, str);
+                    for (n, x) in ivar_list(c, str) { if !ivar_defined(c, re, n) { ivar_set_raw(c, re, n, x); } }
+                    Ok(self.entry0(c, re, idx))
+                })?;
                 self.leave(c, v, partial)?
             }
             b'[' => {
@@ -818,9 +824,10 @@ impl Loader<'_> {
                     self.post_proc(c, v)?
                 } else {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
+                    // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
+                    let v = self.entry(c, v);
                     if extmod != NIL { let n = c.ary_len(extmod); for i in (0..n).rev() { let m = c.ary_get(extmod, i); extend_object(c, v, m)?; } }
                     if !respond_to(c, v, intern(b"marshal_load"), true) { return type_err(c, format!("instance of {} needs to have method 'marshal_load'", ps(&name))); }
-                    let v = self.entry(c, v);
                     let d = self.object(c)?;
                     funcall(c, v, intern(b"marshal_load"), &[d], std::ptr::null())?;
                     for (n, x) in ivar_list(c, d) { if !ivar_defined(c, v, n) { ivar_set_raw(c, v, n, x); } }
