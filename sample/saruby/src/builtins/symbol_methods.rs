@@ -23,6 +23,7 @@ fn sym_name(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let k = s.as_sym();
     if let Some(&v) = c.vm().sym_names.borrow().get(&k) { return Ok(v); }
     let v = sym_str_v(c, s); obj_set_flags(v, FL_FROZEN);
+    let v = crate::gc::fixed(c, v);
     c.vm().sym_names.borrow_mut().insert(k, v);
     Ok(v)
 }

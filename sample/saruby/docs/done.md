@@ -32,6 +32,8 @@ todo.md から移した済みの項目。本文は元のまま（todo.md の節�
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
+- [x] ノードが番地で持つオブジェクト（`node_values` / `frozen_lits` / `symproc_cache` / `sym_names` / `enc_objs`）は、今は表を ambiguous な語として渡してページごと pin している（`gc::visit_held_by_address`）。確保の場所で `gc::alloc_fixed` に変える（pin したページの穴は fixed 確保にしか使われない）
+  - 2026-11-27 LF agent（branch worktree-agent-a61c5017d8443f36d）: `gc::fixed`（作った直後のオブジェクトを non-moving 空間へ 1 回移す。gc-copy 以外では恒等）をリテラル・pool・Symbol#name・Encoding の確保の場所に。`visit_held_by_address` は削除。symproc の Proc は動いてよい（訪問される cache だけが持つ）。agent が確かめたこと: wide_string_methods_1123c（GC=copy gc_check + stress）の命令数 168.6G → 146.5G、既定 build は関数サイズ全部同じ・変更した関数の機械語も同じ、7 構成で警告 0、gc_test 24 本、heap_audit 396、t/hand GC=copy 全体と stress の 8 本に 1 本で base と同じ（差は pid・一時ディレクトリ）。trial README「Literals in the non-moving space」
 - [x] `while` の中で、Hash リテラルや呼び出し引数の中の `next` が、1 回ごとに値スタックの slot を 1 つ漏らす（`node_while` が sp を戻さない）。長いループは SystemStackError になる。hot loop なので、性能を測ってから直す（phase 1f agent が見つけた、2026-11-27）
   - 2026-11-27 修正を master に merge（branch pf2 378630d）: 本体に next / break / redo を持つ while / until だけ `node_while_sp` / `node_dowhile_sp`（sp を戻す）にし、他の loop は元の node のまま。sp4 は fannkuch AOT +0.232 %（5 回、ばらつき 0.000 %。agent の計測。lead が受け入れ: 互換 > 性能）、他の行は ±0.005 % 以内。lead がマージ後に確かめたこと: 6 構成で警告 0、heap_audit 396、trial の t/pf_core.rb（各 1000 万回）が AOT / --plain / CRuby master で一致（39d4b2c は SystemStackError）、GC=copy と gc_check + stress（PF_N=10000）でも一致、t/hand 2248 本は既定でも GC=copy でも panic 0・abort 0、AOT 282 本、reuse / aot_fork PASS、t/cov 31 pass / 7 fail
 - （親項目 [todo.md に残した open 項目]: 番地キーの表: 2026-11-27 checkpoint（branch moving-gc-s5-c1 61b3a8b → c2 79444f3 → c3 c99655a、master 0eed29…）

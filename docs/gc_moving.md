@@ -173,7 +173,10 @@ statically at the call site, so the fast path of ordinary allocation is unchange
   literals, Bignum literals (`LitCache.v`), `node_values`, `ConstCache.val` targets are arbitrary
   objects — for those the cache is reset on move instead (section 5), because a constant can hold any
   object.  Literals are allocated by the node's first execution (`srb_*_lit`), so the site knows.
+  In saruby the site makes the object as usual and `gc::fixed` copies it into the non-moving space once,
+  before anything else has its address (13.4).
 * **Dynamic Symbols' backing strings** (`sym_names`): read from nodes by `Symbol#name` caching.
+  (Symbol#to_proc's Procs, `symproc_cache`, stay in the moving space: only the visited cache holds them.)
 * **Encoding objects** (`Vm.enc_objs`, indexed by encoding id; rooted through `pinned`): a fixed, small
   set read by index on hot paths.  The tables that copy class or Encoding addresses (`enc_objs`,
   `inline_builtin` `BI_ME`, thousands of entries) are not visited as roots: they hold classes and Encodings
@@ -600,10 +603,18 @@ die; its holes serve only fixed allocations.
   FL_HAS_ID` on the copy).
 * Identity hashes (`hash.rs identity_hash`, `Kernel#hash`'s table hash and `Kernel#hash` itself) go through
   the object id of a heap object under every backend (`vm::object_id`, the address-table audit's C1); immediates hash their bits.
-* Literals and other objects nodes hold by address (`node_values`, `frozen_lits`, `symproc_cache`, `sym_names`,
-  `enc_objs`): `gc::visit_held_by_address` passes the tables as ambiguous words at each collection, so their pages
-  are pinned before the first collection that could move them.  Todo: allocate them with `alloc_fixed` at their
-  sites; pinning keeps a 64 KiB page per group of literals with its holes unused.
+* Literals and other objects nodes hold by address (`LitCache.v` and `node_values`, the `frozen_lits` pool,
+  `sym_names`, `enc_objs`): made by the usual allocation at their site, then `gc::fixed(c, v)` moves the fresh
+  object into the non-moving space once (body taken out with `mem::replace`, `alloc_fixed`, side tables rekeyed);
+  the husk left behind has no class, flags or payload (under gc_check its class is the PROT_NONE poison, so a stale
+  use faults; `scan_edges` and `each_object` skip it).  The sites: `rt.rs` `srb_fstr`, `srb_regex_lit`,
+  `srb_dregex` (`//o`), `srb_biglit`, `srb_range_lit`, `defined_str`; `String#-@`, marshal `interned_str` (their
+  fresh copies), `Symbol#name`, Encoding init.  Each makes the object in the same function and stores it nowhere
+  first.  A pool entry `String#-@` registered from a frozen receiver (the receiver itself, held by others) is
+  `gc::pin`ned where a literal site takes it.  The tables are exact roots (`vm::visit_roots`).  `symproc_cache`'s
+  Procs move: only that cache holds them, and a Proc's block holds its own address (`proc_val`), which a copy
+  outside a collection would leave stale.  (Until LF, `gc::visit_held_by_address` passed all five tables as
+  ambiguous words at each collection, pinning their pages.)
 * `ConstCache.val`: `const_serial` is bumped by each collection of a `GC=copy` build, so every cache refills.
 * Address-keyed tables that live across a GC point (Ractor `seen`, marshal tables...): the builtins audit; the hook
   on the collector's side is `sweep_weak` — `w.alive(&mut slot)` gives a weak slot's new address, and a strong table

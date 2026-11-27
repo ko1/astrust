@@ -53,7 +53,7 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
     - [x] `kernel.rs make_exception_from_args` が args を GC 点の後に読む → CT-1 で入口で park（試験 trial `t/ct_raise_args.rb`、修正前も stress で通る）
     - [ ] `exception.rs raise_errno`（→ make_exception → ivar_set_raw）は precise zone の中で root にならない（m_set_winsize を precise_cfunc にしたら gc_check + stress で SIGSEGV）。raise_msg と同じく conservative zone に
   - [ ] cfunc の引数が 7 個以上のとき `with_args` が Vec に複製する（走査されない）。GC=copy では暫定で 32 個まで機械スタック上の配列に（`stack.rs`、feature gc-copy の中だけ）。33 個以上はまだ Vec。phase 1c（cfunc ABI を slot 渡しに）で消す
-  - [ ] ノードが番地で持つオブジェクト（`node_values` / `frozen_lits` / `symproc_cache` / `sym_names` / `enc_objs`）は、今は表を ambiguous な語として渡してページごと pin している（`gc::visit_held_by_address`）。確保の場所で `gc::alloc_fixed` に変える（pin したページの穴は fixed 確保にしか使われない）
+  - [ ] GC=copy gc_check + stress の残りの費用は複写そのもの: wide_string_methods_1123c で Forwarder::visit 70 %（LF の後）、命令数は marksweep gc_check + stress の 3.4 倍（146.5G / 43.3G）。trial README「Literals in the non-moving space」
   - [ ] `ConstCache.val`: 今は collection 毎に `const_serial` を進めて全キャッシュを引き直させている。visit される slot に置く（gc_moving.md 5）
   - [ ] finalize のための旧ページ全走査を減らす（gc_moving.md 6.3: payload を持つオブジェクトの数をページ毎に数え、0 のページは歩かない）。sp4 で binary_trees の GC 時間 marksweep 7.1 ms（22 回）→ copy 14.5 ms（6 回）、gc_wb 6.0 → 9.1、gen_gc 26.5 → 34.0
   - [ ] 確保窓 16 MiB（koruby と同じ既定）は小さいベンチで不利: nesteddata 47.3 ms（marksweep）→ 64.8（16 MiB）/ 49.4（`ASTRO_GC_THRESHOLD_MIN` 1 MiB）、page fault 2055 → 11620 / 2298。既定値をどうするかは koruby と並べて決める
