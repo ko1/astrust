@@ -358,7 +358,7 @@ pub fn DISPATCH_node_and(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_and");
     let u = node_u::<node_and_struct>(n);
 
-    EVAL_node_and::<Dyn, Dyn>(c, n, fp, u.a, u.b)
+    EVAL_node_and::<Dyn, Dyn>(c, n, fp, u.lhs, u.rhs)
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -366,7 +366,7 @@ pub fn DISPATCH_node_or(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_or");
     let u = node_u::<node_or_struct>(n);
 
-    EVAL_node_or::<Dyn, Dyn>(c, n, fp, u.a, u.b)
+    EVAL_node_or::<Dyn, Dyn>(c, n, fp, u.lhs, u.rhs)
 }
 
 #[allow(non_snake_case, unused_variables)]

@@ -1349,11 +1349,11 @@ fn SPECIALIZE_node_and(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_and_struct>(n);
-    let t_a = specialize_node(sc, u.a);
-    let t_b = specialize_node(sc, u.b);
+    let t_lhs = specialize_node(sc, u.lhs);
+    let t_rhs = specialize_node(sc, u.rhs);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.a));
-    a.push(child_ptr_expr(n, u.b));
+    a.push(child_ptr_expr(n, u.lhs));
+    a.push(child_ptr_expr(n, u.rhs));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1361,11 +1361,11 @@ fn SPECIALIZE_node_and(sc: &mut SpecCtx, n: NodePtr) -> String {
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_and_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_and{}({})\n    }}\n", format!("::<{}, {}>", t_a, t_b), a.join(", ")));
+    body.push_str(&format!("        EVAL_node_and{}({})\n    }}\n", format!("::<{}, {}>", t_lhs, t_rhs), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_and_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_TEST_node_and{}({})\n    }}\n", format!("::<{}, {}>", t_a, t_b), a.join(", ")));
+    body.push_str(&format!("        EVAL_TEST_node_and{}({})\n    }}\n", format!("::<{}, {}>", t_lhs, t_rhs), a.join(", ")));
 
     body.push_str("}
 ");
@@ -1383,11 +1383,11 @@ fn SPECIALIZE_node_or(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_or_struct>(n);
-    let t_a = specialize_node(sc, u.a);
-    let t_b = specialize_node(sc, u.b);
+    let t_lhs = specialize_node(sc, u.lhs);
+    let t_rhs = specialize_node(sc, u.rhs);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.a));
-    a.push(child_ptr_expr(n, u.b));
+    a.push(child_ptr_expr(n, u.lhs));
+    a.push(child_ptr_expr(n, u.rhs));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1395,11 +1395,11 @@ fn SPECIALIZE_node_or(sc: &mut SpecCtx, n: NodePtr) -> String {
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_or_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_or{}({})\n    }}\n", format!("::<{}, {}>", t_a, t_b), a.join(", ")));
+    body.push_str(&format!("        EVAL_node_or{}({})\n    }}\n", format!("::<{}, {}>", t_lhs, t_rhs), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_or_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_TEST_node_or{}({})\n    }}\n", format!("::<{}, {}>", t_a, t_b), a.join(", ")));
+    body.push_str(&format!("        EVAL_TEST_node_or{}({})\n    }}\n", format!("::<{}, {}>", t_lhs, t_rhs), a.join(", ")));
 
     body.push_str("}
 ");

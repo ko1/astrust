@@ -429,25 +429,25 @@ node_if(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, then_b: NODE, else_b: NODE)
 }
 
 NODE_DEF
-node_and(c: &mut Ctx, n: NodePtr, fp: Fp, a: NODE, b: NODE)
+node_and(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NODE, rhs: NODE)
 {
-    let v = EVAL_ARG!(c, a)?;
-    if v.falsy() { Ok(v) } else { EVAL_ARG!(c, b) }
+    let v = EVAL_ARG!(c, lhs)?;
+    if v.falsy() { Ok(v) } else { EVAL_ARG!(c, rhs) }
 }
 NODE_TEST
 {
-    if EVAL_TEST!(c, a)? { EVAL_TEST!(c, b) } else { Ok(false) }
+    if EVAL_TEST!(c, lhs)? { EVAL_TEST!(c, rhs) } else { Ok(false) }
 }
 
 NODE_DEF
-node_or(c: &mut Ctx, n: NodePtr, fp: Fp, a: NODE, b: NODE)
+node_or(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NODE, rhs: NODE)
 {
-    let v = EVAL_ARG!(c, a)?;
-    if v.truthy() { Ok(v) } else { EVAL_ARG!(c, b) }
+    let v = EVAL_ARG!(c, lhs)?;
+    if v.truthy() { Ok(v) } else { EVAL_ARG!(c, rhs) }
 }
 NODE_TEST
 {
-    if EVAL_TEST!(c, a)? { Ok(true) } else { EVAL_TEST!(c, b) }
+    if EVAL_TEST!(c, lhs)? { Ok(true) } else { EVAL_TEST!(c, rhs) }
 }
 
 // [a, b, ...].max / .min of a literal built at run time: CRuby's opt_newarray_send (each element

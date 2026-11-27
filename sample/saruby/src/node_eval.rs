@@ -615,27 +615,27 @@ pub fn EVAL_node_if<D_cond: Disp, D_then_b: Disp, D_else_b: Disp>(c: &mut Ctx, n
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_and<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> RV {
-    let v = <D_a as Disp>::call(c, a, fp)?;
-    if v.falsy() { Ok(v) } else { <D_b as Disp>::call(c, b, fp) }
+pub fn EVAL_node_and<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> RV {
+    let v = <D_lhs as Disp>::call(c, lhs, fp)?;
+    if v.falsy() { Ok(v) } else { <D_rhs as Disp>::call(c, rhs, fp) }
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_and<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> Result<bool, Esc> {
-    if <D_a as Disp>::test(c, a, fp)? { <D_b as Disp>::test(c, b, fp) } else { Ok(false) }
+pub fn EVAL_TEST_node_and<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> Result<bool, Esc> {
+    if <D_lhs as Disp>::test(c, lhs, fp)? { <D_rhs as Disp>::test(c, rhs, fp) } else { Ok(false) }
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_or<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> RV {
-    let v = <D_a as Disp>::call(c, a, fp)?;
-    if v.truthy() { Ok(v) } else { <D_b as Disp>::call(c, b, fp) }
+pub fn EVAL_node_or<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> RV {
+    let v = <D_lhs as Disp>::call(c, lhs, fp)?;
+    if v.truthy() { Ok(v) } else { <D_rhs as Disp>::call(c, rhs, fp) }
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_or<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> Result<bool, Esc> {
-    if <D_a as Disp>::test(c, a, fp)? { Ok(true) } else { <D_b as Disp>::test(c, b, fp) }
+pub fn EVAL_TEST_node_or<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> Result<bool, Esc> {
+    if <D_lhs as Disp>::test(c, lhs, fp)? { Ok(true) } else { <D_rhs as Disp>::test(c, rhs, fp) }
 }
 
 

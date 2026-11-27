@@ -270,15 +270,15 @@ fn REPLACE_node_if(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_and(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_and_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_or(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_or_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]

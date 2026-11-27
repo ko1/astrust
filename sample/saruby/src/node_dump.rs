@@ -411,8 +411,8 @@ fn DUMP_node_if(out: &mut String, n: NodePtr) {
 fn DUMP_node_and(out: &mut String, n: NodePtr) {
     let u = node_u::<node_and_struct>(n);
     out.push_str("(node_and");
-    out.push(' '); dump_node(out, u.a);
-    out.push(' '); dump_node(out, u.b);
+    out.push(' '); dump_node(out, u.lhs);
+    out.push(' '); dump_node(out, u.rhs);
     out.push(')');
 }
 
@@ -420,8 +420,8 @@ fn DUMP_node_and(out: &mut String, n: NodePtr) {
 fn DUMP_node_or(out: &mut String, n: NodePtr) {
     let u = node_u::<node_or_struct>(n);
     out.push_str("(node_or");
-    out.push(' '); dump_node(out, u.a);
-    out.push(' '); dump_node(out, u.b);
+    out.push(' '); dump_node(out, u.lhs);
+    out.push(' '); dump_node(out, u.rhs);
     out.push(')');
 }
 

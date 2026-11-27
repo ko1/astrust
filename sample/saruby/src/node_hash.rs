@@ -746,16 +746,16 @@ fn PROF_node_if(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 fn HASH_node_and(n: NodePtr) -> u64 {
     let u = node_u::<node_and_struct>(n);
     let mut h = hash_str("node_and");
-    h = hash_merge(h, hash_node(u.a));
-    h = hash_merge(h, hash_node(u.b));
+    h = hash_merge(h, hash_node(u.lhs));
+    h = hash_merge(h, hash_node(u.rhs));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_and(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_and_struct>(n);
     let mut h = hash_str("node_and");
-    h = hash_merge(h, profile_node(pc, u.a));
-    h = hash_merge(h, profile_node(pc, u.b));
+    h = hash_merge(h, profile_node(pc, u.lhs));
+    h = hash_merge(h, profile_node(pc, u.rhs));
     h
 }
 
@@ -764,16 +764,16 @@ fn PROF_node_and(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 fn HASH_node_or(n: NodePtr) -> u64 {
     let u = node_u::<node_or_struct>(n);
     let mut h = hash_str("node_or");
-    h = hash_merge(h, hash_node(u.a));
-    h = hash_merge(h, hash_node(u.b));
+    h = hash_merge(h, hash_node(u.lhs));
+    h = hash_merge(h, hash_node(u.rhs));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_or(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_or_struct>(n);
     let mut h = hash_str("node_or");
-    h = hash_merge(h, profile_node(pc, u.a));
-    h = hash_merge(h, profile_node(pc, u.b));
+    h = hash_merge(h, profile_node(pc, u.lhs));
+    h = hash_merge(h, profile_node(pc, u.rhs));
     h
 }
 

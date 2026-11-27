@@ -590,15 +590,15 @@ pub struct node_if_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_and_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_or_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -1335,13 +1335,13 @@ pub fn ALLOC_node_if(cond: NodePtr, then_b: NodePtr, else_b: NodePtr) -> NodePtr
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_and(a: NodePtr, b: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_and, node_and_struct { a, b }, |_| { })
+pub fn ALLOC_node_and(lhs: NodePtr, rhs: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_and, node_and_struct { lhs, rhs }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_or(a: NodePtr, b: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_or, node_or_struct { a, b }, |_| { })
+pub fn ALLOC_node_or(lhs: NodePtr, rhs: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_or, node_or_struct { lhs, rhs }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1930,15 +1930,15 @@ fn CHILDREN_node_if(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_and(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_and_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_or(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_or_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
