@@ -45,9 +45,21 @@ pub(crate) fn renum(c: &Ctx, v: Value) -> REnum { *c.data::<REnum>(v).expect("an
 pub(crate) fn renum_mut(c: &mut Ctx, v: Value) -> &mut REnum { c.data_mut::<REnum>(v).expect("an Enumerator") }
 
 pub(crate) fn new_enum(c: &mut Ctx, klass: Value, recv: Value, mid: Sym, args: &[Value], size: Value) -> Value {
+    if crate::gc::PRECISE { return new_enum_kept(c, klass, recv, mid, args, size); }
     let kw = kw_arg(c, args).is_some();
     let a = c.ary_new_from(args);
     c.alloc(klass, Body::Data(Box::new(REnum { recv, mid, args: a, size, gen: NIL, buf: NIL, pos: 0, fiber: NIL, arith: None, lz: 0, kw, procs: NIL, look: UNDEF, feed: UNDEF, stop: NIL, init: true })))
+}
+/// new_enum with recv and size (often a new Proc) in slots while the args Array is made (feature precise).
+#[cold]
+#[inline(never)]
+fn new_enum_kept(c: &mut Ctx, klass: Value, recv: Value, mid: Sym, args: &[Value], size: Value) -> Value {
+    c.park_low(2, move |c, q| {
+        q.set(0, recv); q.set(1, size);
+        let kw = kw_arg(c, args).is_some();
+        let a = c.ary_new_from(args);
+        c.alloc(klass, Body::Data(Box::new(REnum { recv: q.get(0), mid, args: a, size: q.get(1), gen: NIL, buf: NIL, pos: 0, fiber: NIL, arith: None, lz: 0, kw, procs: NIL, look: UNDEF, feed: UNDEF, stop: NIL, init: true })))
+    })
 }
 
 /// rb_enumeratorize_with_size_kw: an enumerator of a Lazy is a Lazy.
