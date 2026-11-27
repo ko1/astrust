@@ -298,7 +298,7 @@ cfn!(#[inline] a_last, |c, slf, a, blk| {
 cfn!(#[inline] a_push, |c, slf, a, blk| { let v = c.ary_modify(slf)?; if a.len() == 1 { if !v.try_push(a[0]) { push_grow(v, a[0]); } } else { v.extend_from_slice(a); } Ok(slf) });
 #[inline(never)]
 fn push_grow(v: &mut crate::avec::AVec, x: Value) { v.push(x) }
-cfn!(#[inline] a_ltlt, |c, slf, a, blk| {
+cfn!(#[cfg_attr(feature = "gc-copy-gen", inline(always))] #[cfg_attr(not(feature = "gc-copy-gen"), inline)] a_ltlt, |c, slf, a, blk| {
     // copy_gen: the frozen test without ary_modify's borrow, so one write barrier (ary_push's), not two
     #[cfg(feature = "gc-copy-gen")]
     if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }

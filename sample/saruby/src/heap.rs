@@ -395,7 +395,9 @@ impl Ctx {
     }
     #[inline(always)]
     pub fn env_set(&mut self, env: Value, i: u32, x: Value) {
-        match body_mut_wb(self, env) { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
+        // an immediate needs no barrier: captured counters are the common store
+        let b = if x.is_heap() { body_mut_wb(self, env) } else { body_mut(self, env) };
+        match b { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
     }
 }
 
@@ -426,8 +428,8 @@ impl Ctx {
     pub unsafe fn env_set_unchecked(&mut self, env: Value, i: u32, x: Value) {
         // SAFETY: H1, H2 (an exclusive borrow of the context), H6
         let o = unsafe { &mut *env.ptr() };
-        // an Env is a heap object (H6): no is_heap test before the barrier's
-        crate::gc::wb_obj(std::ptr::NonNull::from(&*o));
+        // an Env is a heap object (H6); an immediate needs no barrier
+        if x.is_heap() { crate::gc::wb_obj(std::ptr::NonNull::from(&*o)); }
         match &mut o.body { Body::Env(v, _) => v.set(i as usize, x), _ => unsafe { std::hint::unreachable_unchecked() } }
     }
 }
