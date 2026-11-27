@@ -162,14 +162,16 @@ fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     crate::builtins::object::c_new(c, k, &[s], Blk::NONE)
 }
 /// The String a match method searches: a Symbol's name, or the to_str of anything else.
+// a Symbol's is its frozen name (rb_sym2str), held by vm.sym_names
 fn subject(c: &mut Ctx, v: Value) -> RV {
-    if v.is_sym() { let b = crate::symbol::sym_bytes(v.as_sym()); return Ok(c.str_new_enc(b, if is_ascii(b) { ENC_ASCII } else { ENC_UTF8 })); }
+    if v.is_sym() { return Ok(crate::builtins::symbol_methods::sym_name_str(c, v)); }
     expect_str(c, v)
 }
-/// f on v's subject; a new one (a Symbol's name, a #to_str result) parked while f runs
+/// f on v's subject; a new one (a #to_str result) parked while f runs
 #[inline]
 fn with_subject<R>(c: &mut Ctx, v: Value, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
     if is_string(v) { return f(c, v); }
+    if v.is_sym() { let s = crate::builtins::symbol_methods::sym_name_str(c, v); return f(c, s); }
     with_new_subject(c, v, f)
 }
 #[cold]
