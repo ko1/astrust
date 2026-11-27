@@ -710,14 +710,14 @@ impl<'a> Compiler<'a> {
             }
             Kind::StringNode { unescaped } => {
                 let enc = self.lit_enc(n.flags);
-                if n.flags & pa::STRING_FLAGS_FROZEN != 0 { ALLOC_node_fstr(lstr(unescaped), enc) }
+                if n.flags & pa::STRING_FLAGS_FROZEN != 0 { ALLOC_node_str_frozen(lstr(unescaped), enc) }
                 else if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(unescaped), enc) }
-                else { ALLOC_node_cstr(lstr(unescaped), enc) }
+                else { ALLOC_node_str_chilled(lstr(unescaped), enc) }
             }
             Kind::XStringNode { unescaped } => {
                 // the command is a frozen literal (putobject)
                 let enc = self.lit_enc(n.flags);
-                let s = ALLOC_node_fstr(lstr(unescaped), enc);
+                let s = ALLOC_node_str_frozen(lstr(unescaped), enc);
                 self.fcall("`", vec![s], line)
             }
             Kind::InterpolatedXStringNode { parts } => {
@@ -728,7 +728,7 @@ impl<'a> Compiler<'a> {
             Kind::InterpolatedStringNode { parts } => {
                 // "a" "b": one chilled literal, as CRuby
                 if n.flags & (pa::INTERPOLATED_STRING_NODE_FLAGS_FROZEN | pa::INTERPOLATED_STRING_NODE_FLAGS_MUTABLE) == 0 {
-                    if let Some((b, enc)) = self.static_concat(parts) { return ALLOC_node_cstr(lstr(&b), enc); }
+                    if let Some((b, enc)) = self.static_concat(parts) { return ALLOC_node_str_chilled(lstr(&b), enc); }
                 }
                 let d = self.dstr(parts);
                 if n.flags & pa::INTERPOLATED_STRING_NODE_FLAGS_FROZEN != 0 { self.call_node(d, s::freeze, vec![], 0, line) } else { d }
@@ -740,7 +740,7 @@ impl<'a> Compiler<'a> {
                 ALLOC_node_dregex(d, regex_opts(n.flags, self.src_enc), n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0)
             }
             Kind::MatchLastLineNode { unescaped } => {
-                let re = ALLOC_node_regex(lstr(unescaped), regex_opts(n.flags, self.src_enc));
+                let re = ALLOC_node_regexp(lstr(unescaped), regex_opts(n.flags, self.src_enc));
                 let ll = ALLOC_node_gvar(intern(b"$_"));
                 self.call_node(re, s::match_op, vec![ll], 0, line)
             }
@@ -761,11 +761,11 @@ impl<'a> Compiler<'a> {
                 if let (Some(a), Some(b)) = (lit(left), lit(right)) { if !(a == NIL && b == NIL) || true { return ALLOC_node_range_lit(a, b, excl); } }
                 let a = match left { Some(x) => self.c(x), None => ALLOC_node_lit(NIL) };
                 let b = match right { Some(x) => self.c(x), None => ALLOC_node_lit(NIL) };
-                ALLOC_node_range(a, b, excl)
+                ALLOC_node_range_new(a, b, excl)
             }
             Kind::SourceFileNode { filepath } => {
                 let e = file_enc(self.file) as u32;
-                if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(filepath), e) } else { ALLOC_node_cstr(lstr(filepath), e) }
+                if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(filepath), e) } else { ALLOC_node_str_chilled(lstr(filepath), e) }
             }
             Kind::SourceLineNode => ALLOC_node_lit(Value::fix(line as i32 as i64)),
             Kind::SourceEncodingNode => {
@@ -1210,7 +1210,7 @@ impl<'a> Compiler<'a> {
             if v.neg && x == (1u64 << 62) { return ALLOC_node_lit(Value::fix(FIXNUM_MIN)); }
         }
         let s = crate::bignum::BigInt::from_words(v.neg, &v.words).to_string_radix(10);
-        ALLOC_node_biglit(lstr(s.as_bytes()))
+        ALLOC_node_bignum(lstr(s.as_bytes()))
     }
 
     fn dstr(&mut self, parts: &[PNode]) -> NodePtr {
@@ -1218,12 +1218,12 @@ impl<'a> Compiler<'a> {
         self.dstr_parts(parts, &mut v);
         // buffer size guess: the literal bytes plus a little per interpolated value
         let cap: usize = v.iter().map(|&n| unsafe {
-            if std::ptr::eq((*n).head.kind, &KIND_node_fstr) { let s: Str = (*(n as *mut NodeOf<node_fstr_struct>)).u.s; s.len() } else { 12 }
+            if std::ptr::eq((*n).head.kind, &KIND_node_str_frozen) { let s: Str = (*(n as *mut NodeOf<node_str_frozen_struct>)).u.s; s.len() } else { 12 }
         }).sum();
         // short results start inside the object slot (spilling copies at most 23 bytes)
         let cap = if cap <= 48 { 0 } else { cap.min(4096) };
         // rb_str_concat_literals: a result of 2+ parts starting with an interpolation takes the first part's encoding (flag 0x100)
-        let lead = v.len() >= 2 && !std::ptr::eq(crate::node::node_kind(v[0]), &KIND_node_fstr);
+        let lead = v.len() >= 2 && !std::ptr::eq(crate::node::node_kind(v[0]), &KIND_node_str_frozen);
         ALLOC_node_dstr(leak(v), self.src_enc | if lead { 0x100 } else { 0 }, cap as u32)
     }
     /// Bytes of an all-literal string concatenation whose parts share one encoding.
@@ -1242,11 +1242,11 @@ impl<'a> Compiler<'a> {
             match &p.kind {
                 Kind::StringNode { unescaped } => {
                     let enc = self.lit_enc(p.flags);
-                    v.push(ALLOC_node_fstr(lstr(unescaped), enc))
+                    v.push(ALLOC_node_str_frozen(lstr(unescaped), enc))
                 }
                 Kind::InterpolatedStringNode { parts } => {
                     // a lone "#{x}" is a UTF-8 String of its own in CRuby
-                    if parts.len() == 1 && !matches!(parts[0].kind, Kind::StringNode { .. }) { v.push(ALLOC_node_fstr(lstr(b""), self.src_enc as u32)); }
+                    if parts.len() == 1 && !matches!(parts[0].kind, Kind::StringNode { .. }) { v.push(ALLOC_node_str_frozen(lstr(b""), self.src_enc as u32)); }
                     self.dstr_parts(parts, v)
                 }
                 // srb_dstr_append converts (no intermediate String for Integers)
@@ -1538,7 +1538,7 @@ impl<'a> Compiler<'a> {
             // "lit".freeze / -"lit": the receiver is the interned literal
             Some(PNode { kind: Kind::StringNode { unescaped }, flags: rf, .. }) if args.is_empty() && block.is_none() && (mid == s::freeze || mid == s::uminus) => {
                 let enc = self.lit_enc(*rf);
-                ALLOC_node_fstr_recv(lstr(unescaped), enc, (mid == s::uminus) as u32)
+                ALLOC_node_str_freeze_lit(lstr(unescaped), enc, (mid == s::uminus) as u32)
             }
             Some(r) => self.c(r),
             None => ALLOC_node_self(),
@@ -2583,7 +2583,7 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
 fn has_lit_cache(body: NodePtr) -> bool {
-    !all_kinds(body, &|w| !matches!(w, "node_fstr" | "node_fstr_recv" | "node_regex" | "node_dregex" | "node_biglit" | "node_range_lit"))
+    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_dregex" | "node_bignum" | "node_range_lit"))
 }
 
 /// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
@@ -2688,7 +2688,7 @@ impl<'a> Compiler<'a> {
                 if let Some(m) = e { self.errors.push(format!("{}:{}: {}", self.file, line, m)); self.rx_error = true; }
             }
         }
-        ALLOC_node_regex(s, opts)
+        ALLOC_node_regexp(s, opts)
     }
 }
 

@@ -221,14 +221,14 @@ pub fn EVAL_node_str(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
+pub fn EVAL_node_str_chilled(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
     Ok(c.str_new_chilled(s, enc as u8, FL_CHILLED))
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_str_frozen(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_fstr(c, s, enc, lc))
 }
@@ -236,7 +236,7 @@ pub fn EVAL_node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &Li
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_str_freeze_lit(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { if !c.redef_any(R_STR_FREEZE | R_STR_UMINUS) { return Ok(v); } }
     Ok(srb_fstr_recv(c, s, enc, um, lc))
 }
@@ -282,7 +282,7 @@ pub fn EVAL_node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s: Value) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_regex(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     srb_regex_lit(c, src, opts, lc)
 }
@@ -298,7 +298,7 @@ pub fn EVAL_node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s: Value, opts: u32, on
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
+pub fn EVAL_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_biglit(c, digits, lc))
 }
@@ -371,7 +371,7 @@ pub fn EVAL_node_hash<D_items: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, items:
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_range(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool) -> RV {
+pub fn EVAL_node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool) -> RV {
     srb_range_new(c, b, e, excl)
 }
 

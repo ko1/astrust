@@ -40,27 +40,27 @@ pub fn DISPATCH_node_str(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_cstr(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_cstr");
-    let u = node_u::<node_cstr_struct>(n);
+pub fn DISPATCH_node_str_chilled(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_str_chilled");
+    let u = node_u::<node_str_chilled_struct>(n);
 
-    EVAL_node_cstr(c, n, fp, u.s, u.enc)
+    EVAL_node_str_chilled(c, n, fp, u.s, u.enc)
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_fstr");
-    let u = node_u::<node_fstr_struct>(n);
+pub fn DISPATCH_node_str_frozen(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_str_frozen");
+    let u = node_u::<node_str_frozen_struct>(n);
 
-    EVAL_node_fstr(c, n, fp, u.s, u.enc, &u.lc)
+    EVAL_node_str_frozen(c, n, fp, u.s, u.enc, &u.lc)
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_fstr_recv");
-    let u = node_u::<node_fstr_recv_struct>(n);
+pub fn DISPATCH_node_str_freeze_lit(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_str_freeze_lit");
+    let u = node_u::<node_str_freeze_lit_struct>(n);
 
-    EVAL_node_fstr_recv(c, n, fp, u.s, u.enc, u.um, &u.lc)
+    EVAL_node_str_freeze_lit(c, n, fp, u.s, u.enc, u.um, &u.lc)
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -88,11 +88,11 @@ pub fn DISPATCH_node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_regex(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_regex");
-    let u = node_u::<node_regex_struct>(n);
+pub fn DISPATCH_node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_regexp");
+    let u = node_u::<node_regexp_struct>(n);
 
-    EVAL_node_regex(c, n, fp, u.src, u.opts, &u.lc)
+    EVAL_node_regexp(c, n, fp, u.src, u.opts, &u.lc)
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -104,11 +104,11 @@ pub fn DISPATCH_node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_biglit");
-    let u = node_u::<node_biglit_struct>(n);
+pub fn DISPATCH_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_bignum");
+    let u = node_u::<node_bignum_struct>(n);
 
-    EVAL_node_biglit(c, n, fp, u.digits, &u.lc)
+    EVAL_node_bignum(c, n, fp, u.digits, &u.lc)
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -136,12 +136,12 @@ pub fn DISPATCH_node_hash(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_range(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_range");
-    let u = node_u::<node_range_struct>(n);
+pub fn DISPATCH_node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_range_new");
+    let u = node_u::<node_range_new_struct>(n);
     let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?);
     let v_e = crate::child_keep!(c, <Dyn as Disp>::call(c, u.e, fp)?); crate::child_reread!(c, kept_, v_b, v_e);
-    crate::child_done!(c, kept_, EVAL_node_range(c, n, fp, v_b, v_e, u.excl))
+    crate::child_done!(c, kept_, EVAL_node_range_new(c, n, fp, v_b, v_e, u.excl))
 }
 
 #[allow(non_snake_case, unused_variables)]

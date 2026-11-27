@@ -30,20 +30,20 @@ fn REPLACE_node_str(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cstr(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cstr_struct>(n);
+fn REPLACE_node_str_chilled(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_chilled_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_fstr(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_fstr_struct>(n);
+fn REPLACE_node_str_frozen(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_frozen_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_fstr_recv(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_fstr_recv_struct>(n);
+fn REPLACE_node_str_freeze_lit(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_freeze_lit_struct>(n);
 
 }
 
@@ -66,8 +66,8 @@ fn REPLACE_node_dsym(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_regex(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_regex_struct>(n);
+fn REPLACE_node_regexp(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_regexp_struct>(n);
 
 }
 
@@ -78,8 +78,8 @@ fn REPLACE_node_dregex(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_biglit(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_biglit_struct>(n);
+fn REPLACE_node_bignum(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_bignum_struct>(n);
 
 }
 
@@ -102,8 +102,8 @@ fn REPLACE_node_hash(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_range(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_range_struct>(n);
+fn REPLACE_node_range_new(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_range_new_struct>(n);
     if u.b == old { u.b = new; }
     if u.e == old { u.e = new; }
 }

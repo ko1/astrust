@@ -56,13 +56,13 @@ node_str(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
 
 // a string literal without a frozen_string_literal comment: chilled (4.0)
 NODE_DEF
-node_cstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
+node_str_chilled(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
 {
     Ok(c.str_new_chilled(s, enc as u8, FL_CHILLED))
 }
 
 NODE_DEF
-node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
+node_str_frozen(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_fstr(c, s, enc, lc))
@@ -70,7 +70,7 @@ node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
 
 // the receiver of "lit".freeze (um 0) / -"lit" (um 1): a fresh String once that method is redefined, as opt_str_freeze
 NODE_DEF
-node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc@ref: LitCache)
+node_str_freeze_lit(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { if !c.redef_any(R_STR_FREEZE | R_STR_UMINUS) { return Ok(v); } }
     Ok(srb_fstr_recv(c, s, enc, um, lc))
@@ -112,7 +112,7 @@ node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value)
 }
 
 NODE_DEF
-node_regex(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCache)
+node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     srb_regex_lit(c, src, opts, lc)
@@ -126,7 +126,7 @@ node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value, opts: u32, once: bo
 }
 
 NODE_DEF
-node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
+node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_biglit(c, digits, lc))
@@ -197,7 +197,7 @@ node_hash(c: &mut Ctx, n: NodePtr, fp: Fp, items: NODES, kinds: Str)
 }
 
 NODE_DEF
-node_range(c: &mut Ctx, n: NodePtr, fp: Fp, b@child: Value, e@child: Value, excl: bool)
+node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b@child: Value, e@child: Value, excl: bool)
 {
     srb_range_new(c, b, e, excl)
 }

@@ -146,10 +146,10 @@ fn SPECIALIZE_node_str(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_cstr(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_str_chilled(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_cstr_struct>(n);
+    let u = node_u::<node_str_chilled_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.s".to_string());
@@ -159,9 +159,9 @@ fn SPECIALIZE_node_cstr(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_cstr_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_str_chilled_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_cstr{}({})\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        EVAL_node_str_chilled{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -176,10 +176,10 @@ fn SPECIALIZE_node_cstr(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_fstr(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_str_frozen(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_fstr_struct>(n);
+    let u = node_u::<node_str_frozen_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.s".to_string());
@@ -190,9 +190,9 @@ fn SPECIALIZE_node_fstr(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_fstr_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_str_frozen_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_fstr{}({})\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        EVAL_node_str_frozen{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -207,10 +207,10 @@ fn SPECIALIZE_node_fstr(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_fstr_recv(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_str_freeze_lit(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_fstr_recv_struct>(n);
+    let u = node_u::<node_str_freeze_lit_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.s".to_string());
@@ -222,9 +222,9 @@ fn SPECIALIZE_node_fstr_recv(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_fstr_recv_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_str_freeze_lit_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_fstr_recv{}({})\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        EVAL_node_str_freeze_lit{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -328,10 +328,10 @@ fn SPECIALIZE_node_dsym(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_regex(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_regexp(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_regex_struct>(n);
+    let u = node_u::<node_regexp_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.src".to_string());
@@ -342,9 +342,9 @@ fn SPECIALIZE_node_regex(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_regex_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_regexp_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_regex{}({})\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        EVAL_node_regexp{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -391,10 +391,10 @@ fn SPECIALIZE_node_dregex(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_biglit(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_bignum(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_biglit_struct>(n);
+    let u = node_u::<node_bignum_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.digits".to_string());
@@ -404,9 +404,9 @@ fn SPECIALIZE_node_biglit(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_biglit_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_bignum_struct>({});\n", "n"));
 
-    body.push_str(&format!("        EVAL_node_biglit{}({})\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        EVAL_node_bignum{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -510,10 +510,10 @@ fn SPECIALIZE_node_hash(sc: &mut SpecCtx, n: NodePtr) -> String {
 }
 
 #[allow(non_snake_case, unused_mut, unused_unsafe, unused_variables)]
-fn SPECIALIZE_node_range(sc: &mut SpecCtx, n: NodePtr) -> String {
+fn SPECIALIZE_node_range_new(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
-    let u = node_u::<node_range_struct>(n);
+    let u = node_u::<node_range_new_struct>(n);
     let t_b = specialize_node(sc, u.b);
     let t_e = specialize_node(sc, u.e);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
@@ -525,10 +525,10 @@ fn SPECIALIZE_node_range(sc: &mut SpecCtx, n: NodePtr) -> String {
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
-    body.push_str(&format!("        let u = node_u::<node_range_struct>({});\n", "n"));
+    body.push_str(&format!("        let u = node_u::<node_range_new_struct>({});\n", "n"));
     body.push_str(&format!("        let v_b = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_b, child_ptr_expr(n, u.b)));
     body.push_str(&format!("        let v_e = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_b, v_e);\n", t_e, child_ptr_expr(n, u.e)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_range{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_range_new{}({}))\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
