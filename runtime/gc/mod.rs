@@ -17,6 +17,7 @@ pub mod pages;
 pub mod stack;
 pub mod mark_sweep;
 pub mod mark_bitmap;
+pub mod arena;
 pub mod copy;
 
 /// One word in every object, owned by the backend (mark / free bits today,
