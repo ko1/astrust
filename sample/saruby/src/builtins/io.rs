@@ -2177,16 +2177,16 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
 /// IO.read-style helpers: open path, run f, close.
 fn with_file<R>(c: &mut Ctx, klass: Value, path: Value, om: OpenMode, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
     let p = path_arg(c, path)?;
-    // the File parked: setup, f and close may collect
-    c.park(1, |c, q| {
+    // the File in a slot (a park only under feature precise): setup, f and close may collect
+    crate::gc::result_slot(c, |c, q| {
         let fd = sysopen(c, &p, &om)?;
         let k = if klass == c.vm().c_io.get() { c.vm().c_file.get() } else { klass };
         let io = new_io(c, k, -1, p.as_bytes(), true, true);
-        q.set(0, io);
+        q.set(io);
         setup_io(c, io, fd, Some(&p), &om)?;
-        let r = f(c, q.get(0));
+        let r = f(c, crate::gc::kept(q, io));
         let (ek, ev) = (c.esc, c.esc_val);
-        let cr = close_io(c, q.get(0));
+        let cr = close_io(c, crate::gc::kept(q, io));
         if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
         cr?;
         r
@@ -2235,10 +2235,13 @@ fn io_s_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if pos.is_empty() { return argc_err(c, 0, 1, 3); }
     let om = read_mode(c, opts, false)?;
     let la = line_opts(c, pos, opts)?;
-    // the line options (the chomp Hash) parked while the file is opened; re-read from the park (opening allocates)
-    c.park(1, |c, q| {
-        q.set(0, c.ary_new_from(&la));
-        with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(q.get(0)).to_vec(); io_readlines(c, io, &la, Blk::NONE) })
+    // `keep` roots the chomp Hash while the file is opened (a Vec is no root); the args are re-read from it
+    crate::gc::result_slot(c, |c, q| {
+        let keep = c.ary_new_from(&la);
+        q.set(keep);
+        let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(crate::gc::kept(q, keep)).to_vec(); io_readlines(c, io, &la, Blk::NONE) });
+        std::hint::black_box(keep);
+        r
     })
 }
 fn io_s_foreach(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
