@@ -622,6 +622,7 @@ pub struct node_while_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
+    pub poll: bool,
 }
 
 #[allow(non_camel_case_types)]
@@ -630,6 +631,7 @@ pub struct node_dowhile_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
+    pub poll: bool,
 }
 
 #[allow(non_camel_case_types)]
@@ -638,6 +640,7 @@ pub struct node_while_sp_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
+    pub poll: bool,
 }
 
 #[allow(non_camel_case_types)]
@@ -646,6 +649,7 @@ pub struct node_dowhile_sp_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
+    pub poll: bool,
 }
 
 #[allow(non_camel_case_types)]
@@ -1355,23 +1359,23 @@ pub fn ALLOC_node_opt_not(v: NodePtr) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_while(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_while, node_while_struct { cond, body, until }, |_| { })
+pub fn ALLOC_node_while(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_while, node_while_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dowhile(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_dowhile, node_dowhile_struct { cond, body, until }, |_| { })
+pub fn ALLOC_node_dowhile(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_dowhile, node_dowhile_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_while_sp, node_while_sp_struct { cond, body, until }, |_| { })
+pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_while_sp, node_while_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dowhile_sp(cond: NodePtr, body: NodePtr, until: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_dowhile_sp, node_dowhile_sp_struct { cond, body, until }, |_| { })
+pub fn ALLOC_node_dowhile_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_dowhile_sp, node_dowhile_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]

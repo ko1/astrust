@@ -403,9 +403,8 @@ node_trace(c: &mut Ctx, n: NodePtr, fp: Fp, ev: u32, line@hole: u32, body: NODE)
     EVAL_ARG!(c, body)
 }
 
-// The check point of a loop that may wait for another thread (compile.rs loop_needs_no_poll: not a loop
-// over locals its body assigns, nor one whose condition calls): CRuby's RUBY_VM_CHECK_INTS at the back
-// edge, here before each body.
+// The check point of a block body without a call site (compile.rs finish_iseq): a builtin iterator's step,
+// CRuby's RUBY_VM_CHECK_INTS at the block's leave, here before the body.  Loops test in their own node.
 NODE_DEF
 node_poll(c: &mut Ctx, n: NodePtr, fp: Fp, line@hole: u32, body: NODE)
 {
@@ -472,12 +471,14 @@ NODE_TEST
 }
 
 NODE_DEF
-node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool)
+node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     loop {
         let t = EVAL_TEST!(c, cond)?;
         if t == until { break; }
         loop {
+            // the check point (compile.rs loop_needs_no_poll): CRuby's RUBY_VM_CHECK_INTS at the back edge, at the loop's line
+            if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match EVAL_ARG!(c, body) {
                 Ok(_) => break,
                 Err(e) => match c.esc {
@@ -493,9 +494,10 @@ node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool)
 }
 
 NODE_DEF
-node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool)
+node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     loop {
+        if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
         match EVAL_ARG!(c, body) {
             Ok(_) => {}
             Err(e) => match c.esc {
@@ -513,7 +515,7 @@ node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: boo
 }
 
 NODE_DEF
-node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool)
+node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     // node_while for a body with next / break / redo of this loop (compile.rs): they leave the slots the body had
     // staged (a call's arguments, a Hash literal's items).  Its own node: the mark cost other loops' baked code
@@ -522,6 +524,7 @@ node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bo
         let t = EVAL_TEST!(c, cond)?;
         if t == until { break; }
         loop {
+            if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match EVAL_ARG!(c, body) {
                 Ok(_) => break,
                 Err(e) => match c.esc {
@@ -537,10 +540,11 @@ node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bo
 }
 
 NODE_DEF
-node_dowhile_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool)
+node_dowhile_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     let m = c.sp_mark();
     loop {
+        if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
         match EVAL_ARG!(c, body) {
             Ok(_) => {}
             Err(e) => match c.esc {

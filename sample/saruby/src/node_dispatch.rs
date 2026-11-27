@@ -390,7 +390,7 @@ pub fn DISPATCH_node_while(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_while");
     let u = node_u::<node_while_struct>(n);
 
-    EVAL_node_while::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+    EVAL_node_while::<Dyn, Dyn, crate::vm::LineAt>(c, n, fp, u.cond, u.body, u.until, u.poll, crate::vm::LineAt(&(*node_head_line(n))))
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -398,7 +398,7 @@ pub fn DISPATCH_node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_dowhile");
     let u = node_u::<node_dowhile_struct>(n);
 
-    EVAL_node_dowhile::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+    EVAL_node_dowhile::<Dyn, Dyn, crate::vm::LineAt>(c, n, fp, u.cond, u.body, u.until, u.poll, crate::vm::LineAt(&(*node_head_line(n))))
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -406,7 +406,7 @@ pub fn DISPATCH_node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_while_sp");
     let u = node_u::<node_while_sp_struct>(n);
 
-    EVAL_node_while_sp::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+    EVAL_node_while_sp::<Dyn, Dyn, crate::vm::LineAt>(c, n, fp, u.cond, u.body, u.until, u.poll, crate::vm::LineAt(&(*node_head_line(n))))
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -414,7 +414,7 @@ pub fn DISPATCH_node_dowhile_sp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_dowhile_sp");
     let u = node_u::<node_dowhile_sp_struct>(n);
 
-    EVAL_node_dowhile_sp::<Dyn, Dyn>(c, n, fp, u.cond, u.body, u.until)
+    EVAL_node_dowhile_sp::<Dyn, Dyn, crate::vm::LineAt>(c, n, fp, u.cond, u.body, u.until, u.poll, crate::vm::LineAt(&(*node_head_line(n))))
 }
 
 #[allow(non_snake_case, unused_variables)]
