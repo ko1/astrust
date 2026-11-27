@@ -46,7 +46,11 @@ pub fn idiv(c: &mut Ctx, a: Value, b: Value) -> Value {
     if a.is_fixnum() && b.is_fixnum() { let (x, y) = (a.as_fix(), b.as_fix()); let q = x / y; return c.int_from_i64(if x % y != 0 && ((x < 0) != (y < 0)) { q - 1 } else { q }); }
     let r = c.to_big(a).divmod(&c.to_big(b)).0; c.big_to_value(r)
 }
-pub fn imod(c: &mut Ctx, a: Value, b: Value) -> Value { let q = idiv(c, a, b); let m = imul(c, q, b); isub(c, a, m) }
+// helpers that allocate more than once park their inputs and intermediates (each primitive above reads its inputs
+// before its one allocation)
+pub fn imod(c: &mut Ctx, a: Value, b: Value) -> Value {
+    c.park_low(3, |c, p| { p.set(0, a); p.set(1, b); p.set(2, idiv(c, a, b)); let m = imul(c, p.get(2), p.get(1)); isub(c, p.get(0), m) })
+}
 pub fn icmp(c: &Ctx, a: Value, b: Value) -> Ordering {
     if a.is_fixnum() && b.is_fixnum() { return a.as_fix().cmp(&b.as_fix()); }
     c.to_big(a).cmp(&c.to_big(b))
@@ -90,12 +94,15 @@ pub fn rat_raw(c: &mut Ctx, num: Value, den: Value) -> Value {
 }
 /// num/den (den != 0), reduced.
 pub fn rat_new(c: &mut Ctx, num: Value, den: Value) -> Value {
-    let (mut n, mut d) = (num, den);
-    if isneg(c, d) { n = ineg(c, n); d = ineg(c, d); }
-    if d == Value::fix(1) { return rat_raw(c, n, d); }
-    let g = igcd(c, n, d);
-    if g != Value::fix(1) && !iszero(g) { n = idiv(c, n, g); d = idiv(c, d, g); }
-    rat_raw(c, n, d)
+    c.park_low(3, |c, p| {
+        p.set(0, num); p.set(1, den);
+        if isneg(c, den) { p.set(0, ineg(c, p.get(0))); p.set(1, ineg(c, p.get(1))); }
+        if p.get(1) == Value::fix(1) { return rat_raw(c, p.get(0), p.get(1)); }
+        p.set(2, igcd(c, p.get(0), p.get(1)));
+        let g = p.get(2);
+        if g != Value::fix(1) && !iszero(g) { p.set(0, idiv(c, p.get(0), g)); p.set(1, idiv(c, p.get(1), p.get(2))); }
+        rat_raw(c, p.get(0), p.get(1))
+    })
 }
 fn zerodiv<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_zero_div_error.get(), "divided by 0") }
 pub fn rat_new_checked(c: &mut Ctx, num: Value, den: Value) -> RV {
@@ -141,34 +148,53 @@ pub fn ex_div(c: &mut Ctx, a: Value, b: Value) -> Value { let (n, d) = ep(c, b);
 pub fn ex_cmp(c: &mut Ctx, a: Value, b: Value) -> Ordering {
     if is_integer(a) && is_integer(b) { return icmp(c, a, b); }
     let ((an, ad), (bn, bd)) = (ep(c, a), ep(c, b));
-    let x = imul(c, an, bd); let y = imul(c, bn, ad);
-    icmp(c, x, y)
+    // x parked while y is made (a and b are the caller's)
+    c.park_low(1, |c, p| { p.set(0, imul(c, an, bd)); let y = imul(c, bn, ad); icmp(c, p.get(0), y) })
 }
 pub fn ex_floor(c: &mut Ctx, a: Value) -> Value { if is_integer(a) { a } else { let (n, d) = rat_parts(c, a); idiv(c, n, d) } }
 /// a mod m (m > 0 exact)
-pub fn ex_mod(c: &mut Ctx, a: Value, m: Value) -> Value { let q = ex_div(c, a, m); let q = ex_floor(c, q); let p = ex_mul(c, q, m); ex_sub(c, a, p) }
+pub fn ex_mod(c: &mut Ctx, a: Value, m: Value) -> Value {
+    c.park_low(3, |c, s| {
+        s.set(0, a); s.set(1, m);
+        s.set(2, ex_div(c, a, m));
+        s.set(2, ex_floor(c, s.get(2)));
+        let p = ex_mul(c, s.get(2), s.get(1));
+        ex_sub(c, s.get(0), p)
+    })
+}
 pub fn ex_to_f(c: &Ctx, a: Value) -> f64 { if is_integer(a) { int_to_f(c, a) } else { rat_to_f(c, a) } }
 pub fn ex_to_s(c: &Ctx, a: Value) -> String { if is_integer(a) { istr(c, a) } else { let (n, d) = rat_parts(c, a); format!("{}/{}", istr(c, n), istr(c, d)) } }
 
 // ---- arithmetic ----------------------------------------------------------------------------
 
+// slots: an ad bn bd x y
 fn add_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value), sub: bool) -> Value {
-    let (an, ad) = a; let (bn, bd) = b;
-    let bn = if sub { ineg(c, bn) } else { bn };
-    if ad == bd { let n = iadd(c, an, bn); return rat_new(c, n, ad); }
-    let x = imul(c, an, bd); let y = imul(c, bn, ad);
-    let n = iadd(c, x, y); let d = imul(c, ad, bd);
-    rat_new(c, n, d)
+    c.park_low(6, |c, p| {
+        p.set(0, a.0); p.set(1, a.1); p.set(2, b.0); p.set(3, b.1);
+        if sub { p.set(2, ineg(c, p.get(2))); }
+        if p.get(1) == p.get(3) { let n = iadd(c, p.get(0), p.get(2)); return rat_new(c, n, p.get(1)); }
+        p.set(4, imul(c, p.get(0), p.get(3)));
+        p.set(5, imul(c, p.get(2), p.get(1)));
+        p.set(4, iadd(c, p.get(4), p.get(5)));
+        let d = imul(c, p.get(1), p.get(3));
+        rat_new(c, p.get(4), d)
+    })
 }
 fn mul_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value)) -> Value {
     let (an, ad) = a; let (bn, bd) = b;
     if iszero(an) || iszero(bn) { return rat_raw(c, Value::fix(0), Value::fix(1)); }
-    let g1 = igcd(c, an, bd); let g2 = igcd(c, bn, ad);
-    let (x, y) = (idiv(c, an, g1), idiv(c, bn, g2));
-    let n = imul(c, x, y);
-    let (x, y) = (idiv(c, ad, g2), idiv(c, bd, g1));
-    let d = imul(c, x, y);
-    if isneg(c, d) { let (n, d) = (ineg(c, n), ineg(c, d)); rat_raw(c, n, d) } else { rat_raw(c, n, d) }
+    // slots: an ad bn bd g1 g2 x n
+    c.park_low(8, |c, p| {
+        p.set(0, an); p.set(1, ad); p.set(2, bn); p.set(3, bd);
+        p.set(4, igcd(c, p.get(0), p.get(3))); p.set(5, igcd(c, p.get(2), p.get(1)));
+        p.set(6, idiv(c, p.get(0), p.get(4)));
+        let y = idiv(c, p.get(2), p.get(5));
+        p.set(7, imul(c, p.get(6), y));
+        p.set(6, idiv(c, p.get(1), p.get(5)));
+        let y = idiv(c, p.get(3), p.get(4));
+        let d = imul(c, p.get(6), y);
+        if isneg(c, d) { p.set(6, d); p.set(7, ineg(c, p.get(7))); let d = ineg(c, p.get(6)); rat_raw(c, p.get(7), d) } else { rat_raw(c, p.get(7), d) }
+    })
 }
 
 fn rat_plus(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
