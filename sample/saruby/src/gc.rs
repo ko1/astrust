@@ -28,10 +28,16 @@ pub type Backend = rt::mark_sweep::MarkSweep<Saruby>;
 #[cfg(all(not(feature = "gc-bitmap"), not(feature = "gc-copy"), feature = "gc_check"))]
 pub type Backend = rt::mark_sweep::MarkSweep<Saruby, true>;
 // make GC=copy (docs/gc_moving.md 6); with FEATURES=gc_check: PURGE on, dead non-moving slots poisoned
-#[cfg(all(feature = "gc-copy", not(feature = "gc_check")))]
+#[cfg(all(feature = "gc-copy", not(feature = "gc-copy-gen"), not(feature = "gc_check")))]
 pub type Backend = rt::copy::Copy<Saruby>;
-#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+#[cfg(all(feature = "gc-copy", not(feature = "gc-copy-gen"), feature = "gc_check"))]
 pub type Backend = rt::copy::Copy<Saruby, true>;
+// make GC=copy_gen (docs/gc_moving.md 14).  Saruby's stores do not go through the write barrier yet
+// (GcLang::WRITE_BARRIERS is false), so every old object is a root of each minor collection.
+#[cfg(all(feature = "gc-copy-gen", not(feature = "gc_check")))]
+pub type Backend = rt::copy_gen::CopyGen<Saruby>;
+#[cfg(all(feature = "gc-copy-gen", feature = "gc_check"))]
+pub type Backend = rt::copy_gen::CopyGen<Saruby, true>;
 #[cfg(feature = "gc-bitmap")]
 pub type Backend = rt::mark_bitmap::MarkBitmap<Saruby>;
 
@@ -79,6 +85,8 @@ pub fn init(stack_base: usize) {
         let mut s = Scope;
         let b = heap(&mut s).backend();
         eprintln!("saruby gc={} threshold_min={} purge={} stress={} precise_all={}", backend_name_of(), b.threshold(), b.purge(), STRESS.load(Relaxed), precise_all());
+        #[cfg(feature = "gc-copy-gen")]
+        eprintln!("saruby gc={} young={} promote_age={} remember_all={}", backend_name_of(), b.young_bytes(), b.promote_age(), b.remember_all());
     }
 }
 
@@ -105,6 +113,8 @@ pub fn backend_note() -> String {
         let held = format!(" node_values={} frozen_lits={} symproc={} sym_names={} enc_objs={}", vm.node_values.borrow().len(), vm.frozen_lits.borrow().len(),
                            vm.symproc_cache.borrow().len(), vm.sym_names.borrow().len(), vm.enc_objs.borrow().len());
         let mut s = Scope; let b = heap(&mut s).backend();
+        #[cfg(feature = "gc-copy-gen")]
+        let held = format!("{held} minor={} major={} promoted={} young={} remembered={}", b.minors, b.majors, b.promoted, b.young_bytes(), b.remembered());
         return format!(" fixed_pages={} pinned_pages={} purge={}{held}", b.fixed_pages(), b.pinned_pages, b.purge());
     }
     #[cfg(not(feature = "gc-copy"))]
@@ -305,10 +315,12 @@ thread_local! {
 // The edges behind rare flags: generic ivars, a weak table (true: the body is not to be scanned).
 #[cold]
 #[inline(never)]
-fn rare_edges<V: EdgeVisitor<Saruby>>(o: &mut RObj, v: &mut V) -> bool {
+fn rare_edges<V: RootVisitor<Saruby>>(o: &mut RObj, v: &mut V) -> bool {
     if o.flags & FL_EXIVAR != 0 { visit_gen_ivars(o as *mut RObj as usize, v); }
     if o.flags & (FL_WEAK_KEYS | FL_WEAK_VALS) == 0 { return false; }
     let Body::Hash(h) = &mut o.body else { return false };
+    // a generational backend keeps the table remembered: its weak slots are not shown to it
+    v.keep_remembered();
     v.visit(&mut h.default); v.visit(&mut h.default_proc);
     if o.flags & FL_WEAK_VALS == 0 { for e in &mut h.entries { v.visit(&mut e.val); } }
     let t = <Saruby as GcLang>::from_object(NonNull::from(o));
