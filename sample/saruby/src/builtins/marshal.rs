@@ -662,22 +662,27 @@ impl Loader<'_> {
             b'e' => {
                 let path = self.unique(c)?;
                 let m = path_to_class(c, &path)?;
-                let extmod = if extmod == NIL { c.ary_new() } else { extmod };
-                let v;
-                if !c.class(m).is_module {
-                    v = self.object0(c, true, None, NIL)?;
-                    let k = obj_klass(v);
-                    if !v.is_heap() || k != m || c.class(k).is_singleton {
-                        let kn = class_path(c, class_of(v));
-                        return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
+                // a new extmod list is only in this frame: its slot under feature precise
+                let v = crate::gc::result_slot(c, |c, es| {
+                    let extmod = if extmod == NIL { c.ary_new() } else { extmod };
+                    es.set(extmod);
+                    let v;
+                    if !c.class(m).is_module {
+                        v = self.object0(c, true, None, NIL)?;
+                        let k = obj_klass(v);
+                        if !v.is_heap() || k != m || c.class(k).is_singleton {
+                            let kn = class_path(c, class_of(v));
+                            return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
+                        }
+                        let sk = singleton_class(c, v);
+                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
+                    } else {
+                        c.ary_push(extmod, m);
+                        v = self.object0(c, true, None, extmod)?;
+                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, v, m2)?; }
                     }
-                    let sk = singleton_class(c, v);
-                    while let Some(m2) = c.ary_mut(extmod).pop() { crate::vm::prepend_module(c, sk, m2); }
-                } else {
-                    c.ary_push(extmod, m);
-                    v = self.object0(c, true, None, extmod)?;
-                    while let Some(m2) = c.ary_mut(extmod).pop() { extend_object(c, v, m2)?; }
-                }
+                    Ok(v)
+                })?;
                 self.leave(c, v, partial)?
             }
             b'C' => {
@@ -696,9 +701,9 @@ impl Loader<'_> {
                     if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(v)) { return fmt(c); }
                 }
                 if is_struct_class(c, vk) {
-                    let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
+                    let n1 = { let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?; c.ary_len(m1) };
                     let m0 = funcall(c, vk, intern(b"members"), &[], std::ptr::null())?;
-                    if c.ary_len(m1) != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    if n1 != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
                 }
                 obj_set_klass(v, k);
                 v
@@ -729,16 +734,22 @@ impl Loader<'_> {
             b'"' => { let s = self.r_string(c)?; let v = self.entry(c, s); self.leave(c, v, partial)? }
             b'/' => {
                 let str = self.r_string(c)?;
-                let opts = self.byte(c)? as u32;
-                let idx = self.prepare(c);
-                let mut has_enc = false;
-                if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, str, &mut has_enc)?; *iv = false; }
-                let b = if has_enc { c.str_bytes(str).to_vec() } else { strip_18_escapes(c.str_bytes(str)) };
-                let e = c.str_enc(str);
-                let re = crate::regexp::regexp_new_enc(c, &b, e, opts)?;
-                if klass != NIL { obj_set_klass(re, klass); }
-                for (n, x) in ivar_list(c, str) { if !ivar_defined(c, re, n) { ivar_set_raw(c, re, n, x); } }
-                let v = self.entry0(c, re, idx);
+                // the source String (in no table) is kept while its ivars are read and the Regexp is made
+                let v = crate::gc::result_slot(c, |c, ss| {
+                    ss.set(str);
+                    let opts = self.byte(c)? as u32;
+                    let idx = self.prepare(c);
+                    let mut has_enc = false;
+                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, str, &mut has_enc)?; *iv = false; }
+                    let str = crate::gc::kept(ss, str);
+                    let b = if has_enc { c.str_bytes(str).to_vec() } else { strip_18_escapes(c.str_bytes(str)) };
+                    let e = c.str_enc(str);
+                    let re = crate::regexp::regexp_new_enc(c, &b, e, opts)?;
+                    if klass != NIL { obj_set_klass(re, klass); }
+                    let str = crate::gc::kept(ss, str);
+                    for (n, x) in ivar_list(c, str) { if !ivar_defined(c, re, n) { ivar_set_raw(c, re, n, x); } }
+                    Ok(self.entry0(c, re, idx))
+                })?;
                 self.leave(c, v, partial)?
             }
             b'[' => {
@@ -756,19 +767,24 @@ impl Loader<'_> {
                 let n = self.len(c)?;
                 if !is_struct_class(c, k) { return type_err(c, format!("class {} not a struct", class_path(c, k))); }
                 let v = crate::builtins::object::alloc_instance(c, k)?;
-                let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
-                if !is_array(mem) || c.ary_len(mem) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                // in the table (its root) before `members` runs; CRuby enters it after the size check, which only raises
                 self.entry0(c, v, idx);
-                for i in 0..n {
-                    let want = c.ary_get(mem, i);
-                    let slot = self.symbol(c)?;
-                    if !want.is_sym() || sym_bytes(want.as_sym()) != sym_bytes(slot) {
-                        let wn = if want.is_sym() { ps(sym_bytes(want.as_sym())) } else { String::new() };
-                        return type_err(c, format!("struct {} not compatible (:{} for :{})", class_path(c, k), ps(sym_bytes(slot)), wn));
+                crate::gc::result_slot(c, |c, ms| {
+                    let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
+                    ms.set(mem);
+                    if !is_array(mem) || c.ary_len(mem) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    for i in 0..n {
+                        let want = c.ary_get(crate::gc::kept(ms, mem), i);
+                        let slot = self.symbol(c)?;
+                        if !want.is_sym() || sym_bytes(want.as_sym()) != sym_bytes(slot) {
+                            let wn = if want.is_sym() { ps(sym_bytes(want.as_sym())) } else { String::new() };
+                            return type_err(c, format!("struct {} not compatible (:{} for :{})", class_path(c, k), ps(sym_bytes(slot)), wn));
+                        }
+                        let x = self.object(c)?;
+                        ivar_set_raw(c, v, want.as_sym(), x);
                     }
-                    let x = self.object(c)?;
-                    ivar_set_raw(c, v, want.as_sym(), x);
-                }
+                    Ok(())
+                })?;
                 let d = data_class(c);
                 if d != NIL && crate::builtins::inherits(c, k, d) { obj_set_flags(v, FL_FROZEN); }
                 self.leave(c, v, partial)?
@@ -808,9 +824,10 @@ impl Loader<'_> {
                     self.post_proc(c, v)?
                 } else {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
+                    // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
+                    let v = self.entry(c, v);
                     if extmod != NIL { let n = c.ary_len(extmod); for i in (0..n).rev() { let m = c.ary_get(extmod, i); extend_object(c, v, m)?; } }
                     if !respond_to(c, v, intern(b"marshal_load"), true) { return type_err(c, format!("instance of {} needs to have method 'marshal_load'", ps(&name))); }
-                    let v = self.entry(c, v);
                     let d = self.object(c)?;
                     funcall(c, v, intern(b"marshal_load"), &[d], std::ptr::null())?;
                     for (n, x) in ivar_list(c, d) { if !ivar_defined(c, v, n) { ivar_set_raw(c, v, n, x); } }

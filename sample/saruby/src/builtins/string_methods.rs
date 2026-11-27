@@ -351,15 +351,25 @@ cfn!(s_aset, |c, slf, a, b_| {
 });
 cfn!(s_concat, |c, slf, a, b_| {
     check_frozen(c, slf)?;
-    // convert everything first: concat(self, self) appends the original contents
+    // one argument: nothing to keep (no parts Array either)
+    if let [x] = *a { let p = concat_part(c, slf, x)?; str_append_str(c, slf, p)?; return Ok(slf); }
+    // convert everything first: concat(self, self) appends the original contents; the parts in a slot (feature
+    // precise) while the later ones are converted
     let parts = c.ary_new();
-    for &x in a {
-        if x.is_fixnum() || is_bignum(x) { let s2 = int_to_char_str(c, slf, x)?; c.ary_push(parts, s2); }
-        else { let s2 = expect_str(c, x)?; let d = c.str_copy(s2); c.ary_push(parts, d); }
-    }
-    for i in 0..c.ary_len(parts) { let p = c.ary_get(parts, i); str_append_str(c, slf, p)?; }
-    Ok(slf)
+    crate::gc::result_slot(c, |c, ps| {
+        ps.set(parts);
+        for &x in a { let p = concat_part(c, slf, x)?; c.ary_push(crate::gc::kept(ps, parts), p); }
+        let parts = crate::gc::kept(ps, parts);
+        for i in 0..c.ary_len(parts) { let p = c.ary_get(parts, i); str_append_str(c, slf, p)?; }
+        Ok(slf)
+    })
 });
+/// An argument of #concat as the String appended: an Integer's character, or a copy of the String.
+fn concat_part(c: &mut Ctx, slf: Value, x: Value) -> RV {
+    if x.is_fixnum() || is_bignum(x) { return int_to_char_str(c, slf, x); }
+    let s2 = expect_str(c, x)?;
+    Ok(c.str_copy(s2))
+}
 /// Integer argument of << / concat: the character with that code in self's encoding.
 fn int_to_char_str(c: &mut Ctx, slf: Value, x: Value) -> RV {
     use crate::builtins::encoding as en;
