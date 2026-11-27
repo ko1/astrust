@@ -90,11 +90,14 @@ fn warning_write_cat(c: &mut Ctx, b: &[u8], cat: Value) -> Result<(), Esc> {
     let sw = singleton_class(c, w);
     let me = search_method(c, sw, intern(b"warn"));
     if crate::builtins::proc::method_arity(c, me) == 1 { return warning_write(c, b); }
-    let st = c.str_new(b);
-    let h = c.hash_new();
-    hash_set(c, h, sym_value("category"), cat)?;
-    funcall_kw(c, w, intern(b"warn"), &[st, h], std::ptr::null(), true)?;
-    Ok(())
+    // the message parked while the keywords Hash is made
+    c.park(1, |c, q| {
+        q.set(0, c.str_new(b));
+        let h = c.hash_new();
+        hash_set(c, h, sym_value("category"), cat)?;
+        funcall_kw(c, w, intern(b"warn"), &[q.get(0), h], std::ptr::null(), true)?;
+        Ok(())
+    })
 }
 
 // ---- string conversion helpers ------------------------------------------------------------
@@ -1364,8 +1367,9 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
         // a feature of that name without .rb (a .so, or no extension) is already there
         Feature::Missing if feature_present(&name, &lp, &loaded_list(c)) => return Ok(FALSE),
         Feature::Missing => {
-            let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", name));
-            { let p = c.str_new(name.as_bytes()); ivar_set_raw(c, e, intern(b"path"), p); }
+            // the path String first: the exception is in no slot while it is made
+            let p = c.str_new(name.as_bytes());
+            let e = c.park_low(1, |c, q| { q.set(0, p); let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", name)); ivar_set_raw(c, e, intern(b"path"), q.get(0)); e });
             return Err(raise_exc(c, e));
         }
     };
@@ -1539,8 +1543,9 @@ fn k_load(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         Some(f) => abs(c, &f)?,
         None if std::path::Path::new(&ex).is_file() => if ex.starts_with("./") || ex.starts_with("../") { abs(c, &ex)? } else { ex },
         None => {
-            let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", name));
-            { let p = c.str_new(name.as_bytes()); ivar_set_raw(c, e, intern(b"path"), p); }
+            // the path String first: the exception is in no slot while it is made
+            let p = c.str_new(name.as_bytes());
+            let e = c.park_low(1, |c, q| { q.set(0, p); let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", name)); ivar_set_raw(c, e, intern(b"path"), q.get(0)); e });
             return Err(raise_exc(c, e));
         }
     };

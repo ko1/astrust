@@ -639,26 +639,31 @@ fn join_1(c: &mut Ctx, obj: Value, ary: Value, sep: Value, mut i: usize, out: Va
 pub fn ary_join_value(c: &mut Ctx, ary: Value, sep: Value) -> RV {
     if c.ary_len(ary) == 0 { return Ok(c.str_new_enc(b"", ENC_ASCII)); }
     let sep = if sep != NIL { expect_str(c, sep)? } else { NIL };
-    let out = c.str_new_enc(b"", ENC_ASCII);
-    let mut i = 0;
-    while i < c.ary_len(ary) {
-        let x = c.ary_get(ary, i);
-        if check_string_type(c, x)? != Some(x) { break; }
-        i += 1;
-    }
-    let max = i.min(c.ary_len(ary));
-    // ary_join_0
-    if max > 0 { let e = c.str_enc(c.ary_get(ary, 0)); c.rstring_mut(out).set_enc(e); }
-    let mut j = 0;
-    while j < max {
-        let x = c.ary_get(ary, j);
-        if !is_string(x) { break; }
-        if j > 0 && sep != NIL { crate::string::str_append_str(c, out, sep)?; }
-        crate::string::str_append_str(c, out, x)?;
-        j += 1;
-    }
-    if j < c.ary_len(ary) { let mut first = j == 0; join_1(c, ary, ary, sep, j, out, &mut first)?; }
-    Ok(out)
+    // the result and sep (#to_str's) parked: #to_str of the elements runs Ruby code
+    c.park(2, |c, p| {
+        p.set(1, sep);
+        p.set(0, c.str_new_enc(b"", ENC_ASCII));
+        let mut i = 0;
+        while i < c.ary_len(ary) {
+            let x = c.ary_get(ary, i);
+            if check_string_type(c, x)? != Some(x) { break; }
+            i += 1;
+        }
+        let (out, sep) = (p.get(0), p.get(1));
+        let max = i.min(c.ary_len(ary));
+        // ary_join_0
+        if max > 0 { let e = c.str_enc(c.ary_get(ary, 0)); c.rstring_mut(out).set_enc(e); }
+        let mut j = 0;
+        while j < max {
+            let x = c.ary_get(ary, j);
+            if !is_string(x) { break; }
+            if j > 0 && sep != NIL { crate::string::str_append_str(c, out, sep)?; }
+            crate::string::str_append_str(c, out, x)?;
+            j += 1;
+        }
+        if j < c.ary_len(ary) { let mut first = j == 0; join_1(c, ary, ary, sep, j, out, &mut first)?; }
+        Ok(p.get(0))
+    })
 }
 cfn!(a_join, |c, slf, a, blk| {
     check_argc(c, a, 0, 1)?;
@@ -673,16 +678,21 @@ cfn!(a_to_a, |c, slf, a, blk| if obj_klass(slf) == c.vm().c_array.get() { Ok(slf
 cfn!(a_to_ary, |c, slf, a, blk| Ok(slf));
 cfn!(a_entries, |c, slf, a, blk| Ok(c.ary_from_vec(c.ary(slf).to_vec())));
 cfn!(a_to_h, |c, slf, a, blk| {
-    let h = c.hash_new();
+    // the result and the current pair parked (the block's result is held by nothing else)
+    c.park(2, |c, q| {
+    q.set(0, c.hash_new());
     let mut i = 0;
     while let Some(&x) = c.ary(slf).get(i) {
         let pair = if blk.is_null() { x } else { yield1(c, blk, x)? };
-        let p = match check_array(c, pair)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, pair), i)) };
+        q.set(1, pair);
+        let p = match check_array(c, pair)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, q.get(1)), i)) };
+        q.set(1, p);
         if c.ary_len(p) != 2 { return arg_err(c, format!("wrong array length at {} (expected 2, was {})", i, c.ary_len(p))); }
-        hash_aset(c, h, c.ary_get(p, 0), c.ary_get(p, 1))?;
+        hash_aset(c, q.get(0), c.ary_get(p, 0), c.ary_get(p, 1))?;
         i += 1;
     }
-    Ok(h)
+    Ok(q.get(0))
+    })
 });
 pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
     if c.ary_len(slf) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
@@ -1528,11 +1538,12 @@ cfn!(a_bsearch, |c, slf, a, blk| enum_unsized(c, slf, "bsearch", a, blk, |c| {
 }));
 cfn!(a_pack, |c, slf, a, blk| crate::builtins::pack::pack(c, slf, a));
 cfn!(a_frozen_dup, |c, slf, a, blk| Ok(slf));
-cfn!(a_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| {
-    let out = c.ary_new(); let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; if is_array(y) { c.ary_concat(out, y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(out, arr); } else { c.ary_push(out, y); } i += 1; }
-    Ok(out)
-}));
+// the result parked across the block
+cfn!(a_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| c.park(1, |c, q| {
+    q.set(0, c.ary_new()); let mut i = 0;
+    while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), y); } i += 1; }
+    Ok(q.get(0))
+})));
 cfn!(a_any, |c, slf, a, blk| {
     check_argc(c, a, 0, 1)?;
     warn_unused_block(c, a, blk)?;

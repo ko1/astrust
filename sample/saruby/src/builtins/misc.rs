@@ -442,6 +442,10 @@ fn rbconfig_ruby(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "saruby".into());
     Ok(c.str_new(exe.as_bytes()))
 }
+// h[k] = v for new Strings (the key frozen): the key parked while the value is made; h is the caller's
+fn set_str_pair(c: &mut Ctx, h: Value, k: &[u8], v: &[u8]) -> Result<(), Esc> {
+    c.park(1, |c, p| { p.set(0, c.str_new_frozen(k)); let vs = c.str_new(v); hash_set(c, h, p.get(0), vs) })
+}
 /// false when there is no such file or it rejects this version (then the built-in table is used).
 fn rbconfig_from_ref(c: &mut Ctx, archdir: &str, bindir: &str, name: &str) -> bool {
     let path = format!("{}/rbconfig.rb", archdir);
@@ -452,18 +456,15 @@ fn rbconfig_from_ref(c: &mut Ctx, archdir: &str, bindir: &str, name: &str) -> bo
     // saruby's binary; the library paths stay the reference ruby's (its libruby.so)
     let Some(h) = const_get_at(c, rbc, intern(b"CONFIG")).filter(|&h| is_hash(h)) else { return false };
     for (k, v) in [("ruby_install_name", name), ("RUBY_INSTALL_NAME", name), ("bindir", bindir)] {
-        let (ks, vs) = (c.str_new_frozen(k.as_bytes()), c.str_new(v.as_bytes()));
-        if hash_set(c, h, ks, vs).is_err() { return false; }
+        if set_str_pair(c, h, k.as_bytes(), v.as_bytes()).is_err() { return false; }
     }
     // bindir in MAKEFILE_CONFIG too, so that expanding it gives CONFIG's
     let Some(m) = const_get_at(c, rbc, intern(b"MAKEFILE_CONFIG")).filter(|&m| is_hash(m)) else { return false };
-    let (ks, vs) = (c.str_new_frozen(b"bindir"), c.str_new(bindir.as_bytes()));
-    hash_set(c, m, ks, vs).is_ok()
+    set_str_pair(c, m, b"bindir", bindir.as_bytes()).is_ok()
 }
 pub fn rbconfig_init(c: &mut Ctx) {
     if const_get_at(c, c.vm().c_object.get(), intern(b"RbConfig")).is_some() { return; }
     let rbc = define_module(c, "RbConfig");
-    let cfg = c.hash_new_capa(32);
     let exe = std::env::current_exe().unwrap_or_else(|_| "saruby".into());
     let bindir = exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| ".".into());
     let name = exe.file_name().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "saruby".into());
@@ -488,9 +489,13 @@ pub fn rbconfig_init(c: &mut Ctx) {
         ("build_os", "linux"), ("build_cpu", arch), ("build", &archname), ("LIBRUBY_SO", "libsaruby.so"), ("LIBRUBY", "libsaruby.so"), ("libdirname", "libdir"), ("LIBPATHENV", "LD_LIBRARY_PATH"), ("AR", "ar"), ("STRIP", "strip"), ("UNICODE_VERSION", &uv), ("UNICODE_EMOJI_VERSION", &uev), ("prefix", &bindir), ("exec_prefix", &bindir),
         ("libdir", &bindir), ("sitedir", ""), ("sitelibdir", ""), ("sitearchdir", ""), ("vendordir", ""), ("vendorlibdir", ""), ("vendorarchdir", ""),
         ("datadir", ""), ("mandir", ""), ("sysconfdir", "/etc"), ("localstatedir", "/var"), ("configure_args", ""), ("CFLAGS", ""), ("LDFLAGS", "")];
-    for (k, v) in entries { let ks = c.str_new_frozen(k.as_bytes()); let vs = c.str_new(v.as_bytes()); let _ = hash_set(c, cfg, ks, vs); }
-    const_set(c, rbc, intern(b"CONFIG"), cfg);
-    const_set(c, rbc, intern(b"MAKEFILE_CONFIG"), cfg);
+    // CONFIG parked until it is a constant
+    c.park_low(1, |c, p| {
+        p.set(0, c.hash_new_capa(32));
+        for (k, v) in entries { let _ = set_str_pair(c, p.get(0), k.as_bytes(), v.as_bytes()); }
+        const_set(c, rbc, intern(b"CONFIG"), p.get(0));
+        const_set(c, rbc, intern(b"MAKEFILE_CONFIG"), p.get(0));
+    });
     let top = c.str_new(bindir.as_bytes());
     const_set(c, rbc, intern(b"TOPDIR"), top);
     define_singleton_cfunc(c, rbc, "ruby", rbconfig_ruby, 0);

@@ -146,10 +146,13 @@ pub fn params_list(c: &mut Ctx, is: *const Iseq, lambda: bool) -> Value {
     rows_to_ary(c, rows)
 }
 /// Symbols only (immediates): no rooting needed while the rows are a Rust Vec.
+// the result parked while each row's Array is made (rows hold Symbols only)
 fn rows_to_ary(c: &mut Ctx, rows: Vec<Vec<Value>>) -> Value {
-    let out = c.ary_new_capa(rows.len());
-    for r in rows { let e = c.ary_from_vec(r); c.ary_push(out, e); }
-    out
+    c.park_low(1, |c, p| {
+        p.set(0, c.ary_new_capa(rows.len()));
+        for r in rows { let e = c.ary_from_vec(r); c.ary_push(p.get(0), e); }
+        p.get(0)
+    })
 }
 
 fn proc_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {

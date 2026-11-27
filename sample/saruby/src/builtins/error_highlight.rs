@@ -10,12 +10,14 @@ use crate::vm::*;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// [type, node_id, start_offset, length, {field => node | [node] | [start, length] | Symbol | String | Integer | nil}]
+// the fields' Hash and a field's Array parked while the children are made
 fn node_value(c: &mut Ctx, n: &GNode, consts: &[Vec<u8>]) -> RV {
-    let h = c.hash_new();
+    c.park(2, |c, q| {
+    q.set(0, c.hash_new());
     for (name, f) in &n.fields {
         let v = match f {
             Field::Node(Some(x)) => node_value(c, x, consts)?,
-            Field::Nodes(xs) => { let a = c.ary_new_capa(xs.len()); for x in xs { let v = node_value(c, x, consts)?; c.ary_push(a, v); } a }
+            Field::Nodes(xs) => { q.set(1, c.ary_new_capa(xs.len())); for x in xs { let v = node_value(c, x, consts)?; c.ary_push(q.get(1), v); } q.get(1) }
             Field::Str(s) => c.str_new(s),
             Field::Cst(Some(k)) => Value::sym(intern(&consts[*k as usize])),
             Field::Csts(ks) => { let a = c.ary_new_capa(ks.len()); for k in ks { c.ary_push(a, Value::sym(intern(&consts[*k as usize]))); } a }
@@ -23,9 +25,10 @@ fn node_value(c: &mut Ctx, n: &GNode, consts: &[Vec<u8>]) -> RV {
             Field::Int(i) => Value::fix(*i as i64),
             Field::Node(None) | Field::Cst(None) | Field::Loc(None) | Field::Other => NIL,
         };
-        crate::hash::hash_set(c, h, Value::sym(intern(name.as_bytes())), v)?;
+        crate::hash::hash_set(c, q.get(0), Value::sym(intern(name.as_bytes())), v)?;
     }
-    Ok(c.ary_new_from(&[Value::sym(intern(n.ty.as_bytes())), Value::fix(n.id as i64), Value::fix(n.loc.start as i64), Value::fix(n.loc.len as i64), h]))
+    Ok(c.ary_new_from(&[Value::sym(intern(n.ty.as_bytes())), Value::fix(n.id as i64), Value::fix(n.loc.start as i64), Value::fix(n.loc.len as i64), q.get(0)]))
+    })
 }
 
 /// __saruby__.eh_find(path, node_id): [source, line offsets, node] or nil (no such file or node)

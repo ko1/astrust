@@ -363,6 +363,9 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
     if offset as usize > b.len() { return arg_err(c, "offset outside of string"); }
     let mode = if one { Mode::One } else if !blk.is_null() { Mode::Block } else { Mode::Array };
     let ary = if mode == Mode::Array { c.ary_new() } else { NIL };
+    // the result parked: each element is a new object
+    c.park(1, |c, q| {
+    q.set(0, ary);
     let send = b.len();
     let mut s = offset as usize;
     let mut p = 0;
@@ -580,4 +583,5 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
         }
     }
     Ok(ary)
+    })
 }

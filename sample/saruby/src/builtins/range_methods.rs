@@ -67,13 +67,18 @@ pub fn range_each(c: &mut Ctx, slf: Value, mut f: impl FnMut(&mut Ctx, Value) ->
             while ch <= hi { if !f(c, Value::sym(intern(&[ch as u8])))? { break; } ch += 1; }
             return Ok(());
         }
-        let (bs, es) = (c.str_new(&bb), c.str_new(&eb));
-        let blk_data = c.ary_new();
-        let collect = Block::cfunc(c, |c, d, args, _b, _o| { c.ary_push(d, args[0]); Ok(NIL) }, blk_data);
-        let ev = if excl { TRUE } else { FALSE };
-        funcall(c, bs, s::upto, &[es, ev], &collect)?;
-        for i in 0..c.ary_len(blk_data) { let v = Value::sym(intern(c.str_bytes(c.ary_get(blk_data, i)))); if !f(c, v)? { break; } }
-        return Ok(());
+        // the two Strings and the collected Array parked (made one after another)
+        return c.park(3, |c, q| {
+            q.set(0, c.str_new(&bb));
+            q.set(1, c.str_new(&eb));
+            q.set(2, c.ary_new());
+            let collect = Block::cfunc(c, |c, d, args, _b, _o| { c.ary_push(d, args[0]); Ok(NIL) }, q.get(2));
+            let ev = if excl { TRUE } else { FALSE };
+            funcall(c, q.get(0), s::upto, &[q.get(1), ev], &collect)?;
+            let blk_data = q.get(2);
+            for i in 0..c.ary_len(blk_data) { let v = Value::sym(intern(c.str_bytes(c.ary_get(blk_data, i)))); if !f(c, v)? { break; } }
+            Ok(())
+        });
     }
     if is_string(b) && (is_string(e) || e == NIL) {
         if e == NIL {
@@ -186,10 +191,13 @@ cfn!(r_to_a, |c, slf, a, blk| {
     if (obj_klass(slf) != c.vm().c_range.get() || crate::rt::redef(crate::rt::R_RANGE_EACH)) && crate::builtins::enum_native::each_overridden(c, slf, r_each) {
         return crate::builtins::enum_native::call_enumerable(c, slf, "to_a", a, blk);
     }
-    let out = c.ary_new();
-    range_each(c, slf, |c, v| { c.ary_push(out, v); Ok(true) })?;
     let _ = b;
-    Ok(out)
+    // the result parked: range_each allocates (Bignum / String steps)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        range_each(c, slf, |c, v| { c.ary_push(q.get(0), v); Ok(true) })?;
+        Ok(q.get(0))
+    })
 });
 // range_size
 cfn!(r_size, |c, slf, a, blk| {
