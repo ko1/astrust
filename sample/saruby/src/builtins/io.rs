@@ -19,6 +19,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::gc::{kept, result_slot};
 use std::os::unix::ffi::OsStrExt;
 
 pub static STDOUT_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -607,16 +608,22 @@ pub fn writev_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
                 let who = if c.class(k).is_singleton { inspect_str(c, io)? + "." } else { crate::vm::class_path(c, k) + "#" };
                 gvar_warn(c, &format!("{}write is outdated interface which accepts just one argument", who), true)?;
             }
-            // a may be the caller's Rust array: parked, as each #write may collect
-            return c.park(a.len(), |c, q| {
-                for (i, &x) in a.iter().enumerate() { q.set(i, x); }
-                for i in 0..a.len() { funcall(c, io, w, &[q.get(i)], std::ptr::null())?; }
-                Ok(())
-            });
+            return write_each(c, io, a);
         }
     }
     funcall(c, io, w, a, std::ptr::null())?;
     Ok(())
+}
+/// One `io.write(x)` per piece; the pieces (a Rust array of the caller's) parked, as each #write may collect.
+#[cold]
+#[inline(never)]
+fn write_each(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
+    let w = intern(b"write");
+    c.park(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        for i in 0..a.len() { funcall(c, io, w, &[q.get(i)], std::ptr::null())?; }
+        Ok(())
+    })
 }
 /// rb_io_puts with a dispatched #write.
 #[inline(never)]
@@ -634,15 +641,16 @@ pub fn puts_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
             }
             to_s_value(c, x)?
         };
-        // parked: 0 the line (to_s may have made it), 1 the newline
-        c.park(2, |c, q| {
-            q.set(0, line);
-            q.set(1, c.str_new_enc(b"\n", ENC_ASCII));
-            let (line, rs) = (q.get(0), q.get(1));
+        // slots (parks under feature precise): the line (to_s may have made it), the newline
+        result_slot(c, |c, s0| result_slot(c, |c, s1| {
+            s0.set(line);
+            let rs = c.str_new_enc(b"\n", ENC_ASCII);
+            s1.set(rs);
+            let (line, rs) = (kept(s0, line), kept(s1, rs));
             if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs]) }
             else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line]) }
             else { writev_dyn(c, io, &[line, rs]) }
-        })?;
+        }))?;
     }
     Ok(())
 }

@@ -15,6 +15,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::gc::PRECISE;
 
 const FM_R: u32 = 1;
 const FM_W: u32 = 2;
@@ -745,7 +746,12 @@ fn io_write(c: &mut Ctx, io: Value, s2: Value) -> RV { funcall(c, io, intern(b"w
 fn io_writev(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
     if pieces.len() > 1 {
         let me = lookup_method(c, class_of(io), intern(b"write"));
-        if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 { return writev_each(c, io, pieces); }
+        if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 {
+            // the default build's machine-stack scan roots the pieces
+            if PRECISE { return writev_each(c, io, pieces); }
+            for &x in pieces { io_write(c, io, x)?; }
+            return Ok(());
+        }
     }
     funcall(c, io, intern(b"write"), pieces, nb())?;
     Ok(())
@@ -769,7 +775,7 @@ fn puts_one(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> {
     let mut line = check_string_type(c, x)?;
     if line == NIL {
         if let Some(ary) = crate::array::check_array(c, x)? {
-            if !crate::builtins::kernel::rec_enter(c, ary, s::puts)? { let r = c.str_new(b"[...]"); return puts_new_line(c, io, r); }
+            if !crate::builtins::kernel::rec_enter(c, ary, s::puts)? { let r = c.str_new(b"[...]"); return if PRECISE { puts_new_line(c, io, r) } else { puts_one(c, io, r) }; }
             let n = c.ary_len(ary);
             let mut res = Ok(());
             for i in 0..n { let e = c.ary_get(ary, i); res = puts_one(c, io, e); if res.is_err() { break; } }
@@ -778,7 +784,8 @@ fn puts_one(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> {
         }
         line = crate::rt::srb_tostr(c, x)?;
     }
-    if line != x { return puts_new_line(c, io, line); }
+    // a line #to_str / #to_s made: only the machine-stack scan of the default build would root it
+    if PRECISE && line != x { return puts_new_line(c, io, line); }
     if c.str_bytes(line).is_empty() || !ends_with_newline(c, line) { let rs = default_rs(c); io_writev(c, io, &[line, rs]) } else { io_writev(c, io, &[line]) }
 }
 /// puts_one of a line #to_str / #to_s made: parked while the newline is made.

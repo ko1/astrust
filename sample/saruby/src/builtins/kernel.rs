@@ -14,6 +14,7 @@ use crate::string::*;
 use crate::symbol::{intern, intern_str, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
+use crate::gc::{kept, result_slot};
 use std::io::Write;
 
 // ---- output ---------------------------------------------------------------------------
@@ -305,20 +306,11 @@ fn k_puts(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     crate::builtins::thread::blocking_point(c)?;
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     if so != c.vm().stdout.get() && (so != c.vm().stderr.get() || crate::builtins::io::out_redef()) || so == c.vm().stdout.get() && stdout_slow() {
-        return puts_redirect(c, _s, so, args);
+        return funcall(c, so, s::puts, args, std::ptr::null());
     }
     let out = puts_bytes(c, args)?;
     if so == c.vm().stderr.get() { err_write(&out); } else { out_write(&out); out_check(c)?; }
     Ok(NIL)
-}
-
-/// rb_f_puts off the fast path: `$stdout.puts(*args)`, or rb_io_puts when called on $stdout itself (a $stdout
-/// without #puts of its own reaches Kernel#puts again).
-#[cold]
-#[inline(never)]
-fn puts_redirect(c: &mut Ctx, recv: Value, so: Value, args: &[Value]) -> RV {
-    if recv == so { crate::builtins::io::puts_dyn(c, so, args)?; return Ok(NIL); }
-    funcall(c, so, s::puts, args, std::ptr::null())
 }
 
 fn k_print(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV {
@@ -352,15 +344,17 @@ fn p_dyn(c: &mut Ctx, args: &[Value]) -> RV {
     use crate::builtins::io;
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     let is_io = c.data::<io::RIo>(so).is_some();
-    // parked: 0 the inspected String, 1 the newline
+    // slots (parks under feature precise): the inspected String while the newline is made, the newline
     for &a in args {
-        c.park(2, |c, q| {
-            q.set(0, inspect_value(c, a)?);
-            q.set(1, c.str_new_enc(b"\n", ENC_ASCII));
-            let w = [q.get(0), q.get(1)];
+        result_slot(c, |c, s0| result_slot(c, |c, s1| {
+            let s = inspect_value(c, a)?;
+            s0.set(s);
+            let rs = c.str_new_enc(b"\n", ENC_ASCII);
+            s1.set(rs);
+            let w = [kept(s0, s), kept(s1, rs)];
             if is_io && !io::dyn_write(c, so) { funcall(c, so, intern(b"write"), &w, std::ptr::null())?; } else { io::writev_dyn(c, so, &w)?; }
             Ok(())
-        })?;
+        }))?;
     }
     if is_io { funcall(c, so, intern(b"flush"), &[], std::ptr::null())?; }
     Ok(match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) })
