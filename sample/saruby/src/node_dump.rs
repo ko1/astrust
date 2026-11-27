@@ -1,29 +1,5 @@
 // This file is auto-generated from node.def by astrustgen. Do not edit.
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_nil(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_nil_struct>(n);
-    out.push_str("(node_nil");
-
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_true(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_true_struct>(n);
-    out.push_str("(node_true");
-
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_false(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_false_struct>(n);
-    out.push_str("(node_false");
-
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
 fn DUMP_node_internal(out: &mut String, n: NodePtr) {
     let u = node_u::<node_internal_struct>(n);
     out.push_str("(node_internal");

@@ -26,9 +26,7 @@ use crate::symbol::s;
 
 
 
-
-
-
+// nil / true / false and every other literal held as one Value (koruby has only this node)
 
 
 
@@ -185,27 +183,6 @@ use crate::symbol::s;
 
 // the value of a method-body-level `__method__`, etc. are cfuncs; this node evaluates an
 // arbitrary closure-free runtime helper by id (rarely used constructs)
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_nil(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    Ok(NIL)
-}
-
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_true(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    Ok(TRUE)
-}
-
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_false(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    Ok(FALSE)
-}
-
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]

@@ -24,24 +24,6 @@ use crate::symbol::s;
 // ---- literals ---------------------------------------------------------------
 
 NODE_DEF
-node_nil(c: &mut Ctx, n: NodePtr, fp: Fp)
-{
-    Ok(NIL)
-}
-
-NODE_DEF
-node_true(c: &mut Ctx, n: NodePtr, fp: Fp)
-{
-    Ok(TRUE)
-}
-
-NODE_DEF
-node_false(c: &mut Ctx, n: NodePtr, fp: Fp)
-{
-    Ok(FALSE)
-}
-
-NODE_DEF
 node_internal(c: &mut Ctx, n: NodePtr, fp: Fp)
 {
     Ok(c.vm().m_internal.get())
@@ -53,6 +35,7 @@ node_self(c: &mut Ctx, n: NodePtr, fp: Fp)
     Ok(fp[0].get())
 }
 
+// nil / true / false and every other literal held as one Value (koruby has only this node)
 NODE_DEF
 node_lit(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value)
 {
