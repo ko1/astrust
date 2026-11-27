@@ -394,24 +394,25 @@ fn make_ipaddr(c: &mut Ctx, sa: &[u8]) -> RV {
     }
 }
 /// rsock_ipaddr: [family, port, host, numeric host].
-/// [family, port, host, numeric host]: the names are looked up first, then each String goes into the parked Array
-/// as it is made.
+/// [family, port, host, numeric host]: the names are looked up first, then each String goes into the result (a slot,
+/// parked only under feature precise) as it is made.
 fn ipaddr_ary(c: &mut Ctx, sa: &[u8], norev: bool) -> RV {
     let f = afamily(sa);
     let mut a1 = None;
     if !norev { if let Ok((h, _)) = getnameinfo(c, sa, 0)? { a1 = Some(h); } }
     let (h, p) = match getnameinfo(c, sa, numeric_flags())? { Ok(r) => r, Err((e, eno)) => return Err(resolution_error(c, "getnameinfo", e, eno)) };
     let port: i64 = String::from_utf8_lossy(&p).parse().unwrap_or(0);
-    c.park(1, |c, q| {
-        q.set(0, c.ary_new_capa(4));
+    crate::gc::result_slot(c, |c, q| {
+        let out = c.ary_new_capa(4);
+        q.set(out);
         let fam = match int_to_name(&G_AF, f) { Some(n) => usascii(c, &n), None => usascii(c, &format!("unknown:{}", f)) };
-        c.ary_push(q.get(0), fam);
-        c.ary_push(q.get(0), Value::fix(port));
+        c.ary_push(crate::gc::kept(q, out), fam);
+        c.ary_push(crate::gc::kept(q, out), Value::fix(port));
         let a1 = bin(c, a1.as_deref().unwrap_or(&h));
-        c.ary_push(q.get(0), a1);
+        c.ary_push(crate::gc::kept(q, out), a1);
         let a2 = bin(c, &h);
-        c.ary_push(q.get(0), a2);
-        Ok(q.get(0))
+        c.ary_push(crate::gc::kept(q, out), a2);
+        Ok(crate::gc::kept(q, out))
     })
 }
 /// unixsocket_len: the path length of a sockaddr_un (trailing NULs dropped); negative when too short.
@@ -511,14 +512,14 @@ fn set_ai(c: &mut Ctx, v: Value, ai: Ai) -> Result<(), Esc> {
 }
 fn addrinfo_new(c: &mut Ctx, ai: Ai) -> RV {
     let k = C_ADDRINFO.get(c);
-    // ai's names (Strings only it may hold) parked while the Addrinfo is allocated
-    let (v, ai) = c.park_low(2, |c, q| {
-        q.set(0, ai.canonname); q.set(1, ai.inspectname);
+    // ai's names (Strings only it may hold) in slots while the Addrinfo is allocated (parks only under feature precise)
+    let (cn, iname) = (ai.canonname, ai.inspectname);
+    crate::gc::result_slot(c, |c, q0| crate::gc::result_slot(c, |c, q1| {
+        q0.set(cn); q1.set(iname);
         let v = c.alloc(k, Body::Data(Box::new(blank_addr())));
-        (v, Ai { canonname: q.get(0), inspectname: q.get(1), ..ai })
-    });
-    set_ai(c, v, ai)?;
-    Ok(v)
+        set_ai(c, v, Ai { canonname: crate::gc::kept(q0, cn), inspectname: crate::gc::kept(q1, iname), ..ai })?;
+        Ok(v)
+    }))
 }
 fn ai_simple(sa: Vec<u8>, pf: i32, st: i32, pr: i32) -> Ai { Ai { sa, pfamily: pf, socktype: st, protocol: pr, canonname: NIL, inspectname: NIL } }
 /// rsock_inspect_sockaddr.
@@ -641,11 +642,11 @@ fn addrinfo_firstonly(c: &mut Ctx, node: Value, service: Value, family: i32, soc
     let res = call_getaddrinfo(c, node, service, Value::fix(family as i64), Value::fix(socktype as i64), Value::fix(protocol as i64), Value::fix(0), false)?;
     let iname = make_inspectname(c, node, service, res.first())?;
     let r = &res[0];
-    // the inspect name parked while the canonical name is made
-    c.park(1, |c, q| {
-        q.set(0, iname);
+    // the inspect name in a slot while the canonical name is made (a park only under feature precise)
+    crate::gc::result_slot(c, |c, q| {
+        q.set(iname);
         let cn = canon(c, r);
-        addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: q.get(0) })
+        addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: crate::gc::kept(q, iname) })
     })
 }
 fn ai_s_getaddrinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
@@ -737,7 +738,7 @@ fn ai_getnameinfo(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mut fl = match a.first() { Some(&v) if v != NIL => to_i32(c, v)?, _ => 0 };
     if ai.socktype == SOCK_DGRAM { fl |= k("NI_DGRAM"); }
     match getnameinfo(c, &ai.sa, fl)? {
-        Ok((h, p)) => c.park(1, |c, q| { q.set(0, bin(c, &h)); let p = bin(c, &p); Ok(c.ary_new_from(&[q.get(0), p])) }),
+        Ok((h, p)) => crate::gc::result_slot(c, |c, q| { let h = bin(c, &h); q.set(h); let p = bin(c, &p); Ok(c.ary_new_from(&[crate::gc::kept(q, h), p])) }),
         Err((e, eno)) => Err(resolution_error(c, "getnameinfo", e, eno)),
     }
 }
