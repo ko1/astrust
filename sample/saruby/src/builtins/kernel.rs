@@ -1360,11 +1360,13 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
                 crate::builtins::prelude::load_feature(c, &base)?;
                 return Ok(TRUE);
             }
-            let lf = c.vm().loaded_features.get();
             // one with Ruby code is recorded as its .rb (as CRuby's lib/<name>.rb)
             let feat = if crate::builtins::prelude::has_lib(&base) { format!("{}.rb", base) } else { base.clone() };
+            let lf = c.vm().loaded_features.get();
             if c.ary(lf).iter().any(|&x| is_string(x) && (c.str_bytes(x) == base.as_bytes() || c.str_bytes(x) == feat.as_bytes())) { return Ok(FALSE); }
             let key = c.str_new(feat.as_bytes());
+            // the list again from its root: str_new may have moved it (rule E)
+            let lf = c.vm().loaded_features.get();
             c.ary_push(lf, key);
             crate::builtins::prelude::load_feature(c, &base)?;
             return Ok(TRUE);
