@@ -3277,6 +3277,18 @@ pub fn call_proc_kw_raw(c: &mut Ctx, p: Value, args: &[Value], blk: *const Block
 /// Run a block.  `lambda_call`: strict arity / own return target (lambda procs, bmethods).
 #[inline(always)]
 pub fn invoke_block_full(c: &mut Ctx, b: &Block, args: &[Value], blkarg: impl BlkArg, self_: Value, lambda_call: bool, bme: *const MethodEntry, kw: bool) -> RV { invoke_block_full_raw(c, b, args, blkarg.ptr(), self_, lambda_call, bme, kw) }
+/// A Symbol block's step with the interrupt bit set: poll with the arguments staged (kept below sp,
+/// moved with their objects), then the call with them.
+#[cold]
+#[inline(never)]
+fn sym_block_polled(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *const Block, kw: bool) -> RV {
+    let base = stage(c, args.len())?;
+    put(base, 0, args);
+    if let Err(e) = crate::builtins::thread::poll(c) { c.set_sp(base, 0); return Err(e); }
+    let a: Vec<Value> = (0..args.len()).map(|i| base[i].get()).collect();
+    c.set_sp(base, 0);
+    invoke_block_full_raw(c, b, &a, blkarg, NIL, false, std::ptr::null(), kw)
+}
 pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *const Block, self_: Value, lambda_call: bool, bme: *const MethodEntry, kw: bool) -> RV {
     match b.kind {
         BlockKind::Iseq(is) => {
@@ -3292,6 +3304,8 @@ pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *co
         }
         BlockKind::Sym(mid) => {
             if args.is_empty() { return arg_err(c, "no receiver given"); }
+            // a step of `each(&:m)`: no block body or call site of its own polls (CRuby: the method's leave)
+            if ints_pending() { return sym_block_polled(c, b, args, blkarg, kw); }
             let recv = args[0];
             let fl = CF_PUBLIC_SEND | if kw && args.len() > 1 { CF_KW } else { 0 };   // :m.to_proc.(recv, k: v) passes keywords on
             if refinements_on() {
@@ -3305,6 +3319,8 @@ pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *co
             let base = stage(c, 2 + args.len())?;
             base[0].set(recv); base[1].set(NIL);
             put(base, 2, args);
+            // a step of `each(&method(:m))` (the arguments are staged)
+            if ints_pending() { if let Err(e) = crate::builtins::thread::poll(c) { c.set_sp(base, 0); return Err(e); } }
             let r = invoke(c, me, recv, base, args.len() as u32, blkarg, CF_FCALL | if kw { CF_KW } else { 0 });
             c.set_sp(base, 0);
             r
