@@ -226,7 +226,8 @@ fn e_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     if blk.is_null() { return enum_for_sized(c, slf, intern(b"with_index"), a); }
     let offv = if a.is_empty() || a[0] == NIL { Value::fix(0) } else { crate::builtins::numeric_methods::to_integer(c, a[0])? };
-    let bp = block_to_proc(c, blk)?;
+    // a converted offset (a Bignum) in a slot (feature precise) while the Proc is made
+    let (offv, bp) = crate::gc::result_slot(c, |c, os| { os.set(offv); let bp = block_to_proc(c, blk)?; Ok((crate::gc::kept(os, offv), bp)) })?;
     let data = c.ary_new_from(&[offv, bp]);
     let b = Block::cfunc(c, |c, d, args, _b, _o| {
         let i = c.ary_get(d, 0); let p = c.ary_get(d, 1);
@@ -494,10 +495,15 @@ fn e_initialize(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     if blk.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
     let g = block_to_proc(c, blk)?;
-    let mut size = a.first().copied().unwrap_or(NIL);
-    // rb_to_int unless nil / callable / Infinity
-    let keep = size == NIL || is_integer(size) || is_proc(size) || (is_float(size) && c.num_to_f64(size) == Some(f64::INFINITY)) || respond_to(c, size, s::call, true);
-    if !keep { let n = crate::builtins::numeric_methods::num_to_long(c, size)?; size = c.int_from_i64(n); }
+    // the generator Proc in a slot (feature precise) while the size is checked / converted
+    let (g, size) = crate::gc::result_slot(c, |c, gs| {
+        gs.set(g);
+        let mut size = a.first().copied().unwrap_or(NIL);
+        // rb_to_int unless nil / callable / Infinity
+        let keep = size == NIL || is_integer(size) || is_proc(size) || (is_float(size) && c.num_to_f64(size) == Some(f64::INFINITY)) || respond_to(c, size, s::call, true);
+        if !keep { let n = crate::builtins::numeric_methods::num_to_long(c, size)?; size = c.int_from_i64(n); }
+        Ok((crate::gc::kept(gs, g), size))
+    })?;
     if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }
     let Some(en) = c.data_mut::<REnum>(slf) else { return type_err(c, "wrong argument type (expected Enumerator)") };
     en.gen = g; en.size = size; en.recv = NIL; en.mid = s::each; en.buf = NIL; en.pos = 0; en.lz = 0; en.procs = NIL; en.init = true;
