@@ -5,7 +5,19 @@ PROFILE ?= release
 GC ?= marksweep
 SHELL = /bin/bash
 
-all: $(if $(COVERAGE),cov/saruby,saruby)
+# COVERAGE=branch adds llvm branch regions (unstable -Zcoverage-options=branch, enabled by RUSTC_BOOTSTRAP); own dirs
+ifeq ($(COVERAGE),branch)
+COVDIR = cov-branch
+COVTARGET = target-cov-branch
+COVFLAGS = -C instrument-coverage -Zcoverage-options=branch
+export RUSTC_BOOTSTRAP = 1
+else
+COVDIR = cov
+COVTARGET = target-cov
+COVFLAGS = -C instrument-coverage
+endif
+
+all: $(if $(COVERAGE),$(COVDIR)/saruby,saruby)
 
 $(GEN): node.def saruby_gen.rb ../../lib/astrustgen.rb
 	ruby saruby_gen.rb --input=node.def --output-dir=src
@@ -29,9 +41,9 @@ saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find sr
 
 # make COVERAGE=1: source-coverage build (tools/coverage.sh).  Own target dir and output dir, so
 # ./saruby and target/ are never touched.  RUSTFLAGS replaces .cargo/config.toml's, so repeat it.
-cov/saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) .features
-	CARGO_TARGET_DIR=target-cov RUSTFLAGS="-C prefer-dynamic -C target-cpu=native -C instrument-coverage" cargo build --$(PROFILE) --features "gc-$(GC) $(FEATURES)"
-	mkdir -p cov && cp target-cov/$(PROFILE)/saruby target-cov/$(PROFILE)/libsaruby.so cov/
+$(COVDIR)/saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) .features
+	CARGO_TARGET_DIR=$(COVTARGET) RUSTFLAGS="-C prefer-dynamic -C target-cpu=native $(COVFLAGS)" cargo build --$(PROFILE) --features "gc-$(GC) $(FEATURES)"
+	mkdir -p $(COVDIR) && cp $(COVTARGET)/$(PROFILE)/saruby $(COVTARGET)/$(PROFILE)/libsaruby.so $(COVDIR)/
 
 # remade when GC= changes, so the binary is rebuilt with the other backend
 target/.gc-$(GC):
