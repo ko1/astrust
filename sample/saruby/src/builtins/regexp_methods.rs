@@ -102,12 +102,16 @@ fn check_regexp_type(c: &mut Ctx, v: Value) -> RV {
     Ok(r)
 }
 fn re_s_try_convert(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_regexp_type(c, a[0]) }
+/// k.new(s): the source s (new) parked while the Regexp is allocated and initialized
+fn new_regexp(c: &mut Ctx, k: Value, s: Value) -> RV {
+    c.park(1, |c, p| { p.set(0, s); crate::builtins::object::c_new(c, k, &[p.get(0)], Blk::NONE) })
+}
 fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     use crate::builtins::encoding as en;
     let one = a.len() == 1 && is_array(a[0]);
     let n = if one { c.ary_len(a[0]) } else { a.len() };
     let k = c.vm().c_regexp.get();
-    if n == 0 { let s = c.str_new(b"(?!)"); return crate::builtins::object::c_new(c, k, &[s], Blk::NONE); }
+    if n == 0 { let s = c.str_new(b"(?!)"); return new_regexp(c, k, s); }
     // the patterns, copied into an Array and re-read by index from its park (to_str / to_regexp may run Ruby code)
     let keep = if one { let v = c.ary(a[0]).to_vec(); c.ary_new_from(&v) } else { c.ary_new_from(a) };
     if n == 1 {
@@ -118,7 +122,7 @@ fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
             if r != NIL { return Ok(r); }
             let x = c.ary_get(q.get(0), 0);
             let e = re_s_escape(c, NIL, &[x], Blk::NONE)?;
-            crate::builtins::object::c_new(c, k, &[e], Blk::NONE)
+            new_regexp(c, k, e)
         });
     }
     let (mut asciionly, mut fixed, mut incompat): (bool, Option<u8>, Option<u8>) = (false, None, None);
@@ -159,7 +163,7 @@ fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let enc = incompat.or(fixed).unwrap_or(ENC_BINARY);
     if incompat.is_some() { src = utf8_to_wide(&src, enc); }
     let s = c.str_from_vec_enc(src, enc);
-    crate::builtins::object::c_new(c, k, &[s], Blk::NONE)
+    new_regexp(c, k, s)
 }
 /// The String a match method searches: a Symbol's name, or the to_str of anything else.
 // a Symbol's is its frozen name (rb_sym2str), held by vm.sym_names
