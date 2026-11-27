@@ -24,6 +24,7 @@ mod tests {
         side: std::collections::HashMap<usize, u64>,
         weak_holders: Vec<usize>,
         finalized: Vec<u64>,
+        poisoned: Vec<usize>,
         moves: usize,
         owners: bool,
     }
@@ -52,6 +53,11 @@ mod tests {
             if o.flags & SIDE != 0 { assert_eq!(self.side.remove(&(obj.as_ptr() as usize)), Some(o.id)); }
             assert!(o.own.take().is_some(), "finalized twice: {}", o.id);
             self.finalized.push(o.id);
+        }
+        unsafe fn poison(&mut self, obj: NonNull<Obj>) {
+            // SAFETY: a dead slot the backend keeps off the free list
+            unsafe { (*obj.as_ptr()).a = 0xbad0; }
+            self.poisoned.push(obj.as_ptr() as usize);
         }
         fn sweep_weak<W: WeakVisitor<Self>>(&mut self, w: &mut W) {
             for h in std::mem::take(&mut self.weak_holders) {
@@ -373,6 +379,202 @@ mod tests {
         t.collect();
         assert_eq!(t.l.finalized, vec![1]);
         assert_ne!(t.fixed(0, 0), f, "a dead slot is not reused at once");
+    }
+
+    // the sweep walks only pages where something died: every dead fixed object is still finalized once,
+    // survivors of many collections (alternating mark bits) stay, and slots are reused page by page
+    #[test]
+    fn fixed_sweep_skips_pages_without_dead() {
+        let mut t = copy();
+        let per_page = 65536 / OBJ;
+        let all: Vec<usize> = (0..3 * per_page).map(|_| t.fixed(0, 0)).collect();
+        // keep every object of the first page and one in ten of the others
+        let kept: Vec<usize> = all.iter().enumerate().filter(|&(i, _)| i < per_page || i % 10 == 0).map(|(_, &r)| r).collect();
+        t.l.roots.extend(&kept);
+        t.collect();
+        let dead: u64 = (3 * per_page - kept.len()) as u64;
+        assert_eq!(t.l.finalized.len() as u64, dead);
+        for round in 0..5 {
+            t.collect();
+            assert_eq!(t.l.finalized.len() as u64, dead, "round {round}: nothing more dies");
+            for &r in &kept { assert!(o(r).own.is_some()); }
+        }
+        let s = t.gc.stats();
+        assert_eq!((s.allocated - s.freed) as usize, kept.len());
+        assert_eq!(s.slots - s.free, kept.len(), "{s:?}");
+        // the freed slots are reused before a new page is taken
+        let pages = t.gc.backend().fixed_pages();
+        let fresh: Vec<usize> = (0..dead as usize).map(|_| t.fixed(0, 0)).collect();
+        assert_eq!(t.gc.backend().fixed_pages(), pages);
+        let mut a: Vec<usize> = all.iter().copied().filter(|r| !kept.contains(r)).collect();
+        let mut b = fresh.clone();
+        a.sort(); b.sort();
+        assert_eq!(a, b);
+        // drop half of the survivors: they die exactly once
+        let half: Vec<usize> = kept.iter().copied().step_by(2).collect();
+        t.l.roots.clear();
+        t.l.roots.extend(&half);
+        t.collect();
+        assert_eq!(t.l.finalized.len(), all.len() + fresh.len() - half.len());
+        let mut f = t.l.finalized.clone();
+        f.sort(); f.dedup();
+        assert_eq!(f.len(), t.l.finalized.len(), "finalized once each");
+    }
+
+    #[test]
+    fn empty_fixed_pages_are_released() {
+        let mut t = copy();
+        let per_page = 65536 / OBJ;
+        let first = t.fixed(0, 0);
+        for _ in 0..3 * per_page { t.fixed(0, 0); }
+        assert_eq!(t.gc.backend().fixed_pages(), 4);
+        t.l.roots.push(first);
+        t.collect();
+        assert_eq!(t.gc.backend().fixed_pages(), 1, "pages with no object left are released");
+        let s = t.gc.stats();
+        assert_eq!(s.slots - s.free, 1, "{s:?}");
+        // a released page's slots are not on any free list: the next fixed objects go to the kept page
+        let n = t.fixed(0, 0);
+        assert_eq!(n & !0xffff, first & !0xffff);
+        t.l.roots.clear();
+        t.collect();
+        assert_eq!(t.gc.backend().fixed_pages(), 0);
+        assert_eq!(t.l.finalized.len(), 3 * per_page + 2);
+    }
+
+    // a pinned page (ambiguous word) whose objects die over several collections, and weak references to fixed objects
+    #[test]
+    fn pinned_page_dies_gradually() {
+        let mut t = copy();
+        let objs: Vec<usize> = (0..100).map(|i| t.obj(2 * i + 1, 0, 0)).collect();
+        t.l.ambiguous.push(objs[0]);
+        t.l.roots.extend(&objs[..50]);
+        let w = t.obj(0, objs[60], WEAKB);
+        t.l.roots.push(w);
+        t.collect();
+        assert_eq!(t.gc.backend().pinned_pages, 1);
+        // w was on the pinned page too
+        assert_eq!(t.l.roots[50], w);
+        assert_eq!(o(w).b, 0, "a weak reference to a dead object of a pinned page is cleared");
+        assert_eq!(t.l.finalized.len(), 50);
+        t.l.roots.pop();
+        t.collect();
+        assert_eq!(t.l.finalized.len(), 51);
+        for k in (1..50).rev() {
+            t.l.roots.truncate(k);
+            t.collect();
+            assert_eq!(t.l.finalized.len(), 51 + (50 - k), "after dropping root {k}");
+        }
+        // objs[0] stays (ambiguous word); everything else died once
+        assert_eq!(t.ids(), vec![1]);
+        t.l.ambiguous.clear();
+        t.l.roots.clear();
+        t.collect();
+        assert_eq!(t.gc.backend().fixed_pages(), 0);
+        assert_eq!(t.l.finalized.len(), 101);
+    }
+
+    // the random script with fixed objects as well: the same survivors and dead as marksweep
+    fn script_fixed<B: GcBackend<Toy>>(mut t: T<B>) -> (Vec<u64>, Vec<u64>) {
+        let mut rng = 987654u64;
+        let mut next = || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng };
+        for _ in 0..30_000 {
+            let n = t.l.roots.len();
+            let ia = if n > 0 && next() % 3 != 0 { Some(next() as usize % n) } else { None };
+            let ib = if n > 0 && next() % 3 == 0 { Some(next() as usize % n) } else { None };
+            let (a, b) = (ia.map_or(0, |i| t.l.roots[i]), ib.map_or(1, |i| t.l.roots[i]));
+            let v = if next() % 3 == 0 { t.fixed(a, b) } else { t.obj(a, b, 0) };
+            if next() % 4 == 0 { t.l.roots.push(v); }
+            if t.l.roots.len() > 64 { let i = next() as usize % 64; t.l.roots.swap_remove(i); }
+            if next() % 512 == 0 { t.collect(); }
+        }
+        t.collect();
+        let live = t.ids();
+        let mut fin = std::mem::take(&mut t.l.finalized);
+        fin.sort();
+        (live, fin)
+    }
+
+    #[test]
+    fn agrees_with_marksweep_with_fixed_objects() {
+        let ms = script_fixed(T::with(MarkSweep::<Toy>::new()));
+        let cp = script_fixed(copy());
+        assert_eq!(ms.0, cp.0);
+        assert_eq!(ms.1, cp.1);
+        let ck = script_fixed(T::with(Copy::<Toy, true>::with_config(Config { purge: true, ..cfg() })));
+        assert_eq!(ms.0, ck.0);
+        assert_eq!(ms.1, ck.1);
+        assert!(!cp.0.is_empty() && !cp.1.is_empty());
+    }
+
+    // CHECK: a dead fixed slot is poisoned and stays off the free lists for QUARANTINE dead slots
+    #[test]
+    fn check_quarantine_poisons_and_delays_reuse() {
+        // no collection but ours
+        let mut t = T::with(Copy::<Toy, true>::with_config(Config { purge: true, threshold_min: 1 << 40, ..cfg() }));
+        let keep = t.fixed(0, 0);
+        let first = t.fixed(0, 0);
+        t.l.roots.push(keep);
+        t.collect();
+        assert_eq!(t.l.poisoned, vec![first]);
+        assert_eq!(o(first).a, 0xbad0);
+        let mut seen_first = false;
+        let mut dead = 1;
+        while dead <= (1 << 16) + 5000 && !seen_first {
+            let batch: Vec<usize> = (0..1000).map(|_| t.fixed(0, 0)).collect();
+            seen_first = batch.contains(&first);
+            if !seen_first { t.collect(); dead += 1000; }
+        }
+        assert!(seen_first, "the slot comes back after the quarantine");
+        assert!(dead > 1 << 16, "not before {} slots died ({dead})", 1 << 16);
+        assert_eq!(t.l.poisoned.len(), dead);
+    }
+
+    // a pinned page's tail is not initialized (it is bumped into by alloc_fixed): an ambiguous word pointing
+    // there designates nothing, and the tail serves fixed allocations after the free list
+    #[test]
+    fn pinned_tail_is_bumped_into() {
+        let mut t = T::with(Copy::<Toy>::with_config(Config { purge: true, ..cfg() }));
+        let x = t.obj(5, 0, 0);
+        let y = t.obj(7, 0, 0);
+        let base = x & !0xffff;
+        // into the tail, far past the two objects
+        t.l.ambiguous.extend([x, base + 1000 * OBJ + 8]);
+        t.l.roots.push(x);
+        t.collect();
+        assert_eq!(t.l.finalized, vec![o(y).id]);
+        assert_eq!(t.ids(), vec![1]);
+        let s = t.gc.stats();
+        assert_eq!(s.slots - s.free, 1, "{s:?}");
+        // y's slot first (free list), then the tail in order
+        let f1 = t.fixed(0, 0);
+        let f2 = t.fixed(0, 0);
+        assert_eq!((f1, f2), (y, base + 2 * OBJ));
+        t.collect();
+        assert_eq!(t.ids(), vec![1]);
+        assert_eq!(t.l.finalized.len(), 3);
+    }
+
+    // PURGE: released pages are made PROT_NONE by runs; a stale reference into the middle of a run faults
+    #[test]
+    fn purge_faults_inside_a_released_run() {
+        if std::env::var_os("ASTRUST_GC_TEST_PURGE_RUN_CHILD").is_some() {
+            let mut t = T::with(Copy::<Toy>::with_config(Config { purge: true, ..cfg() }));
+            let all: Vec<usize> = (0..5 * 65536 / OBJ).map(|i| t.obj(2 * i + 1, 0, 0)).collect();
+            let mid = all[all.len() / 2];
+            t.l.roots.push(all[0]);
+            t.collect();
+            assert_eq!(o(t.l.roots[0]).a, 1);
+            eprintln!("child: reading the stale address");
+            std::process::exit(if std::hint::black_box(o(mid)).a != 0 { 3 } else { 4 });
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::purge_faults_inside_a_released_run", "--nocapture", "--test-threads=1"])
+            .env("ASTRUST_GC_TEST_PURGE_RUN_CHILD", "1").output().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("child: reading the stale address"), "{err}");
+        assert_eq!(out.status.signal(), Some(11), "status {:?}\n{err}", out.status);
     }
 
     // PURGE: a stale reference faults.  The child half runs only when re-executed by the parent.

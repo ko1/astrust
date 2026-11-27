@@ -10,7 +10,9 @@
 // Non-moving space: `alloc_fixed` (objects whose address is held outside visited slots), `pin`,
 // and the pages designated by ambiguous roots.  A page an ambiguous word points into becomes
 // non-moving as a whole before anything is copied; its objects stay only if reached (no page-wide
-// retention), and the page returns to the pool when its last object dies.
+// retention), and the page returns to the pool when its last object dies.  Per page it counts its objects
+// and the marks of the collection running: the sweep walks only the pages where an object died.  Slots
+// past a non-moving page's extent are untouched; alloc_fixed bumps into them once the free list is empty.
 //
 // PURGE (ASTRO_GC_PURGE, or the CHECK variant): released pages are made PROT_NONE and are reused
 // only after every never-used page of the arena, so a stale reference faults.
@@ -21,9 +23,10 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 const FWD: u32 = 1;                  // moving space, during a collection: copied; the link word has the new address
-const MARK: u32 = 2;                 // non-moving space: reached by this collection
+const MARK_A: u32 = 2;               // non-moving space: reached by a collection of epoch A (B: the other one)
 const FREE: u32 = 4;                 // non-moving space: no object
 const QUAR: u32 = 8;                 // CHECK: free and poisoned, not on the free list yet
+const MARK_B: u32 = 16;
 const QUARANTINE: usize = 1 << 16;
 
 const P_FREE: u8 = 0;                // never used, pooled or quarantined
@@ -137,18 +140,31 @@ impl Arena {
     }
 
     /// The page holds no object any more.
-    fn release(&mut self, page: usize) {
-        self.state[page] = P_FREE;
-        self.used[page] = 0;
-        if self.purge {
-            self.protect(page, 1, sys::PROT_NONE);
-            self.quar.push_back(page as u32);
-        } else {
-            self.pool.push(page as u32);
+    fn release(&mut self, page: usize) { self.release_run(page, 1); }
+
+    /// Pages `page..page + n` hold no object any more: one mprotect and one madvise for the run.
+    fn release_run(&mut self, page: usize, n: usize) {
+        for pg in page..page + n {
+            self.state[pg] = P_FREE;
+            self.used[pg] = 0;
+            if self.purge { self.quar.push_back(pg as u32); } else { self.pool.push(pg as u32); }
         }
+        if self.purge { self.protect(page, n, sys::PROT_NONE); }
         if self.purge || self.release {
-            // SAFETY: a page of ours that holds no object; its contents are not read again
-            unsafe { sys::madvise(self.addr(page) as *mut u8, PAGE_BYTES, sys::MADV_DONTNEED); }
+            // SAFETY: pages of ours that hold no object; their contents are not read again
+            unsafe { sys::madvise(self.addr(page) as *mut u8, n * PAGE_BYTES, sys::MADV_DONTNEED); }
+        }
+    }
+
+    /// Release `pages` (sorted here), by runs of consecutive pages.
+    fn release_all(&mut self, pages: &mut [u32]) {
+        pages.sort_unstable();
+        let mut i = 0;
+        while i < pages.len() {
+            let mut j = i + 1;
+            while j < pages.len() && pages[j] == pages[j - 1] + 1 { j += 1; }
+            self.release_run(pages[i] as usize, j - i);
+            i = j;
         }
     }
 }
@@ -157,6 +173,24 @@ impl Drop for Arena {
     fn drop(&mut self) {
         // SAFETY: the mapping made by new(); the heap that used it is gone
         unsafe { sys::munmap(self.map as *mut u8, self.map_len); }
+    }
+}
+
+// Per page of the non-moving space, indexed by page number (zero for every other page): the sweep
+// walks only the pages where an object died, and each page keeps its own free list so that an empty
+// page can be released without unlinking its slots from a shared list.
+struct FixedPages {
+    objs: Vec<u16>,            // slots holding an object (dead ones not finalized yet included)
+    marks: Vec<u16>,           // objects marked by the collection running; 0 outside a trace
+    flen: Vec<u16>,            // slots on the page's free list
+    head: Vec<usize>,          // the page's free list (0: empty)
+    avail: Vec<u32>,           // pages whose free list may be non-empty; alloc_fixed takes from the last
+}
+
+impl FixedPages {
+    fn new(npages: usize) -> FixedPages {
+        // zeroed: calloc'd, a table's memory is taken only where pages are used
+        FixedPages { objs: vec![0; npages], marks: vec![0; npages], flen: vec![0; npages], head: vec![0; npages], avail: vec![] }
     }
 }
 
@@ -169,7 +203,8 @@ pub struct Copy<L: GcLang, const CHECK: bool = false> {
     cur: u8,                   // state of the moving space's pages (1 or 2)
     space: Vec<u32>,           // moving pages in allocation order; the bump page is the last
     fixed: Vec<u32>,
-    free: *mut L::Obj,         // non-moving free list
+    fx: FixedPages,
+    mark: u32,                 // the mark bit of this collection (MARK_A / MARK_B alternate: no pass clears them)
     since_gc: usize,           // objects allocated since the last collection (bump page: up to `counted`)
     external_since_gc: usize,
     threshold: usize,          // bytes
@@ -194,7 +229,8 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
 
     pub fn with_config(cfg: Config) -> Self {
         let null = std::ptr::null_mut();
-        Copy { top: null, end: null, page: NONE, counted: null, a: Arena::new(&cfg), cur: 1, space: vec![], fixed: vec![], free: null,
+        let a = Arena::new(&cfg);
+        Copy { top: null, end: null, page: NONE, counted: null, fx: FixedPages::new(a.npages), a, cur: 1, space: vec![], fixed: vec![], mark: MARK_A,
                since_gc: 0, external_since_gc: 0, threshold: cfg.threshold_min, threshold_min: cfg.threshold_min, live_after_gc: 0,
                fixed_slots_free: 0, allocated: 0, freed: 0, pinned_pages: 0, quarantine: VecDeque::new(), _l: PhantomData }
     }
@@ -269,39 +305,54 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
         }
     }
 
+    /// Put free slot `p` of non-moving page `pg` on the page's free list.
+    #[inline(always)]
+    fn push_free(&mut self, pg: usize, p: *mut L::Obj) {
+        // SAFETY: a free slot of a non-moving page: its link word is ours
+        unsafe { Self::link(p).write(self.fx.head[pg] as *mut L::Obj); }
+        self.fx.head[pg] = p as usize;
+        self.fx.flen[pg] += 1;
+        self.fixed_slots_free += 1;
+    }
+
+    /// Does non-moving page `pg` have room (its free list, or its untouched tail)?
+    #[inline(always)]
+    fn has_room(&self, pg: usize) -> bool { self.fx.head[pg] != 0 || (self.a.used[pg] as usize) < Self::PER_PAGE }
+
+    // A new non-moving page with `used` objects from its start; the slots past them are not touched
+    // (a pinned page's tail is often most of it) until alloc_fixed bumps into them.
+    fn add_to_fixed(&mut self, pg: usize, used: usize) {
+        self.a.state[pg] = P_FIXED;
+        self.a.used[pg] = used as u16;
+        self.fx.objs[pg] = used as u16;
+        self.fixed_slots_free += Self::PER_PAGE - used;
+        if used < Self::PER_PAGE { self.fx.avail.push(pg as u32); }
+    }
+
     /// Make moving page `pg` non-moving where it stands: its objects keep their addresses.
     fn fix_page(&mut self, pg: usize) {
         if pg == self.page { self.count(); self.close(); }
-        for i in self.a.used[pg] as usize..Self::PER_PAGE {
-            // SAFETY: a slot of a readable page of ours past the bump extent: no object
-            unsafe { std::ptr::write((self.slot(pg, i) as *mut u8).add(L::HEADER_OFFSET) as *mut u32, FREE); }
-        }
-        self.a.used[pg] = Self::PER_PAGE as u16;
-        self.a.state[pg] = P_FIXED;
+        self.add_to_fixed(pg, self.a.used[pg] as usize);
         self.pinned_pages += 1;
     }
 
     fn add_fixed_page(&mut self) {
         let pg = self.a.take();
-        self.a.state[pg] = P_FIXED;
-        self.a.used[pg] = Self::PER_PAGE as u16;
-        for i in (0..Self::PER_PAGE).rev() {
-            let p = self.slot(pg, i);
-            // SAFETY: a slot of the page just taken; we initialize its header and link
-            unsafe {
-                std::ptr::write((p as *mut u8).add(L::HEADER_OFFSET) as *mut u32, FREE);
-                Self::link(p).write(self.free);
-            }
-            self.free = p;
-        }
-        self.fixed_slots_free += Self::PER_PAGE;
+        self.add_to_fixed(pg, 0);
         self.fixed.push(pg as u32);
     }
 
+    /// A non-moving page with no object left goes back to the arena.
+    fn release_fixed(&mut self, pg: usize) {
+        self.fixed_slots_free -= self.fx.flen[pg] as usize + (Self::PER_PAGE - self.a.used[pg] as usize);
+        (self.fx.objs[pg], self.fx.flen[pg], self.fx.head[pg]) = (0, 0, 0);
+        self.a.release(pg);
+    }
+
     /// Finalize what the collection did not reach in the old moving pages, and release them.
-    fn finalize_from(&mut self, lang: &mut L, from: &[u32]) -> u64 {
+    fn finalize_from(&mut self, lang: &mut L, from: &mut [u32]) -> u64 {
         let mut dead = 0;
-        for &pg in from {
+        for &pg in from.iter() {
             let pg = pg as usize;
             for i in 0..self.a.used[pg] as usize {
                 let p = self.slot(pg, i);
@@ -309,52 +360,60 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
                 // object without FWD was not reached, so nothing refers to it
                 unsafe { if header::<L>(p).get() & FWD == 0 { lang.finalize(NonNull::new_unchecked(p)); dead += 1; } }
             }
-            self.a.release(pg);
         }
+        self.a.release_all(from);
         dead
     }
 
-    /// Sweep the non-moving space; returns (live, died).
+    /// Sweep the non-moving space; returns (live, died).  A page is walked only if some object on it
+    /// died (fewer marks than objects), and only until its dead are found.
     fn sweep_fixed(&mut self, lang: &mut L) -> (usize, u64) {
-        let (mut free, mut nfree, mut live, mut dead) = (std::ptr::null_mut::<L::Obj>(), 0, 0, 0u64);
-        for pg in std::mem::take(&mut self.fixed) {
-            let pgi = pg as usize;
-            let mut alive = 0;
-            for i in 0..Self::PER_PAGE {
-                let p = self.slot(pgi, i);
-                // SAFETY: every slot of a non-moving page has an initialized header
+        let (mut live, mut dead) = (0, 0u64);
+        let mut fixed = std::mem::take(&mut self.fixed);
+        fixed.retain(|&pg| {
+            let pg = pg as usize;
+            let (objs, marks) = (self.fx.objs[pg] as usize, self.fx.marks[pg] as usize);
+            assert!(marks <= objs, "more marks than objects on a non-moving page");
+            self.fx.marks[pg] = 0;
+            live += marks;
+            let mut todo = objs - marks;
+            dead += todo as u64;
+            let mut i = 0;
+            while todo > 0 {
+                assert!(i < self.a.used[pg] as usize, "a non-moving page has fewer dead objects than its counts say");
+                let p = self.slot(pg, i);
+                i += 1;
+                // SAFETY: below the extent of a non-moving page (its objects are all below it): an initialized header
                 let h = unsafe { header::<L>(p) };
                 let f = h.get();
-                if f & FREE != 0 { continue; }
-                if f & MARK != 0 { h.set(f & !MARK); alive += 1; continue; }
-                dead += 1;
+                if f & (FREE | self.mark) != 0 { continue; }
+                todo -= 1;
                 // SAFETY: allocated and unmarked: an initialized object nothing refers to; then the slot is ours
                 unsafe {
                     lang.finalize(NonNull::new_unchecked(p));
                     if CHECK { lang.poison(NonNull::new_unchecked(p)); }
                 }
-                if CHECK { h.set(FREE | QUAR); self.quarantine.push_back(p); } else { h.set(FREE); }
+                if CHECK { h.set(FREE | QUAR); self.quarantine.push_back(p); } else { h.set(FREE); self.push_free(pg, p); }
             }
-            if alive == 0 { self.a.release(pgi); continue; }
-            live += alive;
-            for i in (0..Self::PER_PAGE).rev() {
-                let p = self.slot(pgi, i);
-                // SAFETY: as above; a free slot's link word is ours
-                unsafe { if header::<L>(p).get() == FREE { Self::link(p).write(free); free = p; nfree += 1; } }
-            }
-            self.fixed.push(pg);
-        }
+            self.fx.objs[pg] = marks as u16;
+            if marks == 0 { self.release_fixed(pg); return false; }
+            true
+        });
         if CHECK {
             while self.quarantine.len() > QUARANTINE {
                 let p = self.quarantine.pop_front().unwrap();
                 // its page may have been released (and reused) since
-                if self.a.page_of(p as usize).is_none_or(|pg| self.a.state[pg] != P_FIXED) { continue; }
-                // SAFETY: a slot of a non-moving page (checked): its header is initialized
-                unsafe { if header::<L>(p).get() == FREE | QUAR { header::<L>(p).set(FREE); Self::link(p).write(free); free = p; nfree += 1; } }
+                let Some(pg) = self.a.page_of(p as usize).filter(|&pg| self.a.state[pg] == P_FIXED) else { continue };
+                if (p as usize - self.a.addr(pg)) / Self::SLOT >= self.a.used[pg] as usize { continue; }
+                // SAFETY: a slot below the extent of a non-moving page (checked): its header is initialized
+                unsafe { if header::<L>(p).get() == FREE | QUAR { header::<L>(p).set(FREE); self.push_free(pg, p); } }
             }
         }
-        self.free = free;
-        self.fixed_slots_free = nfree;
+        // the pages with free slots, once each, none released
+        self.fx.avail.clear();
+        for &pg in &fixed { if self.has_room(pg as usize) { self.fx.avail.push(pg); } }
+        self.fixed = fixed;
+        self.mark ^= MARK_A | MARK_B;
         (live, dead)
     }
 
@@ -413,13 +472,16 @@ struct Forwarder<'a, L: GcLang, const CHECK: bool> {
 }
 
 impl<L: GcLang, const CHECK: bool> Forwarder<'_, L, CHECK> {
+    /// `p` is a slot of non-moving page `pg`.
     #[inline(always)]
-    fn mark(&mut self, p: *mut L::Obj) {
+    fn mark(&mut self, p: *mut L::Obj, pg: usize) {
         // SAFETY: a slot of a non-moving page: its header is initialized
         let h = unsafe { header::<L>(p) };
         let f = h.get();
-        if f & (MARK | FREE) != 0 { return; }
-        h.set(f | MARK);
+        let m = self.b.mark;
+        if f & (m | FREE) != 0 { return; }
+        h.set(f & !(MARK_A | MARK_B) | m);
+        self.b.fx.marks[pg] += 1;
         self.grey.push(p);
     }
 
@@ -433,7 +495,7 @@ impl<L: GcLang, const CHECK: bool> Forwarder<'_, L, CHECK> {
     // the object an ambiguous word designates in a non-moving page
     fn mark_word(&mut self, w: usize, pg: usize) {
         let i = (w - self.b.a.addr(pg)) / Copy::<L, CHECK>::SLOT;
-        if i < Copy::<L, CHECK>::PER_PAGE { self.mark(self.b.slot(pg, i)); }
+        if i < self.b.a.used[pg] as usize { self.mark(self.b.slot(pg, i), pg); }
     }
 
     // out of line: scan_edges is inlined into drain only
@@ -472,7 +534,8 @@ impl<L: GcLang, const CHECK: bool> EdgeVisitor<L> for Forwarder<'_, L, CHECK> {
     fn visit(&mut self, slot: &mut L::Ref) {
         let Some(p) = L::as_object(*slot) else { return };
         let p = p.as_ptr();
-        let st = self.b.a.state.get((p as usize).wrapping_sub(self.b.a.base) >> PAGE_SHIFT).copied();
+        let pg = (p as usize).wrapping_sub(self.b.a.base) >> PAGE_SHIFT;
+        let st = self.b.a.state.get(pg).copied();
         if st == Some(self.from) {
             // SAFETY: an object or a husk of the old moving space (GcLang::as_object contract); the
             // copy goes to an unused slot of the bump page
@@ -489,7 +552,7 @@ impl<L: GcLang, const CHECK: bool> EdgeVisitor<L> for Forwarder<'_, L, CHECK> {
                 if L::wants_moved(&*n) { self.moved.push((p, n)); }
             }
         } else if st == Some(P_FIXED) {
-            self.mark(p);
+            self.mark(p, pg);
         } else if st != Some(self.b.cur) {
             self.stale(p, st);
         }
@@ -523,7 +586,7 @@ impl<L: GcLang, const CHECK: bool> WeakVisitor<L> for Survivors<'_, L, CHECK> {
         if st != self.from && st != P_FIXED { return false; }
         // SAFETY: a slot of a readable page of ours with an object or a husk
         let f = unsafe { header::<L>(p) }.get();
-        if st == P_FIXED { return f & MARK != 0; }
+        if st == P_FIXED { return f & self.b.mark != 0; }
         if f & FWD == 0 { return false; }
         // SAFETY: a husk: its link word holds the copy's address
         *slot = L::from_object(unsafe { NonNull::new_unchecked(Copy::<L, CHECK>::link(p).read()) });
@@ -554,13 +617,26 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
         let mut obj = make();
         self.count();
         if !ctl.disabled() && self.over_threshold() { ctl.collect(self, lang, Some(&mut obj)); }
-        if self.free.is_null() { self.add_fixed_page(); }
-        let p = self.free;
-        // SAFETY: a free slot of the non-moving space: it holds a link and has room for an Obj
-        unsafe {
-            self.free = Self::link(p).read();
-            p.write(obj);
-        }
+        let pg = loop {
+            match self.fx.avail.last() {
+                None => self.add_fixed_page(),
+                Some(&pg) if !self.has_room(pg as usize) => { self.fx.avail.pop(); }
+                Some(&pg) => break pg as usize,
+            }
+        };
+        let p = if self.fx.head[pg] != 0 {
+            let p = self.fx.head[pg] as *mut L::Obj;
+            // SAFETY: a free slot of the non-moving page `pg`: it holds a link
+            self.fx.head[pg] = unsafe { Self::link(p).read() } as usize;
+            self.fx.flen[pg] -= 1;
+            p
+        } else {
+            self.a.used[pg] += 1;
+            self.slot(pg, self.a.used[pg] as usize - 1)
+        };
+        // SAFETY: a free slot of page `pg` (on its free list, or the first past its extent): room for an Obj
+        unsafe { p.write(obj); }
+        self.fx.objs[pg] += 1;
         self.fixed_slots_free -= 1;
         self.since_gc += 1;
         self.allocated += 1;
@@ -581,12 +657,15 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
             lang.visit_roots(&mut pin);
             roots = pin.roots.take().unwrap();
             if lang.owns_ambiguous() {
-                let pages: Vec<(usize, usize)> = from.iter().chain(&pin.b.fixed).map(|&pg| (pg as usize, pin.b.a.used[pg as usize] as usize)).collect();
-                for (pg, n) in pages {
+                // (page, extent, objects on it): a non-moving page is walked until its last object
+                let pages: Vec<(usize, usize, usize)> = from.iter().map(|&pg| (pg as usize, pin.b.a.used[pg as usize] as usize, usize::MAX))
+                    .chain(pin.b.fixed.iter().map(|&pg| (pg as usize, pin.b.a.used[pg as usize] as usize, pin.b.fx.objs[pg as usize] as usize))).collect();
+                for (pg, n, mut objs) in pages {
                     for i in 0..n {
+                        if objs == 0 { break; }
                         let p = pin.b.slot(pg, i);
                         // SAFETY: below its page's extent: an object (dead ones are not finalized yet) or a free slot with a header
-                        unsafe { if header::<L>(p).get() & FREE == 0 { lang.scan_ambiguous(&mut *p, &mut pin); } }
+                        unsafe { if header::<L>(p).get() & FREE == 0 { objs -= 1; lang.scan_ambiguous(&mut *p, &mut pin); } }
                     }
                 }
             }
@@ -603,7 +682,7 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
 
         lang.sweep_weak(&mut Survivors { b: self, from: from_state });
         let survivors = self.space.len().saturating_sub(1) * Self::PER_PAGE + self.progress();
-        let dead = self.finalize_from(lang, &from);
+        let dead = self.finalize_from(lang, &mut from);
         let (fixed_live, fixed_dead) = self.sweep_fixed(lang);
 
         self.counted = self.top;
@@ -617,18 +696,9 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
     fn pin(&mut self, obj: NonNull<L::Obj>) {
         let Some(pg) = self.a.page_of(obj.as_ptr() as usize) else { return };
         if self.a.state[pg] != self.cur { return; }
-        let used = if pg == self.page { self.progress() } else { self.a.used[pg] as usize };
-        if pg != self.page { self.a.used[pg] = used as u16; }
         self.fix_page(pg);
         self.space.retain(|&p| p as usize != pg);
         self.fixed.push(pg as u32);
-        for i in used..Self::PER_PAGE {
-            let p = self.slot(pg, i);
-            // SAFETY: fix_page made these free slots; the link word is ours
-            unsafe { Self::link(p).write(self.free); }
-            self.free = p;
-        }
-        self.fixed_slots_free += Self::PER_PAGE - used;
     }
 
     #[inline(always)]

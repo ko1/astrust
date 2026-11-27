@@ -552,7 +552,9 @@ a toy language: `runtime/gc_test` (`cargo test`).  Trial record: the README's "P
   ambiguous word that points at a PROT_NONE page.  This replaces section 6's page pool (`pages.rs` with page headers).
 * Allocation: bump `top..end` in the last page of the moving space.  The fast path is the compare and the store of
   the object; the slow path (a page is full) accounts the page, tests the threshold and takes a page.
-* Non-moving space: pages with a free list, `alloc_fixed` (`GcBackend` / `Gc`; other backends map it to `alloc`).
+* Non-moving space: pages with a free list each, `alloc_fixed` (`GcBackend` / `Gc`; other backends map it to `alloc`).
+  Each page counts its objects and the marks of the collection running (mark bits alternate between two values, so
+  survivors are never cleared); slots past a page's extent are not touched until `alloc_fixed` bumps into them.
   saruby allocates `Body::Class` there (`gc::alloc_by` looks at the body it is given, so no call site changed).
 * `Gc::pin(obj)` makes the object's page non-moving where it stands: the objects on it keep their addresses, the
   unused tail goes to the non-moving free list.
@@ -570,8 +572,9 @@ a toy language: `runtime/gc_test` (`cargo test`).  Trial record: the README's "P
    address; non-moving: mark and push), then Cheney's scan of the copies interleaved with the grey stack.
    `GcLang::moved(from, to)` is called for copies whose `wants_moved` is true, before the copy is scanned.
 4. `sweep_weak` (`alive` rewrites a weak slot whose referent moved).
-5. Old pages: `finalize` what was not forwarded, release the page.  Non-moving pages: sweep (finalize the unmarked);
-   a page with no object left is released.
+5. Old pages: `finalize` what was not forwarded, release the pages (PURGE: one mprotect / madvise per run of
+   consecutive pages).  Non-moving pages: a page with as many marks as objects is not walked; one with fewer is walked
+   until its dead are finalized; a page with no mark is released.
 6. Policy: threshold = max(`threshold_min`, 2 x live bytes).
 
 A slot that holds a reference into a released page is a root the collector was not shown: the forwarding visitor
