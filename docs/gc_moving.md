@@ -319,7 +319,7 @@ incremented on each survival), a remembered set of tenured objects that may refe
 goes through `gc::store` or is followed by `gc::barrier_holder`.  Store sites by body kind: Array
 elements (`AVec` writes: `ary_push`, `ary_set`, `splice`, sort in place, `replace`...), Hash entries
 (`RHash` insert / update / default / default_proc / rehash), ivars (`IvBuf` writes, `ivar_set_raw`,
-`gen_ivars`), `Range` (`range_set`), `Proc` / `Env` (closure variable writes — the hottest: `node_dasgn`
+`gen_ivars`), `Range` (`range_set`), `Proc` / `Env` (closure variable writes — the hottest: `node_dvar_set`
 into a heap env), `Method` objects, `ClassData` tables (consts, cvars, mtbl owners, includes...),
 every `RData` payload that holds Values (37 impls; e.g. `Enumerator`, `Struct`-like Data, `MatchData`,
 fibers' `prev` / `resuming`), and the hidden Arrays used as tables.  Bulk writes (`Vec::extend`,

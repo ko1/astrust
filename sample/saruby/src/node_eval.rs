@@ -386,22 +386,22 @@ pub fn EVAL_node_range_lit(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_lvar(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32) -> RV {
+pub fn EVAL_node_lvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32) -> RV {
     Ok(slot(fp, idx).get())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_lasgn(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32, v: Value) -> RV {
-    slot(fp, idx).set(v);
-    Ok(v)
+pub fn EVAL_node_lvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32, val: Value) -> RV {
+    slot(fp, idx).set(val);
+    Ok(val)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_dvar(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32) -> RV {
+pub fn EVAL_node_dvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32) -> RV {
     // SAFETY: H6 (heap.rs)
     let env = unsafe { c.env_up_unchecked(fp[1].get(), hops) };
     Ok(unsafe { c.env_get_unchecked(env, idx) })
@@ -410,11 +410,11 @@ pub fn EVAL_node_dvar(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32) -> R
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_dasgn(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, v: Value) -> RV {
+pub fn EVAL_node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, val: Value) -> RV {
     // SAFETY: H6 (heap.rs)
     let env = unsafe { c.env_up_unchecked(fp[1].get(), hops) };
-    unsafe { c.env_set_unchecked(env, idx, v) };
-    Ok(v)
+    unsafe { c.env_set_unchecked(env, idx, val) };
+    Ok(val)
 }
 
 

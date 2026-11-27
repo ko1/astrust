@@ -417,30 +417,30 @@ pub struct node_range_lit_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_lvar_struct {
+pub struct node_lvar_get_struct {
     pub idx: u32,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_lasgn_struct {
+pub struct node_lvar_set_struct {
     pub idx: u32,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dvar_struct {
+pub struct node_dvar_get_struct {
     pub hops: u32,
     pub idx: u32,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dasgn_struct {
+pub struct node_dvar_set_struct {
     pub hops: u32,
     pub idx: u32,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -1210,23 +1210,23 @@ pub fn ALLOC_node_range_lit(b: Value, e: Value, excl: bool) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_lvar(idx: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_lvar, node_lvar_struct { idx }, |_| { })
+pub fn ALLOC_node_lvar_get(idx: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_lvar_get, node_lvar_get_struct { idx }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_lasgn(idx: u32, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_lasgn, node_lasgn_struct { idx, v }, |_| { })
+pub fn ALLOC_node_lvar_set(idx: u32, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_lvar_set, node_lvar_set_struct { idx, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dvar(hops: u32, idx: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_dvar, node_dvar_struct { hops, idx }, |_| { })
+pub fn ALLOC_node_dvar_get(hops: u32, idx: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_dvar_get, node_dvar_get_struct { hops, idx }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dasgn(hops: u32, idx: u32, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_dasgn, node_dasgn_struct { hops, idx, v }, |_| { })
+pub fn ALLOC_node_dvar_set(hops: u32, idx: u32, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_dvar_set, node_dvar_set_struct { hops, idx, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1775,27 +1775,27 @@ fn CHILDREN_node_range_lit(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_lvar(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_lvar_struct>(n);
+fn CHILDREN_node_lvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_lvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_lasgn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_lasgn_struct>(n);
-    f(&mut u.v);
+fn CHILDREN_node_lvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_lvar_set_struct>(n);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dvar(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dvar_struct>(n);
+fn CHILDREN_node_dvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_dvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dasgn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dasgn_struct>(n);
-    f(&mut u.v);
+fn CHILDREN_node_dvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_dvar_set_struct>(n);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -2663,68 +2663,68 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_range_lit_struct>>() % 8 =
 impl NodeStruct for node_range_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_range_lit } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_lvar: NodeKind = NodeKind {
-    name: "node_lvar",
-    default_dispatcher: DISPATCH_node_lvar,
-    hash_func: HASH_node_lvar,
-    profile: PROF_node_lvar,
-    specializer: SPECIALIZE_node_lvar,
-    dumper: DUMP_node_lvar,
-    replacer: REPLACE_node_lvar,
+pub static KIND_node_lvar_get: NodeKind = NodeKind {
+    name: "node_lvar_get",
+    default_dispatcher: DISPATCH_node_lvar_get,
+    hash_func: HASH_node_lvar_get,
+    profile: PROF_node_lvar_get,
+    specializer: SPECIALIZE_node_lvar_get,
+    dumper: DUMP_node_lvar_get,
+    replacer: REPLACE_node_lvar_get,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_lvar_struct>>(),
-    children: CHILDREN_node_lvar,
+    size: std::mem::size_of::<NodeOf<node_lvar_get_struct>>(),
+    children: CHILDREN_node_lvar_get,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_struct>>() <= 8);
-impl NodeStruct for node_lvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_get_struct>>() <= 8);
+impl NodeStruct for node_lvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_get } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_lasgn: NodeKind = NodeKind {
-    name: "node_lasgn",
-    default_dispatcher: DISPATCH_node_lasgn,
-    hash_func: HASH_node_lasgn,
-    profile: PROF_node_lasgn,
-    specializer: SPECIALIZE_node_lasgn,
-    dumper: DUMP_node_lasgn,
-    replacer: REPLACE_node_lasgn,
+pub static KIND_node_lvar_set: NodeKind = NodeKind {
+    name: "node_lvar_set",
+    default_dispatcher: DISPATCH_node_lvar_set,
+    hash_func: HASH_node_lvar_set,
+    profile: PROF_node_lvar_set,
+    specializer: SPECIALIZE_node_lvar_set,
+    dumper: DUMP_node_lvar_set,
+    replacer: REPLACE_node_lvar_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_lasgn_struct>>(),
-    children: CHILDREN_node_lasgn,
+    size: std::mem::size_of::<NodeOf<node_lvar_set_struct>>(),
+    children: CHILDREN_node_lvar_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_lasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lasgn_struct>>() <= 8);
-impl NodeStruct for node_lasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lasgn } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_set_struct>>() <= 8);
+impl NodeStruct for node_lvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_set } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dvar: NodeKind = NodeKind {
-    name: "node_dvar",
-    default_dispatcher: DISPATCH_node_dvar,
-    hash_func: HASH_node_dvar,
-    profile: PROF_node_dvar,
-    specializer: SPECIALIZE_node_dvar,
-    dumper: DUMP_node_dvar,
-    replacer: REPLACE_node_dvar,
+pub static KIND_node_dvar_get: NodeKind = NodeKind {
+    name: "node_dvar_get",
+    default_dispatcher: DISPATCH_node_dvar_get,
+    hash_func: HASH_node_dvar_get,
+    profile: PROF_node_dvar_get,
+    specializer: SPECIALIZE_node_dvar_get,
+    dumper: DUMP_node_dvar_get,
+    replacer: REPLACE_node_dvar_get,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dvar_struct>>(),
-    children: CHILDREN_node_dvar,
+    size: std::mem::size_of::<NodeOf<node_dvar_get_struct>>(),
+    children: CHILDREN_node_dvar_get,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_struct>>() <= 8);
-impl NodeStruct for node_dvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_get_struct>>() <= 8);
+impl NodeStruct for node_dvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_get } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dasgn: NodeKind = NodeKind {
-    name: "node_dasgn",
-    default_dispatcher: DISPATCH_node_dasgn,
-    hash_func: HASH_node_dasgn,
-    profile: PROF_node_dasgn,
-    specializer: SPECIALIZE_node_dasgn,
-    dumper: DUMP_node_dasgn,
-    replacer: REPLACE_node_dasgn,
+pub static KIND_node_dvar_set: NodeKind = NodeKind {
+    name: "node_dvar_set",
+    default_dispatcher: DISPATCH_node_dvar_set,
+    hash_func: HASH_node_dvar_set,
+    profile: PROF_node_dvar_set,
+    specializer: SPECIALIZE_node_dvar_set,
+    dumper: DUMP_node_dvar_set,
+    replacer: REPLACE_node_dvar_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dasgn_struct>>(),
-    children: CHILDREN_node_dasgn,
+    size: std::mem::size_of::<NodeOf<node_dvar_set_struct>>(),
+    children: CHILDREN_node_dvar_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dasgn_struct>>() <= 8);
-impl NodeStruct for node_dasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dasgn } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_set_struct>>() <= 8);
+impl NodeStruct for node_dvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_set } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_ivar: NodeKind = NodeKind {

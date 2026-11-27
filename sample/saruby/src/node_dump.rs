@@ -174,38 +174,38 @@ fn DUMP_node_range_lit(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_lvar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_lvar_struct>(n);
-    out.push_str("(node_lvar");
+fn DUMP_node_lvar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_lvar_get_struct>(n);
+    out.push_str("(node_lvar_get");
     out.push(' '); out.push_str(&format!("{:?}", u.idx));
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_lasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_lasgn_struct>(n);
-    out.push_str("(node_lasgn");
+fn DUMP_node_lvar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_lvar_set_struct>(n);
+    out.push_str("(node_lvar_set");
     out.push(' '); out.push_str(&format!("{:?}", u.idx));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_dvar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_dvar_struct>(n);
-    out.push_str("(node_dvar");
+fn DUMP_node_dvar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_dvar_get_struct>(n);
+    out.push_str("(node_dvar_get");
     out.push(' '); out.push_str(&format!("{:?}", u.hops));
     out.push(' '); out.push_str(&format!("{:?}", u.idx));
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_dasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_dasgn_struct>(n);
-    out.push_str("(node_dasgn");
+fn DUMP_node_dvar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_dvar_set_struct>(n);
+    out.push_str("(node_dvar_set");
     out.push(' '); out.push_str(&format!("{:?}", u.hops));
     out.push(' '); out.push_str(&format!("{:?}", u.idx));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(')');
 }
 
