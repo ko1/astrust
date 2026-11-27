@@ -19,6 +19,9 @@ Dir["#{res}/*.tsv"].sort.each do |f|
   line = "#{label}: run=#{rows.size} same=#{same} fail=#{fail.size} slow=#{slow.size}"
   line += " wb_edges_reported=#{edges} (in #{rows.count { |r| r[4].to_s =~ /wb_edges=[1-9]/ }} files)" if rows.any? { |r| r[4].to_s.include?('wb_edges') }
   puts line
+  crash = fail.count { |r| r[3] =~ /collector abort|VERIFY_WB|panic|SIG|signal/ }
+  puts "    pass=#{same} crash=#{crash} differ=#{fail.size - crash} timeout=#{slow.size}  (pass = same output and exit status as the no-stress run)"
+  File.write("#{res}/#{label}.pass.txt", rows.select { |r| r[1] == 'same' }.map(&:first).sort.join("\n") + "\n")
   classes.each { |c, n| puts "    #{n}\t#{c}" }
   File.write("#{res}/#{label}.fail.txt", fail.map { |r| r.values_at(0, 2, 3).join("\t") }.sort.join("\n") + "\n")
   File.write("#{res}/#{label}.slow.txt", slow.map { |r| r[0] }.sort.join("\n") + "\n")

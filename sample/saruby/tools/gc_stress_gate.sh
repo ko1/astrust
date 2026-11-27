@@ -36,6 +36,13 @@ Modes
           --aot-step-th corpus file (default 8).
   bench   as aot, for rubyharness/bench/*.rb.
 
+  --precise-all      NOT part of A/B/C (those all scan the machine stack: the mostly-copying setup).  Runs ONE configuration, P:
+                     a `make GC=copy FEATURES="gc_check precise"` build in TREES/copy_precise, with SARUBY_GC_PRECISE_ALL=1
+                     (no machine-stack scan) and stress at the first --intervals value (default 64), --plain only.  Prints
+                     pass / crash / differ / timeout counts and writes OUT/P-plain/pa.pass.txt, the files that PASS with no
+                     stack scan (pass = same output and exit status as the same binary without stress and without PRECISE_ALL).
+                     No address-space limit is set (the copy build reserves ~129 GiB; never use `prlimit --as`).
+                     Use --step N to run every N-th file.
 Options
   --trees DIR        build trees (required)         --out DIR        results (default ./gc_stress_out)
   --config A,B,C     which configurations (default A,B,C)
@@ -58,7 +65,7 @@ EOF
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TREES=""; OUT="$PWD/gc_stress_out"; CONFIGS="A,B,C"; MODES="plain,aot,bench"; INTERVALS="64 17"
 CORPUS="$HOME/ruby/rubyharness/t/hand"; BENCH="$HOME/ruby/rubyharness/bench"
-STEP=1; ASTEP=8; JOBS=4; TP=60; TBAKE=300; TAOT=60; TSTRESS=""; MINMEM=6; PROOF_ONLY=""; RESUME=""
+STEP=1; ASTEP=8; JOBS=4; TP=60; TBAKE=300; TAOT=60; TSTRESS=""; MINMEM=6; PROOF_ONLY=""; RESUME=""; PRECISE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0;;
@@ -67,12 +74,13 @@ while [ $# -gt 0 ]; do
     --corpus) CORPUS="$2"; shift 2;; --bench) BENCH="$2"; shift 2;;
     --step) STEP="$2"; shift 2;; --aot-step) ASTEP="$2"; shift 2;; --jobs) JOBS="$2"; shift 2;;
     --t-plain) TP="$2"; shift 2;; --t-bake) TBAKE="$2"; shift 2;; --t-aot) TAOT="$2"; shift 2;; --t-stress) TSTRESS="$2"; shift 2;;
-    --min-mem-gb) MINMEM="$2"; shift 2;; --proof-only) PROOF_ONLY=1; shift;; --resume) RESUME=1; shift;;
+    --min-mem-gb) MINMEM="$2"; shift 2;; --proof-only) PROOF_ONLY=1; shift;; --resume) RESUME=1; shift;; --precise-all) PRECISE=1; shift;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2;;
   esac
 done
 [ -n "$TREES" ] || { echo "--trees is required (see --help)" >&2; exit 2; }
 [ -n "$TSTRESS" ] || TSTRESS="$TP"
+[ -z "$PRECISE" ] || { CONFIGS=P; MODES=plain; }
 mkdir -p "$OUT" || exit 2
 OUT="$(cd "$OUT" && pwd)"
 WORKROOT="$OUT/work"
@@ -83,9 +91,10 @@ memcheck() {
   [ "$a" -ge "$MINMEM" ] || { echo "STOP: MemAvailable ${a}G < ${MINMEM}G" >&2; exit 3; }
 }
 
-cfg_backend() { case "$1" in A) echo marksweep;; B) echo copy;; C) echo copy_gen;; esac; }
+cfg_backend() { case "$1" in A) echo marksweep;; B) echo copy;; C) echo copy_gen;; P) echo copy_precise;; esac; }
 cfg_variants() { # label=ENV,ENV ...
   local v="" i
+  [ "$1" = P ] && { echo "pa=SARUBY_GC_STRESS=${INTERVALS%% *},SARUBY_GC_PRECISE_ALL=1"; return; }
   for i in $INTERVALS; do v="$v s$i=SARUBY_GC_STRESS=$i"; done
   [ "$1" = C ] && v="$v s64_major=SARUBY_GC_STRESS=64,ARO_GC_MAJOR_EVERY=1 s64_wbreport=SARUBY_GC_STRESS=64,ARO_GC_VERIFY_WB=report"
   echo "$v"
@@ -107,6 +116,9 @@ prove() {
   if [ -n "$banner" ]; then
     [[ "$banner" == *"stress=$n "* ]] || { echo "PROOF FAIL $label: banner says '$banner'"; return 1; }
     case "$bin" in */copy*/*) [[ "$banner" == *"purge=true"* ]] || { echo "PROOF FAIL $label: PURGE not on: $banner"; return 1; };; esac
+  fi
+  if [[ "$envs" == *SARUBY_GC_PRECISE_ALL=1* ]]; then
+    [[ "$banner" == *"precise_all=true"* ]] || { echo "PROOF FAIL $label: banner does not say precise_all=true: ${banner:-none}"; return 1; }
   fi
   if [[ "$envs" == *ARO_GC_MAJOR_EVERY=1* ]]; then
     dd=$(cd "$pw" && env ${envs//,/ } timeout -s KILL 120 "$bin" --plain -e 'a = GC.stat[:major_gc_count]; 6400.times { Object.new }; print GC.stat[:major_gc_count] - a' 2>/dev/null)
