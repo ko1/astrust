@@ -1126,25 +1126,26 @@ pub fn EVAL_node_call_kw<D_recv: Disp, D_args: DispList, H_line: crate::vm::Line
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_call_x<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NodePtr, args: NodeList, mid: Sym, flags: u32, line: H_line, ci: CiRef, cc: &CallCache) -> RV {
-    let base = stage(c, 2)?;
+    // base[2]: the keywords Hash while the arguments run (srb_callx_arg); the arguments' slots later
+    let base = stage(c, 3)?;
+    base[2].set(NIL);
     let r0 = <D_recv as Disp>::call(c, recv, fp)?;
     base[0].set(r0);
     // f(*a) alone: a's elements are staged as the arguments, no argument Array (tmp is a itself)
     let splat1 = srb_splat1(ci, flags);
     let mut blkv = NIL;
-    let mut kw = NIL;
     let tmp = if splat1 { <D_args as DispList>::nth(c, args, 0, fp)? } else {
         let tmp = c.ary_new();
         base[1].set(tmp);
         for i in 0..<D_args as DispList>::len(args) {
             let v = <D_args as DispList>::nth(c, args, i, fp)?;
-            srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+            srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
         }
         tmp
     };
     line.store(c.frame_mut());
     if splat1 { return srb_call_splat1(c, cc, mid, base, tmp, ci, flags, fp); }
-    srb_call_x(c, cc, mid, base, tmp, kw, blkv, ci, flags, fp)
+    srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp)
 }
 
 
@@ -1178,17 +1179,18 @@ pub fn EVAL_node_attrasgn<D_recv: Disp, D_args: DispList, H_line: crate::vm::Lin
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_super<D_args: DispList, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, args: NodeList, line: H_line, ci: CiRef, zsuper: bool) -> RV {
-    let base = stage(c, 2)?;
+    // base[2]: the keywords Hash while the arguments run
+    let base = stage(c, 3)?;
+    base[2].set(NIL);
     let tmp = c.ary_new();
     base[0].set(fp[0].get()); base[1].set(tmp);
     let mut blkv = NIL;
-    let mut kw = NIL;
     for i in 0..<D_args as DispList>::len(args) {
         let v = <D_args as DispList>::nth(c, args, i, fp)?;
-        srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
     }
     line.store(c.frame_mut());
-    srb_super(c, base, tmp, kw, blkv, ci, fp, zsuper)
+    srb_super(c, base, tmp, base[2].get(), blkv, ci, fp, zsuper)
 }
 
 
@@ -1223,15 +1225,16 @@ pub fn EVAL_node_yield<D_args: DispList, D_callee: Disp>(c: &mut Ctx, n: NodePtr
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_yield_x<D_args: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, args: NodeList, ci: CiRef) -> RV {
     let tmp = c.ary_new();
-    let base = stage(c, 1)?;
+    // base[1]: the keywords Hash
+    let base = stage(c, 2)?;
     base[0].set(tmp);
+    base[1].set(NIL);
     let mut blkv = NIL;
-    let mut kw = NIL;
     for i in 0..<D_args as DispList>::len(args) {
         let v = <D_args as DispList>::nth(c, args, i, fp)?;
-        srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, tmp, &base[1], &mut blkv)?;
     }
-    let r = srb_yield_x(c, tmp, kw);
+    let r = srb_yield_x(c, tmp, base[1].get());
     c.set_sp(base, 0);
     r
 }

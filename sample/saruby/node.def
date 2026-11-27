@@ -917,25 +917,26 @@ node_call_kw(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym,
 NODE_DEF
 node_call_x(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym, flags: u32, line@hole: u32, ci: CiRef, cc@ref: CallCache)
 {
-    let base = stage(c, 2)?;
+    // base[2]: the keywords Hash while the arguments run (srb_callx_arg); the arguments' slots later
+    let base = stage(c, 3)?;
+    base[2].set(NIL);
     let r0 = EVAL_ARG!(c, recv)?;
     base[0].set(r0);
     // f(*a) alone: a's elements are staged as the arguments, no argument Array (tmp is a itself)
     let splat1 = srb_splat1(ci, flags);
     let mut blkv = NIL;
-    let mut kw = NIL;
     let tmp = if splat1 { EVAL_NTH!(c, args, 0)? } else {
         let tmp = c.ary_new();
         base[1].set(tmp);
         for i in 0..EVAL_LEN!(args) {
             let v = EVAL_NTH!(c, args, i)?;
-            srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+            srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
         }
         tmp
     };
     line.store(c.frame_mut());
     if splat1 { return srb_call_splat1(c, cc, mid, base, tmp, ci, flags, fp); }
-    srb_call_x(c, cc, mid, base, tmp, kw, blkv, ci, flags, fp)
+    srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp)
 }
 
 // recv.send(:m, args...) (or __send__) from compile.rs: `call` is recv.m(args...) allowing private methods, `general`
@@ -968,17 +969,18 @@ node_attrasgn(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym
 NODE_DEF
 node_super(c: &mut Ctx, n: NodePtr, fp: Fp, args: NODES, line@hole: u32, ci: CiRef, zsuper: bool)
 {
-    let base = stage(c, 2)?;
+    // base[2]: the keywords Hash while the arguments run
+    let base = stage(c, 3)?;
+    base[2].set(NIL);
     let tmp = c.ary_new();
     base[0].set(fp[0].get()); base[1].set(tmp);
     let mut blkv = NIL;
-    let mut kw = NIL;
     for i in 0..EVAL_LEN!(args) {
         let v = EVAL_NTH!(c, args, i)?;
-        srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
     }
     line.store(c.frame_mut());
-    srb_super(c, base, tmp, kw, blkv, ci, fp, zsuper)
+    srb_super(c, base, tmp, base[2].get(), blkv, ci, fp, zsuper)
 }
 
 NODE_DEF
@@ -1011,15 +1013,16 @@ NODE_DEF
 node_yield_x(c: &mut Ctx, n: NodePtr, fp: Fp, args: NODES, ci: CiRef)
 {
     let tmp = c.ary_new();
-    let base = stage(c, 1)?;
+    // base[1]: the keywords Hash
+    let base = stage(c, 2)?;
     base[0].set(tmp);
+    base[1].set(NIL);
     let mut blkv = NIL;
-    let mut kw = NIL;
     for i in 0..EVAL_LEN!(args) {
         let v = EVAL_NTH!(c, args, i)?;
-        srb_callx_arg(c, ci, i, v, tmp, &mut kw, &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, tmp, &base[1], &mut blkv)?;
     }
-    let r = srb_yield_x(c, tmp, kw);
+    let r = srb_yield_x(c, tmp, base[1].get());
     c.set_sp(base, 0);
     r
 }

@@ -924,41 +924,36 @@ pub fn make_block(c: &mut Ctx, is: &'static Iseq, fp: Fp) -> Block {
     }
 }
 
-pub fn srb_callx_arg(c: &mut Ctx, ci: CiRef, i: usize, v: Value, tmp: Value, kw: &mut Value, blkv: &mut Value) -> Result<(), Esc> {
+/// One argument of a general call into tmp (rooted by the caller).  `kw` is a staged slot of the caller: the
+/// keywords Hash lives there while later arguments run.  A keyword argument stays on tmp's end while it is merged.
+pub fn srb_callx_arg(c: &mut Ctx, ci: CiRef, i: usize, v: Value, tmp: Value, kw: &crate::slots::Slot, blkv: &mut Value) -> Result<(), Esc> {
     match ci.kinds[i] {
         AK_ARG => { c.ary_push(tmp, v); }
         AK_SPLAT => {
             let a = splat_to_array(c, v)?;
             let n = c.ary(a).len();
             for j in 0..n { let x = c.ary(a)[j]; c.ary_push(tmp, x); }
-            // a ruby2_keywords hash at the end of a splat is passed as keywords
+            // a ruby2_keywords hash at the end of a splat is passed as keywords (still on tmp while copied)
             if n > 0 {
                 let last = c.ary(a)[n - 1];
-                if is_hash(last) && obj_flags(last) & FL_KWHASH != 0 && *kw == NIL {
-                    c.ary_mut(tmp).pop();
-                    let h = c.hash_new();
-                    crate::hash::hash_copy_entries(c, h, last)?;
-                    c.ary_push(tmp, h);
-                    *kw = h;
+                if is_hash(last) && obj_flags(last) & FL_KWHASH != 0 && kw.get() == NIL {
+                    kw.set(c.hash_new());
+                    let last = *c.ary(tmp).last().unwrap_or(&NIL);
+                    crate::hash::hash_copy_entries(c, kw.get(), last)?;
                     c.ary_mut(tmp).pop();
                 }
             }
         }
-        AK_KW => {
-            if *kw == NIL { *kw = c.hash_new(); c.ary_push(tmp, *kw); c.ary_mut(tmp).pop(); }
-            srb_hash_merge_kw(c, *kw, v)?;
-        }
-        AK_KWSPLAT => {
-            if *kw == NIL { *kw = c.hash_new(); }
-            if v != NIL { srb_hash_merge_kw(c, *kw, v)?; }
-            // keep kw reachable through tmp's spare slot
+        AK_KW | AK_KWSPLAT => {
+            if ci.kinds[i] == AK_KWSPLAT && v == NIL { if kw.get() == NIL { kw.set(c.hash_new()); } return Ok(()); }
+            c.ary_push(tmp, v);
+            if kw.get() == NIL { kw.set(c.hash_new()); }
+            let v = *c.ary(tmp).last().unwrap_or(&NIL);
+            let r = srb_hash_merge_kw(c, kw.get(), v);
+            c.ary_mut(tmp).pop();
+            r?;
         }
         _ => { *blkv = v; }
-    }
-    // keep kw and blkv rooted (they may only be in this frame's registers)
-    if *kw != NIL || *blkv != NIL {
-        let base = tmp;
-        let _ = base;
     }
     Ok(())
 }
@@ -984,16 +979,25 @@ fn block_from_value(c: &mut Ctx, blkv: Value, holder: &mut Block) -> Result<*con
         holder.data.set(blkv);
         return Ok(holder as *const Block);
     }
-    // a refined #to_proc in scope
-    let refined = if crate::vm::refinements_on() { funcall_refined(c, c.cur_frame().map_or(std::ptr::null(), |f| f.cref()), blkv, s::to_proc, &[], std::ptr::null(), CF_FCALL) } else { None };
-    if refined.is_some() || respond_to(c, blkv, s::to_proc, true) {
-        let p = match refined { Some(r) => r?, None => funcall(c, blkv, s::to_proc, &[], std::ptr::null())? };
-        // the block points into p, referenced by nothing else: the caller keeps `holder` across the call
-        if is_proc(p) { holder.proc_val.set(p); return Ok(proc_block(c, p)); }
-        let cls = class_path(c, real_class_of(c, blkv));
-        return type_err(c, format!("can't convert {} to Proc ({}#to_proc gives {})", cls, cls, class_path(c, real_class_of(c, p))));
-    }
-    type_err(c, format!("no implicit conversion of {} into Proc", crate::builtins::kernel::class_name_for_err(c, blkv)))
+    block_by_to_proc(c, blkv, holder)
+}
+// &obj by #to_proc: obj parked while #respond_to? / #to_proc run (the block argument is in no slot)
+#[cold]
+#[inline(never)]
+fn block_by_to_proc(c: &mut Ctx, blkv: Value, holder: &mut Block) -> Result<*const Block, Esc> {
+    c.park(1, |c, q| {
+        q.set(0, blkv);
+        // a refined #to_proc in scope
+        let refined = if crate::vm::refinements_on() { funcall_refined(c, c.cur_frame().map_or(std::ptr::null(), |f| f.cref()), blkv, s::to_proc, &[], std::ptr::null(), CF_FCALL) } else { None };
+        if refined.is_some() || respond_to(c, q.get(0), s::to_proc, true) {
+            let p = match refined { Some(r) => r?, None => funcall(c, q.get(0), s::to_proc, &[], std::ptr::null())? };
+            // the block points into p, referenced by nothing else: the caller keeps `holder` across the call
+            if is_proc(p) { holder.proc_val.set(p); return Ok(proc_block(c, p)); }
+            let cls = class_path(c, real_class_of(c, q.get(0)));
+            return type_err(c, format!("can't convert {} to Proc ({}#to_proc gives {})", cls, cls, class_path(c, real_class_of(c, p))));
+        }
+        type_err(c, format!("no implicit conversion of {} into Proc", crate::builtins::kernel::class_name_for_err(c, q.get(0))))
+    })
 }
 
 /// Stage tmp (+ kw) as arguments at base and call.
@@ -1037,11 +1041,15 @@ pub fn srb_call_splat1(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, v: Valu
     // a ruby2_keywords hash at the end is passed as keywords: the general path
     let kwh = n != usize::MAX && n > 0 && { let l = c.ary(v)[n - 1]; is_hash(l) && crate::heap::obj_flags(l) & FL_KWHASH != 0 };
     if n == usize::MAX || kwh {
+        // v in base[2] while tmp is made; base[2] is then the keywords slot (node_call_x staged 3)
+        base[2].set(v);
         let tmp = c.ary_new();
         base[1].set(tmp);
-        let (mut kw, mut blkv) = (NIL, NIL);
-        srb_callx_arg(c, ci, 0, v, tmp, &mut kw, &mut blkv)?;
-        return srb_call_x(c, cc, mid, base, tmp, kw, blkv, ci, flags, fp);
+        let v = base[2].get();
+        base[2].set(NIL);
+        let mut blkv = NIL;
+        srb_callx_arg(c, ci, 0, v, tmp, &base[2], &mut blkv)?;
+        return srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp);
     }
     stack_check(c, n + 4)?;
     base[1].set(v);
