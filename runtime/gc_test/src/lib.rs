@@ -708,6 +708,19 @@ mod tests {
         assert_eq!(out.status.signal(), Some(6), "status {:?}\n{err}", out.status);
     }
 
+    // ARO_GC_VERIFY_WB=report: the same store is listed, the holder remembered, and the young object kept
+    #[test]
+    fn gen_verify_report_lists_and_remembers() {
+        let mut t = T::with(CopyGen::<Toy, true>::with_config(GenConfig { arena_bytes: 256 << 20, young_bytes: 1 << 20, major_threshold_min: 64 << 20,
+                                                                          verify_wb_report: true, ..GenConfig::new(true, true) }));
+        let oi = t.old_obj(1, 1, 0);
+        let y = t.obj(7, 9, 0);
+        o(t.l.roots[oi]).a = y;
+        t.minor();
+        assert_eq!(t.l.finalized.len(), 0);
+        assert_eq!(o(o(t.l.roots[oi]).a).a, 7, "the remembered holder kept its young referent");
+    }
+
     // the controls: with the barrier the CHECK variant is content and the object survives; without the check the
     // unbarriered store loses the object; with every old object a root it survives without a barrier
     #[test]
