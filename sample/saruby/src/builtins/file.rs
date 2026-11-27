@@ -1086,9 +1086,13 @@ fn strs(c: &mut Ctx, v: Vec<Vec<u8>>, enc: u8) -> Value {
 }
 /// yield each element of Array `l`, re-reading its length at every step
 fn each_elem(c: &mut Ctx, l: Value, blk: Blk) -> Result<(), Esc> {
-    let mut i = 0;
-    while let Some(&x) = c.ary(l).get(i) { yield1(c, blk, x)?; i += 1; }
-    Ok(())
+    // `l` (often a new Array of the caller's) parked while the block runs
+    c.park(1, |c, q| {
+        q.set(0, l);
+        let mut i = 0;
+        while let Some(&x) = c.ary(q.get(0)).get(i) { yield1(c, blk, x)?; i += 1; }
+        Ok(())
+    })
 }
 fn dir_list_args(c: &mut Ctx, a: &[Value], children: bool) -> RV {
     let (pos, o) = kw_split(c, a);
@@ -1141,11 +1145,15 @@ fn d_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if pos.len() != 1 { return argc_err(c, pos.len(), 1, 1); }
     let p = path_arg(c, pos[0])?;
     let enc = dir_enc(c, o)?;
-    let l = dir_list(c, &p, false)?; let l = strs(c, l, enc);
-    let penc = if is_string(pos[0]) { c.str_enc(pos[0]) } else { crate::builtins::encoding::default_external() };
-    let ps = c.str_new_enc(p.as_bytes(), penc);
-    dir_setup(c, s, ps, l, NIL);
-    Ok(NIL)
+    let l = dir_list(c, &p, false)?;
+    // the entries parked while the path String is made
+    c.park(1, |c, q| {
+        q.set(0, strs(c, l, enc));
+        let penc = if is_string(pos[0]) { c.str_enc(pos[0]) } else { crate::builtins::encoding::default_external() };
+        let ps = c.str_new_enc(p.as_bytes(), penc);
+        dir_setup(c, s, ps, q.get(0), NIL);
+        Ok(NIL)
+    })
 }
 /// Dir.for_fd: a Dir over an open directory descriptor (owned: Dir#close closes it).
 fn d_s_for_fd(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
@@ -1156,10 +1164,12 @@ fn d_s_for_fd(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         Ok(_) => {}
     }
     let l = match read_dir_raw(format!("/proc/self/fd/{}", fd).as_bytes()) { Ok(e) => e.into_iter().map(|x| x.0).collect(), Err(e) => return Err(crate::builtins::exception::raise_errno_plain(c, e, "fdopendir")) };
-    let l = strs(c, l, crate::builtins::encoding::default_external());
-    let d = new_object(c, slf);
-    dir_setup(c, d, NIL, l, Value::fix(fd as i64));
-    Ok(d)
+    c.park(1, |c, q| {
+        q.set(0, strs(c, l, crate::builtins::encoding::default_external()));
+        let d = new_object(c, slf);
+        dir_setup(c, d, NIL, q.get(0), Value::fix(fd as i64));
+        Ok(d)
+    })
 }
 fn d_check(c: &mut Ctx, s: Value) -> Result<(Value, usize), Esc> {
     let e = ivar_get(c, s, iv("@ents"));
@@ -1196,11 +1206,13 @@ fn d_each(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
 }
 fn d_children(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let (e, _) = d_check(c, s)?;
-    let out = c.ary_new();
-    let mut i = 0;
-    while let Some(&x) = c.ary(e).get(i) { i += 1; if c.str_bytes(x) != b"." && c.str_bytes(x) != b".." { let d = c.str_dup(x); c.ary_push(out, d); } }
-    ivar_set_raw(c, s, iv("@pos"), Value::fix(c.ary_len(e) as i64));
-    Ok(out)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        let mut i = 0;
+        while let Some(&x) = c.ary(e).get(i) { i += 1; if c.str_bytes(x) != b"." && c.str_bytes(x) != b".." { let d = c.str_dup(x); c.ary_push(q.get(0), d); } }
+        ivar_set_raw(c, s, iv("@pos"), Value::fix(c.ary_len(e) as i64));
+        Ok(q.get(0))
+    })
 }
 fn d_each_child(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, s, intern(b"each_child"), a, NIL); }
@@ -1225,10 +1237,12 @@ fn d_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let k = class_path(c, real_class_of(c, s));
     if p != NIL {
         // dir_inspect: rb_str_buf_new + appends, so a non-ASCII path brings its encoding
-        let out = c.str_new_enc(format!("#<{}:", k).as_bytes(), crate::object::ENC_BINARY);
-        crate::string::str_append_str(c, out, p)?;
-        c.rstring_mut(out).b.push(b'>');
-        return Ok(out);
+        return c.park(1, |c, q| {
+            q.set(0, c.str_new_enc(format!("#<{}:", k).as_bytes(), crate::object::ENC_BINARY));
+            crate::string::str_append_str(c, q.get(0), p)?;
+            c.rstring_mut(q.get(0)).b.push(b'>');
+            Ok(q.get(0))
+        });
     }
     let s = if ivar_get(c, s, iv("@ents")) == NIL { format!("#<{}: uninitialized>", k) } else { crate::builtins::kernel::any_to_s_str(c, s) };
     Ok(c.str_new(s.as_bytes()))

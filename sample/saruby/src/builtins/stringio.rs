@@ -597,9 +597,12 @@ fn sio_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let p = readable(c, slf)?;
     let arg = prepare_getline_args(c, &p, a)?;
     if arg.limit == 0 { return arg_err(c, "invalid limit: 0 for readlines"); }
-    let out = c.ary_new();
-    loop { let l = getline(c, slf, &arg)?; if l == NIL { break; } c.ary_push(out, l); }
-    Ok(out)
+    crate::gc::result_slot(c, |c, s| {
+        let out = c.ary_new();
+        s.set(out);
+        loop { let l = getline(c, slf, &arg)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
+        Ok(crate::gc::kept(s, out))
+    })
 }
 /// strio_read
 fn read_impl(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
