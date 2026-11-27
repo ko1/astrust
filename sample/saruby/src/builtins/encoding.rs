@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
 use std::sync::OnceLock;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EK {
@@ -643,99 +645,108 @@ pub fn check_compatible(c: &mut Ctx, a: Value, b: Value) -> Result<u8, Esc> {
 
 // ---- Encoding class -------------------------------------------------------------------------
 
-fn push_name(c: &mut Ctx, out: Value, name: &str) { let s = c.str_new_enc(name.as_bytes(), ENC_ASCII); c.ary_push(out, s); }
+fn push_name(c: &mut Ctx, out: impl Rooted, name: &str) { let s = c.str_new_enc(name.as_bytes(), ENC_ASCII); c.ary_push(out.v(c), s); }
 fn id_of(c: &Ctx, v: Value) -> u8 { c.data::<REnc>(v).map(|e| e.id).unwrap_or(ENC_BINARY) }
-fn enc_to_s(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.str_new_enc(enc_name(id_of(c, slf)).as_bytes(), ENC_ASCII)) }
-fn enc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let id = id_of(c, slf);
+cfa!(enc_to_s, |c, a, _b| Ok(c.str_new_enc(enc_name(id_of(c, a.recv().v(c))).as_bytes(), ENC_ASCII)));
+cfa!(enc_inspect, |c, a, _b| {
+    let id = id_of(c, a.recv().v(c));
     let s = format!("#<Encoding:{}{}>", enc_name_msg(id), if is_dummy(id) { " (dummy)" } else { "" });
     Ok(c.str_new_enc(s.as_bytes(), ENC_ASCII))
-}
-fn enc_names(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let id = id_of(c, slf);
+});
+cfa!(enc_names, |c, a, _b| {
+    let id = id_of(c, a.recv().v(c));
     let d = &ENCS[id as usize];
-    let out = c.ary_new();
-    push_name(c, out, d.name);
-    for a in d.aliases {
-        if (*a == "external" || *a == "filesystem") && id != default_external() { continue; }
-        push_name(c, out, a);
-    }
-    if id == default_external() && id != ENC_UTF8 { for a in ["external", "filesystem"] { push_name(c, out, a); } }
-    Ok(out)
-}
-fn enc_dummy_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(is_dummy(id_of(c, slf)))) }
-fn enc_ascii_compat_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(ascii_compat(id_of(c, slf)))) }
-fn enc_s_find(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if c.data::<REnc>(a[0]).is_some() { return Ok(a[0]); }
-    let s = expect_str(c, a[0])?;
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        push_name(c, p.slot(0), d.name);
+        for al in d.aliases {
+            if (*al == "external" || *al == "filesystem") && id != default_external() { continue; }
+            push_name(c, p.slot(0), al);
+        }
+        if id == default_external() && id != ENC_UTF8 { for al in ["external", "filesystem"] { push_name(c, p.slot(0), al); } }
+        Ok(p.get(0))
+    })
+});
+cfa!(enc_dummy_p, |c, a, _b| Ok(Value::bool(is_dummy(id_of(c, a.recv().v(c))))));
+cfa!(enc_ascii_compat_p, |c, a, _b| Ok(Value::bool(ascii_compat(id_of(c, a.recv().v(c))))));
+cfa!(enc_s_find, |c, a, _b| {
+    if c.data::<REnc>(a.arg(0).v(c)).is_some() { return Ok(a.arg(0).v(c)); }
+    let s = expect_str(c, a.arg(0).v(c))?;
     if c.str_bytes(s).eq_ignore_ascii_case(b"internal") { return Ok(match default_internal() { Some(e) => encoding_value(c, e), None => NIL }); }
     let id = to_enc(c, s)?;
     Ok(encoding_value(c, id))
-}
+});
 fn list_order() -> Vec<u8> { let mut v: Vec<u8> = (0..NENC as u8).collect(); v.swap(0, 1); v }
-fn enc_s_list(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(enc_s_list, |c, a, _b| {
     let out = c.ary_new();
     for i in list_order() { c.ary_push(out, encoding_value(c, i)); }
     Ok(out)
-}
-fn enc_s_name_list(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
-    let out = c.ary_new();
-    for i in list_order() {
-        let d = &ENCS[i as usize];
-        push_name(c, out, d.name);
-        for a in d.aliases { push_name(c, out, a); }
-    }
-    push_name(c, out, "internal");
-    Ok(out)
-}
-fn enc_s_aliases(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
-    let h = c.hash_new();
-    for i in list_order() {
-        let d = &ENCS[i as usize];
-        for a in d.aliases {
-            let k = c.str_new_enc(a.as_bytes(), ENC_ASCII);
-            let tgt = if matches!(*a, "external" | "filesystem") { enc_name(default_external()) } else { d.name };
-            let v = c.str_new_enc(tgt.as_bytes(), ENC_ASCII);
-            crate::hash::hash_aset(c, h, k, v)?;
+});
+cfa!(enc_s_name_list, |c, a, _b| {
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        for i in list_order() {
+            let d = &ENCS[i as usize];
+            push_name(c, p.slot(0), d.name);
+            for al in d.aliases { push_name(c, p.slot(0), al); }
         }
-    }
-    Ok(h)
-}
-fn enc_s_default_external(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(encoding_value(c, default_external())) }
-fn enc_s_default_internal(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(match default_internal() { Some(e) => encoding_value(c, e), None => NIL }) }
-fn enc_s_set_default_external(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if a[0] == NIL { return arg_err(c, "default external can not be nil"); }
-    let e = to_enc(c, a[0])?;
+        push_name(c, p.slot(0), "internal");
+        Ok(p.get(0))
+    })
+});
+cfa!(enc_s_aliases, |c, a, _b| {
+    // slot 0: the Hash, 1: the key, 2: the value
+    c.park(3, |c, p| {
+        p.set(0, c.hash_new());
+        for i in list_order() {
+            let d = &ENCS[i as usize];
+            for al in d.aliases {
+                p.set(1, c.str_new_enc(al.as_bytes(), ENC_ASCII));
+                let tgt = if matches!(*al, "external" | "filesystem") { enc_name(default_external()) } else { d.name };
+                p.set(2, c.str_new_enc(tgt.as_bytes(), ENC_ASCII));
+                crate::hash::hash_aset(c, p.get(0), p.get(1), p.get(2))?;
+            }
+        }
+        Ok(p.get(0))
+    })
+});
+cfa!(enc_s_default_external, |c, a, _b| Ok(encoding_value(c, default_external())));
+cfa!(enc_s_default_internal, |c, a, _b| Ok(match default_internal() { Some(e) => encoding_value(c, e), None => NIL }));
+cfa!(enc_s_set_default_external, |c, a, _b| {
+    if a.arg(0).v(c) == NIL { return arg_err(c, "default external can not be nil"); }
+    let e = to_enc(c, a.arg(0).v(c))?;
     DEFAULT_EXTERNAL.store(e, Relaxed);
-    Ok(a[0])
-}
-fn enc_s_set_default_internal(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if a[0] == NIL { DEFAULT_INTERNAL.store(-1, Relaxed); return Ok(NIL); }
-    let e = to_enc(c, a[0])?;
+    Ok(a.arg(0).v(c))
+});
+cfa!(enc_s_set_default_internal, |c, a, _b| {
+    if a.arg(0).v(c) == NIL { DEFAULT_INTERNAL.store(-1, Relaxed); return Ok(NIL); }
+    let e = to_enc(c, a.arg(0).v(c))?;
     DEFAULT_INTERNAL.store(e as i32, Relaxed);
-    Ok(a[0])
-}
-fn enc_s_locale_charmap(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+    Ok(a.arg(0).v(c))
+});
+cfa!(enc_s_locale_charmap, |c, a, _b| {
     let cs = LOCALE_CHARMAP.get().map(|v| v.as_slice()).unwrap_or(b"UTF-8");
     Ok(c.str_new_enc(cs, ENC_ASCII))
-}
+});
 /// Encoding of an object for compatible?: strings, symbols, regexps, encodings.
-/// rb_enc_get_index for Encoding.compatible?: (index, Some(String) when `v` is a String).
-fn obj_enc(c: &mut Ctx, v: Value) -> Result<Option<(u8, Option<Value>)>, Esc> {
-    if is_string(v) { return Ok(Some((c.str_enc(v), Some(v)))); }
-    if c.data::<REnc>(v).is_some() { return Ok(Some((id_of(c, v), None))); }
-    if v.is_sym() { return Ok(Some((crate::builtins::symbol_methods::sym_encoding(v.as_sym()), None))); }
-    if crate::regexp::is_regexp(c, v) { let e = funcall(c, v, intern(b"encoding"), &[], std::ptr::null())?; return Ok(Some((id_of(c, e), None))); }
+/// rb_enc_get_index for Encoding.compatible?: (index, `v` is a String).
+fn obj_enc(c: &mut Ctx, v: Value) -> Result<Option<(u8, bool)>, Esc> {
+    if is_string(v) { return Ok(Some((c.str_enc(v), true))); }
+    if c.data::<REnc>(v).is_some() { return Ok(Some((id_of(c, v), false))); }
+    if v.is_sym() { return Ok(Some((crate::builtins::symbol_methods::sym_encoding(v.as_sym()), false))); }
+    if crate::regexp::is_regexp(c, v) { let e = funcall(c, v, intern(b"encoding"), &[], std::ptr::null())?; return Ok(Some((id_of(c, e), false))); }
     Ok(None)
 }
-/// rb_enc_compatible / enc_compatible_latter, transcribed (the swap leaves enc1/enc2 as they were).
-fn enc_s_compatible_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (Some((i1, s1)), Some((i2, s2))) = (obj_enc(c, a[0])?, obj_enc(c, a[1])?) else { return Ok(NIL) };
+// rb_enc_compatible / enc_compatible_latter, transcribed (the swap leaves enc1/enc2 as they were).
+cfa!(enc_s_compatible_p, |c, a, _b| {
+    let (Some((i1, is1)), Some((i2, is2))) = (obj_enc(c, a.arg(0).v(c))?, obj_enc(c, a.arg(1).v(c))?) else { return Ok(NIL) };
+    // the Strings are the arguments themselves, re-read at each use
+    let (s1, s2) = (if is1 { Some(a.arg(0)) } else { None }, if is2 { Some(a.arg(1)) } else { None });
     let (e1, e2) = (i1, i2);
     if i1 == i2 { return Ok(encoding_value(c, e1)); }
-    let seven = |c: &Ctx, s: Value| ascii_compat(c.str_enc(s)) && is_ascii(c.str_bytes(s));
-    if let Some(y) = s2 { if c.str_bytes(y).is_empty() { return Ok(encoding_value(c, e1)); } }
-    if let (Some(x), Some(y)) = (s1, s2) { if c.str_bytes(x).is_empty() { return Ok(encoding_value(c, if ascii_compat(e1) && seven(c, y) { e1 } else { e2 })); } }
+    let seven = |c: &Ctx, s: crate::args::Arg| ascii_compat(c.str_enc(s.v(c))) && is_ascii(c.str_bytes(s.v(c)));
+    if let Some(y) = s2 { if c.str_bytes(y.v(c)).is_empty() { return Ok(encoding_value(c, e1)); } }
+    if let (Some(x), Some(y)) = (s1, s2) { if c.str_bytes(x.v(c)).is_empty() { return Ok(encoding_value(c, if ascii_compat(e1) && seven(c, y) { e1 } else { e2 })); } }
     if !ascii_compat(e1) || !ascii_compat(e2) { return Ok(NIL); }
     if s2.is_none() && i2 == ENC_ASCII { return Ok(encoding_value(c, e1)); }
     if s1.is_none() && i1 == ENC_ASCII { return Ok(encoding_value(c, e2)); }
@@ -750,9 +761,9 @@ fn enc_s_compatible_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if cr1 { return Ok(encoding_value(c, e2)); }
     }
     Ok(NIL)
-}
-fn enc_dump(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.str_new(enc_name(id_of(c, slf)).as_bytes())) }
-fn enc_s_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let e = to_enc(c, a[0])?; Ok(encoding_value(c, e)) }
+});
+cfa!(enc_dump, |c, a, _b| Ok(c.str_new(enc_name(id_of(c, a.recv().v(c))).as_bytes())));
+cfa!(enc_s_load, |c, a, _b| { let e = to_enc(c, a.arg(0).v(c))?; Ok(encoding_value(c, e)) });
 
 /// Constant names for an encoding name (CRuby's set_encoding_const).
 fn const_names(n: &str) -> Vec<String> {
@@ -767,6 +778,7 @@ fn const_names(n: &str) -> Vec<String> {
 }
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(enc_to_s, enc_inspect, enc_names, enc_dummy_p, enc_ascii_compat_p, enc_s_find, enc_s_list, enc_s_name_list, enc_s_aliases, enc_s_default_external, enc_s_default_internal, enc_s_set_default_external, enc_s_set_default_internal, enc_s_locale_charmap, enc_s_compatible_p, enc_dump, enc_s_load);
     let vmr = c.vm();
     let ek = vmr.c_encoding.get();
     for i in 0..NENC {
