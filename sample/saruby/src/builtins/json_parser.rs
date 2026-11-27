@@ -180,9 +180,29 @@ struct St {
     v2: bool,
 }
 
-/// `rs` / `rc` hold st.stack / st.cache while the parser runs (parks under feature precise; the default build's
-/// machine-stack scan roots them): St lives in a Rust local or is taken out of its ResumableParser meanwhile.
-struct M<'a> { src: &'a [u8], st: &'a mut St, cfg: &'a Config, rs: &'a Slot, rc: &'a Slot }
+/// st.stack / st.cache in slots while the parser runs (feature precise): St lives in a Rust local or is taken out
+/// of its ResumableParser meanwhile.  Empty in the default build (the machine-stack scan roots them; two more
+/// fields of M cost json_parse 0.2 % instructions).
+struct M<'a> { src: &'a [u8], st: &'a mut St, cfg: &'a Config, roots: Roots<'a> }
+#[cfg(feature = "precise")]
+struct Roots<'a> { rs: &'a Slot, rc: &'a Slot }
+#[cfg(not(feature = "precise"))]
+struct Roots<'a>(std::marker::PhantomData<&'a Slot>);
+impl<'a> Roots<'a> {
+    #[cfg(feature = "precise")]
+    #[inline(always)] fn new(rs: &'a Slot, rc: &'a Slot) -> Self { Roots { rs, rc } }
+    #[cfg(not(feature = "precise"))]
+    #[inline(always)] fn new(_rs: &'a Slot, _rc: &'a Slot) -> Self { Roots(std::marker::PhantomData) }
+    #[cfg(feature = "precise")]
+    #[inline(always)] fn stack(&self, _v: Value) -> Value { self.rs.get() }
+    #[cfg(not(feature = "precise"))]
+    #[inline(always)] fn stack(&self, v: Value) -> Value { v }
+    #[cfg(feature = "precise")]
+    #[inline(always)] fn cache(&self, _v: Value) -> Value { self.rc.get() }
+    #[cfg(not(feature = "precise"))]
+    #[inline(always)] fn cache(&self, v: Value) -> Value { v }
+    #[inline(always)] fn set_cache(&self, v: Value) { #[cfg(feature = "precise")] self.rc.set(v); #[cfg(not(feature = "precise"))] let _ = v; }
+}
 
 static SCAN: [bool; 256] = {
     let mut t = [false; 256];
@@ -434,7 +454,7 @@ impl<'a> M<'a> {
             let v = self.build_string(c, &src[a..b], true, false);
             if n < CACHE_CAPA {
                 // v goes into the Array by the allocation that makes it (no GC point between v and its root)
-                if self.cache() == NIL { let n = c.ary_new_from(&[v]); self.st.cache = n; self.rc.set(n); } else { c.ary_mut(self.cache()).insert(lo, v); }
+                if self.cache() == NIL { let n = c.ary_new_from(&[v]); self.st.cache = n; self.roots.set_cache(n); } else { c.ary_mut(self.cache()).insert(lo, v); }
             }
             return v;
         }
@@ -781,8 +801,8 @@ impl<'a> M<'a> {
     }
     fn vlen(&self, c: &Ctx) -> usize { c.ary_len(self.stack()) }
     /// st.stack / st.cache: read back from their slots where objects move (gc::kept).
-    #[inline(always)] fn stack(&self) -> Value { crate::gc::kept(self.rs, self.st.stack) }
-    #[inline(always)] fn cache(&self) -> Value { crate::gc::kept(self.rc, self.st.cache) }
+    #[inline(always)] fn stack(&self) -> Value { self.roots.stack(self.st.stack) }
+    #[inline(always)] fn cache(&self) -> Value { self.roots.cache(self.st.cache) }
 
     /// json_parse_any: run from the top frame's phase; true once the document is complete.
     fn run(&mut self, c: &mut Ctx) -> PR<bool> {
@@ -995,7 +1015,7 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
     st.frames.push(Frame { t: FT::Root, ph: Ph::Value, vhead: 0, start: 0 });
     crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
     rs.set(st.stack);
-    let mut m = M { src: &bytes, st: &mut st, cfg, rs, rc };
+    let mut m = M { src: &bytes, st: &mut st, cfg, roots: Roots::new(rs, rc) };
     let r = match m.run(c) {
         Ok(true) => {
             let v = c.ary_get(m.stack(), 0);
@@ -1103,7 +1123,7 @@ fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     // st (its stack / cache) is out of the ResumableParser while it runs: slots meanwhile, written back after
     let r = crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
         rs.set(st.stack); rc.set(st.cache);
-        let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg, rs, rc }; m.run(c) };
+        let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: Roots::new(rs, rc) }; m.run(c) };
         st.stack = crate::gc::kept(rs, st.stack); st.cache = crate::gc::kept(rc, st.cache);
         Ok(r)
     }));
@@ -1172,7 +1192,7 @@ fn partial_value(c: &mut Ctx, slf: Value) -> RV {
     if top.t == FT::Object && (top.ph == Ph::Value || top.ph == Ph::ObjectColon) { c.ary_push(copy, NIL); }
     crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
     rs.set(copy);
-    let mut m = M { src: &buf, st: &mut st, cfg: &cfg, rs, rc };
+    let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: Roots::new(rs, rc) };
     loop {
         let f = *m.st.frames.last().unwrap();
         let copy = m.stack();
