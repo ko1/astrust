@@ -8,6 +8,8 @@
 原則の出典: `~/ruby/astro/docs/perf.md` §0、`docs/idea.md`、`docs/idea_code_store.md`。
 監査: `~/ruby/src/trials/2026-11-21-saruby-astro-principles/README.md`（Audit 1, 2）。
 
+- [ ] [P1][S] user 依頼（2026-11-27「リテラルは node_lit であわせていいんじゃないかな」）: `node_nil` / `node_true` / `node_false` を `node_lit(v: Value)` にまとめ、koruby (ASTro) の koruby_precise（`node_lit` だけ）に揃える。ノードの比較（~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/、artifact https://claude.ai/artifact/6Zfvhgb7T8eGwWGS48uYGc）から。条件の特化（`EVAL_TEST`）や焼いたコードが今と同じになることを sp4 で確かめてから
+  - `node_biglit` も `node_lit` でよいのでは、という指摘もあった（user 同日「node_big* は、実は node_lit でいいと思うんだけど、まあいいか」）。今回はやらない。やるなら Bignum の値をノードが番地で持つことになる（non-moving 空間に置く gc::fixed と LitCache の扱いを決める必要がある。この 1 文は lead の補足）
 - [ ] [P2][M][推定] 同じコードなのに R_ / S_ の名前が変わりうる場合（再帰先の profile のうち焼かれない部分が違うとき）の確認（未観測）（元の親項目: 焼き込むプロファイル値をハッシュに混ぜる（ASTro の Hopt: SD_<Hopt>、`hopt_index.txt…）
   同じコードで別の R_ / S_ 名: 再帰先の profile のうち焼かれない部分（spec の深さ制限より先）が違うとき（未観測）
 - [ ] [P3][M][推定] 起動の固定費の残り（prelude の body ごとの dlsym 0.42M、索引の読み込み 0.16M）（元の親項目: 焼き込むプロファイル値をハッシュに混ぜる（ASTro の Hopt: SD_<Hopt>、`hopt_index.txt…）
