@@ -1013,9 +1013,14 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
     let bytes = c.str_bytes(s).to_vec();
     let mut st = new_state(c, false);
     st.frames.push(Frame { t: FT::Root, ph: Ph::Value, vhead: 0, start: 0 });
-    crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
-    rs.set(st.stack);
-    let mut m = M { src: &bytes, st: &mut st, cfg, roots: Roots::new(rs, rc) };
+    #[cfg(feature = "precise")]
+    { crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| { rs.set(st.stack); parse_run(c, cfg, &bytes, &mut st, Roots::new(rs, rc)) })) }
+    #[cfg(not(feature = "precise"))]
+    { parse_run(c, cfg, &bytes, &mut st, Roots(std::marker::PhantomData)) }
+}
+#[inline(always)]
+fn parse_run(c: &mut Ctx, cfg: &Config, bytes: &[u8], st: &mut St, roots: Roots<'_>) -> RV {
+    let mut m = M { src: bytes, st, cfg, roots };
     let r = match m.run(c) {
         Ok(true) => {
             let v = c.ary_get(m.stack(), 0);
@@ -1029,7 +1034,6 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
         Err(e) => Err(e),
     };
     match r { Ok(v) => Ok(v), Err(PE::Rb(e)) => Err(e), Err(PE::Eos) => Ok(NIL) }
-    }))
 }
 
 fn config_of(c: &Ctx, v: Value) -> Option<Config> { c.data::<PConfig>(v).map(|p| p.cfg) }
