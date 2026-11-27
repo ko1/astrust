@@ -625,7 +625,7 @@ die; its holes serve only fixed allocations.
 | | ASTro `gc_copy.c` | `copy.rs` |
 |---|---|---|
 | trigger | bytes since GC + external bytes > threshold, tested at each allocation | the same sum, tested when a page fills (every 64 KiB) and when `account_external` passes the threshold |
-| threshold | max(`GC_THRESHOLD_MIN` 16 MiB, 2 x live bytes) | the same constants; live bytes = live slots x slot size |
+| threshold | max(`GC_THRESHOLD_MIN`, 2 x live bytes); `GC_THRESHOLD_MIN` is 16 MiB in the source (`#ifndef`), 4 MiB as koruby_precise is built (its Makefile) | the same, with the built value: 4 MiB (user 2026-11-27: follow what koruby actually builds with; 16 MiB until then); live bytes = live slots x slot size |
 | `ASTRO_GC_THRESHOLD_MIN` | bytes | the same |
 | `ASTRO_GC_STRESS[=N]` | a collection every N-th allocation (1 if absent or not a number) | the same, through `Gc::set_stress` (`SARUBY_GC_STRESS` wins when both are set) |
 | `ASTRO_GC_PURGE` | retired semispace PROT_NONE, round robin over the 64 GiB arena | released pages PROT_NONE; reused only after every never-used page of the arena |

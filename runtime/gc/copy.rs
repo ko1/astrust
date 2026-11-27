@@ -21,8 +21,9 @@ use super::{header, Control, EdgeVisitor, GcBackend, GcLang, HeapStats, RootVisi
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// ASTro's GC_THRESHOLD_MIN / GC_THRESHOLD_FACTOR (gc_copy.c).
-pub const THRESHOLD_MIN: usize = 16 << 20;
+/// ASTro's GC_THRESHOLD_MIN / GC_THRESHOLD_FACTOR.  The minimum is what koruby_precise is built with (its Makefile:
+/// -DGC_THRESHOLD_MIN 4 MiB), not gc_copy.c's #ifndef default of 16 MiB (user 2026-11-27).
+pub const THRESHOLD_MIN: usize = 4 << 20;
 pub const THRESHOLD_FACTOR: usize = 2;
 /// ASTro's ARO_GC_REGION_VIRT_BYTES.
 pub const ARENA_BYTES: usize = 64 << 30;
