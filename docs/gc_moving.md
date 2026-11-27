@@ -818,7 +818,7 @@ Per benchmark numbers come with unit B1; the closure-heavy and array-push benche
 |---|---|---|
 | B0 (this unit) | backend, stand-in, `VERIFY_WB` | toy tests; t/hand under `GC=copy_gen` = default build |
 | B1 (done 2026-11-27) | barrier in heap.rs's accessors (Array, Hash, ivars, Env, Class, Proc, Data, whole body) + `gen_ivars`; feature `gc-copy-gen` only | default build's code unchanged; `VERIFY_WB` + stress over t/hand lists what is left; sp4 per benchmark `GC=copy_gen` before / after |
-| B2 | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
+| B2 (done 2026-11-28, on its branch) | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
 | B3 | audit of `unsafe` stores in rt.rs / vm.rs / node.def / heap.rs (baked code included: AOT vs `--plain` under `VERIFY_WB`) | `VERIFY_WB` + stress clean on all t/hand |
 | B4 | `Saruby::WRITE_BARRIERS = true`: the precise remembered set is used | t/hand equal with and without `ARO_GC_REMEMBER_ALL`; stress + PURGE; sp4: minor time per benchmark vs the stand-in |
 | B5 | hot-path trims where B1's numbers ask for them (barrier-free accessors, `Fresh`) | per benchmark, sp4 |
@@ -852,7 +852,7 @@ body is still young.  Derived entries (alias, visibility change, module_function
 built with the body (`derive`) and published by a class table insert.  Unvisited holders (call caches, `vm.mcache`,
 `InitIds`, `SendWay`) make no edge the collector follows.
 
-Compile-time guards: a store through `&` into a Block or an entry's body without a `Wb` does not compile; a Cref cannot
+Compile-time guards: in the gc-copy-gen build a store through `&` into a Block without a `Wb` does not compile (outside it `Member` is the `Cell` it was, which keeps the default build's code), an entry's body has no setter outside vm.rs in any build; a Cref cannot
 be built outside vm.rs; `tools/heap_audit.rb` fails on a Value in a Cell / RefCell of a heap-owned type (Body payloads,
 RData impls, Block, MethodEntry and the types they name; the value-stack types are excluded by name) unless the line
 says `// wb-audit:`, and on `Wb::no_holder` outside vm.rs / rt.rs or without that comment.  Run time: VERIFY_WB, and
