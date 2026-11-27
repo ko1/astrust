@@ -646,8 +646,8 @@ than koruby's for the same program; the trigger's 64 KiB granularity.
 
 2026-11-27 (GN-1).  `runtime/gc/copy_gen.rs`; `make GC=copy_gen` in sample/saruby (`FEATURES=gc_check` gives the checking
 variant).  Tests with the toy language: `runtime/gc_test` (19 of its 43).  Trial record: the README's "Phase 3 (copy_gen)".
-This unit is the backend, the barrier contract and the plan for saruby's stores; **no store in saruby goes through the
-barrier yet** (14.5 says what makes the build correct meanwhile).  Section 7 was the sketch; where they differ, this is
+This unit is the backend, the barrier contract and the plan for saruby's stores; since B1 (14.6) heap.rs's accessors
+run the barrier, but not every store does yet (14.5 says what makes the build correct meanwhile).  Section 7 was the sketch; where they differ, this is
 what is implemented.
 
 ### 14.1 Heap
@@ -817,11 +817,22 @@ Per benchmark numbers come with unit B1; the closure-heavy and array-push benche
 | unit | change | gate |
 |---|---|---|
 | B0 (this unit) | backend, stand-in, `VERIFY_WB` | toy tests; t/hand under `GC=copy_gen` = default build |
-| B1 | barrier in heap.rs's accessors (Array, Hash, ivars, Env, Class, Proc, Data, whole body) + `gen_ivars`; feature `gc-copy-gen` only | default build's code unchanged; `VERIFY_WB` + stress over t/hand lists what is left; sp4 per benchmark `GC=copy_gen` before / after |
+| B1 (done 2026-11-27) | barrier in heap.rs's accessors (Array, Hash, ivars, Env, Class, Proc, Data, whole body) + `gen_ivars`; feature `gc-copy-gen` only | default build's code unchanged; `VERIFY_WB` + stress over t/hand lists what is left; sp4 per benchmark `GC=copy_gen` before / after |
 | B2 | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
 | B3 | audit of `unsafe` stores in rt.rs / vm.rs / node.def / heap.rs (baked code included: AOT vs `--plain` under `VERIFY_WB`) | `VERIFY_WB` + stress clean on all t/hand |
 | B4 | `Saruby::WRITE_BARRIERS = true`: the precise remembered set is used | t/hand equal with and without `ARO_GC_REMEMBER_ALL`; stress + PURGE; sp4: minor time per benchmark vs the stand-in |
 | B5 | hot-path trims where B1's numbers ask for them (barrier-free accessors, `Fresh`) | per benchmark, sp4 |
+
+**B1 as implemented** (2026-11-27, WB agent; record: the trial README's "Phase 3, WB agent (B1)").  `gc::wb(holder)`
+is `GcBackend::barrier_wanted` inline (`copy_gen`: load the header, `and`, `cmp`, `je` to the cold call — 4
+instructions after the `is_heap` test the accessor already makes) and `barrier_holder` out of line (`gc::wb_slow`).
+heap.rs calls it in `body_mut_wb`, which the accessors of kinds with references use (Array, Object ivars, Hash, Class,
+Proc, Method, Data, Range, Env, the whole body; the `_and` forms and `env_set_unchecked` call it directly); String and
+Bignum keep `body_mut`.  `ivar_set_generic` calls it for the `gen_ivars` owner.  A barrier inside a collection (the
+finalizer queue written by `sweep_weak`) cannot borrow the heap the collector holds: it is queued and applied at the end
+of `sweep_weak` through `WeakVisitor::barrier_holder`.  Without the feature `wb` is empty and the default build's code is
+unchanged.  `ARO_GC_VERIFY_WB=report` lists each unremembered old → young edge (`GcLang::describe_edge`: holder kind and
+class, field, the mutator's place) instead of aborting; with `SARUBY_GC_STRESS=1` it is the inventory for B2 / B3.
 
 Open points for later units: an old fiber's machine stack still forces the heap walk of 14.2 step 2 until roots are
 precise; classes are old at birth and written often during boot (each write re-remembers them — cheap, but they are

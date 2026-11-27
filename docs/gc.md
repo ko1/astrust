@@ -55,6 +55,7 @@ pub trait GcBackend<L: GcLang>: Sized {
     fn collect(&mut self, lang: &mut L, pending: Option<&mut L::Obj>);
     fn barrier(&mut self, holder: NonNull<L::Obj>, v: L::Ref) {}          // default: none
     fn barrier_holder(&mut self, holder: NonNull<L::Obj>) {}
+    fn barrier_wanted(holder: NonNull<L::Obj>) -> bool { false }     // the barrier's test, no heap borrow
     fn pin(&mut self, obj: NonNull<L::Obj>) {}
     fn account_external(&mut self, bytes: usize) {}
     fn each_object<F: FnMut(NonNull<L::Obj>)>(&mut self, f: F);
@@ -113,8 +114,11 @@ Points of the design:
   `barrier`; `barrier` / `barrier_holder` are the barrier alone (a slot already written, payloads
   written in bulk).  Only `copy_gen` has one (remember an old holder); the others' is empty.
   A language whose stores all go through it declares `GcLang::WRITE_BARRIERS`; without that
-  `copy_gen` takes every old object for a root of each minor collection.  **Nothing in saruby calls
-  the barrier yet**; the contract and the plan are in docs/gc_moving.md 14.5 / 14.6.
+  `copy_gen` takes every old object for a root of each minor collection.  `Gc::barrier_wanted` is the
+  backend's test alone (an associated function: no borrow of the heap), so a binding can inline it and call
+  `barrier_holder` out of line; `WeakVisitor::barrier_holder` is the barrier for stores `sweep_weak` makes.
+  saruby's heap.rs accessors call it (`gc::wb`, unit B1), but not every store goes through them yet; the
+  contract and the plan are in docs/gc_moving.md 14.5 / 14.6.
 * **What is not there yet.** One fixed-size `Obj` per object: there is no variable-size or
   byte allocation, so payloads stay Rust-owned (`Vec`, `Box`) and are released by `finalize`.
   Weak references, but no ephemerons (a weak-keyed table holds its values strongly).  One heap per process is assumed by nothing in the framework,
@@ -287,5 +291,6 @@ Blocking a moving backend (in addition):
 * `Value` is `NonZeroU64` with nil = 0x04 (`src/value.rs`): zero-filled memory is not a valid
   object, so a backend cannot hand out zeroed slots for later initialization (`alloc` takes a
   complete object instead).
-* No store goes through the write barrier (`gc::store`): `GC=copy_gen` runs with every old object as a
-  root of each minor until they do (docs/gc_moving.md 14.5; the conversion plan is 14.6).
+* Stores through heap.rs's payload accessors run the write barrier (`gc::wb`, B1); the others (Block cells,
+  `MethodEntry.body`, Cref, fiber stacks, `unsafe` stores) do not yet, so `GC=copy_gen` still runs with every
+  old object as a root of each minor (docs/gc_moving.md 14.5; the conversion plan is 14.6).
