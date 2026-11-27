@@ -139,14 +139,14 @@ fn REPLACE_node_dvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_ivar(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_ivar_struct>(n);
+fn REPLACE_node_ivar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_ivar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_iasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_iasgn_struct>(n);
+fn REPLACE_node_ivar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_ivar_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 
@@ -169,14 +169,14 @@ fn REPLACE_node_gasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cvar(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cvar_struct>(n);
+fn REPLACE_node_cvar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_cvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cvasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cvasgn_struct>(n);
+fn REPLACE_node_cvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_cvar_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 

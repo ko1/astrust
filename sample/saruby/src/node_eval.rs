@@ -420,7 +420,7 @@ pub fn EVAL_node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache, slot: u32) -> RV {
+pub fn EVAL_node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache, slot: u32) -> RV {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() {
         if let Some(ivs) = c.obj_ivars(slf) {
@@ -439,7 +439,7 @@ pub fn EVAL_node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_iasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, ic: &IvarCache, slot: u32) -> RV {
+pub fn EVAL_node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, ic: &IvarCache, slot: u32) -> RV {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
         if let Some(ivs) = c.obj_ivars_mut(slf) {
@@ -488,14 +488,14 @@ pub fn EVAL_node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cvar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
+pub fn EVAL_node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
     srb_cvar_get(c, name)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cvasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
+pub fn EVAL_node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
     srb_cvar_set(c, name, v)
 }
 

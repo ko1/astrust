@@ -185,19 +185,19 @@ pub fn DISPATCH_node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_ivar");
-    let u = node_u::<node_ivar_struct>(n);
+pub fn DISPATCH_node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_ivar_get");
+    let u = node_u::<node_ivar_get_struct>(n);
 
-    EVAL_node_ivar(c, n, fp, u.name, &u.ic, 0)
+    EVAL_node_ivar_get(c, n, fp, u.name, &u.ic, 0)
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_iasgn(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_iasgn");
-    let u = node_u::<node_iasgn_struct>(n);
+pub fn DISPATCH_node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_ivar_set");
+    let u = node_u::<node_ivar_set_struct>(n);
     let v_v = crate::child_keep!(c, <Dyn as Disp>::call(c, u.v, fp)?); crate::child_reread!(c, kept_, v_v);
-    crate::child_done!(c, kept_, EVAL_node_iasgn(c, n, fp, u.name, v_v, &u.ic, 0))
+    crate::child_done!(c, kept_, EVAL_node_ivar_set(c, n, fp, u.name, v_v, &u.ic, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -225,19 +225,19 @@ pub fn DISPATCH_node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_cvar(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_cvar");
-    let u = node_u::<node_cvar_struct>(n);
+pub fn DISPATCH_node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_cvar_get");
+    let u = node_u::<node_cvar_get_struct>(n);
 
-    EVAL_node_cvar(c, n, fp, u.name)
+    EVAL_node_cvar_get(c, n, fp, u.name)
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_cvasgn(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_cvasgn");
-    let u = node_u::<node_cvasgn_struct>(n);
+pub fn DISPATCH_node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_cvar_set");
+    let u = node_u::<node_cvar_set_struct>(n);
     let v_v = crate::child_keep!(c, <Dyn as Disp>::call(c, u.v, fp)?); crate::child_reread!(c, kept_, v_v);
-    crate::child_done!(c, kept_, EVAL_node_cvasgn(c, n, fp, u.name, v_v))
+    crate::child_done!(c, kept_, EVAL_node_cvar_set(c, n, fp, u.name, v_v))
 }
 
 #[allow(non_snake_case, unused_variables)]

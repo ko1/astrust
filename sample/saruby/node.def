@@ -245,7 +245,7 @@ node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, val@child: V
 // so which slot is known there; a stale one only sends the site out of line.  The slot is part of
 // the SD's name (profile_node): a program with another ivar order gets its own SD.
 NODE_DEF
-node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() {
@@ -263,7 +263,7 @@ node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@ba
 }
 
 NODE_DEF
-node_iasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
@@ -310,13 +310,13 @@ node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
 }
 
 NODE_DEF
-node_cvar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
+node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 {
     srb_cvar_get(c, name)
 }
 
 NODE_DEF
-node_cvasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
+node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
 {
     srb_cvar_set(c, name, v)
 }

@@ -557,7 +557,7 @@ fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
     let p = c.ary_get(st, 0);
     let args = c.ary_get(st, 1);
     let argv = c.ary(args).to_vec();
-    // a class ivar read node_ivar deferred may be the last thing the block did
+    // a class ivar read node_ivar_get deferred may be the last thing the block did
     let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
     match res {
         Ok(v) => finish(c, r, v, false),
@@ -808,7 +808,7 @@ pub fn attr_set(c: &mut Ctx, recv: Value, id: Sym, v: Value) -> RV {
     if multi() { class_ivar_set_check(c, recv, id)?; }
     ivar_set(c, recv, id, v)
 }
-/// node_ivar's miss path read a class's ivar (it cannot raise): a non-main Ractor gets the check at
+/// node_ivar_get's miss path read a class's ivar (it cannot raise): a non-main Ractor gets the check at
 /// its next check point (the interrupt bit makes the next call site poll; thread::poll calls
 /// `check_deferred`), before the value can reach a method call.
 static DEFERRED_K: Global = Global::new();

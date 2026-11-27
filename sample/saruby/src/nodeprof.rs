@@ -19,7 +19,7 @@ pub fn hit_body(tag: &str, body: crate::node::NodePtr, env: bool, nparams: usize
         let has = |pats: &[&str]| pats.iter().any(|p| d.contains(p));
         let leaf = !d.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).filter(|w| w.starts_with("node_"))
             .any(|w| !matches!(w, "node_method_entry" | "node_self" | "node_lit" | "node_lvar_get"
-                               | "node_lvar_set" | "node_ivar" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"));
+                               | "node_lvar_set" | "node_ivar_get" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"));
         let mut k = format!("{} p{}", tag, nparams);
         if blk { k.push_str(" +blk"); }
         if env { k.push_str(" E"); }

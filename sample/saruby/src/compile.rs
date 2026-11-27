@@ -798,8 +798,8 @@ impl<'a> Compiler<'a> {
                 let w = self.var_write(nm, *depth, v);
                 ALLOC_node_and(r, w)
             }
-            Kind::InstanceVariableReadNode { name } => ALLOC_node_ivar(self.ivname(*name)),
-            Kind::InstanceVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_iasgn(self.ivname(*name), v) }
+            Kind::InstanceVariableReadNode { name } => ALLOC_node_ivar_get(self.ivname(*name)),
+            Kind::InstanceVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_ivar_set(self.ivname(*name), v) }
             Kind::InstanceVariableOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name);
                 let op = self.cst(*binary_operator);
@@ -809,18 +809,18 @@ impl<'a> Compiler<'a> {
                     let v = self.c(value);
                     ALLOC_node_ivar_arith(nm, op == s::minus, v, line)
                 } else {
-                    let r = ALLOC_node_ivar(nm); let v = self.c(value);
+                    let r = ALLOC_node_ivar_get(nm); let v = self.c(value);
                     let e = self.binop(r, op, v, line);
-                    ALLOC_node_iasgn(nm, e)
+                    ALLOC_node_ivar_set(nm, e)
                 }
             }
             Kind::InstanceVariableOrWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_or(ALLOC_node_ivar(nm), ALLOC_node_iasgn(nm, v))
+                ALLOC_node_or(ALLOC_node_ivar_get(nm), ALLOC_node_ivar_set(nm, v))
             }
             Kind::InstanceVariableAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_ivar(nm), ALLOC_node_iasgn(nm, v))
+                ALLOC_node_and(ALLOC_node_ivar_get(nm), ALLOC_node_ivar_set(nm, v))
             }
             Kind::GlobalVariableReadNode { name } => { let nm = self.cst(*name); let r = ALLOC_node_gvar(nm); if gvar_warns(nm) { ALLOC_node_line(line, r) } else { r } }
             Kind::GlobalVariableWriteNode { name, value } => {
@@ -843,23 +843,23 @@ impl<'a> Compiler<'a> {
                 let nm = self.cst(*name); let v = self.c(value);
                 ALLOC_node_and(ALLOC_node_gvar(nm), ALLOC_node_gasgn(nm, v))
             }
-            Kind::ClassVariableReadNode { name } => ALLOC_node_cvar(self.cst(*name)),
-            Kind::ClassVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cvasgn(self.cst(*name), v) }
+            Kind::ClassVariableReadNode { name } => ALLOC_node_cvar_get(self.cst(*name)),
+            Kind::ClassVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cvar_set(self.cst(*name), v) }
             Kind::ClassVariableOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name);
-                let r = ALLOC_node_cvar(nm); let v = self.c(value);
+                let r = ALLOC_node_cvar_get(nm); let v = self.c(value);
                 let e = self.binop(r, self.cst(*binary_operator), v, line);
-                ALLOC_node_cvasgn(nm, e)
+                ALLOC_node_cvar_set(nm, e)
             }
             Kind::ClassVariableOrWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
                 let d = ALLOC_node_defined(DEF_CVAR, nm, ALLOC_node_lit(NIL));
-                let cond = ALLOC_node_and(d, ALLOC_node_cvar(nm));
-                ALLOC_node_or(cond, ALLOC_node_cvasgn(nm, v))
+                let cond = ALLOC_node_and(d, ALLOC_node_cvar_get(nm));
+                ALLOC_node_or(cond, ALLOC_node_cvar_set(nm, v))
             }
             Kind::ClassVariableAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_cvar(nm), ALLOC_node_cvasgn(nm, v))
+                ALLOC_node_and(ALLOC_node_cvar_get(nm), ALLOC_node_cvar_set(nm, v))
             }
             Kind::ConstantReadNode { name } => ALLOC_node_const(self.cst(*name), line),
             Kind::ConstantWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cdecl(self.cst(*name), v, line) }
@@ -1754,9 +1754,9 @@ impl<'a> Compiler<'a> {
             Kind::LocalVariableTargetNode { name, depth } => { let nm = self.cst(*name); self.var_write(nm, *depth, v) }
             Kind::LocalVariableReadNode { name, depth } => { let nm = self.cst(*name); self.var_write(nm, *depth, v) }
             Kind::RequiredParameterNode { name } => { let nm = self.cst(*name); self.var_write(nm, 0, v) }
-            Kind::InstanceVariableTargetNode { name } => ALLOC_node_iasgn(self.cst(*name), v),
+            Kind::InstanceVariableTargetNode { name } => ALLOC_node_ivar_set(self.cst(*name), v),
             Kind::GlobalVariableTargetNode { name } => ALLOC_node_gasgn(self.cst(*name), v),
-            Kind::ClassVariableTargetNode { name } => ALLOC_node_cvasgn(self.cst(*name), v),
+            Kind::ClassVariableTargetNode { name } => ALLOC_node_cvar_set(self.cst(*name), v),
             Kind::ConstantTargetNode { name } => ALLOC_node_cdecl(self.cst(*name), v, line),
             Kind::ConstantPathTargetNode { parent: Some(p), name } => {
                 let pv = self.hoisted(p, &mut pre);
@@ -2588,13 +2588,13 @@ fn has_lit_cache(body: NodePtr) -> bool {
 
 /// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
 fn leaf_body(body: NodePtr) -> bool {
-    all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar_get" | "node_ivar" | "node_block" | "node_if" | "node_and" | "node_or"))
+    all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar_get" | "node_ivar_get" | "node_block" | "node_if" | "node_and" | "node_or"))
 }
 
 /// No call site in the body (operators call only on their slow path; node_opt_not is not in the set, as node_not was not).
 fn nocall_body(body: NodePtr) -> bool {
     all_kinds(body, &|w| (w.starts_with("node_opt_") && w != "node_opt_not") || matches!(w, "node_self" | "node_lit" | "node_lvar_get"
-        | "node_lvar_set" | "node_ivar" | "node_iasgn" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
+        | "node_lvar_set" | "node_ivar_get" | "node_ivar_set" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
 }
 
 /// A loop whose condition reads only variables, literals, constants and operators, one of the variables

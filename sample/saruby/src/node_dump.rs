@@ -210,9 +210,9 @@ fn DUMP_node_dvar_set(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_ivar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_ivar_struct>(n);
-    out.push_str("(node_ivar");
+fn DUMP_node_ivar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_ivar_get_struct>(n);
+    out.push_str("(node_ivar_get");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); out.push_str("<ic>");
     out.push(' '); 
@@ -220,9 +220,9 @@ fn DUMP_node_ivar(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_iasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_iasgn_struct>(n);
-    out.push_str("(node_iasgn");
+fn DUMP_node_ivar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_ivar_set_struct>(n);
+    out.push_str("(node_ivar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(' '); out.push_str("<ic>");
@@ -262,17 +262,17 @@ fn DUMP_node_gasgn(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cvar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cvar_struct>(n);
-    out.push_str("(node_cvar");
+fn DUMP_node_cvar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_cvar_get_struct>(n);
+    out.push_str("(node_cvar_get");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cvasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cvasgn_struct>(n);
-    out.push_str("(node_cvasgn");
+fn DUMP_node_cvar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_cvar_set_struct>(n);
+    out.push_str("(node_cvar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(')');
