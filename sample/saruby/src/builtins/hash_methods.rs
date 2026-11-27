@@ -141,20 +141,25 @@ cfn!(h_initialize, |c, slf, a, blk| {
 });
 cfn!(h_s_aref, |c, slf, a, blk| {
     let h = c.hash_new(); obj_set_klass(h, slf);
-    if a.len() == 1 {
-        if let Some(src) = check_hash(c, a[0])? { copy_entries(c, h, src, true)?; return Ok(h); }
-        if let Some(arr) = check_array(c, a[0])? {
-            for i in 0..c.ary_len(arr) {
-                let p = c.ary_get(arr, i);
-                let p = match check_array(c, p)? { Some(p) => p, None => return arg_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, p), i)) };
-                match c.ary(p) { &[k] => hash_aset(c, h, k, NIL)?, &[k, v] => hash_aset(c, h, k, v)?, x => { let n = x.len(); return arg_err(c, format!("invalid number of elements ({} for 1..2)", n)) } }
+    // the new Hash in a slot (feature precise) while #to_hash / #to_ary / #hash run
+    crate::gc::result_slot(c, |c, hs| {
+        hs.set(h);
+        if a.len() == 1 {
+            if let Some(src) = check_hash(c, a[0])? { copy_entries(c, crate::gc::kept(hs, h), src, true)?; return Ok(crate::gc::kept(hs, h)); }
+            if let Some(arr) = check_array(c, a[0])? {
+                for i in 0..c.ary_len(arr) {
+                    let p = c.ary_get(arr, i);
+                    let p = match check_array(c, p)? { Some(p) => p, None => return arg_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, p), i)) };
+                    let h = crate::gc::kept(hs, h);
+                    match c.ary(p) { &[k] => hash_aset(c, h, k, NIL)?, &[k, v] => hash_aset(c, h, k, v)?, x => { let n = x.len(); return arg_err(c, format!("invalid number of elements ({} for 1..2)", n)) } }
+                }
+                return Ok(crate::gc::kept(hs, h));
             }
-            return Ok(h);
         }
-    }
-    if a.len() % 2 != 0 { return arg_err(c, "odd number of arguments for Hash"); }
-    for i in (0..a.len()).step_by(2) { hash_aset(c, h, a[i], a[i + 1])?; }
-    Ok(h)
+        if a.len() % 2 != 0 { return arg_err(c, "odd number of arguments for Hash"); }
+        for i in (0..a.len()).step_by(2) { hash_aset(c, crate::gc::kept(hs, h), a[i], a[i + 1])?; }
+        Ok(crate::gc::kept(hs, h))
+    })
 });
 cfn!(#[inline] h_aref, |c, slf, a, blk| h_aref_at(c, slf, a[0], ()));
 cfn!(#[inline] h_aset, |c, slf, a, blk| h_aset_at(c, slf, a[0], a[1], ()));
@@ -215,8 +220,8 @@ cfn!(h_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| c.park
 /// rb_hash_select / reject: the copy is iterated (and pruned), so the receiver may change meanwhile.
 fn sel(c: &mut Ctx, slf: Value, blk: Blk, want: bool) -> RV {
     let out = dup_with_identity(c, slf);
-    sel_b(c, out, blk, want)?;
-    Ok(out)
+    // the copy in a slot (feature precise) while the block runs
+    crate::gc::result_slot(c, |c, os| { os.set(out); sel_b(c, out, blk, want)?; Ok(crate::gc::kept(os, out)) })
 }
 cfn!(h_select, |c, slf, a, blk| enum_or(c, slf, "select", a, blk, |c| sel(c, slf, blk, true)));
 cfn!(h_reject, |c, slf, a, blk| enum_or(c, slf, "reject", a, blk, |c| sel(c, slf, blk, false)));
@@ -245,7 +250,7 @@ cfn!(h_select_b, |c, slf, a, blk| enum_or(c, slf, "select!", a, blk, |c| Ok(if s
 cfn!(h_keep_if, |c, slf, a, blk| enum_or(c, slf, "keep_if", a, blk, |c| { sel_b(c, slf, blk, true)?; Ok(slf) }));
 cfn!(h_reject_b, |c, slf, a, blk| enum_or(c, slf, "reject!", a, blk, |c| Ok(if sel_b(c, slf, blk, false)? { slf } else { NIL })));
 cfn!(h_delete_if, |c, slf, a, blk| enum_or(c, slf, "delete_if", a, blk, |c| { sel_b(c, slf, blk, false)?; Ok(slf) }));
-cfn!(h_filter_map, |c, slf, a, blk| enum_or(c, slf, "filter_map", a, blk, |c| { let out = c.ary_new(); let two = pair_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; if r.truthy() { c.ary_push(out, r); } Ok(true) })?; Ok(out) }));
+cfn!(h_filter_map, |c, slf, a, blk| enum_or(c, slf, "filter_map", a, blk, |c| { let out = c.ary_new(); crate::gc::result_slot(c, |c, os| { os.set(out); let two = pair_two(c, blk); each_entry(c, slf, |c, k, v| { let r = yield_kv(c, blk, two, k, v)?; if r.truthy() { c.ary_push(crate::gc::kept(os, out), r); } Ok(true) })?; Ok(crate::gc::kept(os, out)) }) }));
 cfn!(h_find, |c, slf, a, blk| enum_or(c, slf, "find", a, blk, |c| { let mut res = NIL; each_entry(c, slf, |c, k, v| { if yield_pair(c, blk, k, v)?.truthy() { res = c.ary_new_from(&[k, v]); return Ok(false); } Ok(true) })?; Ok(res) }));
 cfn!(h_any, |c, slf, a, blk| {
     check_argc(c, a, 0, 1)?;
@@ -271,14 +276,18 @@ cfn!(h_to_a, |c, slf, a, blk| hash_to_a(c, slf));
 cfn!(h_to_h, |c, slf, a, blk| {
     if blk.is_null() { if obj_klass(slf) == c.vm().c_hash.get() { return Ok(slf); } let h = c.hash_dup(slf); obj_set_klass(h, c.vm().c_hash.get()); return Ok(h); }
     let out = c.hash_new();
-    each_entry(c, slf, |c, k, v| {
-        let r = yield_block(c, blk, &[k, v])?;
-        let p = match check_array(c, r)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} (expected array)", class_name_for_err(c, r))) };
-        if c.ary_len(p) != 2 { return arg_err(c, format!("element has wrong array length (expected 2, was {})", c.ary_len(p))); }
-        let (k, v) = (c.ary_get(p, 0), c.ary_get(p, 1));
-        hash_aset(c, out, k, v)?; Ok(true)
-    })?;
-    Ok(out)
+    // the result in a slot (feature precise) while the block runs
+    crate::gc::result_slot(c, |c, os| {
+        os.set(out);
+        each_entry(c, slf, |c, k, v| {
+            let r = yield_block(c, blk, &[k, v])?;
+            let p = match check_array(c, r)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} (expected array)", class_name_for_err(c, r))) };
+            if c.ary_len(p) != 2 { return arg_err(c, format!("element has wrong array length (expected 2, was {})", c.ary_len(p))); }
+            let (k, v) = (c.ary_get(p, 0), c.ary_get(p, 1));
+            hash_aset(c, crate::gc::kept(os, out), k, v)?; Ok(true)
+        })?;
+        Ok(crate::gc::kept(os, out))
+    })
 });
 cfn!(h_to_hash, |c, slf, a, blk| Ok(slf));
 pub fn hash_inspect(c: &mut Ctx, slf: Value) -> RV {

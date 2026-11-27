@@ -478,10 +478,15 @@ fn en_group_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     run_each(c, slf, |c, h, args, _, o| {
         let v = pack(c, args);
         let k = enum_yield(c, o, args.len(), v)?;
-        // group_by_i: rb_hash_aref (a redefined Hash#default answers a miss)
-        let got = match crate::hash::hash_get_opt(c, h, k)? { Some(x) => x, None => crate::hash::hash_default_value(c, h, k)? };
-        if is_array(got) { c.ary_push(got, v); } else { let arr = c.ary_new_from(&[v]); crate::hash::hash_aset(c, h, k, arr)?; }
-        Ok(NIL)
+        // the element and its key in slots (feature precise) while the group is looked up and made
+        crate::gc::result_slot(c, |c, vs| crate::gc::result_slot(c, |c, ks| {
+            vs.set(v); ks.set(k);
+            // group_by_i: rb_hash_aref (a redefined Hash#default answers a miss)
+            let got = match crate::hash::hash_get_opt(c, h, k)? { Some(x) => x, None => crate::hash::hash_default_value(c, h, crate::gc::kept(ks, k))? };
+            let (v, k) = (crate::gc::kept(vs, v), crate::gc::kept(ks, k));
+            if is_array(got) { c.ary_push(got, v); } else { let arr = c.ary_new_from(&[v]); crate::hash::hash_aset(c, h, crate::gc::kept(ks, k), arr)?; }
+            Ok(NIL)
+        }))
     }, acc0, &[], blk)?;
     Ok(acc0)
 }
