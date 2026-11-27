@@ -818,7 +818,7 @@ Per benchmark numbers come with unit B1; the closure-heavy and array-push benche
 |---|---|---|
 | B0 (this unit) | backend, stand-in, `VERIFY_WB` | toy tests; t/hand under `GC=copy_gen` = default build |
 | B1 (done 2026-11-27) | barrier in heap.rs's accessors (Array, Hash, ivars, Env, Class, Proc, Data, whole body) + `gen_ivars`; feature `gc-copy-gen` only | default build's code unchanged; `VERIFY_WB` + stress over t/hand lists what is left; sp4 per benchmark `GC=copy_gen` before / after |
-| B2 | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
+| B2 (done 2026-11-28, on its branch) | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
 | B3 | audit of `unsafe` stores in rt.rs / vm.rs / node.def / heap.rs (baked code included: AOT vs `--plain` under `VERIFY_WB`) | `VERIFY_WB` + stress clean on all t/hand |
 | B4 | `Saruby::WRITE_BARRIERS = true`: the precise remembered set is used | t/hand equal with and without `ARO_GC_REMEMBER_ALL`; stress + PURGE; sp4: minor time per benchmark vs the stand-in |
 | B5 | hot-path trims where B1's numbers ask for them (barrier-free accessors, `Fresh`) | per benchmark, sp4 |
@@ -833,6 +833,32 @@ finalizer queue written by `sweep_weak`) cannot borrow the heap the collector ho
 of `sweep_weak` through `WeakVisitor::barrier_holder`.  Without the feature `wb` is empty and the default build's code is
 unchanged.  `ARO_GC_VERIFY_WB=report` lists each unremembered old → young edge (`GcLang::describe_edge`: holder kind and
 class, field, the mutator's place) instead of aborting; with `SARUBY_GC_STRESS=1` it is the inventory for B2 / B3.
+
+**B2 as implemented** (2026-11-28, WB2 agent; record: the trial README's "Phase 3, WB2 agent (B2)").  The stores that
+do not go through a heap.rs accessor, and what each got:
+
+| memory | holder | written | treatment |
+|---|---|---|---|
+| `Block` (data, self_, env, proc_val, defined_class) | a Proc (ProcData.blk), or none: a Block on a machine stack | `&mut` through `proc_data_mut` (barriered, B1) or on an owned stack Block; through `&` only in `block_to_proc_raw` (proc_val, when it was UNDEF: so not a Proc's block) | `Member` (heap.rs): `set(&mut self)` is free, `set_wb(&self, Wb, v)` needs `c.wb(holder)`; the one `&` store passes `Wb::no_holder()` (`// wb-audit:`) |
+| `MethodEntry.body` | the class whose table publishes the entry; then Block.me, MethodObj.me, RBinding.me, frames | at construction; once more in `define_user_method` (the parked copy, same Proc, before publication) | `MeBody`: no setter outside vm.rs; `restore_parked` takes the class's `Wb`; import_methods builds the entry with its body (`new_me_cref_body`) |
+| `Cref` (klass, refinements, def_target) | none: every Cref is in `vm.crefs`, a root of each minor | `cref_set_refinements` | no barrier; a private field keeps construction in vm.rs, whose two constructors push to `vm.crefs` |
+| a fiber's / thread's context (value stack, frames, the Blocks on its machine stack, esc_val ...) | the Fiber | while it runs, without barriers | `keep_remembered()` in `FiberData::visit` whenever it has a context, running included (a minor while it runs skips its stacks, and it must not leave the set before it suspends); it enters the set at `start` (fdm's barrier) |
+| `ClassData.ancestors` (a RefCell of classes) | the class | under `&` | none: classes are never young (`alloc_by` sends them to `alloc_fixed`); `// wb-audit:` |
+
+Why an entry's body needs no barrier at its other holders: the body is fixed before any holder has the pointer; a holder
+gets it either through a barriered store (a class table insert: `class_mut`) or at its own allocation (a Proc's
+Block.me, a Method / UnboundMethod, a Binding: young then), and promotion's scan of a young holder remembers it if the
+body is still young.  Derived entries (alias, visibility change, module_function, clone, refinements) are new boxes
+built with the body (`derive`) and published by a class table insert.  Unvisited holders (call caches, `vm.mcache`,
+`InitIds`, `SendWay`) make no edge the collector follows.
+
+Compile-time guards: in the gc-copy-gen build a store through `&` into a Block without a `Wb` does not compile (outside it `Member` is the `Cell` it was, which keeps the default build's code), an entry's body has no setter outside vm.rs in any build; a Cref cannot
+be built outside vm.rs; `tools/heap_audit.rb` fails on a Value in a Cell / RefCell of a heap-owned type (Body payloads,
+RData impls, Block, MethodEntry and the types they name; the value-stack types are excluded by name) unless the line
+says `// wb-audit:`, and on `Wb::no_holder` outside vm.rs / rt.rs or without that comment.  Run time: VERIFY_WB, and
+`t/wb_b2.rb` in the trial (the holder made old, a young store, a minor, the use) with a probe build that switches each
+item's barriers off.  Without the feature, `Ctx::wb` is empty, `Member` is a `Cell`, and `keep_remembered` is not
+called (it would be a virtual call through the `RData` visitor).
 
 Open points for later units: an old fiber's machine stack still forces the heap walk of 14.2 step 2 until roots are
 precise; classes are old at birth and written often during boot (each write re-remembers them — cheap, but they are

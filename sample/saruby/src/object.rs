@@ -128,7 +128,7 @@ pub struct ClassData {
     pub ivar_index: HashMap<Sym, u32>,
     pub ivar_names: Vec<Sym>,
     // (hierarchy serial, ancestors): a cache that `vm::ancestors` fills under a shared borrow
-    pub ancestors: std::cell::RefCell<Option<(u64, std::rc::Rc<[Value]>)>>,
+    pub ancestors: std::cell::RefCell<Option<(u64, std::rc::Rc<[Value]>)>>,   // wb-audit: classes only, never young (gc::alloc_by: alloc_fixed)
     pub alloc: AllocKind,
     pub subclasses: Vec<Value>,
     pub private_consts: Vec<Sym>,

@@ -185,6 +185,68 @@ pub mod no_legacy_str {
     ban!(str_new_enc str_with_capa str_new_frozen str_enc str_eq str_to_sym str_append_same_enc char_offsets str_char_len str_dup ary_of_strs);
 }
 
+// ---- reference fields written through a shared reference (docs/gc_moving.md 14.6, B2) ----------
+
+/// The write barrier of a holder has run; borrows the context, so no GC point can sit between it and the store.
+#[derive(Clone, Copy)]
+pub struct Wb<'a>(std::marker::PhantomData<&'a Ctx>);
+impl Wb<'_> {
+    /// For a Block on a machine stack, which no heap object's scan visits (main's: a root; a fiber's: kept
+    /// remembered).  heap_audit allows it in vm.rs / rt.rs only, on a line marked `// wb-audit:`.
+    #[inline(always)]
+    pub(crate) fn no_holder() -> Wb<'static> { Wb(std::marker::PhantomData) }
+}
+impl Ctx {
+    /// Run the write barrier of `holder`, whose memory (a payload, or a box it owns) is about to be written.
+    #[inline(always)]
+    pub fn wb(&self, holder: Value) -> Wb<'_> { crate::gc::wb(holder); Wb(std::marker::PhantomData) }
+}
+
+/// A reference field of memory a heap object owns, written through shared references (Block, MethodEntry).
+/// Through `&mut` it is free (an owned value, or a payload heap.rs handed out after the barrier); through `&`
+/// only with a `Wb`.  Only the generational build has the type: elsewhere it is the `Cell` it was (a wrapper moved
+/// branch layout in the yield paths of the default build), and `MemberOps` gives the Cell the same methods.
+#[cfg(feature = "gc-copy-gen")]
+#[repr(transparent)]
+#[derive(PartialEq)]
+pub struct Member(std::cell::Cell<Value>);
+#[cfg(feature = "gc-copy-gen")]
+impl Member {
+    #[inline(always)]
+    pub const fn new(v: Value) -> Member { Member(std::cell::Cell::new(v)) }
+    #[inline(always)]
+    pub fn get(&self) -> Value { self.0.get() }
+    #[inline(always)]
+    pub fn set(&mut self, v: Value) { self.0.set(v) }
+}
+#[cfg(not(feature = "gc-copy-gen"))]
+pub type Member = std::cell::Cell<Value>;
+
+/// The stores of a `Member` that need no `&mut`.
+pub trait MemberOps {
+    fn set_wb(&self, w: Wb<'_>, v: Value);
+    /// The collector's update (the same referent, maybe moved).
+    fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V);
+    fn visit_unless<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V, skip: Value);
+}
+impl MemberOps for Member {
+    #[inline(always)]
+    fn set_wb(&self, _: Wb<'_>, v: Value) { self.cell().set(v) }
+    #[inline(always)]
+    fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V) { let c = self.cell(); let mut v = c.get(); m.visit(&mut v); c.set(v); }
+    #[inline(always)]
+    fn visit_unless<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V, skip: Value) {
+        let c = self.cell();
+        let mut v = c.get();
+        if v != skip { m.visit(&mut v); c.set(v); }
+    }
+}
+trait AsCell { fn cell(&self) -> &std::cell::Cell<Value>; }
+#[cfg(feature = "gc-copy-gen")]
+impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { &self.0 } }
+#[cfg(not(feature = "gc-copy-gen"))]
+impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { self } }
+
 // ---- hash / range / numeric / data ---------------------------------------------------------
 // Accessors of the second wave (hash.rs, range.rs, numeric.rs, bignum.rs and their builtins).
 

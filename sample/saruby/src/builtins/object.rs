@@ -1432,8 +1432,7 @@ fn refinement_import_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> R
                 MKind::Iseq(_) | MKind::Bmethod | MKind::AttrReader(_) | MKind::AttrWriter(_) => {
                     // the copies run under the refine block's scope (its refinements are active)
                     let cref = if c.caller_frame().is_none() { me.cref } else { caller_cref(c) };
-                    let n = new_me_cref(name, slf, me.visi, me.kind, cref);
-                    if let Some(e) = c.me_ref(n) { e.body.set(me.body.get()); }
+                    let n = new_me_cref_body(name, slf, me.visi, me.kind, cref, me.body.get());
                     crate::rt::note_redefinition(c, slf, name);
                     define_user_method(c, slf, name, n);
                 }
