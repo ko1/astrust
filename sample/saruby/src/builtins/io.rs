@@ -19,6 +19,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::gc::{kept, result_slot};
 use std::os::unix::ffi::OsStrExt;
 
 pub static STDOUT_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -607,12 +608,22 @@ pub fn writev_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
                 let who = if c.class(k).is_singleton { inspect_str(c, io)? + "." } else { crate::vm::class_path(c, k) + "#" };
                 gvar_warn(c, &format!("{}write is outdated interface which accepts just one argument", who), true)?;
             }
-            for &x in a { funcall(c, io, w, &[x], std::ptr::null())?; }
-            return Ok(());
+            return write_each(c, io, a);
         }
     }
     funcall(c, io, w, a, std::ptr::null())?;
     Ok(())
+}
+/// One `io.write(x)` per piece; the pieces (a Rust array of the caller's) parked, as each #write may collect.
+#[cold]
+#[inline(never)]
+fn write_each(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
+    let w = intern(b"write");
+    c.park(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        for i in 0..a.len() { funcall(c, io, w, &[q.get(i)], std::ptr::null())?; }
+        Ok(())
+    })
 }
 /// rb_io_puts with a dispatched #write.
 #[inline(never)]
@@ -630,10 +641,16 @@ pub fn puts_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
             }
             to_s_value(c, x)?
         };
-        let rs = c.str_new_enc(b"\n", ENC_ASCII);
-        if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs])?; }
-        else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line])?; }
-        else { writev_dyn(c, io, &[line, rs])?; }
+        // slots (parks under feature precise): the line (to_s may have made it), the newline
+        result_slot(c, |c, s0| result_slot(c, |c, s1| {
+            s0.set(line);
+            let rs = c.str_new_enc(b"\n", ENC_ASCII);
+            s1.set(rs);
+            let (line, rs) = (kept(s0, line), kept(s1, rs));
+            if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs]) }
+            else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line]) }
+            else { writev_dyn(c, io, &[line, rs]) }
+        }))?;
     }
     Ok(())
 }
@@ -897,9 +914,12 @@ fn each_line_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, last_line: boo
 fn io_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let la = line_args(c, a)?;
     if la.limit == Some(0) { return arg_err(c, "invalid limit: 0 for readlines"); }
-    let out = c.ary_new();
-    loop { let (l, _) = gets_value(c, slf, &la)?; if l == NIL { break; } c.ary_push(out, l); }
-    Ok(out)
+    crate::gc::result_slot(c, |c, s| {
+        let out = c.ary_new();
+        s.set(out);
+        loop { let (l, _) = gets_value(c, slf, &la)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
+        Ok(crate::gc::kept(s, out))
+    })
 }
 /// Store `v` into the caller's buffer string (read(n, buf) forms).
 /// An outbuf is emptied when a read returns nil at EOF.
@@ -2157,16 +2177,20 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
 /// IO.read-style helpers: open path, run f, close.
 fn with_file<R>(c: &mut Ctx, klass: Value, path: Value, om: OpenMode, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
     let p = path_arg(c, path)?;
-    let fd = sysopen(c, &p, &om)?;
-    let k = if klass == c.vm().c_io.get() { c.vm().c_file.get() } else { klass };
-    let io = new_io(c, k, -1, p.as_bytes(), true, true);
-    setup_io(c, io, fd, Some(&p), &om)?;
-    let r = f(c, io);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let cr = close_io(c, io);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
-    cr?;
-    r
+    // the File in a slot (a park only under feature precise): setup, f and close may collect
+    crate::gc::result_slot(c, |c, q| {
+        let fd = sysopen(c, &p, &om)?;
+        let k = if klass == c.vm().c_io.get() { c.vm().c_file.get() } else { klass };
+        let io = new_io(c, k, -1, p.as_bytes(), true, true);
+        q.set(io);
+        setup_io(c, io, fd, Some(&p), &om)?;
+        let r = f(c, crate::gc::kept(q, io));
+        let (ek, ev) = (c.esc, c.esc_val);
+        let cr = close_io(c, crate::gc::kept(q, io));
+        if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+        cr?;
+        r
+    })
 }
 /// A trailing Hash as the options (RB_SCAN_ARGS_LAST_HASH_KEYWORDS: open_args:).
 fn last_hash_opts(a: &[Value]) -> (&[Value], Option<Value>) { match a.last() { Some(&l) if is_hash(l) => (&a[..a.len() - 1], Some(l)), _ => (a, None) } }
@@ -2211,11 +2235,14 @@ fn io_s_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if pos.is_empty() { return argc_err(c, 0, 1, 3); }
     let om = read_mode(c, opts, false)?;
     let la = line_opts(c, pos, opts)?;
-    // `keep` roots the chomp Hash while the file is opened; the args are re-read from it (opening allocates)
-    let keep = c.ary_new_from(&la);
-    let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(keep).to_vec(); io_readlines(c, io, &la, Blk::NONE) });
-    std::hint::black_box(keep);
-    r
+    // `keep` roots the chomp Hash while the file is opened (a Vec is no root); the args are re-read from it
+    crate::gc::result_slot(c, |c, q| {
+        let keep = c.ary_new_from(&la);
+        q.set(keep);
+        let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(crate::gc::kept(q, keep)).to_vec(); io_readlines(c, io, &la, Blk::NONE) });
+        std::hint::black_box(keep);
+        r
+    })
 }
 fn io_s_foreach(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"foreach"), a, NIL); }

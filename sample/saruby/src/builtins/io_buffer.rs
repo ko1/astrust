@@ -513,31 +513,44 @@ fn s_size_of(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 
 /// io_buffer_for_make_instance: a buffer on the String's own bytes.
 fn for_instance(c: &mut Ctx, klass: Value, s: Value, mut flags: u32) -> RV {
-    let inst = new_instance(c, klass)?;
-    flags |= EXTERNAL;
-    if is_frozen(s) { flags |= READONLY; }
-    if flags & READONLY == 0 { c.str_modify(s)?; }
-    let (base, size) = { let b = c.str_bytes(s); (b.as_ptr() as usize, b.len()) };
-    let b = buf_mut(c, inst);
-    b.base = base; b.size = size; b.flags = flags; b.source = s;
-    Ok(inst)
+    // the String in a slot while the Buffer is allocated (s_for's copy is held by nothing else; a park only under
+    // feature precise)
+    crate::gc::result_slot(c, |c, q| {
+        q.set(s);
+        let inst = new_instance(c, klass)?;
+        let s = crate::gc::kept(q, s);
+        flags |= EXTERNAL;
+        if is_frozen(s) { flags |= READONLY; }
+        if flags & READONLY == 0 { c.str_modify(s)?; }
+        let (base, size) = { let b = c.str_bytes(s); (b.as_ptr() as usize, b.len()) };
+        let b = buf_mut(c, inst);
+        b.base = base; b.size = size; b.flags = flags; b.source = s;
+        Ok(inst)
+    })
 }
 /// io_buffer_for_yield_instance with its ensure: the String is locked while the block runs.
 fn for_yield(c: &mut Ctx, klass: Value, s: Value, blk: Blk) -> RV {
-    let r = (|| -> RV {
-        let inst = for_instance(c, klass, s, 0)?;
+    // slots: the String, the Buffer (freed after the block)
+    crate::gc::result_slot(c, |c, qs| crate::gc::result_slot(c, |c, qb| {
+        qs.set(s);
+        let r = (|| -> RV {
+            let inst = for_instance(c, klass, crate::gc::kept(qs, s), 0)?;
+            qb.set(inst);
+            let s = crate::gc::kept(qs, s);
+            if !is_frozen(s) {
+                if obj_flags(s) & FL_TMPLOCK != 0 { return err(c, c.vm().c_runtime_error.get(), "temporal locking already locked string"); }
+                obj_set_flags(s, FL_TMPLOCK);
+            }
+            let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, crate::gc::kept(qb, inst)) };
+            Ok(match r { Ok(v) => { free_checked(c, crate::gc::kept(qb, inst))?; v } Err(e) => { free_checked(c, crate::gc::kept(qb, inst))?; return Err(e); } })
+        })();
+        let s = crate::gc::kept(qs, s);
         if !is_frozen(s) {
-            if obj_flags(s) & FL_TMPLOCK != 0 { return err(c, c.vm().c_runtime_error.get(), "temporal locking already locked string"); }
-            obj_set_flags(s, FL_TMPLOCK);
+            if obj_flags(s) & FL_TMPLOCK == 0 { return err(c, c.vm().c_runtime_error.get(), "temporal unlocking already unlocked string"); }
+            obj_clear_flags(s, FL_TMPLOCK);
         }
-        let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, inst) };
-        Ok(match r { Ok(v) => { free_checked(c, inst)?; v } Err(e) => { free_checked(c, inst)?; return Err(e); } })
-    })();
-    if !is_frozen(s) {
-        if obj_flags(s) & FL_TMPLOCK == 0 { return err(c, c.vm().c_runtime_error.get(), "temporal unlocking already unlocked string"); }
-        obj_clear_flags(s, FL_TMPLOCK);
-    }
-    r
+        r
+    }))
 }
 fn s_for(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     let s = expect_str(c, a[0])?;
