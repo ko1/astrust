@@ -372,7 +372,11 @@ pub fn thread_switch_in(c: &mut Ctx, root: Value, inner: Value) -> Result<(), Es
     SCHED.set(c, cur);
     THREAD_ROOT.set(c, root);
     let args = if fd(c, inner).started { NIL } else { std::mem::replace(&mut fdm(c, inner).xfer, NIL) };
-    let r = switch_to(c, cur, inner, args, false);
+    // the outer scheduler / root in slots across the switch (feature precise: a moving collection updates them;
+    // elsewhere the machine-stack scan sees the locals)
+    let (r, sched, troot) = if crate::gc::PRECISE {
+        c.park_low(2, |c, q| { q.set(0, sched); q.set(1, troot); let r = switch_to(c, cur, inner, args, false); (r, q.get(0), q.get(1)) })
+    } else { (switch_to(c, cur, inner, args, false), sched, troot) };
     SCHED.set(c, sched);
     THREAD_ROOT.set(c, troot);
     r.map(|_| ())

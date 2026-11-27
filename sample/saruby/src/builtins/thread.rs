@@ -548,6 +548,7 @@ pub fn poll(c: &mut Ctx) -> Result<(), Esc> {
         if main { blop::pump(c, false); run_pass(c)?; } else { crate::fiber::thread_switch_out(c); }
         slice_start();
     }
+    let me = cur(c);   // again from CURRENT: `me` may have moved while the others ran
     if main && crate::builtins::process::signals_pending() { crate::builtins::process::run_pending_signals(c)?; }
     crate::builtins::misc::run_finalizer_queue(c, crate::builtins::misc::FinAt::Here);
     check_interrupt_at(c, me, false)
@@ -944,6 +945,7 @@ fn th_pass(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
         check_interrupt_at(c, me, false)?;
         crate::fiber::thread_switch_out(c);
     }
+    let me = cur(c);   // again from CURRENT: `me` may have moved while the others ran
     // not a blocking call: :on_blocking interrupts wait (rb_thread_schedule's RUBY_VM_CHECK_INTS)
     check_interrupt_at(c, me, false)?;
     Ok(NIL)
