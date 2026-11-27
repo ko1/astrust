@@ -287,9 +287,6 @@ pub struct CallCache {
     pub klass: Cell<u64>, pub serial: Cell<u64>, pub me: Cell<usize>, pub fast: Cell<usize>, pub fast_hash: Cell<u64>,
     pub fast_argc: Cell<u32>, pub poly_next: Cell<u32>, pub poly: OnceCell<Box<[CallCache; POLY_WAYS]>>,
     pub cfunc: Cell<Option<CFunc>>, pub arity: Cell<i32>, pub bi: Cell<u32>, pub spec_klass: Cell<u64>,
-    // a converted builtin's slots entry (docs/gc_moving_1c.md 12); cfunc is then None
-    #[cfg(any(feature = "precise", feature = "slot_args"))]
-    pub cfunc_s: Cell<Option<crate::args::CFuncS>>,
 }
 /// An operator site's call cache, made when the site first calls a method: most sites stay on
 /// their Integer / Float / Array paths, and a node holding one word keeps the tree dense.
@@ -2202,23 +2199,15 @@ fn cc_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: 
         }
     }
     if let (Some(f), true) = (cc.cfunc.get(), flags & CF_KW == 0 && (cc.arity.get() < 0 || cc.arity.get() == argc as i32)) {
+        #[cfg(not(any(feature = "precise", feature = "slot_args")))]
         if cc.bi.get() >= BI_SEND { if let Some(r) = send_fast(c, recv, base, argc, blk) { return Some(r); } }
+        #[cfg(any(feature = "precise", feature = "slot_args"))]
+        if cc.bi.get() >= BI_SEND { if let Some(r) = special_fast(c, cc, recv, base, argc, blk) { return Some(r); } }
         #[cfg(feature = "nodeprof")] crate::nodeprof::hit(if blk.is_null() { "site: cfunc" } else { "site: cfunc +blk" });
         let pf = c.frame;
         let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
         c.frame = &mut fr;
         let r = with_args(base, argc as usize, |a| f(c, recv, a, vm_blk(blk)));
-        c.frame = pf;
-        c.set_sp(base, 0);
-        return Some(r);
-    }
-    #[cfg(any(feature = "precise", feature = "slot_args"))]
-    if let (Some(f), true) = (cc.cfunc_s.get(), flags & CF_KW == 0 && (cc.arity.get() < 0 || cc.arity.get() == argc as i32)) {
-        let pf = c.frame;
-        let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
-        c.frame = &mut fr;
-        // the staged slots themselves: no copy
-        let r = f(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
         c.frame = pf;
         c.set_sp(base, 0);
         return Some(r);
@@ -2246,8 +2235,12 @@ pub fn site_kind(cc: &CallCache, argc: usize, flags: u32) -> u32 {
     let k = if cc.fast_argc.get() as usize == argc { SITE_ENTRY }
         else if cc.fast.get() != 0 { match cc.fast.get() & 3 { 1 if argc == 0 => SITE_ATTR_R, 2 if argc == 1 => SITE_ATTR_W,
             0 if cc.fast_argc.get() == u32::MAX => SITE_NEW, _ => return SITE_OTHER } }
-        else if cc.cfunc.get().is_some() { if cc.bi.get() >= BI_SEND && argc >= 1 { SITE_SEND } else { SITE_CFUNC } }
-        else { #[cfg(any(feature = "precise", feature = "slot_args"))] if cc.cfunc_s.get().is_some() { return SITE_CFUNC | if imm { SITE_IMM } else { 0 }; } return SITE_OTHER };
+        else if cc.cfunc.get().is_some() {
+            #[cfg(not(any(feature = "precise", feature = "slot_args")))] let special = cc.bi.get() >= BI_SEND && argc >= 1;
+            // a slots entry is reached through the same arm as send (special_fast), whatever its argc
+            #[cfg(any(feature = "precise", feature = "slot_args"))] let special = cc.bi.get() >= BI_SEND && (argc >= 1 || cc.bi.get() & crate::inline_builtin::BI_SLOTS != 0);
+            if special { SITE_SEND } else { SITE_CFUNC }
+        } else { return SITE_OTHER };
     k | if imm { SITE_IMM } else { 0 }
 }
 
@@ -2312,7 +2305,10 @@ pub fn site_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32,
                 return Some(match r { Ok(_) => Ok(base[0].get()), Err(e) => Err(e) });
             }
         }
+        #[cfg(not(any(feature = "precise", feature = "slot_args")))]
         SITE_SEND => if cc.bi.get() >= BI_SEND { return send_fast(c, recv, base, argc, blk); }
+        #[cfg(any(feature = "precise", feature = "slot_args"))]
+        SITE_SEND => if cc.bi.get() >= BI_SEND { return special_fast(c, cc, recv, base, argc, blk); }
         SITE_ATTR_R => if cc.fast.get() & 3 == 1 {
             if let Some(ivs) = if recv.is_heap() { c.obj_ivars(recv) } else { None } {
                 let v = ivs.get(cc.fast.get() >> 2).unwrap_or(UNDEF);
@@ -2337,17 +2333,6 @@ pub fn site_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32,
             c.frame = pf;
             c.set_sp(base, 0);
             return Some(r);
-        } else {
-            #[cfg(any(feature = "precise", feature = "slot_args"))]
-            if let (0, Some(f), true) = (cc.fast.get(), cc.cfunc_s.get(), cc.arity.get() < 0 || cc.arity.get() == argc as i32) {
-                let pf = c.frame;
-                let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
-                c.frame = &mut fr;
-                let r = f(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
-                c.frame = pf;
-                c.set_sp(base, 0);
-                return Some(r);
-            }
         }
     }
     None
@@ -2357,6 +2342,23 @@ use crate::inline_builtin::BI_SEND;
 
 /// `recv.send(:name, args...)` at a site whose cache holds the builtin send (cc.bi): the call of
 /// `name` itself on the staged frame, the name taken out; no frame for send.  None: the builtin.
+/// The out-of-line arm of a cfunc cache whose `bi` is BI_SEND or above: send (send_fast), or a converted builtin's
+/// slots entry called on the staged slots themselves, no copy (docs/gc_moving_1c.md 12).  None: the by-value call.
+#[cfg(any(feature = "precise", feature = "slot_args"))]
+#[inline(never)]
+pub fn special_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: *const Block) -> Option<RV> {
+    let bi = cc.bi.get();
+    if bi & crate::inline_builtin::BI_SLOTS == 0 { return send_fast(c, recv, base, argc, blk); }
+    let f = crate::args::slot_fn(bi >> 12)?;
+    if cc.fast.get() != 0 || !(cc.arity.get() < 0 || cc.arity.get() == argc as i32) { return None; }
+    let pf = c.frame;
+    let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+    c.frame = &mut fr;
+    let r = f(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
+    c.frame = pf;
+    c.set_sp(base, 0);
+    Some(r)
+}
 #[inline(never)]
 pub fn send_fast(c: &mut Ctx, recv: Value, base: Stk, argc: u32, blk: *const Block) -> Option<RV> {
     if argc == 0 { return None; }
@@ -2585,7 +2587,6 @@ pub fn invoke_iseq_kw(c: &mut Ctx, me: *const MethodEntry, is: &'static Iseq, re
 #[inline(never)]
 fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const MethodEntry, serial: u64, flags: u32) {
     cc.klass.set(klass.raw()); cc.serial.set(serial); cc.me.set(me as usize); cc.fast.set(0); cc.fast_argc.set(u32::MAX); cc.fast_hash.set(0); cc.cfunc.set(None); cc.bi.set(0);
-    #[cfg(any(feature = "precise", feature = "slot_args"))] cc.cfunc_s.set(None);
     // a callee this fill runs may re-enter the site before call_spec_out sets it again
     cc.spec_klass.set(0);
     // calls traced: the entry never hits (baked fast paths trust what a hit implies, e.g. a NewInfo),
@@ -2622,8 +2623,9 @@ fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const Me
             let (f, arity) = if me == c.vm().ids.kernel_hash.get() && klass == c.vm().c_integer.get() { (crate::builtins::numeric_methods::int_hash as CFunc, 0) }
                 else { crate::builtins::enum_native::direct_body(c, me, klass).unwrap_or((f, arity)) };
             cc.cfunc.set(Some(f)); cc.arity.set(arity); cc.bi.set(crate::inline_builtin::cache_key(c, me, klass));
+            // a converted builtin (docs/gc_moving_1c.md 12): its slots entry's index, where no inline body is keyed
             #[cfg(any(feature = "precise", feature = "slot_args"))]
-            if let Some(g) = crate::args::slot_entry(f) { cc.cfunc.set(None); cc.cfunc_s.set(Some(g)); }
+            if cc.bi.get() == 0 { if let Some(i) = crate::args::slot_index(f) { cc.bi.set(crate::inline_builtin::BI_SLOTS | i << 12); } }
         }
         MKind::AttrReader(name) | MKind::AttrWriter(name) => {
             let cd = c.class(klass);

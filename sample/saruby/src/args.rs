@@ -103,14 +103,28 @@ pub fn rooted<R>(c: &mut Ctx, v: Value, f: impl FnOnce(&mut Ctx, &Slot) -> Resul
     c.park(1, |c, p| { p.set(0, v); f(c, p.slot(0)) })
 }
 
-// by-value entry -> slots entry, of the converted builtins (filled at boot by cfa_pairs!, read when a call cache is filled)
+// The slots entries of the converted builtins, by index (a call cache keeps the index in `bi`), and the by-value
+// entry each belongs to.  Filled at boot by cfa_pairs!; read without a lock at each call.
 #[cfg(any(feature = "precise", feature = "slot_args"))]
-static PAIRS: std::sync::RwLock<Vec<(usize, CFuncS)>> = std::sync::RwLock::new(Vec::new());
+const MAX_SLOT_FNS: usize = 4096;
 #[cfg(any(feature = "precise", feature = "slot_args"))]
-pub fn pair(v: crate::vm::CFunc, s: CFuncS) { PAIRS.write().unwrap().push((v as usize, s)); }
-/// The slots entry of the builtin whose by-value entry is `v`.
+static SLOT_FNS: [std::sync::OnceLock<CFuncS>; MAX_SLOT_FNS] = [const { std::sync::OnceLock::new() }; MAX_SLOT_FNS];
 #[cfg(any(feature = "precise", feature = "slot_args"))]
-pub fn slot_entry(v: crate::vm::CFunc) -> Option<CFuncS> { PAIRS.read().unwrap().iter().find(|p| p.0 == v as usize).map(|p| p.1) }
+static BY_VALUE: std::sync::RwLock<Vec<usize>> = std::sync::RwLock::new(Vec::new());
+#[cfg(any(feature = "precise", feature = "slot_args"))]
+pub fn pair(v: crate::vm::CFunc, s: CFuncS) {
+    let mut t = BY_VALUE.write().unwrap();
+    if t.contains(&(v as usize)) { return; }
+    assert!(t.len() < MAX_SLOT_FNS, "args.rs: raise MAX_SLOT_FNS");
+    let _ = SLOT_FNS[t.len()].set(s);
+    t.push(v as usize);
+}
+/// The index of the slots entry of the builtin whose by-value entry is `v`.
+#[cfg(any(feature = "precise", feature = "slot_args"))]
+pub fn slot_index(v: crate::vm::CFunc) -> Option<u32> { BY_VALUE.read().unwrap().iter().position(|&p| p == v as usize).map(|i| i as u32) }
+#[cfg(any(feature = "precise", feature = "slot_args"))]
+#[inline(always)]
+pub fn slot_fn(i: u32) -> Option<CFuncS> { SLOT_FNS.get(i as usize)?.get().copied() }
 
 /// A converted builtin: `$name` is its by-value entry (what is registered and what Rust callers call), `$sname` its
 /// slots entry (SLOT_ARGS only; what a call cache calls).  The body sees only `Args`.
