@@ -753,8 +753,9 @@ pub fn search(c: &mut Ctx, re: Value, s: Value, start: usize, set_last: bool) ->
     let groups = search_timed(c, re, s, start)?;
     let Some(groups) = groups else { if set_last { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL) };
     let m = match_new(c, re, s, groups);
-    if set_last { crate::builtins::svar::set_last_match(c, m); }
-    Ok(m)
+    if !set_last { return Ok(m); }
+    // the MatchData parked: storing $~ may allocate the frame's special-variable storage
+    crate::args::rooted(c, m, |c, m| { crate::builtins::svar::set_last_match(c, m.get()); Ok(m.get()) })
 }
 
 /// Raw search without allocating: group spans (subject read as UTF-8 unless the pattern is fixed).

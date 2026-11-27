@@ -260,15 +260,16 @@ cfn!(s_cmp, |c, slf, a, b_| {
     }
     Ok(NIL)
 });
-cfn!(s_match_op, |c, slf, a, b_| {
-    if is_string(a[0]) { return type_err(c, "wrong argument type String (expected Regexp)"); }
-    if regexp::is_regexp(c, a[0]) {
-        let m = regexp::search(c, a[0], slf, 0, true)?;
+cfa!(s_match_op, |c, a, b_| {
+    let (slf, p) = (a.recv(), a.arg(0));
+    if is_string(p.v(c)) { return type_err(c, "wrong argument type String (expected Regexp)"); }
+    if regexp::is_regexp(c, p.v(c)) {
+        let m = regexp::search(c, p.v(c), slf.v(c), 0, true)?;
         if m == NIL { return Ok(NIL); }
         let (st, _) = regexp::rmatch(c, m).unwrap().groups[0].unwrap();
-        return Ok(Value::fix(byte_to_char(c, slf, st) as i64));
+        return Ok(Value::fix(byte_to_char(c, slf.v(c), st) as i64));
     }
-    funcall(c, a[0], s::match_op, &[slf], std::ptr::null())
+    funcall(c, p.v(c), s::match_op, &[slf.v(c)], std::ptr::null())
 });
 cfn!(s_match, |c, slf, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, 2); }   // more than 2: Regexp#match's check, after get_pat
@@ -2069,7 +2070,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize);
+    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
