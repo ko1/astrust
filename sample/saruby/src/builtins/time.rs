@@ -335,12 +335,16 @@ fn time_arg(c: &mut Ctx, argv: &[Value]) -> Result<Args, Esc> {
 }
 /// off is rooted by the caller; a Rational subsecond is parked while the seconds are made
 fn args_to_w(c: &mut Ctx, a: &Args, off: Option<Value>) -> Value {
-    // the seconds allocate only for a huge year or a Rational offset
-    let fix_secs = timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec).unsigned_abs() < 1 << 60 && off.is_none_or(|o| o.is_fixnum());
-    if a.sub.is_fixnum() || fix_secs { args_to_w_p(c, a, off, a.sub, None) } else { c.park_low(1, |c, p| { p.set(0, a.sub); args_to_w_p(c, a, off, a.sub, Some(p.slot(0))) }) }
-}
-fn args_to_w_p(c: &mut Ctx, a: &Args, off: Option<Value>, sub: Value, ps: Option<&crate::slots::Slot>) -> Value {
     let l = timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec);
+    // the seconds allocate only for a huge year or a Rational offset
+    let fix_secs = l.unsigned_abs() < 1 << 60 && off.is_none_or(|o| o.is_fixnum());
+    if fix_secs && a.sub.is_fixnum() {
+        let secs = match off { Some(o) => l - o.as_fix() as i128, None => local_to_utc(l, a.isdst) };
+        return c.int_from_i128((secs + a.sub.as_fix() as i128) * NS as i128);
+    }
+    if a.sub.is_fixnum() || fix_secs { args_to_w_p(c, a, l, off, a.sub, None) } else { c.park_low(1, |c, p| { p.set(0, a.sub); args_to_w_p(c, a, l, off, a.sub, Some(p.slot(0))) }) }
+}
+fn args_to_w_p(c: &mut Ctx, a: &Args, l: i128, off: Option<Value>, sub: Value, ps: Option<&crate::slots::Slot>) -> Value {
     let secs = match off { Some(o) => { let x = int_of(c, l); ex_sub(c, x, o) } None => int_of(c, local_to_utc(l, a.isdst)) };
     let sub = ps.map_or(sub, |s| s.get());
     let x = ex_add(c, secs, sub); ex_mul(c, x, ns())
