@@ -13,6 +13,8 @@ use crate::object::*;
 use crate::symbol::{intern, s, sym_str};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 fn sym_proc_call(c: &mut Ctx, data: Value, args: &[Value], blk: Blk, _o: Blk) -> RV {
     if args.is_empty() { return arg_err(c, "no receiver given"); }
@@ -155,113 +157,134 @@ fn rows_to_ary(c: &mut Ctx, rows: Vec<Vec<Value>>) -> Value {
     })
 }
 
-fn proc_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let kw = kw_arg(c, a).is_some();
-    call_proc_kw(c, slf, a, b, kw)
-}
-fn proc_arity_m(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(proc_arity(c, slf))) }
-fn proc_lambda_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(c.proc_data(slf).is_lambda)) }
-fn proc_to_proc(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
-fn proc_parameters(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
-    let (mut lambda, kind) = { let pd = c.proc_data(slf); (pd.is_lambda, pd.blk.kind) };
-    if let Some(h) = kw_arg(c, a) { if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } } }
+cfa!(proc_call, |c, a, b| {
+    let kw = kw_arg(c, &a.vals(c)).is_some();
+    call_proc_kw(c, a.recv().v(c), &a.vals(c), b, kw)
+});
+cfa!(proc_arity_m, |c, a, _b| Ok(Value::fix(proc_arity(c, a.recv().v(c)))));
+cfa!(proc_lambda_p, |c, a, _b| Ok(Value::bool(c.proc_data(a.recv().v(c)).is_lambda)));
+cfa!(proc_to_proc, |c, a, _b| Ok(a.recv().v(c)));
+cfa!(proc_parameters, |c, a, _b| {
+    let slf = a.recv();
+    let kwp = kw_arg(c, &a.vals(c)).is_some();
+    { let n = a.len() - kwp as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
+    let (mut lambda, kind) = { let pd = c.proc_data(slf.v(c)); (pd.is_lambda, pd.blk.kind) };
+    if kwp { if let Some(v) = crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } } }
     match kind {
         BlockKind::Iseq(is) => Ok(params_list(c, is, lambda)),
         BlockKind::Sym(_) => Ok(rows_to_ary(c, vec![vec![sym_value("req")], vec![sym_value("rest")]])),
-        BlockKind::Method => method_parameters(c, c.proc_data(slf).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => method_parameters(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
         _ => Ok(rows_to_ary(c, vec![vec![sym_value("rest")]])),
     }
-}
-fn proc_curry(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let arity = if !a.is_empty() { a[0].as_fix() } else { let ar = proc_arity(c, slf); if ar < 0 { -ar - 1 } else { ar } };
-    if c.proc_data(slf).is_lambda && !a.is_empty() {
+});
+cfa!(proc_curry, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let slf = a.recv();
+    let arity = if !a.is_empty() { a.arg(0).v(c).as_fix() } else { let ar = proc_arity(c, slf.v(c)); if ar < 0 { -ar - 1 } else { ar } };
+    if c.proc_data(slf.v(c)).is_lambda && !a.is_empty() {
         // rb_check_arity(sarity, min, max)
-        let (min, max) = proc_min_max(c, slf);
+        let (min, max) = proc_min_max(c, slf.v(c));
         if arity < min || max.is_some_and(|m| arity > m) {
             let exp = match max { Some(m) if m == min => min.to_string(), Some(m) => format!("{}..{}", min, m), None => format!("{}+", min) };
             return arg_err(c, format!("wrong number of arguments (given {}, expected {})", arity, exp));
         }
     }
     let got = c.ary_new();
-    make_curry(c, slf, arity, got)
-}
+    make_curry(c, slf.v(c), arity, got)
+});
+// data is the block's own copy: parked, as the calls below collect
 fn curry_call(c: &mut Ctx, data: Value, args: &[Value], _blk: Blk, _o: Blk) -> RV {
-    let p = c.ary_get(data, 0); let arity = c.ary_get(data, 1).as_fix(); let got = c.ary_get(data, 2);
-    let mut v = c.ary(got).to_vec();
-    v.extend_from_slice(args);
-    let all = c.ary_from_vec(v);
-    if (c.ary_len(all) as i64) >= arity { let v = c.ary(all).to_vec(); return call_proc(c, p, &v, std::ptr::null()); }
-    make_curry(c, p, arity, all)
+    let arity = c.ary_get(data, 1).as_fix();
+    c.park(1, |c, p| {
+        p.set(0, c.ary_get(data, 0));
+        let got = c.ary_get(data, 2);
+        let mut v = c.ary(got).to_vec();
+        v.extend_from_slice(args);
+        let all = c.ary_from_vec(v);
+        if (c.ary_len(all) as i64) >= arity { let v = c.ary(all).to_vec(); return call_proc(c, p.get(0), &v, std::ptr::null()); }
+        make_curry(c, p.get(0), arity, all)
+    })
 }
 fn make_curry(c: &mut Ctx, p: Value, arity: i64, got: Value) -> RV {
+    let lambda = c.proc_data(p).is_lambda;
     let data = c.ary_new_from(&[p, Value::fix(arity), got]);
     let b = Block::cfunc(c, curry_call, data);
-    let lambda = c.proc_data(p).is_lambda;
     Ok(new_proc(c, c.vm().c_proc.get(), b, lambda, NIL))
 }
-fn proc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (kind, lambda) = { let pd = c.proc_data(slf); (pd.blk.kind, pd.is_lambda) };
+cfa!(proc_inspect, |c, a, _b| {
+    let slf = a.recv();
+    let (kind, lambda) = { let pd = c.proc_data(slf.v(c)); (pd.blk.kind, pd.is_lambda) };
     let loc = match kind { BlockKind::Iseq(is) => c.iseq_ref(is).map_or(String::new(), |is| format!(" {}:{}", is.info.file, is.info.line)), BlockKind::Sym(s) => { let i = crate::builtins::kernel::inspect_str(c, Value::sym(s))?; format!("(&{})", i) } _ => String::new() };
-    let cls = class_path(c, real_class_of(c, slf));
-    let t = format!("#<{}:{:#018x}{}{}>", cls, slf.raw(), loc, if lambda { " (lambda)" } else { "" });
+    let cls = class_path(c, real_class_of(c, slf.v(c)));
+    let t = format!("#<{}:{:#018x}{}{}>", cls, slf.v(c).raw(), loc, if lambda { " (lambda)" } else { "" });
     // rb_sprintf gives ASCII-8BIT; a non-ASCII name or path brings its own encoding in
     let enc = if t.is_ascii() { crate::object::ENC_BINARY } else { crate::object::ENC_UTF8 };
     Ok(c.str_new_enc(t.as_bytes(), enc))
-}
+});
 fn callable_check(c: &mut Ctx, g: Value) -> Result<(), Esc> {
     if !is_proc(g) && !is_method_obj(g) && !respond_to(c, g, s::call, true) { return type_err(c, "callable object is expected"); }
     Ok(())
 }
-fn proc_compose_right(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(proc_compose_right, |c, a, _b| {
     // (f >> g).call(x) = g.(f.(x))
-    let g = a[0];
-    callable_check(c, g)?;
-    let data = c.ary_new_from(&[slf, g, FALSE]);
+    let (slf, g) = (a.recv(), a.arg(0));
+    callable_check(c, g.v(c))?;
+    let lambda = !is_proc(slf.v(c)) || c.proc_data(slf.v(c)).is_lambda;
+    let data = c.ary_new_from(&[slf.v(c), g.v(c), FALSE]);
     let b = Block::cfunc(c, compose_call, data);
-    let lambda = !is_proc(slf) || c.proc_data(slf).is_lambda;
     Ok(new_proc(c, c.vm().c_proc.get(), b, lambda, NIL))
-}
-fn proc_compose_left(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let g = a[0];
-    callable_check(c, g)?;
-    let data = c.ary_new_from(&[g, slf, TRUE]);
-    let b = Block::cfunc(c, compose_call, data);
+});
+cfa!(proc_compose_left, |c, a, _b| {
+    let (slf, g) = (a.recv(), a.arg(0));
+    callable_check(c, g.v(c))?;
     // lambda-ness of the proc called first (rb_proc_compose_to_left)
-    let lambda = !is_proc(g) || c.proc_data(g).is_lambda;
+    let lambda = !is_proc(g.v(c)) || c.proc_data(g.v(c)).is_lambda;
+    let data = c.ary_new_from(&[g.v(c), slf.v(c), TRUE]);
+    let b = Block::cfunc(c, compose_call, data);
     Ok(new_proc(c, c.vm().c_proc.get(), b, lambda, NIL))
-}
+});
+// data is the block's own copy: parked with the first result across the calls
 fn compose_call(c: &mut Ctx, data: Value, args: &[Value], blk: Blk, _o: Blk) -> RV {
     let kw = block_kw(c);
-    let f = c.ary_get(data, 0); let g = c.ary_get(data, 1);
-    let x = funcall_kw(c, f, s::call, args, blk, kw)?;
-    funcall(c, g, s::call, &[x], std::ptr::null())
+    c.park(2, |c, p| {
+        p.set(0, data);
+        let x = funcall_kw(c, c.ary_get(p.get(0), 0), s::call, args, blk, kw)?;
+        p.set(1, x);
+        funcall(c, c.ary_get(p.get(0), 1), s::call, &[p.get(1)], std::ptr::null())
+    })
 }
-/// rb_proc_s_new: proc_new (a Proc of another class is copied into `slf`), then #initialize with the arguments.
-fn proc_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+// rb_proc_s_new: proc_new (a Proc of another class is copied into `slf`), then #initialize with the arguments.
+cfa!(proc_s_new, |c, a, b| {
+    let slf = a.recv();
     if b.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
     let p = block_to_proc(c, b)?;
-    if slf == c.vm().c_proc.get() && a.is_empty() { return Ok(p); }
-    let np = if real_class_of(c, p) == slf { p } else {
+    if slf.v(c) == c.vm().c_proc.get() && a.is_empty() { return Ok(p); }
+    let np = if real_class_of(c, p) == slf.v(c) { p } else {
         let np = crate::builtins::object::obj_dup(c, p, false, None)?;
-        obj_set_klass(np, slf);
+        obj_set_klass(np, slf.v(c));
         np
     };
-    let kw = kw_arg(c, a).is_some();
-    funcall_kw(c, np, s::initialize, a, std::ptr::null(), kw)?;
-    Ok(np)
-}
-fn proc_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if slf == a[0] { return Ok(TRUE); }
-    if !is_proc(a[0]) { return Ok(FALSE); }
-    let (x, y) = (c.proc_data(slf), c.proc_data(a[0]));
+    let kw = kw_arg(c, &a.vals(c)).is_some();
+    c.park(1, |c, pk| {
+        pk.set(0, np);
+        funcall_kw(c, pk.get(0), s::initialize, &a.vals(c), std::ptr::null(), kw)?;
+        Ok(pk.get(0))
+    })
+});
+cfa!(proc_eq, |c, a, _b| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if slf.v(c) == o.v(c) { return Ok(TRUE); }
+    if !is_proc(o.v(c)) { return Ok(FALSE); }
+    let (x, y) = (c.proc_data(slf.v(c)), c.proc_data(o.v(c)));
     let same = match (x.blk.kind, y.blk.kind) { (BlockKind::Iseq(p), BlockKind::Iseq(q)) => p == q && x.blk.env == y.blk.env && x.blk.self_ == y.blk.self_ && x.blk.home_id == y.blk.home_id, _ => false };
     Ok(Value::bool(same && x.is_lambda == y.is_lambda))
-}
-fn proc_hash(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let x = c.proc_data(slf);
-    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ x.blk.env.get().raw(), _ => slf.raw() };
+});
+cfa!(proc_hash, |c, a, _b| {
+    let slf = a.recv();
+    let x = c.proc_data(slf.v(c));
+    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ x.blk.env.get().raw(), _ => slf.v(c).raw() };
     Ok(Value::fix((crate::astrust::hash_u64(h) >> 2) as i64))
-}
+});
 /// [file, line] of an iseq, or nil.
 fn iseq_location(c: &mut Ctx, is: *const Iseq) -> RV {
     let Some((file, line)) = c.iseq_ref(is).map(|is| (is.info.file, is.info.line)) else { return Ok(NIL) };
@@ -273,60 +296,65 @@ pub fn proc_location(c: &Ctx, p: Value) -> Option<(&'static str, u32)> {
     let BlockKind::Iseq(is) = c.proc_data(p).blk.kind else { return None };
     c.iseq_ref(is).map(|is| (is.info.file, is.info.line))
 }
-fn proc_source_location(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    match c.proc_data(slf).blk.kind {
+cfa!(proc_source_location, |c, a, _b| {
+    let slf = a.recv();
+    match c.proc_data(slf.v(c)).blk.kind {
         BlockKind::Iseq(is) => iseq_location(c, is),
-        BlockKind::Method => meth_source_location(c, c.proc_data(slf).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => meth_source_location(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
         _ => Ok(NIL),
     }
-}
-fn proc_binding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if !matches!(c.proc_data(slf).blk.kind, BlockKind::Iseq(_) | BlockKind::Method) { return arg_err(c, "Can't create Binding from C level Proc"); }
-    crate::builtins::binding::binding_of_proc(c, slf)
-}
-/// Proc#ruby2_keywords: flags the block's iseq (shared by dups), as rb_proc_ruby2_keywords.
-fn proc_ruby2kw(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    check_frozen(c, slf)?;
-    let BlockKind::Iseq(is) = c.proc_data(slf).blk.kind else {
+});
+cfa!(proc_binding, |c, a, _b| {
+    if !matches!(c.proc_data(a.recv().v(c)).blk.kind, BlockKind::Iseq(_) | BlockKind::Method) { return arg_err(c, "Can't create Binding from C level Proc"); }
+    crate::builtins::binding::binding_of_proc_r(c, a.recv())
+});
+// Proc#ruby2_keywords: flags the block's iseq (shared by dups), as rb_proc_ruby2_keywords.
+cfa!(proc_ruby2kw, |c, a, _b| {
+    let slf = a.recv();
+    check_frozen(c, slf.v(c))?;
+    let BlockKind::Iseq(is) = c.proc_data(slf.v(c)).blk.kind else {
         gvar_warn(c, "Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)", false)?;
-        return Ok(slf);
+        return Ok(slf.v(c));
     };
-    let Some(is) = c.iseq_ref(is) else { return Ok(slf) };
+    let Some(is) = c.iseq_ref(is) else { return Ok(slf.v(c)) };
     let p = &is.params;
     if p.rest.is_some() && p.post.is_empty() && p.kw.is_empty() && p.kwrest.is_none() && !p.no_kw { is.ruby2_keywords.set(true); }
     else { gvar_warn(c, "Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)", false)?; }
-    Ok(slf)
-}
+    Ok(slf.v(c))
+});
 
 // ---- Method / UnboundMethod -----------------------------------------------------------------
 
 pub fn method_object(c: &mut Ctx, recv: Value, mid: Sym, public_only: bool) -> RV {
-    let me = if c.refinements_on() { lookup_method_refined(c, c.cur_frame().map_or(std::ptr::null(), |f| f.cref()), class_of(recv), mid) } else { lookup_method(c, class_of(recv), mid) };
+    crate::args::rooted(c, recv, |c, r| method_object_r(c, r, mid, public_only))
+}
+fn method_object_r(c: &mut Ctx, recv: impl Rooted, mid: Sym, public_only: bool) -> RV {
+    let me = if c.refinements_on() { lookup_method_refined(c, c.cur_frame().map_or(std::ptr::null(), |f| f.cref()), class_of(recv.v(c)), mid) } else { lookup_method(c, class_of(recv.v(c)), mid) };
     if c.me_ref(me).is_none_or(|m| public_only && m.visi != VISI_PUBLIC) {
         // respond_to_missing? → a method that goes through method_missing
-        if respond_to(c, recv, s::respond_to_missing_p, true) {
-            let r = funcall(c, recv, s::respond_to_missing_p, &[Value::sym(mid), Value::bool(!public_only)], std::ptr::null())?;
+        if respond_to(c, recv.v(c), s::respond_to_missing_p, true) {
+            let r = funcall(c, recv.v(c), s::respond_to_missing_p, &[Value::sym(mid), Value::bool(!public_only)], std::ptr::null())?;
             if r.truthy() {
-                let mm = new_me(mid, class_of(recv), VISI_PUBLIC, MKind::Cfunc(mm_forward, -1));
-                return Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv, me: mm, name: mid, unbound: false, owner: class_of(recv) }));
+                let mm = new_me(mid, class_of(recv.v(c)), VISI_PUBLIC, MKind::Cfunc(mm_forward, -1));
+                return Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me: mm, name: mid, unbound: false, owner: class_of(recv.v(c)) }));
             }
         }
         // rb_method_name_error: the class of the receiver (its singleton class when it has one)
-        let k = class_of(recv);
-        let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined method '{}' for class '{}'", sym_str(mid), class_path(c, k)), Value::sym(mid), recv)?;
+        let k = class_of(recv.v(c));
+        let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined method '{}' for class '{}'", sym_str(mid), class_path(c, k)), Value::sym(mid), recv.v(c))?;
         return Err(raise_exc(c, e));
     }
     let owner = me_owner(c, me);
-    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv, me, name: mid, unbound: false, owner }))
+    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me, name: mid, unbound: false, owner }))
 }
 
-fn mm_forward(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+cfa!(mm_forward, |c, a, b| {
     let me = c.cur_frame().map_or(std::ptr::null(), |f| f.me);
     let Some(mid) = c.me_ref(me).map(|m| m.name) else { return arg_err(c, "no method name") };
     let mut args = vec![Value::sym(mid)];
-    args.extend_from_slice(a);
-    funcall(c, slf, s::method_missing, &args, b)
-}
+    args.extend_from_slice(&a.vals(c));
+    funcall(c, a.recv().v(c), s::method_missing, &args, b)
+});
 
 pub fn unbound_method_object(c: &mut Ctx, klass: Value, mid: Sym, public_only: bool) -> RV {
     // refinements active where instance_method is called
@@ -341,37 +369,38 @@ pub fn unbound_method_object(c: &mut Ctx, klass: Value, mid: Sym, public_only: b
     Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: klass, me, name: mid, unbound: true, owner }))
 }
 
-fn meth_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let m = mo(c, slf);
-    let (recv, me) = (m.recv, m.me);
+cfa!(meth_call, |c, a, b| {
     let base = c.top();
     stack_check(c, a.len() + 4)?;
+    let m = mo(c, a.recv().v(c));
+    let (recv, me) = (m.recv, m.me);
     base[0].set(recv); base[1].set(NIL);
-    for (i, x) in a.iter().enumerate() { base[2 + i].set(*x); }
+    for i in 0..a.len() { base[2 + i].set(a.arg(i).v(c)); }
     c.set_sp(base, 2 + a.len());
-    let kw = kw_arg(c, a).is_some();
+    let kw = kw_arg(c, &a.vals(c)).is_some();
     let r = invoke(c, me, recv, base, a.len() as u32, b, CF_FCALL | if kw { CF_KW } else { 0 });
     c.set_sp(base, 0);
     r
-}
-fn meth_to_proc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(meth_to_proc, |c, a, _b| {
+    let slf = a.recv();
     let mut b = Block::cfunc(c, |_c, _d, _a, _b, _o| Ok(NIL), NIL);
     b.kind = BlockKind::Method;
-    b.data.set(slf);
-    b.self_.set(c.method_obj(slf).recv);
-    Ok(new_proc(c, c.vm().c_proc.get(), b, true, slf))
-}
-fn meth_arity(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(method_arity(c, c.method_obj(slf).me))) }
-fn meth_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::sym(c.method_obj(slf).name)) }
-fn meth_owner(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let me = c.method_obj(slf).me; Ok(zsuper_owner(me).unwrap_or_else(|| me_owner(c, me))) }
-fn meth_receiver(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.method_obj(slf).recv) }
-fn meth_unbind(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = mo(c, slf);
+    b.data.set(slf.v(c));
+    b.self_.set(c.method_obj(slf.v(c)).recv);
+    Ok(new_proc(c, c.vm().c_proc.get(), b, true, slf.v(c)))
+});
+cfa!(meth_arity, |c, a, _b| Ok(Value::fix(method_arity(c, c.method_obj(a.recv().v(c)).me))));
+cfa!(meth_name, |c, a, _b| Ok(Value::sym(c.method_obj(a.recv().v(c)).name)));
+cfa!(meth_owner, |c, a, _b| { let me = c.method_obj(a.recv().v(c)).me; Ok(zsuper_owner(me).unwrap_or_else(|| me_owner(c, me))) });
+cfa!(meth_receiver, |c, a, _b| Ok(c.method_obj(a.recv().v(c)).recv));
+cfa!(meth_unbind, |c, a, _b| {
+    let m = mo(c, a.recv().v(c));
     Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: real_class_of(c, m.recv), me: m.me, name: m.name, unbound: true, owner: m.owner }))
-}
-fn meth_original_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    Ok(c.me_ref(c.method_obj(slf).me).map_or(NIL, |m| Value::sym(m.name)))
-}
+});
+cfa!(meth_original_name, |c, a, _b| {
+    Ok(c.me_ref(c.method_obj(a.recv().v(c)).me).map_or(NIL, |m| Value::sym(m.name)))
+});
 /// Arity of a cfunc-like entry, or the iseq the entry runs (Method#parameters, #inspect).
 enum Sig { Iseq(*const Iseq), Arity(i32), Other }
 fn me_sig(c: &Ctx, me: *const MethodEntry) -> Sig {
@@ -384,8 +413,8 @@ fn me_sig(c: &Ctx, me: *const MethodEntry) -> Sig {
         _ => Sig::Other,
     }
 }
-pub fn method_parameters(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let me = c.method_obj(slf).me;
+cfa!(method_parameters, |c, a, _b| {
+    let me = c.method_obj(a.recv().v(c)).me;
     let bmethod_noiseq = matches!(c.me_ref(me).map(|m| m.kind), Some(MKind::Bmethod));
     match me_sig(c, me) {
         Sig::Iseq(is) => Ok(params_list(c, is, true)),
@@ -397,21 +426,22 @@ pub fn method_parameters(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         }
         _ => Ok(c.ary_new()),
     }
-}
-fn meth_source_location(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let me = c.method_obj(slf).me;
+});
+cfa!(meth_source_location, |c, a, blk| {
+    let slf = a.recv();
+    let me = c.method_obj(slf.v(c)).me;
     match c.me_ref(me).map(|m| m.kind) {
         Some(MKind::Iseq(is)) => iseq_location(c, is),
-        Some(MKind::Bmethod) => { let p = c.me_ref(me).map_or(NIL, |m| m.body.get()); proc_source_location(c, p, a, b) }
+        Some(MKind::Bmethod) => { let p = c.me_ref(me).map_or(NIL, |m| m.body.get()); proc_source_location(c, p, &[], blk) }
         // natively-defined Kernel methods that CRuby 4.0 writes in kernel.rb
-        Some(MKind::Cfunc(..)) if me_owner(c, c.method_obj(slf).me) == c.vm().m_kernel.get() => {
-            let line = match sym_str(c.method_obj(slf).name).as_str() { "tap" => 89, "then" | "yield_self" => 121, _ => return Ok(NIL) };
+        Some(MKind::Cfunc(..)) if me_owner(c, c.method_obj(slf.v(c)).me) == c.vm().m_kernel.get() => {
+            let line = match sym_str(c.method_obj(slf.v(c)).name).as_str() { "tap" => 89, "then" | "yield_self" => 121, _ => return Ok(NIL) };
             let f = c.str_new(b"<internal:kernel>");
             Ok(c.ary_new_from(&[f, Value::fix(line)]))
         }
         _ => Ok(NIL),
     }
-}
+});
 /// "(a, b=..., *r, k:, &blk) file:line" part of Method#inspect
 fn meth_sig(c: &mut Ctx, slf: Value) -> Result<String, Esc> {
     let me = c.method_obj(slf).me;
@@ -449,26 +479,27 @@ fn meth_sig(c: &mut Ctx, slf: Value) -> Result<String, Esc> {
     let inner = if parts == ["*", "**", "&"] { "...".to_string() } else { parts.join(", ") };
     Ok(format!("({}) {}:{}", inner, file, line))
 }
-fn meth_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = mo(c, slf);
+cfa!(meth_inspect, |c, a, _b| {
+    let slf = a.recv();
+    let m = mo(c, slf.v(c));
     // an alias shows the class of the method it names (method_inspect's defined_class)
     let is_alias = c.vm().alias_names.borrow().contains_key(&(m.me as usize));
     let (owner, me_name) = match c.me_ref(m.me) { Some(me) => (if is_alias { me.orig_owner } else { me.owner }, me.name), None => (NIL, m.name) };
-    let sig = meth_sig(c, slf)?;
+    let sig = meth_sig(c, slf.v(c))?;
     let nm = if me_name != m.name { format!("{}({})", sym_str(m.name), sym_str(me_name)) } else { sym_str(m.name).to_string() };
     let s = if m.unbound {
         format!("#<UnboundMethod: {}#{}{}>", class_path(c, owner), nm, sig)
     } else if is_class_or_module(owner) && c.class(owner).is_singleton {
-        let r = inspect_str(c, m.recv)?;
+        let r = inspect_str(c, c.method_obj(slf.v(c)).recv)?;
         format!("#<Method: {}.{}{}>", r, nm, sig)
     } else {
         // method_inspect's mklass: a class / module receiver is shown by its singleton class
-        let rc = if is_class_or_module(m.recv) { singleton_class(c, m.recv) } else { real_class_of(c, m.recv) };
+        let rc = if is_class_or_module(c.method_obj(slf.v(c)).recv) { singleton_class(c, c.method_obj(slf.v(c)).recv) } else { real_class_of(c, c.method_obj(slf.v(c)).recv) };
         if rc == owner { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
         else { format!("#<Method: {}({})#{}{}>", class_path(c, rc), class_path(c, owner), nm, sig) }
     };
     Ok(str_new_rb(c, &s))
-}
+});
 /// The method definition behind an entry (rb_method_definition_eq / rb_hash_method_definition): aliases and
 /// visibility copies share it; 0 for none.
 fn def_key(c: &Ctx, me: *const MethodEntry) -> u64 {
@@ -484,22 +515,24 @@ fn def_key(c: &Ctx, me: *const MethodEntry) -> u64 {
         _ => me as u64,
     }
 }
-/// Method#== / UnboundMethod#==: the same kind of object, definition and (Method) receiver.
-fn meth_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_method_obj(a[0]) { return Ok(FALSE); }
-    let (x, y) = (mo(c, slf), mo(c, a[0]));
-    if real_class_of(c, slf) != real_class_of(c, a[0]) || x.unbound != y.unbound { return Ok(FALSE); }
+// Method#== / UnboundMethod#==: the same kind of object, definition and (Method) receiver.
+cfa!(meth_eq, |c, a, _b| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if !is_method_obj(o.v(c)) { return Ok(FALSE); }
+    let (x, y) = (mo(c, slf.v(c)), mo(c, o.v(c)));
+    if real_class_of(c, slf.v(c)) != real_class_of(c, o.v(c)) || x.unbound != y.unbound { return Ok(FALSE); }
     let same_body = x.me == y.me || def_key(c, x.me) == def_key(c, y.me);
     Ok(Value::bool(same_body && (x.unbound || x.recv == y.recv)))
-}
-fn meth_hash(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = mo(c, slf);
+});
+cfa!(meth_hash, |c, a, _b| {
+    let m = mo(c, a.recv().v(c));
     // the receiver by its id (immediates by their bits): a move keeps the hash
     let r = if m.unbound { 0 } else if m.recv.is_heap() { crate::vm::object_id(m.recv) } else { m.recv.raw() };
     Ok(Value::fix((crate::astrust::hash_u64(r ^ def_key(c, m.me).rotate_left(17)) >> 2) as i64))
-}
-fn meth_super_method(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = mo(c, slf);
+});
+cfa!(meth_super_method, |c, a, _b| {
+    let slf = a.recv();
+    let m = mo(c, slf.v(c));
     let klass = if m.unbound { m.recv } else { class_of(m.recv) };
     // CRuby: an alias of a class's method is a copy defined in the aliasing class (unlike `super` itself)
     let (owner, orig) = c.me_ref(m.me).map_or((NIL, NIL), |e| (e.owner, e.orig_owner));
@@ -509,30 +542,35 @@ fn meth_super_method(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let sm = super_method(c, klass, from, mid);
     if sm.is_null() { return Ok(NIL); }
     let owner = me_owner(c, sm);
-    Ok(new_method_obj(c, obj_klass(slf), MethodObj { recv: m.recv, me: sm, name: mid, unbound: m.unbound, owner }))
-}
-fn meth_curry(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let p = meth_to_proc(c, slf, &[], b)?;
-    proc_curry(c, p, a, b)
-}
-fn um_bind(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let m = mo(c, slf);
+    Ok(new_method_obj(c, obj_klass(slf.v(c)), MethodObj { recv: m.recv, me: sm, name: mid, unbound: m.unbound, owner }))
+});
+cfa!(meth_curry, |c, a, b| {
+    let p = meth_to_proc(c, a.recv().v(c), &[], b)?;
+    proc_curry(c, p, &a.vals(c), b)
+});
+cfa!(um_bind, |c, a, _b| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    let m = mo(c, slf.v(c));
     let owner = me_owner(c, m.me);
     let (is_module, is_singleton) = if is_class_or_module(owner) { let k = c.class(owner); (k.is_module, k.is_singleton) } else { (false, false) };
-    if !is_module && !is_kind_of(c, a[0], owner) {
+    if !is_module && !is_kind_of(c, o.v(c), owner) {
         if is_singleton { return type_err(c, "singleton method called for a different object"); }
         return type_err(c, format!("bind argument must be an instance of {}", class_path(c, owner)));
     }
-    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: a[0], me: m.me, name: m.name, unbound: false, owner: m.owner }))
-}
-fn um_bind_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: o.v(c), me: m.me, name: m.name, unbound: false, owner: m.owner }))
+});
+cfa!(um_bind_call, |c, a, b| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let m = um_bind(c, slf, &a[..1], b)?;
-    meth_call(c, m, &a[1..], b)
-}
+    let m = um_bind(c, a.recv().v(c), &a.first_n(1).vals(c), b)?;
+    meth_call(c, m, &a.from(1).vals(c), b)
+});
 
 /// Boot: methods of Proc, Method and UnboundMethod.
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(proc_call, proc_arity_m, proc_lambda_p, proc_to_proc, proc_parameters, proc_curry, proc_inspect, proc_compose_right,
+        proc_compose_left, proc_s_new, proc_eq, proc_hash, proc_source_location, proc_binding, proc_ruby2kw, mm_forward, meth_call,
+        meth_to_proc, meth_arity, meth_name, meth_owner, meth_receiver, meth_unbind, meth_original_name, method_parameters,
+        meth_source_location, meth_inspect, meth_eq, meth_hash, meth_super_method, meth_curry, um_bind, um_bind_call);
     let vmr = c.vm();
     let p = vmr.c_proc.get();
     define_cfunc(c, p, "call", proc_call, -1);
