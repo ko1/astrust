@@ -23,3 +23,11 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 ## 低い優先度で続けるもの
 
 - カバレッジを埋めるテスト（user 2026-11-26「のんびり継続してください」）: rubyspec → CRuby test/ → 自前、行 → ブランチ → 意味。テストは他の実装でも動くように書く。
+
+## koruby とノードを揃える（user 2026-11-27）
+
+- user 2026-11-27:「なるべく koruby とノードをあわせといて。そうしたほうが、比較しやすい。もし、変えたほうがよければ（rust的に、もしくは、トータルデザインとして）、それを明示したいかな。」
+- 比べる相手は koruby_precise だけ（同日「比べるのは koruby_precise だけでいいよ。オリジナル koruby は捨てました」）。
+- 方針: saruby の node.def を koruby_precise の node.def に寄せる。寄せないノードは、理由（Rust の都合か、全体の設計か）を 1 つずつ書いて残す。対応表と方針の一覧は `~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/`（artifact あり）。
+- 最初の 1 件: リテラルを `node_lit` にまとめる（user 同日「リテラルは node_lit であわせていいんじゃないかな」）。
+- moving GC（いまの最優先）と並べて進める。ノードの変更は hot path なので、1 件ずつ sp4 で測る。

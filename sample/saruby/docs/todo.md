@@ -8,6 +8,7 @@
 原則の出典: `~/ruby/astro/docs/perf.md` §0、`docs/idea.md`、`docs/idea_code_store.md`。
 監査: `~/ruby/src/trials/2026-11-21-saruby-astro-principles/README.md`（Audit 1, 2）。
 
+- [ ] [P1][L] user 依頼（2026-11-27「なるべく koruby とノードをあわせといて。そうしたほうが、比較しやすい。もし、変えたほうがよければ（rust的に、もしくは、トータルデザインとして）、それを明示したいかな。」）: saruby の node.def を koruby_precise に寄せる。寄せないものは理由を明示する。比べる相手は koruby_precise だけ（同日「オリジナル koruby は捨てました」）。方針は docs/current_goals.md、対応表は ~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/（124 行: 同じ 4、役割は同じで形が違う 55、分け方が違う 27、saruby だけ 10、koruby だけ 13、不明 13）。まず行ごとの方針（寄せる / 寄せない + 理由）の案を作り、user に見てもらう
 - [ ] [P1][S] user 依頼（2026-11-27「リテラルは node_lit であわせていいんじゃないかな」）: `node_nil` / `node_true` / `node_false` を `node_lit(v: Value)` にまとめ、koruby (ASTro) の koruby_precise（`node_lit` だけ）に揃える。ノードの比較（~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/、artifact https://claude.ai/artifact/6Zfvhgb7T8eGwWGS48uYGc）から。条件の特化（`EVAL_TEST`）や焼いたコードが今と同じになることを sp4 で確かめてから
   - `node_biglit` も `node_lit` でよいのでは、という指摘もあった（user 同日「node_big* は、実は node_lit でいいと思うんだけど、まあいいか」）。今回はやらない。やるなら Bignum の値をノードが番地で持つことになる（non-moving 空間に置く gc::fixed と LitCache の扱いを決める必要がある。この 1 文は lead の補足）
 - [ ] [P2][M][推定] 同じコードなのに R_ / S_ の名前が変わりうる場合（再帰先の profile のうち焼かれない部分が違うとき）の確認（未観測）（元の親項目: 焼き込むプロファイル値をハッシュに混ぜる（ASTro の Hopt: SD_<Hopt>、`hopt_index.txt…）
