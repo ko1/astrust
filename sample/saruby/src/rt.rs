@@ -361,13 +361,23 @@ pub fn srb_splat_into(c: &mut Ctx, a: Value, v: Value) -> Result<(), Esc> {
 pub fn splat_to_array(c: &mut Ctx, v: Value) -> RV {
     if is_array(v) { return Ok(v); }
     if v == NIL { return Ok(c.ary_new()); }
-    if check_respond(c, v, s::to_a)? {
-        let r = funcall(c, v, s::to_a, &[], std::ptr::null())?;
-        if is_array(r) { return Ok(r); }
-        if r == NIL { return Ok(c.ary_new_from(&[v])); }
-        return type_err(c, format!("can't convert {} to Array ({}#to_a gives {})", class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, r))));
-    }
-    Ok(c.ary_new_from(&[v]))
+    splat_convert(c, v)
+}
+// v parked across #respond_to? / #to_a (callers may hold it in no slot: srb_call_splat1)
+#[cold]
+#[inline(never)]
+fn splat_convert(c: &mut Ctx, v: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if check_respond(c, v, s::to_a)? {
+            let r = funcall(c, p.get(0), s::to_a, &[], std::ptr::null())?;
+            if is_array(r) { return Ok(r); }
+            let v = p.get(0);
+            if r == NIL { return Ok(c.ary_new_from(&[v])); }
+            return type_err(c, format!("can't convert {} to Array ({}#to_a gives {})", class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, r))));
+        }
+        Ok(c.ary_new_from(&[p.get(0)]))
+    })
 }
 
 pub fn srb_hash_merge_kw(c: &mut Ctx, h: Value, v: Value) -> Result<(), Esc> {
