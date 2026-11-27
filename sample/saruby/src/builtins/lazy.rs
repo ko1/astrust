@@ -120,9 +120,31 @@ fn lz_yielder(c: &mut Ctx, st: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
 /// lazy_yielder_result: stages `from`.. on `m`, the survivor to the block (`yielder << v`); a stage's break
 /// ends the innermost iteration: `tag` is root.each's run state or a flat_map's inner each.
 fn yielder_result(c: &mut Ctx, st: Value, tag: Value, from: usize, m: &mut Memo, out: Blk) -> RV {
-    if run_stages(c, st, tag, from, m, out)? { yield1(c, out, m.value)?; }
+    if run_stages(c, st, tag, from, m, out)? {
+        if crate::gc::PRECISE { yield_held(c, m, out)?; } else { yield1(c, out, m.value)?; }
+    }
     if m.brk { return iter_break(c, st, tag); }
     Ok(m.value)
+}
+/// Feature precise: the survivor is this call's result, so it stays in a slot while the block runs.
+#[cold]
+#[inline(never)]
+fn yield_held(c: &mut Ctx, m: &mut Memo, out: Blk) -> Result<(), Esc> {
+    let v = m.value;
+    m.value = c.park(1, move |c, p| { p.set(0, v); yield1(c, out, v)?; Ok(p.get(0)) })?;
+    Ok(())
+}
+/// Feature precise: the element in a slot while stage `i` runs; read back when the stage left it as it was (a filter).
+#[cold]
+#[inline(never)]
+fn stage_held(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    let v = m.value;
+    c.park(1, |c, p| {
+        p.set(0, v);
+        let r = stage(c, st, tag, i, e, m, out)?;
+        if m.value == v { m.value = p.get(0); }
+        Ok(r)
+    })
 }
 /// rb_iter_break; an inner each's tag records the break for its flat_map stage (LAZY_MEMO_BREAK of the shared MEMO).
 fn iter_break(c: &mut Ctx, st: Value, tag: Value) -> RV {
@@ -138,7 +160,8 @@ fn run_stages(c: &mut Ctx, st: Value, tag: Value, from: usize, m: &mut Memo, out
     let mut i = from;
     while i < n {
         let e = entry(c, c.ary_get(procs, i));
-        if !stage(c, st, tag, i, &e, m, out)? { return Ok(false); }
+        let ok = if crate::gc::PRECISE { stage_held(c, st, tag, i, &e, m, out)? } else { stage(c, st, tag, i, &e, m, out)? };
+        if !ok { return Ok(false); }
         i += 1;
     }
     Ok(true)
@@ -207,6 +230,7 @@ fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, 
         }
         Kind::Uniq | Kind::UniqIter => {
             let key = if e.kind == Kind::Uniq { m.value } else { call1(c, e.proc_, m.value)? };
+            if crate::gc::PRECISE { return uniq_kept(c, st, i, key); }
             let mut h = memo_raw(c, st, i);
             if h == NIL { h = c.hash_new(); memo_set(c, st, i, h); }
             crate::hash::hash_add_new(c, h, key, FALSE)
@@ -215,6 +239,7 @@ fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, 
             let memo = memo_get(c, st, i, e.memo);
             if e.proc_ != NIL { call_proc(c, e.proc_, &[m.value, memo], Blk::NONE)?; m.packed = false; }
             else { m.value = c.ary_new_from(&[m.value, memo]); m.packed = true; }
+            if crate::gc::PRECISE { return next_index_kept(c, st, i, memo, m); }
             let n = num_to_long(c, memo)?;
             let nx = match n.checked_add(1) { Some(x) => c.int_from_i64(x), None => { let b = c.int_from_i64(n); funcall(c, b, s::plus, &[Value::fix(1)], Blk::NONE)? } };
             memo_set(c, st, i, nx);
@@ -238,6 +263,7 @@ fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, 
             Ok(true)
         }
         Kind::Zip => {
+            if crate::gc::PRECISE { return zip_kept(c, st, i, e, m); }
             let mut its = memo_raw(c, st, i);
             if its == NIL {
                 let args = e.memo;
@@ -254,6 +280,55 @@ fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, 
         Kind::FlatMap => flat_map(c, st, tag, i, e, m, out),
     }
 }
+/// Feature precise (the stage helpers below): the values a stage makes or keeps are in slots across its calls.
+#[cold]
+#[inline(never)]
+fn uniq_kept(c: &mut Ctx, st: Value, i: usize, key: Value) -> Result<bool, Esc> {
+    c.park(1, move |c, p| {
+        p.set(0, key);
+        let mut h = memo_raw(c, st, i);
+        if h == NIL { h = c.hash_new(); memo_set(c, st, i, h); }
+        crate::hash::hash_add_new(c, h, p.get(0), FALSE)
+    })
+}
+#[cold]
+#[inline(never)]
+fn next_index_kept(c: &mut Ctx, st: Value, i: usize, memo: Value, m: &mut Memo) -> Result<bool, Esc> {
+    let v = m.value;
+    m.value = c.park(1, move |c, p| {
+        p.set(0, v);
+        let n = num_to_long(c, memo)?;
+        let nx = match n.checked_add(1) { Some(x) => c.int_from_i64(x), None => { let b = c.int_from_i64(n); funcall(c, b, s::plus, &[Value::fix(1)], Blk::NONE)? } };
+        memo_set(c, st, i, nx);
+        Ok(p.get(0))
+    })?;
+    Ok(true)
+}
+/// The enumerator list is stored before the first to_enum (the memo is its only reference); the row parked while #next runs.
+#[cold]
+#[inline(never)]
+fn zip_kept(c: &mut Ctx, st: Value, i: usize, e: &Entry, m: &mut Memo) -> Result<bool, Esc> {
+    if memo_raw(c, st, i) == NIL {
+        let args = e.memo;
+        let its = c.ary_new();
+        memo_set(c, st, i, its);
+        for j in 0..c.ary_len(args) { let a = c.ary_get(args, j); let it = funcall(c, a, intern(b"to_enum"), &[], Blk::NONE)?; let its = memo_raw(c, st, i); c.ary_push(its, it); }
+    }
+    let v = m.value;
+    m.value = c.park(1, move |c, p| {
+        p.set(0, c.ary_new());
+        c.ary_push(p.get(0), v);
+        let mut j = 0;
+        while j < c.ary_len(memo_raw(c, st, i)) {
+            let it = c.ary_get(memo_raw(c, st, i), j);
+            let x = next_or_nil(c, it)?;
+            c.ary_push(p.get(0), x);
+            j += 1;
+        }
+        Ok(p.get(0))
+    })?;
+    Ok(true)
+}
 /// call_next rescued by next_stopped: nil once the enumerator has ended.
 fn next_or_nil(c: &mut Ctx, it: Value) -> RV {
     match funcall(c, it, intern(b"next"), &[], Blk::NONE) {
@@ -267,6 +342,7 @@ fn next_or_nil(c: &mut Ctx, it: Value) -> RV {
 /// lazy_flat_map_proc: an Array (or to_ary) is spread, a lazy-like value (each and force) iterated; the
 /// elements before the last go through the following stages here, the last one goes on as this element.
 fn flat_map(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    if crate::gc::PRECISE { return flat_map_kept(c, st, tag, i, e, m, out); }
     let v = yield_values(c, e.proc_, m)?;
     let from = i + 1;
     let brk = m.brk;
@@ -293,6 +369,42 @@ fn flat_map(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Mem
     if j >= c.ary_len(a) { return Ok(false); }
     m.value = c.ary_get(a, j); m.packed = false;
     Ok(true)
+}
+/// flat_map under feature precise: the block's result (then the Array spread) in a slot across the calls that follow.
+#[cold]
+#[inline(never)]
+fn flat_map_kept(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    let v = yield_values(c, e.proc_, m)?;
+    crate::gc::result_slot(c, |c, vs| {
+        vs.set(v);
+        let from = i + 1;
+        let brk = m.brk;
+        let ary = if is_array(v) { Some(v) } else if respond_to(c, v, intern(b"force"), false) && respond_to(c, crate::gc::kept(vs, v), s::each, false) {
+            m.brk = false;
+            let d = c.ary_new_from(&[st, Value::fix(from as i64), FALSE]);
+            let b = Block::cfunc_for(c, flat_map_i, d, out);
+            if let Err(x) = funcall(c, crate::gc::kept(vs, v), s::each, &[], &b) {
+                if !(c.esc == EscKind::Throw && c.esc_tag_v == d) { return Err(x); }
+                c.esc = EscKind::None;
+            }
+            if brk || c.ary_get(d, 2) == TRUE { m.brk = true; }
+            return Ok(false);
+        } else { check_array(c, crate::gc::kept(vs, v))? };
+        let Some(a) = ary else { m.value = crate::gc::kept(vs, v); m.packed = false; return Ok(true) };
+        vs.set(a);
+        m.brk = false;
+        let mut j = 0;
+        while j + 1 < c.ary_len(crate::gc::kept(vs, a)) {
+            m.value = c.ary_get(crate::gc::kept(vs, a), j); m.packed = false;
+            yielder_result(c, st, tag, from, m, out)?;
+            j += 1;
+        }
+        if brk { m.brk = true; }
+        let a = crate::gc::kept(vs, a);
+        if j >= c.ary_len(a) { return Ok(false); }
+        m.value = c.ary_get(a, j); m.packed = false;
+        Ok(true)
+    })
 }
 /// lazy_flat_map_i: an element of the inner each, through the stages after the flat_map ([st, from, broke]).
 fn flat_map_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
@@ -377,35 +489,41 @@ fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
 /// enumerator_each with arguments: a copy (rb_obj_dup) with them appended and no size.
 pub fn dup_with_args(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     let Some(d) = crate::builtins::enumerator::dup_data(c, slf)? else { return type_err(c, "not an Enumerator") };
-    let en = renum(c, d);
-    let mut args = c.ary(en.args).to_vec();
-    args.extend_from_slice(a);
-    let na = c.ary_from_vec(args);
-    let m = renum_mut(c, d);
-    m.args = na; m.size = NIL; m.lz |= SIZE_EXACT;
-    Ok(d)
+    // the copy in a slot (feature precise) while its args Array is made
+    crate::gc::result_slot(c, |c, ds| {
+        ds.set(d);
+        let en = renum(c, d);
+        let mut args = c.ary(en.args).to_vec();
+        args.extend_from_slice(a);
+        let na = c.ary_from_vec(args);
+        let d = crate::gc::kept(ds, d);
+        let m = renum_mut(c, d);
+        m.args = na; m.size = NIL; m.lz |= SIZE_EXACT;
+        Ok(d)
+    })
 }
 
 // ---- Enumerator::Lazy's methods -----------------------------------------------------------------
 
 /// lazy_add_method: a new Lazy of the same root with one more stage.
 fn add(c: &mut Ctx, slf: Value, kind: Kind, blk: Blk, memo: Value, args: Value, name: &str) -> RV {
-    let mid = this_mid(c, intern(name.as_bytes()));
-    let proc_ = block_to_proc(c, blk)?;
-    let en = renum(c, slf);
-    if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
-    // enumerator_init_copy(enumerator_allocate(rb_cLazy), obj)
-    let k = c.vm().c_lazy.get();
-    if real_class_of(c, slf) != k { return type_err(c, "initialize_copy should take same class object"); }
-    if crate::fiber::enum_fiber_live(c, slf) { return type_err(c, "can't copy execution context"); }
-    // the Proc and the new procs Array parked while the entry and the Lazy are allocated
-    c.park(2, |c, p| {
+    // the Proc, the new procs Array, and memo / args (often new: the callers' Arrays) parked while the Proc,
+    // the entry and the Lazy are allocated
+    c.park(4, |c, p| {
+        p.set(2, memo); p.set(3, args);
+        let mid = this_mid(c, intern(name.as_bytes()));
+        let proc_ = block_to_proc(c, blk)?;
         p.set(0, proc_);
         let en = renum(c, slf);
+        if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
+        // enumerator_init_copy(enumerator_allocate(rb_cLazy), obj)
+        let k = c.vm().c_lazy.get();
+        if real_class_of(c, slf) != k { return type_err(c, "initialize_copy should take same class object"); }
+        if crate::fiber::enum_fiber_live(c, slf) { return type_err(c, "can't copy execution context"); }
         let (root, procs) = if en.procs != NIL && en.lz & LZ_DUP == 0 { let pr = c.ary(en.procs).to_vec(); (en.recv, c.ary_from_vec(pr)) } else { (slf, c.ary_new()) };
         p.set(1, procs);
         let ok = c.vm().c_object.get();
-        let ent = c.alloc(ok, Body::Data(Box::new(Entry { proc_: p.get(0), memo, kind, mid, args })));
+        let ent = c.alloc(ok, Body::Data(Box::new(Entry { proc_: p.get(0), memo: p.get(2), kind, mid, args: p.get(3) })));
         c.ary_push(p.get(1), ent);
         let l = new_enum(c, k, root, s::each, &[], NIL);
         renum_mut(c, l).procs = p.get(1);
@@ -460,21 +578,26 @@ fn lazy_each_with_index(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
 fn lazy_zip(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if !blk.is_null() { return lazy_super_call(c, slf, intern(b"zip"), a, blk); }
     let ary = c.ary_new_capa(a.len());
-    for (i, &x) in a.iter().enumerate() {
-        match check_array(c, x)? {
-            Some(v) => c.ary_push(ary, v),
-            None => {
-                for &y in &a[i..] {
-                    if !respond_to(c, y, s::each, false) {
-                        let cls = class_path(c, real_class_of(c, y));
-                        return type_err(c, format!("wrong argument type {} (must respond to :each)", cls));
+    // the Array of arrays in a slot (feature precise) while #to_ary runs
+    let ary = crate::gc::result_slot(c, |c, xs| {
+        xs.set(ary);
+        for (i, &x) in a.iter().enumerate() {
+            match check_array(c, x)? {
+                Some(v) => c.ary_push(crate::gc::kept(xs, ary), v),
+                None => {
+                    for &y in &a[i..] {
+                        if !respond_to(c, y, s::each, false) {
+                            let cls = class_path(c, real_class_of(c, y));
+                            return type_err(c, format!("wrong argument type {} (must respond to :each)", cls));
+                        }
                     }
+                    return Ok(NIL);
                 }
-                let all = c.ary_new_from(a);
-                return add(c, slf, Kind::Zip, blk, all, all, "zip");
             }
         }
-    }
+        Ok(crate::gc::kept(xs, ary))
+    })?;
+    if ary == NIL { let all = c.ary_new_from(a); return add(c, slf, Kind::Zip, blk, all, all, "zip"); }
     add(c, slf, Kind::ZipArrays, blk, ary, ary, "zip")
 }
 fn lazy_lazy(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
@@ -500,7 +623,8 @@ fn lazy_initialize(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     let g = block_to_proc(c, blk)?;
     if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }
     let size = a.get(1).copied().unwrap_or(NIL);
-    let none = c.ary_new();
+    // the new Proc in a slot (feature precise) while the args Array is made
+    let (g, none) = crate::gc::result_slot(c, |c, gs| { gs.set(g); let none = c.ary_new(); Ok((crate::gc::kept(gs, g), none)) })?;
     let Some(en) = c.data_mut::<REnum>(slf) else { return type_err(c, "wrong argument type (expected Enumerator)") };
     en.recv = a[0]; en.mid = s::each; en.args = none; en.size = size; en.gen = g; en.lz = LZ_GEN; en.kw = false;
     en.procs = NIL; en.buf = NIL; en.pos = 0; en.fiber = NIL; en.arith = None;

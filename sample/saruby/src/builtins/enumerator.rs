@@ -45,9 +45,21 @@ pub(crate) fn renum(c: &Ctx, v: Value) -> REnum { *c.data::<REnum>(v).expect("an
 pub(crate) fn renum_mut(c: &mut Ctx, v: Value) -> &mut REnum { c.data_mut::<REnum>(v).expect("an Enumerator") }
 
 pub(crate) fn new_enum(c: &mut Ctx, klass: Value, recv: Value, mid: Sym, args: &[Value], size: Value) -> Value {
+    if crate::gc::PRECISE { return new_enum_kept(c, klass, recv, mid, args, size); }
     let kw = kw_arg(c, args).is_some();
     let a = c.ary_new_from(args);
     c.alloc(klass, Body::Data(Box::new(REnum { recv, mid, args: a, size, gen: NIL, buf: NIL, pos: 0, fiber: NIL, arith: None, lz: 0, kw, procs: NIL, look: UNDEF, feed: UNDEF, stop: NIL, init: true })))
+}
+/// new_enum with recv and size (often a new Proc) in slots while the args Array is made (feature precise).
+#[cold]
+#[inline(never)]
+fn new_enum_kept(c: &mut Ctx, klass: Value, recv: Value, mid: Sym, args: &[Value], size: Value) -> Value {
+    c.park_low(2, move |c, q| {
+        q.set(0, recv); q.set(1, size);
+        let kw = kw_arg(c, args).is_some();
+        let a = c.ary_new_from(args);
+        c.alloc(klass, Body::Data(Box::new(REnum { recv: q.get(0), mid, args: a, size: q.get(1), gen: NIL, buf: NIL, pos: 0, fiber: NIL, arith: None, lz: 0, kw, procs: NIL, look: UNDEF, feed: UNDEF, stop: NIL, init: true })))
+    })
 }
 
 /// rb_enumeratorize_with_size_kw: an enumerator of a Lazy is a Lazy.
@@ -214,7 +226,8 @@ fn e_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     if blk.is_null() { return enum_for_sized(c, slf, intern(b"with_index"), a); }
     let offv = if a.is_empty() || a[0] == NIL { Value::fix(0) } else { crate::builtins::numeric_methods::to_integer(c, a[0])? };
-    let bp = block_to_proc(c, blk)?;
+    // a converted offset (a Bignum) in a slot (feature precise) while the Proc is made
+    let (offv, bp) = crate::gc::result_slot(c, |c, os| { os.set(offv); let bp = block_to_proc(c, blk)?; Ok((crate::gc::kept(os, offv), bp)) })?;
     let data = c.ary_new_from(&[offv, bp]);
     let b = Block::cfunc(c, |c, d, args, _b, _o| {
         let i = c.ary_get(d, 0); let p = c.ary_get(d, 1);
@@ -482,10 +495,15 @@ fn e_initialize(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     if blk.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
     let g = block_to_proc(c, blk)?;
-    let mut size = a.first().copied().unwrap_or(NIL);
-    // rb_to_int unless nil / callable / Infinity
-    let keep = size == NIL || is_integer(size) || is_proc(size) || (is_float(size) && c.num_to_f64(size) == Some(f64::INFINITY)) || respond_to(c, size, s::call, true);
-    if !keep { let n = crate::builtins::numeric_methods::num_to_long(c, size)?; size = c.int_from_i64(n); }
+    // the generator Proc in a slot (feature precise) while the size is checked / converted
+    let (g, size) = crate::gc::result_slot(c, |c, gs| {
+        gs.set(g);
+        let mut size = a.first().copied().unwrap_or(NIL);
+        // rb_to_int unless nil / callable / Infinity
+        let keep = size == NIL || is_integer(size) || is_proc(size) || (is_float(size) && c.num_to_f64(size) == Some(f64::INFINITY)) || respond_to(c, size, s::call, true);
+        if !keep { let n = crate::builtins::numeric_methods::num_to_long(c, size)?; size = c.int_from_i64(n); }
+        Ok((crate::gc::kept(gs, g), size))
+    })?;
     if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }
     let Some(en) = c.data_mut::<REnum>(slf) else { return type_err(c, "wrong argument type (expected Enumerator)") };
     en.gen = g; en.size = size; en.recv = NIL; en.mid = s::each; en.buf = NIL; en.pos = 0; en.lz = 0; en.procs = NIL; en.init = true;
