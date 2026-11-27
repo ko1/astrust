@@ -745,13 +745,20 @@ fn io_write(c: &mut Ctx, io: Value, s2: Value) -> RV { funcall(c, io, intern(b"w
 fn io_writev(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
     if pieces.len() > 1 {
         let me = lookup_method(c, class_of(io), intern(b"write"));
-        if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 {
-            for &x in pieces { io_write(c, io, x)?; }
-            return Ok(());
-        }
+        if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 { return writev_each(c, io, pieces); }
     }
     funcall(c, io, intern(b"write"), pieces, nb())?;
     Ok(())
+}
+/// A one-argument #write per piece; the pieces (a Rust array of the caller's) parked, as each #write may collect.
+#[cold]
+#[inline(never)]
+fn writev_each(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
+    c.park(pieces.len(), |c, q| {
+        for (i, &x) in pieces.iter().enumerate() { q.set(i, x); }
+        for i in 0..pieces.len() { io_write(c, io, q.get(i))?; }
+        Ok(())
+    })
 }
 fn default_rs(c: &mut Ctx) -> Value { c.str_new_enc(b"\n", ENC_ASCII) }
 fn ends_with_newline(c: &Ctx, s2: Value) -> bool {
@@ -762,7 +769,7 @@ fn puts_one(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> {
     let mut line = check_string_type(c, x)?;
     if line == NIL {
         if let Some(ary) = crate::array::check_array(c, x)? {
-            if !crate::builtins::kernel::rec_enter(c, ary, s::puts)? { let r = c.str_new(b"[...]"); return puts_one(c, io, r); }
+            if !crate::builtins::kernel::rec_enter(c, ary, s::puts)? { let r = c.str_new(b"[...]"); return puts_new_line(c, io, r); }
             let n = c.ary_len(ary);
             let mut res = Ok(());
             for i in 0..n { let e = c.ary_get(ary, i); res = puts_one(c, io, e); if res.is_err() { break; } }
@@ -771,7 +778,17 @@ fn puts_one(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> {
         }
         line = crate::rt::srb_tostr(c, x)?;
     }
+    if line != x { return puts_new_line(c, io, line); }
     if c.str_bytes(line).is_empty() || !ends_with_newline(c, line) { let rs = default_rs(c); io_writev(c, io, &[line, rs]) } else { io_writev(c, io, &[line]) }
+}
+/// puts_one of a line #to_str / #to_s made: parked while the newline is made.
+#[cold]
+#[inline(never)]
+fn puts_new_line(c: &mut Ctx, io: Value, line: Value) -> Result<(), Esc> {
+    c.park(2, |c, q| {
+        q.set(0, line);
+        if c.str_bytes(line).is_empty() || !ends_with_newline(c, line) { q.set(1, default_rs(c)); io_writev(c, io, &[q.get(0), q.get(1)]) } else { io_writev(c, io, &[line]) }
+    })
 }
 fn sio_puts(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if a.is_empty() { let rs = default_rs(c); io_write(c, slf, rs)?; return Ok(NIL); }

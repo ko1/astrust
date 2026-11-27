@@ -607,8 +607,12 @@ pub fn writev_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
                 let who = if c.class(k).is_singleton { inspect_str(c, io)? + "." } else { crate::vm::class_path(c, k) + "#" };
                 gvar_warn(c, &format!("{}write is outdated interface which accepts just one argument", who), true)?;
             }
-            for &x in a { funcall(c, io, w, &[x], std::ptr::null())?; }
-            return Ok(());
+            // a may be the caller's Rust array: parked, as each #write may collect
+            return c.park(a.len(), |c, q| {
+                for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+                for i in 0..a.len() { funcall(c, io, w, &[q.get(i)], std::ptr::null())?; }
+                Ok(())
+            });
         }
     }
     funcall(c, io, w, a, std::ptr::null())?;
@@ -630,10 +634,15 @@ pub fn puts_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
             }
             to_s_value(c, x)?
         };
-        let rs = c.str_new_enc(b"\n", ENC_ASCII);
-        if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs])?; }
-        else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line])?; }
-        else { writev_dyn(c, io, &[line, rs])?; }
+        // parked: 0 the line (to_s may have made it), 1 the newline
+        c.park(2, |c, q| {
+            q.set(0, line);
+            q.set(1, c.str_new_enc(b"\n", ENC_ASCII));
+            let (line, rs) = (q.get(0), q.get(1));
+            if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs]) }
+            else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line]) }
+            else { writev_dyn(c, io, &[line, rs]) }
+        })?;
     }
     Ok(())
 }
