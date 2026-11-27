@@ -265,6 +265,8 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     check_interrupt(c, me)?;
     let id = blop::submit(c, op, deadline, deadlockable);
     let r = park(c, me, id);
+    // this thread again from its root: `me` may have moved while it was switched out (its stack is not a root)
+    let me = cur(c);
     let out = blop::take(c, id);
     // a notify_one this thread got but will not act on goes to the next waiter
     if r.is_err() || th(c, me).interrupted(c) { if let (Some(Op::Wake(k)), Ok(_)) = &out { pass_on(c, *k); } }
@@ -272,31 +274,34 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     check_interrupt(c, me)?;
     Ok(out)
 }
+/// `me` (the current thread) is read again from CURRENT after every switch: a moving collection may have moved it.
 fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
     if !is_main(c) {
+        let mut me = me;
         while !blop::is_done(c, id) && !th(c, me).interrupted(c) {
             let r = th_mut(c, me);
             r.blop = Some(id); r.waiting = true;
             crate::fiber::thread_switch_out(c);
+            me = cur(c);
             let r = th_mut(c, me);
             r.blop = None; r.waiting = false;
         }
         return Ok(());
     }
     th_mut(c, me).waiting = true;
-    let r = schedule(c, me, id);
-    th_mut(c, me).waiting = false;
+    let r = schedule(c, id);
+    th_mut(c, cur(c)).waiting = false;
     r
 }
 /// The main thread's loop while it waits on `id`: trap handlers, the runnable threads, and the
 /// engine's pump (the only place the interpreter sleeps) when nobody can run.
-fn schedule(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
+fn schedule(c: &mut Ctx, id: Id) -> Result<(), Esc> {
     loop {
         run_unblocks(c)?;
-        if blop::is_done(c, id) || th(c, me).interrupted(c) { return Ok(()); }
+        if blop::is_done(c, id) || th(c, cur(c)).interrupted(c) { return Ok(()); }
         if crate::builtins::process::signals_pending() {
             crate::builtins::process::run_pending_signals(c)?;
-            if blop::is_done(c, id) || th(c, me).interrupted(c) { return Ok(()); }
+            if blop::is_done(c, id) || th(c, cur(c)).interrupted(c) { return Ok(()); }
         }
         if run_pass(c)? { blop::pump(c, false); continue; }
         if !blop::can_finish_alone(c) && !IGNORE_DEADLOCK.load(Relaxed) { let m = deadlock_message(c, id); return err(c, C_FATAL.get(c), m); }
