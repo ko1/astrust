@@ -248,15 +248,22 @@ fn k_itself(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
 
 pub fn obj_dup(c: &mut Ctx, slf: Value, clone: bool, freeze: Option<bool>) -> RV {
     if !slf.is_heap() { return Ok(slf); }
+    // slot 0: slf, slot 1: the copy.  Everything after the copy is made is a GC point (docs/gc_moving_1c.md)
+    c.park(2, |c, p| { p.set(0, slf); obj_dup_parked(c, p, clone, freeze) })
+}
+fn obj_dup_parked(c: &mut Ctx, p: crate::gc::Park<'_>, clone: bool, freeze: Option<bool>) -> RV {
+    let slf = p.get(0);   // good until the copy is allocated
     // the copied payload is built before the allocation; slf (a local) keeps its Values alive
     let body = match c.body_of(slf) {
         Body::Object(iv) => Body::Object(iv.clone()),
         Body::String(s) => Body::String(s.clone()),
         Body::Array(a) => Body::Array(a.clone()),
         Body::Hash(_) => {
+            let k = real_class_of(c, slf);
             let n = c.hash_dup(slf);
-            obj_set_klass(n, real_class_of(c, slf));
-            return finish_dup(c, slf, n, clone, freeze);
+            obj_set_klass(n, k);
+            p.set(1, n);
+            return finish_dup(c, p, clone, freeze);
         }
         Body::Float(f) => Body::Float(*f),
         Body::Bignum(b) => Body::Bignum(b.clone()),
@@ -265,48 +272,52 @@ pub fn obj_dup(c: &mut Ctx, slf: Value, clone: bool, freeze: Option<bool>) -> RV
         Body::Method(m) => Body::Method(Box::new(MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner })),
         Body::Class(_) => {
             let n = crate::builtins::module::clone_class(c, slf)?;
-            return finish_dup(c, slf, n, clone, freeze);
+            p.set(1, n);
+            return finish_dup(c, p, clone, freeze);
         }
         Body::Env(v, p) => Body::Env(v.clone(), *p),
         Body::Data(_) => {
-            if let Some(n) = crate::builtins::dup_data(c, slf)? { return finish_dup(c, slf, n, clone, freeze); }
-            return type_err(c, format!("allocator undefined for {}", class_path(c, real_class_of(c, slf))));
+            if let Some(n) = crate::builtins::dup_data(c, slf)? { p.set(1, n); return finish_dup(c, p, clone, freeze); }
+            let k = real_class_of(c, p.get(0));
+            return type_err(c, format!("allocator undefined for {}", class_path(c, k)));
         }
         Body::Free(_) => unreachable!(),
     };
     let n = c.alloc(real_class_of(c, slf), body);
     if is_proc(n) { c.proc_data_mut(n).blk.proc_val.set(n); }
-    finish_dup(c, slf, n, clone, freeze)
+    p.set(1, n);
+    finish_dup(c, p, clone, freeze)
 }
 
-fn finish_dup(c: &mut Ctx, slf: Value, n: Value, clone: bool, freeze: Option<bool>) -> RV {
-    crate::builtins::misc::copy_finalizer(c, slf, n)?;
-    if obj_flags(slf) & FL_PRIVATE_CALL != 0 { obj_set_flags(n, FL_PRIVATE_CALL); }   // an ivar in CRuby
-    if obj_flags(slf) & FL_EXIVAR != 0 { for (k, v) in ivar_list(c, slf) { ivar_set_raw(c, n, k, v); } }
+// slf and the copy are read from the park at each use: every call here may collect
+fn finish_dup(c: &mut Ctx, p: crate::gc::Park<'_>, clone: bool, freeze: Option<bool>) -> RV {
+    crate::builtins::misc::copy_finalizer(c, p.get(0), p.get(1))?;
+    if obj_flags(p.get(0)) & FL_PRIVATE_CALL != 0 { obj_set_flags(p.get(1), FL_PRIVATE_CALL); }   // an ivar in CRuby
+    if obj_flags(p.get(0)) & FL_EXIVAR != 0 { for (k, v) in ivar_list(c, p.get(0)) { ivar_set_raw(c, p.get(1), k, v); } }
     if clone {
         // singleton class copy
-        let k = obj_klass(slf);
-        if c.class(k).is_singleton && !is_class_or_module(slf) { clone_singleton(c, k, n); }
+        let k = obj_klass(p.get(0));
+        if c.class(k).is_singleton && !is_class_or_module(p.get(0)) { clone_singleton(c, k, p.get(1)); }
     }
-    if obj_flags(slf) & FL_KWHASH != 0 { obj_set_flags(n, FL_KWHASH); }
+    if obj_flags(p.get(0)) & FL_KWHASH != 0 { obj_set_flags(p.get(1), FL_KWHASH); }
     let mid = if clone { s::mid_initialize_clone } else { s::mid_initialize_dup };
-    let me = lookup_method(c, class_of(n), mid);
+    let me = lookup_method(c, class_of(p.get(1)), mid);
     if !me.is_null() && !matches!(me_kind(c, me), Some(MKind::Cfunc(..))) {
-        if clone && freeze.is_some() { call_init_clone_kw(c, n, slf, mid, freeze.unwrap_or(false))?; }
-        else { funcall(c, n, mid, &[slf], std::ptr::null())?; }
+        if clone && freeze.is_some() { call_init_clone_kw(c, p.get(1), p.get(0), mid, freeze.unwrap_or(false))?; }
+        else { funcall(c, p.get(1), mid, &[p.get(0)], std::ptr::null())?; }
     } else {
-        funcall(c, n, s::initialize_copy, &[slf], std::ptr::null())?;
+        funcall(c, p.get(1), s::initialize_copy, &[p.get(0)], std::ptr::null())?;
     }
     if clone {
-        let fz = freeze.unwrap_or(obj_flags(slf) & FL_FROZEN != 0);
-        if fz { obj_set_flags(n, FL_FROZEN); } else { obj_clear_flags(n, FL_FROZEN); }
-        if freeze.is_none() { obj_set_flags(n, obj_flags(slf) & FL_CHILLED_ANY); }
-        let k = obj_klass(n);
-        if c.class(k).is_singleton && c.class(k).attached == n && !is_class_or_module(n) {
+        let fz = freeze.unwrap_or(obj_flags(p.get(0)) & FL_FROZEN != 0);
+        if fz { obj_set_flags(p.get(1), FL_FROZEN); } else { obj_clear_flags(p.get(1), FL_FROZEN); }
+        if freeze.is_none() { obj_set_flags(p.get(1), obj_flags(p.get(0)) & FL_CHILLED_ANY); }
+        let k = obj_klass(p.get(1));
+        if c.class(k).is_singleton && c.class(k).attached == p.get(1) && !is_class_or_module(p.get(1)) {
             if fz { obj_set_flags(k, FL_FROZEN); } else { obj_clear_flags(k, FL_FROZEN); }
         }
     }
-    Ok(n)
+    Ok(p.get(1))
 }
 
 /// The copy n's singleton class with k's methods, modules and constants (n, new, parked while it is made).

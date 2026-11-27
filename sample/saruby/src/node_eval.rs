@@ -1050,7 +1050,7 @@ pub fn EVAL_node_call_blk<D_recv: Disp, D_args: DispList, H_line: crate::vm::Lin
                 c.set_sp(bb, 2);
                 c.frame = if share { &mut bfr.h } else { frp };
                 let a = [if k > 0 { base[2].get() } else { NIL }, if k > 1 { base[3].get() } else { NIL }];
-                let r = iter_loop(c, it, r0, &a[..k.min(2)], &base[1], &mut |c: &mut Ctx, v: &[Value]| {
+                let r = iter_loop(c, it, &base[0], &a[..k.min(2)], &base[1], &mut |c: &mut Ctx, v: &[Value]| {
                     put_args(c, bb, bfp, np, v);
                     // a step starts at the block's line
                     if share { c.frame_mut().pos = Pos::info(&blk.info.line); }
@@ -1122,9 +1122,9 @@ pub fn EVAL_node_call_x<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineH
         base[1].set(tmp);
         for i in 0..<D_args as DispList>::len(args) {
             let v = <D_args as DispList>::nth(c, args, i, fp)?;
-            srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
+            srb_callx_arg(c, ci, i, v, &base[1], &base[2], &mut blkv)?;
         }
-        tmp
+        base[1].get()
     };
     line.store(c.frame_mut());
     if splat1 { return srb_call_splat1(c, cc, mid, base, tmp, ci, flags, fp); }
@@ -1170,10 +1170,10 @@ pub fn EVAL_node_super<D_args: DispList, H_line: crate::vm::LineHole>(c: &mut Ct
     let mut blkv = NIL;
     for i in 0..<D_args as DispList>::len(args) {
         let v = <D_args as DispList>::nth(c, args, i, fp)?;
-        srb_callx_arg(c, ci, i, v, tmp, &base[2], &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, &base[1], &base[2], &mut blkv)?;
     }
     line.store(c.frame_mut());
-    srb_super(c, base, tmp, base[2].get(), blkv, ci, fp, zsuper)
+    srb_super(c, base, base[1].get(), base[2].get(), blkv, ci, fp, zsuper)
 }
 
 
@@ -1215,9 +1215,9 @@ pub fn EVAL_node_yield_x<D_args: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, args
     let mut blkv = NIL;
     for i in 0..<D_args as DispList>::len(args) {
         let v = <D_args as DispList>::nth(c, args, i, fp)?;
-        srb_callx_arg(c, ci, i, v, tmp, &base[1], &mut blkv)?;
+        srb_callx_arg(c, ci, i, v, &base[0], &base[1], &mut blkv)?;
     }
-    let r = srb_yield_x(c, tmp, base[1].get());
+    let r = srb_yield_x(c, base[0].get(), base[1].get());
     c.set_sp(base, 0);
     r
 }

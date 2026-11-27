@@ -871,22 +871,27 @@ fn thread_setup_checked(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<()
 }
 // t is rooted by the caller; the start Array's parts parked while the next one is made
 fn thread_setup(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
-    let (pri, ractor, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
+    let (_, _, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
     if group != NIL && is_frozen(group) { return err(c, c.vm().c_thread_error.get(), "can't start a new thread (frozen ThreadGroup)"); }
-    let (p, start) = c.park(2, |c, q| {
+    // slot 2: the new Thread (the allocations below may move it)
+    c.park(3, |c, q| {
+        q.set(2, t);
         q.set(0, block_to_proc(c, b)?);
         q.set(1, crate::fiber::start_args(c, a));
         // the new thread gets a copy of the creating fiber's storage (rb_fiber_inherit_storage)
         let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
-        Ok((q.get(0), c.ary_new_from(&[q.get(0), q.get(1), storage])))
+        let start = c.ary_new_from(&[q.get(0), q.get(1), storage]);
+        // rb_thread_to_s shows the block's location
+        let loc = crate::builtins::proc::proc_location(c, q.get(0)).map(|(f, l)| format!("{}:{}", f, l)).unwrap_or_default();
+        // read after the last allocation: the creating thread's Values may have moved
+        let (pri, ractor, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
+        let r = th_mut(c, q.get(2));
+        r.start = start; r.loc = loc; r.priority = pri; r.ractor = ractor; r.group = group; r.inited = true;
+        r.serial = SERIAL.fetch_add(1, Relaxed);
+        let l = LIST.get(c);
+        c.ary_push(l, q.get(2));
+        Ok(())
     })?;
-    // rb_thread_to_s shows the block's location
-    let loc = crate::builtins::proc::proc_location(c, p).map(|(f, l)| format!("{}:{}", f, l)).unwrap_or_default();
-    let r = th_mut(c, t);
-    r.start = start; r.loc = loc; r.priority = pri; r.ractor = ractor; r.group = group; r.inited = true;
-    r.serial = SERIAL.fetch_add(1, Relaxed);
-    let l = LIST.get(c);
-    c.ary_push(l, t);
     COOP.fetch_add(1, Relaxed);
     timer_run(true);
     Ok(())

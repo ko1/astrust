@@ -732,6 +732,11 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
     }
     let k = obj_klass(v);
     if c.class(k).is_singleton && c.class(k).attached == v { return k; }
+    // v in a slot: making the classes below may collect and v may move (classes do not)
+    c.park_low(1, |c, p| { p.set(0, v); singleton_class_new(c, p, k) })
+}
+fn singleton_class_new(c: &mut Ctx, p: crate::gc::Park<'_>, k: Value) -> Value {
+    let v = p.get(0);
     let vm = vm();
     let is_class = is_class_or_module(v) && !c.class(v).is_module;
     // make_metaclass: the superclass's metaclass (Class for a root); an object's: its class
@@ -744,9 +749,10 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
     // metaclass is referred to by nothing until v's klass is set
     let mk = if is_class {
         if k == v { NIL } else { singleton_class(c, k) }
-    } else { let r = real_class_of(c, v); singleton_class(c, r) };
+    } else { let r = real_class_of(c, p.get(0)); singleton_class(c, r) };
     let a = c.class(superclass).alloc;
     let meta = alloc_class(c, vm.c_class.get(), superclass, false, a);
+    let v = p.get(0);   // no GC point from here on
     c.class_mut(meta).is_singleton = true;
     c.class_mut(meta).attached = v;
     let mk = if is_class && k == v { meta } else { mk };
@@ -1858,13 +1864,15 @@ pub fn exc_bt(c: &mut Ctx, e: Value) -> Value {
     let Some(raw) = c.data::<RawBt>(v) else { return v };
     let lines = format_frames_n(c, &raw.frames, raw.skip, usize::MAX, false).unwrap_or_default();
     // both Arrays parked while the lines' Strings are made
-    c.park_low(2, |c, p| {
+    // slots 2, 3: the exception and its raw backtrace (the allocations below may move them)
+    c.park_low(4, |c, p| {
+        p.set(2, e); p.set(3, v);
         p.set(0, c.ary_new_capa(lines.len()));
         p.set(1, c.ary_new_capa(lines.len()));
         for l in &lines { let s = c.str_new(l.to_string().as_bytes()); c.ary_push(p.get(0), s); c.ary_push(p.get(1), nid_value(l.nid)); }
-        ivar_set_raw(c, e, s::bt, p.get(0));
-        ivar_set_raw(c, e, intern(b"__bt_nids"), p.get(1));
-        crate::builtins::exception::keep_raw_bt(c, e, v);
+        ivar_set_raw(c, p.get(2), s::bt, p.get(0));
+        ivar_set_raw(c, p.get(2), intern(b"__bt_nids"), p.get(1));
+        crate::builtins::exception::keep_raw_bt(c, p.get(2), p.get(3));
         p.get(0)
     })
 }

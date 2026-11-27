@@ -15,6 +15,8 @@ use crate::symbol::{intern, intern_str, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
 use crate::gc::{kept, result_slot};
+use crate::args::{Args, Rooted};
+use crate::{cfa, cfa_pairs};
 use std::io::Write;
 
 // ---- output ---------------------------------------------------------------------------
@@ -328,36 +330,38 @@ fn k_print(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV {
     Ok(NIL)
 }
 
-fn k_p(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_p, |c, a, _b| {
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
-    if so != c.vm().stdout.get() || stdout_slow() { return p_dyn(c, args); }
+    if so != c.vm().stdout.get() || stdout_slow() { return p_dyn(c, a); }
     let mut out = vec![];
-    for &a in args { let s = inspect_value(c, a)?; out.extend_from_slice(&c.str_bytes(s)); out.push(b'\n'); }
+    for i in 0..a.len() { let s = inspect_value(c, a.arg(i).v(c))?; out.extend_from_slice(&c.str_bytes(s)); out.push(b'\n'); }
     // rb_p_result flushes $stdout (a SIGPIPE kill must not lose it)
     out_write(&out); out_flush(); out_check(c)?;
-    Ok(match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) })
-}
+    Ok(match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => c.ary_new_from(&a.vals(c)) })
+});
 
 /// rb_p_write for each object, then rb_p_result's flush of a File $stdout.
 #[cold]
-fn p_dyn(c: &mut Ctx, args: &[Value]) -> RV {
+fn p_dyn(c: &mut Ctx, a: Args<'_>) -> RV {
     use crate::builtins::io;
-    let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
-    let is_io = c.data::<io::RIo>(so).is_some();
+    // $stdout is read from its root at each use: every step below may collect
+    fn so(c: &Ctx) -> Value { *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get()) }
+    let is_io = c.data::<io::RIo>(so(c)).is_some();
     // slots (parks under feature precise): the inspected String while the newline is made, the newline
-    for &a in args {
+    for i in 0..a.len() {
         result_slot(c, |c, s0| result_slot(c, |c, s1| {
-            let s = inspect_value(c, a)?;
+            let s = inspect_value(c, a.arg(i).v(c))?;
             s0.set(s);
             let rs = c.str_new_enc(b"\n", ENC_ASCII);
             s1.set(rs);
             let w = [kept(s0, s), kept(s1, rs)];
-            if is_io && !io::dyn_write(c, so) { funcall(c, so, intern(b"write"), &w, std::ptr::null())?; } else { io::writev_dyn(c, so, &w)?; }
+            let o = so(c);
+            if is_io && !io::dyn_write(c, o) { funcall(c, o, intern(b"write"), &w, std::ptr::null())?; } else { io::writev_dyn(c, o, &w)?; }
             Ok(())
         }))?;
     }
-    if is_io { funcall(c, so, intern(b"flush"), &[], std::ptr::null())?; }
-    Ok(match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) })
+    if is_io { funcall(c, so(c), intern(b"flush"), &[], std::ptr::null())?; }
+    Ok(match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => c.ary_new_from(&a.vals(c)) })
 }
 
 fn k_putc(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
@@ -1365,7 +1369,7 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
             let feat = if crate::builtins::prelude::has_lib(&base) { format!("{}.rb", base) } else { base.clone() };
             if c.ary(lf).iter().any(|&x| is_string(x) && (c.str_bytes(x) == base.as_bytes() || c.str_bytes(x) == feat.as_bytes())) { return Ok(FALSE); }
             let key = c.str_new(feat.as_bytes());
-            c.ary_push(lf, key);
+            c.ary_push(c.vm().loaded_features.get(), key);
             crate::builtins::prelude::load_feature(c, &base)?;
             return Ok(TRUE);
         }
@@ -1398,8 +1402,7 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
     crate::builtins::blop::notify(c, loading_key(&key));
     r?;
     let ks = c.str_new(key.as_bytes());
-    let lf = c.vm().loaded_features.get();
-    c.ary_push(lf, ks);
+    c.ary_push(c.vm().loaded_features.get(), ks);
     REALPATHS.with_borrow_mut(|r| r.push((key, real)));
     Ok(TRUE)
 }
@@ -1760,6 +1763,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
+    cfa_pairs!(k_p);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);

@@ -784,13 +784,13 @@ pub fn match_at_gpos_e(c: &Ctx, re: Value, bytes: &[u8], pos: usize, gpos: usize
 
 pub fn match_new(c: &mut Ctx, re: Value, s: Value, groups: Vec<Option<(usize, usize)>>) -> Value {
     // CRuby's MatchData keeps a frozen snapshot: a String changed after the match must not move its groups
-    if is_frozen(s) { return c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: s, groups }))); }
-    // the snapshot parked while the MatchData is allocated
-    c.park_low(1, |c, p| {
-        let d = c.str_dup(s);
-        obj_set_flags(d, FL_FROZEN);
+    // slot 0: the snapshot, slot 1: the Regexp.  The payload is made inside the allocation, after any collection,
+    // so it reads both from their slots
+    c.park_low(2, |c, p| {
+        p.set(1, re);
+        let d = if is_frozen(s) { s } else { let d = c.str_dup(s); obj_set_flags(d, FL_FROZEN); d };
         p.set(0, d);
-        c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: p.get(0), groups })))
+        c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: p.get(1), str: p.get(0), groups })))
     })
 }
 

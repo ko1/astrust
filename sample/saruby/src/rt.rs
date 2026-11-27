@@ -940,33 +940,33 @@ pub fn make_block(c: &mut Ctx, is: &'static Iseq, fp: Fp) -> Block {
     }
 }
 
-/// One argument of a general call into tmp (rooted by the caller).  `kw` is a staged slot of the caller: the
+/// One argument of a general call into the Array in slot `tmp` (read at each use: every step may collect).  `kw` is a staged slot of the caller: the
 /// keywords Hash lives there while later arguments run.  A keyword argument stays on tmp's end while it is merged.
-pub fn srb_callx_arg(c: &mut Ctx, ci: CiRef, i: usize, v: Value, tmp: Value, kw: &crate::slots::Slot, blkv: &mut Value) -> Result<(), Esc> {
+pub fn srb_callx_arg(c: &mut Ctx, ci: CiRef, i: usize, v: Value, tmp: &crate::slots::Slot, kw: &crate::slots::Slot, blkv: &mut Value) -> Result<(), Esc> {
     match ci.kinds[i] {
-        AK_ARG => { c.ary_push(tmp, v); }
+        AK_ARG => { c.ary_push(tmp.get(), v); }
         AK_SPLAT => {
             let a = splat_to_array(c, v)?;
             let n = c.ary(a).len();
-            for j in 0..n { let x = c.ary(a)[j]; c.ary_push(tmp, x); }
+            for j in 0..n { let x = c.ary(a)[j]; c.ary_push(tmp.get(), x); }
             // a ruby2_keywords hash at the end of a splat is passed as keywords (still on tmp while copied)
             if n > 0 {
                 let last = c.ary(a)[n - 1];
                 if is_hash(last) && obj_flags(last) & FL_KWHASH != 0 && kw.get() == NIL {
                     kw.set(c.hash_new());
-                    let last = *c.ary(tmp).last().unwrap_or(&NIL);
+                    let last = *c.ary(tmp.get()).last().unwrap_or(&NIL);
                     crate::hash::hash_copy_entries(c, kw.get(), last)?;
-                    c.ary_mut(tmp).pop();
+                    c.ary_mut(tmp.get()).pop();
                 }
             }
         }
         AK_KW | AK_KWSPLAT => {
             if ci.kinds[i] == AK_KWSPLAT && v == NIL { if kw.get() == NIL { kw.set(c.hash_new()); } return Ok(()); }
-            c.ary_push(tmp, v);
+            c.ary_push(tmp.get(), v);
             if kw.get() == NIL { kw.set(c.hash_new()); }
-            let v = *c.ary(tmp).last().unwrap_or(&NIL);
+            let v = *c.ary(tmp.get()).last().unwrap_or(&NIL);
             let r = srb_hash_merge_kw(c, kw.get(), v);
-            c.ary_mut(tmp).pop();
+            c.ary_mut(tmp.get()).pop();
             r?;
         }
         _ => { *blkv = v; }
@@ -1064,8 +1064,8 @@ pub fn srb_call_splat1(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, v: Valu
         let v = base[2].get();
         base[2].set(NIL);
         let mut blkv = NIL;
-        srb_callx_arg(c, ci, 0, v, tmp, &base[2], &mut blkv)?;
-        return srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp);
+        srb_callx_arg(c, ci, 0, v, &base[1], &base[2], &mut blkv)?;
+        return srb_call_x(c, cc, mid, base, base[1].get(), base[2].get(), blkv, ci, flags, fp);
     }
     stack_check(c, n + 4)?;
     base[1].set(v);
