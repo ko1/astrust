@@ -662,22 +662,27 @@ impl Loader<'_> {
             b'e' => {
                 let path = self.unique(c)?;
                 let m = path_to_class(c, &path)?;
-                let extmod = if extmod == NIL { c.ary_new() } else { extmod };
-                let v;
-                if !c.class(m).is_module {
-                    v = self.object0(c, true, None, NIL)?;
-                    let k = obj_klass(v);
-                    if !v.is_heap() || k != m || c.class(k).is_singleton {
-                        let kn = class_path(c, class_of(v));
-                        return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
+                // a new extmod list is only in this frame: its slot under feature precise
+                let v = crate::gc::result_slot(c, |c, es| {
+                    let extmod = if extmod == NIL { c.ary_new() } else { extmod };
+                    es.set(extmod);
+                    let v;
+                    if !c.class(m).is_module {
+                        v = self.object0(c, true, None, NIL)?;
+                        let k = obj_klass(v);
+                        if !v.is_heap() || k != m || c.class(k).is_singleton {
+                            let kn = class_path(c, class_of(v));
+                            return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
+                        }
+                        let sk = singleton_class(c, v);
+                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
+                    } else {
+                        c.ary_push(extmod, m);
+                        v = self.object0(c, true, None, extmod)?;
+                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, v, m2)?; }
                     }
-                    let sk = singleton_class(c, v);
-                    while let Some(m2) = c.ary_mut(extmod).pop() { crate::vm::prepend_module(c, sk, m2); }
-                } else {
-                    c.ary_push(extmod, m);
-                    v = self.object0(c, true, None, extmod)?;
-                    while let Some(m2) = c.ary_mut(extmod).pop() { extend_object(c, v, m2)?; }
-                }
+                    Ok(v)
+                })?;
                 self.leave(c, v, partial)?
             }
             b'C' => {
