@@ -550,7 +550,7 @@ fn poison_klass() -> Value {
 /// GC.__check_rooting(mode), gc_check builds: the harness self-test (docs/gc_moving.md 2.5).
 /// 0: a String parked across allocations (survives); 1: held in a Rust local inside a precise zone
 /// (must fault under SARUBY_GC_STRESS=1); 2: in a local outside any zone (the stack scan keeps it);
-/// 3: sp moved below a live park (must abort, docs/gc_moving.md 12.3).
+/// 3: sp moved below a live park (must abort, docs/gc_moving.md 12.3); 4 (GC=copy): gc::fixed's husk (a use must fault).
 #[cfg(feature = "gc_check")]
 pub fn check_rooting(c: &mut Ctx, _s: Value, a: &[Value], _b: crate::vm::Blk) -> crate::vm::RV {
     fn churn(c: &mut Ctx) { for _ in 0..64 { std::hint::black_box(c.str_new(b"churn churn churn churn churn churn")); } }
@@ -561,6 +561,9 @@ pub fn check_rooting(c: &mut Ctx, _s: Value, a: &[Value], _b: crate::vm::Blk) ->
         1 => precise(c, |c| { let s = c.str_new(b"local"); churn(c); Ok(reread(c, std::hint::black_box(s))) }),
         // koruby's P1: sp reset to a mark taken before a live park (must abort: check_park)
         3 => { let m = c.sp_mark(); c.park(1, |c, _p| { c.sp_reset(m); Ok(NIL) }) }
+        // the husk gc::fixed leaves, returned as if still referred to: any use must fault (GC=copy)
+        #[cfg(feature = "gc-copy")]
+        4 => { let s = c.str_new(b"husk"); let _ = fixed(c, s); Ok(s) }
         _ => { let s = c.str_new(b"conservative"); churn(c); Ok(reread(c, std::hint::black_box(s))) }
     }
 }
