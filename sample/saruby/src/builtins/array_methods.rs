@@ -787,26 +787,33 @@ fn includes_by_eql(c: &mut Ctx, ary: Value, x: Value) -> Result<bool, Esc> {
 }
 // array.c's set operations: arrays up to SMALL_ARRAY_LEN are scanned with rb_eql, longer ones hashed
 const SMALL_ARRAY_LEN: usize = 16;
+// the Hash parked while the elements' #hash / #eql? run (o is the caller's)
 fn ary_set_hash(c: &mut Ctx, o: Value) -> RV {
-    let h = c.hash_new();
-    let mut i = 0;
-    while i < c.ary_len(o) { let x = c.ary_get(o, i); hash_add_new(c, h, x, x)?; i += 1; }
-    Ok(h)
+    c.park(1, |c, q| {
+        q.set(0, c.hash_new());
+        let mut i = 0;
+        while i < c.ary_len(o) { let x = c.ary_get(o, i); hash_add_new(c, q.get(0), x, x)?; i += 1; }
+        Ok(q.get(0))
+    })
 }
-cfn!(a_minus, |c, slf, a, blk| {
+// Array#- / #& / #intersect?: the converted argument, the result and the Hash parked (#to_ary, #hash and #eql? run)
+cfn!(a_minus, |c, slf, a, blk| c.park(3, |c, q| {
     let o = expect_array(c, a[0])?;
+    q.set(0, o);
     if c.ary_len(o) == 0 { return Ok(c.ary_from_vec(c.ary(slf).to_vec())); }
     let out = c.ary_new();
+    q.set(1, out);
     if c.ary_len(slf) <= SMALL_ARRAY_LEN || c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
         while let Some(&x) = c.ary(slf).get(i) { if !includes_by_eql(c, o, x)? { c.ary_push(out, x); } i += 1; }
         return Ok(out);
     }
     let h = ary_set_hash(c, o)?;
+    q.set(2, h);
     let mut i = 0;
     while let Some(&x) = c.ary(slf).get(i) { if hash_lookup(c, h, x)?.is_none() { c.ary_push(out, x); } i += 1; }
     Ok(out)
-});
+}));
 // rb_ary_difference_multi
 // Precise: p = self and the arguments, each replaced by its Array or its Hash; q0 = the result, q1 = the element.
 cfn!(a_difference, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(2, |c, q| {
@@ -843,9 +850,11 @@ cfn!(a_mul, |c, slf, a, blk| {
     let v = c.ary(slf);
     Ok(c.ary_from_vec(v.iter().copied().cycle().take(v.len() * n as usize).collect()))
 });
-cfn!(a_and, |c, slf, a, blk| {
+cfn!(a_and, |c, slf, a, blk| c.park(3, |c, q| {
     let o = expect_array(c, a[0])?;
+    q.set(0, o);
     let out = c.ary_new();
+    q.set(1, out);
     if c.ary_len(slf) == 0 || c.ary_len(o) == 0 { return Ok(out); }
     if c.ary_len(slf) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
@@ -857,13 +866,16 @@ cfn!(a_and, |c, slf, a, blk| {
         return Ok(out);
     }
     let h = ary_set_hash(c, o)?;
+    q.set(2, h);
     let mut i = 0;
     while let Some(&x) = c.ary(slf).get(i) { i += 1; if hash_delete(c, h, x)?.is_some() { c.ary_push(out, x); } }
     Ok(out)
-});
-cfn!(a_intersection, |c, slf, a, blk| { let mut cur = c.ary_from_vec(c.ary(slf).to_vec()); for &x in a { cur = a_and(c, cur, &[x], blk)?; } Ok(cur) });
-cfn!(a_intersect_p, |c, slf, a, blk| {
+}));
+// the running result parked across each a_and
+cfn!(a_intersection, |c, slf, a, blk| c.park(1, |c, q| { q.set(0, c.ary_from_vec(c.ary(slf).to_vec())); for &x in a { let r = a_and(c, q.get(0), &[x], blk)?; q.set(0, r); } Ok(q.get(0)) }));
+cfn!(a_intersect_p, |c, slf, a, blk| c.park(2, |c, q| {
     let o = expect_array(c, a[0])?;
+    q.set(0, o);
     if c.ary_len(slf) == 0 || c.ary_len(o) == 0 { return Ok(FALSE); }
     if c.ary_len(slf) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
@@ -872,10 +884,11 @@ cfn!(a_intersect_p, |c, slf, a, blk| {
     }
     let (short, long) = if c.ary_len(slf) > c.ary_len(o) { (o, slf) } else { (slf, o) };
     let h = ary_set_hash(c, short)?;
+    q.set(1, h);
     let mut i = 0;
     while let Some(&x) = c.ary(long).get(i) { i += 1; if hash_lookup(c, h, x)?.is_some() { return Ok(TRUE); } }
     Ok(FALSE)
-});
+}));
 /// rb_ary_union: append the elements of `ary` not yet in `out` (rb_eql scan)
 fn union_scan(c: &mut Ctx, out: Value, ary: Value) -> Result<(), Esc> {
     let mut i = 0;
