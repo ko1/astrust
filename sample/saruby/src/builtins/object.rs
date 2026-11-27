@@ -286,27 +286,14 @@ fn finish_dup(c: &mut Ctx, slf: Value, n: Value, clone: bool, freeze: Option<boo
     if clone {
         // singleton class copy
         let k = obj_klass(slf);
-        if c.class(k).is_singleton && !is_class_or_module(slf) {
-            let sk = singleton_class(c, n);
-            // entries owned by the copy (rb_singleton_class_clone: Method#owner is the new singleton class)
-            let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter().filter_map(|(a, b)| c.me_ref(*b).map(|o| (*a, o.derive(sk, o.visi, if o.orig_owner == k { sk } else { o.orig_owner })))).collect();
-            let nt = &mut c.class_mut(sk).mtbl;
-            for (m, e) in mt { nt.insert(m, Box::into_raw(Box::new(e))); }
-            let inc = c.class(k).includes.clone();
-            for m in inc { include_module_c(c, sk, m); }
-            let cs: Vec<(Sym, Value)> = c.class(k).consts.iter().map(|(a, b)| (*a, *b)).collect();
-            for (n, v) in cs { c.class_mut(sk).consts.insert(n, v); }
-        }
+        if c.class(k).is_singleton && !is_class_or_module(slf) { clone_singleton(c, k, n); }
     }
     if obj_flags(slf) & FL_KWHASH != 0 { obj_set_flags(n, FL_KWHASH); }
     let mid = if clone { s::mid_initialize_clone } else { s::mid_initialize_dup };
     let me = lookup_method(c, class_of(n), mid);
     if !me.is_null() && !matches!(me_kind(c, me), Some(MKind::Cfunc(..))) {
-        if clone && freeze.is_some() {
-            let h = c.hash_new();
-            hash_aset(c, h, crate::vm::sym_value("freeze"), Value::bool(freeze.unwrap()))?;
-            funcall_kw(c, n, mid, &[slf, h], std::ptr::null(), true)?;
-        } else { funcall(c, n, mid, &[slf], std::ptr::null())?; }
+        if clone && freeze.is_some() { call_init_clone_kw(c, n, slf, mid, freeze.unwrap_or(false))?; }
+        else { funcall(c, n, mid, &[slf], std::ptr::null())?; }
     } else {
         funcall(c, n, s::initialize_copy, &[slf], std::ptr::null())?;
     }
@@ -322,6 +309,35 @@ fn finish_dup(c: &mut Ctx, slf: Value, n: Value, clone: bool, freeze: Option<boo
     Ok(n)
 }
 
+/// The copy n's singleton class with k's methods, modules and constants (n, new, parked while it is made).
+#[cold]
+#[inline(never)]
+fn clone_singleton(c: &mut Ctx, k: Value, n: Value) {
+    c.park_low(1, |c, p| {
+        p.set(0, n);
+        let sk = singleton_class(c, n);
+        // entries owned by the copy (rb_singleton_class_clone: Method#owner is the new singleton class)
+        let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter().filter_map(|(a, b)| c.me_ref(*b).map(|o| (*a, o.derive(sk, o.visi, if o.orig_owner == k { sk } else { o.orig_owner })))).collect();
+        let nt = &mut c.class_mut(sk).mtbl;
+        for (m, e) in mt { nt.insert(m, Box::into_raw(Box::new(e))); }
+        let inc = c.class(k).includes.clone();
+        for m in inc { include_module_c(c, sk, m); }
+        let cs: Vec<(Sym, Value)> = c.class(k).consts.iter().map(|(a, b)| (*a, *b)).collect();
+        for (n, v) in cs { c.class_mut(sk).consts.insert(n, v); }
+    })
+}
+/// n.initialize_clone(slf, freeze: f) (n, new, parked while the keywords are made)
+#[cold]
+#[inline(never)]
+fn call_init_clone_kw(c: &mut Ctx, n: Value, slf: Value, mid: Sym, f: bool) -> Result<(), Esc> {
+    c.park(1, |c, p| {
+        p.set(0, n);
+        let h = c.hash_new();
+        hash_aset(c, h, crate::vm::sym_value("freeze"), Value::bool(f))?;
+        funcall_kw(c, p.get(0), mid, &[slf, h], std::ptr::null(), true)?;
+        Ok(())
+    })
+}
 pub(crate) fn k_dup(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { obj_dup(c, slf, false, None) }
 pub(crate) fn k_clone(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mut fz = None;

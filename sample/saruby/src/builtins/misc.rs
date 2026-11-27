@@ -374,9 +374,13 @@ pub fn copy_finalizer(c: &mut Ctx, from: Value, to: Value) -> Result<(), Esc> {
     let t = FIN_TABLE.get(c);
     let Some(fs) = hash_get_opt(c, t, from)? else { return Ok(()) };
     let v = c.ary(fs).to_vec();
-    let n = c.ary_from_vec(v);
-    c.ary_mut(n)[0] = Value::fix(object_id(to) as i64);
-    hash_set(c, t, to, n)
+    // the copy (new) parked while its finalizer list is made
+    c.park(1, |c, p| {
+        p.set(0, to);
+        let n = c.ary_from_vec(v);
+        c.ary_mut(n)[0] = Value::fix(object_id(p.get(0)) as i64);
+        hash_set(c, t, p.get(0), n)
+    })
 }
 /// Where a finalizer's exception is reported: the current frame, CRuby's gc.rb line, or the script (exit).
 #[derive(Clone, Copy)]
