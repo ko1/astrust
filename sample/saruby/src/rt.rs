@@ -55,7 +55,7 @@ pub const R_TRUE_EQQ: u64 = 1 << 35;
 pub const R_FALSE_EQQ: u64 = 1 << 36;
 pub const R_STR_EQQ: u64 = 1 << 37;
 pub const R_STR_EQ: u64 = 1 << 40;
-// ! of nil / true / false / Integer / Float / Symbol (node_not decides it for them without a lookup)
+// ! of nil / true / false / Integer / Float / Symbol (node_opt_not decides it for them without a lookup)
 pub const R_IMM_NOT: u64 = 1 << 41;
 // to_s of Integer / Symbol / nil in an interpolation (srb_tostr, srb_dstr_append)
 pub const R_IMM_TO_S: u64 = 1 << 42;

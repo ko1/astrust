@@ -649,13 +649,13 @@ pub fn EVAL_node_newarray_minmax<H_line: crate::vm::LineHole>(c: &mut Ctx, n: No
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &OpCc) -> RV {
+pub fn EVAL_node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &OpCc) -> RV {
     if (v.is_heap() || c.redef_any(R_IMM_NOT)) && srb_has_custom_not(c, v) { return srb_call0(c, v, s::not, cc); }
     Ok(Value::bool(v.falsy()))
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &OpCc) -> Result<bool, Esc> {
+pub fn EVAL_TEST_node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &OpCc) -> Result<bool, Esc> {
     if (v.is_heap() || c.redef_any(R_IMM_NOT)) && srb_has_custom_not(c, v) { return Ok(srb_call0(c, v, s::not, cc)?.truthy()); }
     Ok(v.falsy())
 }
@@ -1235,298 +1235,298 @@ pub fn EVAL_node_lambda(c: &mut Ctx, n: NodePtr, fp: Fp, blk: IseqRef) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_plus<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() { if let Some(r) = a.fix_add(b) { return Ok(r); } }
+pub fn EVAL_node_opt_plus<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = lhs.fix_add(rhs) { return Ok(r); } }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2(a, b, R_FLO_PLUS, R_INT_PLUS) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x + y)); }
-        return srb_binop(c, a, b, s::plus, line.pos(), cc);
+        if let Some((x, y)) = flo2(lhs, rhs, R_FLO_PLUS, R_INT_PLUS) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x + y)); }
+        return srb_binop(c, lhs, rhs, s::plus, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::plus, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::plus, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_minus<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() { if let Some(r) = a.fix_sub(b) { return Ok(r); } }
+pub fn EVAL_node_opt_minus<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = lhs.fix_sub(rhs) { return Ok(r); } }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2(a, b, R_FLO_MINUS, R_INT_MINUS) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x - y)); }
-        return srb_binop(c, a, b, s::minus, line.pos(), cc);
+        if let Some((x, y)) = flo2(lhs, rhs, R_FLO_MINUS, R_INT_MINUS) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x - y)); }
+        return srb_binop(c, lhs, rhs, s::minus, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::minus, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::minus, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_mul<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { if let Some(r) = a.fix_mul(b) { return Ok(r); } }
+pub fn EVAL_node_opt_mul<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { if let Some(r) = lhs.fix_mul(rhs) { return Ok(r); } }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2(a, b, R_FLO_MUL, R_INT_MUL) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x * y)); }
-        return srb_binop(c, a, b, s::mul, line.pos(), cc);
+        if let Some((x, y)) = flo2(lhs, rhs, R_FLO_MUL, R_INT_MUL) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x * y)); }
+        return srb_binop(c, lhs, rhs, s::mul, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::mul, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::mul, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_div<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && b.as_fix() != 0 && !c.int_redef() {
-        let (x, y) = (a.as_fix(), b.as_fix());
+pub fn EVAL_node_opt_div<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && rhs.as_fix() != 0 && !c.int_redef() {
+        let (x, y) = (lhs.as_fix(), rhs.as_fix());
         let q = if (x % y != 0) && ((x < 0) != (y < 0)) { x / y - 1 } else { x / y };
         if Value::fixable(q) { return Ok(Value::fix(q)); }
     }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2(a, b, R_FLO_DIV, R_INT_DIV) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x / y)); }
-        return srb_binop(c, a, b, s::div, line.pos(), cc);
+        if let Some((x, y)) = flo2(lhs, rhs, R_FLO_DIV, R_INT_DIV) { if ty == 0 { tf.add(TF_FLO); } return Ok(c.float_new(x / y)); }
+        return srb_binop(c, lhs, rhs, s::div, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::div, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::div, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_pow<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_flonum() && b.is_flonum() && !redef(R_FLO_POW) {
-        let (x, y) = (a.flonum_val(), b.flonum_val());
+pub fn EVAL_node_opt_pow<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_POW) {
+        let (x, y) = (lhs.flonum_val(), rhs.flonum_val());
         if x >= 0.0 { return Ok(c.float_new(crate::numeric::libm_pow(x, y))); }
     }
-    srb_binop(c, a, b, s::pow, line.pos(), cc)
+    srb_binop(c, lhs, rhs, s::pow, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_mod<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && b.as_fix() != 0 && !c.int_redef() {
-        let (x, y) = (a.as_fix(), b.as_fix());
+pub fn EVAL_node_opt_mod<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && rhs.as_fix() != 0 && !c.int_redef() {
+        let (x, y) = (lhs.as_fix(), rhs.as_fix());
         let m = x % y;
         let m = if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m };
         return Ok(Value::fix(m));
     }
-    srb_binop(c, a, b, s::modulo, line.pos(), cc)
+    srb_binop(c, lhs, rhs, s::modulo, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_lt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a.fix_ord() < b.fix_ord())); }
+pub fn EVAL_node_opt_lt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() < rhs.fix_ord())); }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2_cmp(a, b, R_FLO_LT, R_INT_LT) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x < y)); }
-        return srb_binop(c, a, b, s::lt, line.pos(), cc);
+        if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_LT, R_INT_LT) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x < y)); }
+        return srb_binop(c, lhs, rhs, s::lt, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::lt, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::lt, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_lt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a.fix_ord() < b.fix_ord()); }
+pub fn EVAL_TEST_node_opt_lt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs.fix_ord() < rhs.fix_ord()); }
     if tf_flo(ty) {
-        if a.is_flonum() && b.is_flonum() && !redef(R_FLO_LT) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() < b.flonum_val()); }
-        if ty == 0 { return Ok(srb_binop(c, a, b, s::lt, line.pos(), cc)?.truthy()); }
+        if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_LT) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() < rhs.flonum_val()); }
+        if ty == 0 { return Ok(srb_binop(c, lhs, rhs, s::lt, line.pos(), cc)?.truthy()); }
     }
-    Ok(srb_arith_out(c, a, b, s::lt, line.pos(), cc)?.truthy())
+    Ok(srb_arith_out(c, lhs, rhs, s::lt, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_le<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a.fix_ord() <= b.fix_ord())); }
+pub fn EVAL_node_opt_le<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() <= rhs.fix_ord())); }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2_cmp(a, b, R_FLO_LE, R_INT_LE) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x <= y)); }
-        return srb_binop(c, a, b, s::le, line.pos(), cc);
+        if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_LE, R_INT_LE) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x <= y)); }
+        return srb_binop(c, lhs, rhs, s::le, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::le, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::le, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_le<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a.fix_ord() <= b.fix_ord()); }
+pub fn EVAL_TEST_node_opt_le<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs.fix_ord() <= rhs.fix_ord()); }
     if tf_flo(ty) {
-        if a.is_flonum() && b.is_flonum() && !redef(R_FLO_LE) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() <= b.flonum_val()); }
-        if ty == 0 { return Ok(srb_binop(c, a, b, s::le, line.pos(), cc)?.truthy()); }
+        if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_LE) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() <= rhs.flonum_val()); }
+        if ty == 0 { return Ok(srb_binop(c, lhs, rhs, s::le, line.pos(), cc)?.truthy()); }
     }
-    Ok(srb_arith_out(c, a, b, s::le, line.pos(), cc)?.truthy())
+    Ok(srb_arith_out(c, lhs, rhs, s::le, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_gt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a.fix_ord() > b.fix_ord())); }
+pub fn EVAL_node_opt_gt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() > rhs.fix_ord())); }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2_cmp(a, b, R_FLO_GT, R_INT_GT) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x > y)); }
-        return srb_binop(c, a, b, s::gt, line.pos(), cc);
+        if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_GT, R_INT_GT) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x > y)); }
+        return srb_binop(c, lhs, rhs, s::gt, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::gt, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::gt, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_gt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a.fix_ord() > b.fix_ord()); }
+pub fn EVAL_TEST_node_opt_gt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs.fix_ord() > rhs.fix_ord()); }
     if tf_flo(ty) {
-        if a.is_flonum() && b.is_flonum() && !redef(R_FLO_GT) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() > b.flonum_val()); }
-        if ty == 0 { return Ok(srb_binop(c, a, b, s::gt, line.pos(), cc)?.truthy()); }
+        if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_GT) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() > rhs.flonum_val()); }
+        if ty == 0 { return Ok(srb_binop(c, lhs, rhs, s::gt, line.pos(), cc)?.truthy()); }
     }
-    Ok(srb_arith_out(c, a, b, s::gt, line.pos(), cc)?.truthy())
+    Ok(srb_arith_out(c, lhs, rhs, s::gt, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_ge<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a.fix_ord() >= b.fix_ord())); }
+pub fn EVAL_node_opt_ge<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() >= rhs.fix_ord())); }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2_cmp(a, b, R_FLO_GE, R_INT_GE) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x >= y)); }
-        return srb_binop(c, a, b, s::ge, line.pos(), cc);
+        if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_GE, R_INT_GE) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x >= y)); }
+        return srb_binop(c, lhs, rhs, s::ge, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::ge, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::ge, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_ge<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a.fix_ord() >= b.fix_ord()); }
+pub fn EVAL_TEST_node_opt_ge<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs.fix_ord() >= rhs.fix_ord()); }
     if tf_flo(ty) {
-        if a.is_flonum() && b.is_flonum() && !redef(R_FLO_GE) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() >= b.flonum_val()); }
-        if ty == 0 { return Ok(srb_binop(c, a, b, s::ge, line.pos(), cc)?.truthy()); }
+        if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_GE) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() >= rhs.flonum_val()); }
+        if ty == 0 { return Ok(srb_binop(c, lhs, rhs, s::ge, line.pos(), cc)?.truthy()); }
     }
-    Ok(srb_arith_out(c, a, b, s::ge, line.pos(), cc)?.truthy())
+    Ok(srb_arith_out(c, lhs, rhs, s::ge, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_eq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a == b)); }
-    if tf_flo(ty) { if let Some((x, y)) = flo2_cmp(a, b, R_FLO_EQ, R_INT_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x == y)); } }
+pub fn EVAL_node_opt_eq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs == rhs)); }
+    if tf_flo(ty) { if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_EQ, R_INT_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x == y)); } }
     // nil / true / false / Symbol receivers: == is identity
-    if a.is_special() && !redef(R_IMM_EQ) { return Ok(Value::bool(a == b)); }
-    if ty == 0 { return srb_eq(c, a, b, line.pos(), cc); }
-    srb_arith_out(c, a, b, s::eq, line.pos(), cc)
+    if lhs.is_special() && !redef(R_IMM_EQ) { return Ok(Value::bool(lhs == rhs)); }
+    if ty == 0 { return srb_eq(c, lhs, rhs, line.pos(), cc); }
+    srb_arith_out(c, lhs, rhs, s::eq, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_eq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a == b); }
-    if tf_flo(ty) { if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() == b.flonum_val()); } }
-    if a.is_sym() && b.is_sym() && !redef(R_IMM_EQ) { return Ok(a == b); }
-    if ty == 0 { return Ok(srb_eq(c, a, b, line.pos(), cc)?.truthy()); }
-    Ok(srb_arith_out(c, a, b, s::eq, line.pos(), cc)?.truthy())
+pub fn EVAL_TEST_node_opt_eq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs == rhs); }
+    if tf_flo(ty) { if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() == rhs.flonum_val()); } }
+    if lhs.is_sym() && rhs.is_sym() && !redef(R_IMM_EQ) { return Ok(lhs == rhs); }
+    if ty == 0 { return Ok(srb_eq(c, lhs, rhs, line.pos(), cc)?.truthy()); }
+    Ok(srb_arith_out(c, lhs, rhs, s::eq, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_neq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
-    if a.both_fix(b) && !c.int_redef() { return Ok(Value::bool(a != b)); }
+pub fn EVAL_node_opt_neq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs != rhs)); }
     if tf_flo(ty) {
-        if let Some((x, y)) = flo2_cmp(a, b, R_FLO_EQ, R_INT_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x != y)); }
-        return srb_binop(c, a, b, s::neq, line.pos(), cc);
+        if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_EQ, R_INT_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x != y)); }
+        return srb_binop(c, lhs, rhs, s::neq, line.pos(), cc);
     }
-    srb_arith_out(c, a, b, s::neq, line.pos(), cc)
+    srb_arith_out(c, lhs, rhs, s::neq, line.pos(), cc)
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_opt_neq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
-    if a.both_fix(b) && !c.int_redef() { return Ok(a != b); }
+pub fn EVAL_TEST_node_opt_neq<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> Result<bool, Esc> {
+    if lhs.both_fix(rhs) && !c.int_redef() { return Ok(lhs != rhs); }
     if tf_flo(ty) {
-        if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(a.flonum_val() != b.flonum_val()); }
-        if ty == 0 { return Ok(srb_binop(c, a, b, s::neq, line.pos(), cc)?.truthy()); }
+        if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(lhs.flonum_val() != rhs.flonum_val()); }
+        if ty == 0 { return Ok(srb_binop(c, lhs, rhs, s::neq, line.pos(), cc)?.truthy()); }
     }
-    Ok(srb_arith_out(c, a, b, s::neq, line.pos(), cc)?.truthy())
+    Ok(srb_arith_out(c, lhs, rhs, s::neq, line.pos(), cc)?.truthy())
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_ltlt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() {
-        if let Some(r) = a.fix_shl(b.as_fix()) { return Ok(r); }
+pub fn EVAL_node_opt_ltlt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() {
+        if let Some(r) = lhs.fix_shl(rhs.as_fix()) { return Ok(r); }
     }
     // Array#<< / String#<< themselves.  They raise with this node's line and no frame of their own, as CRuby.
     // Each is one compare of the class and the redefinition (fast_*_ltlt): no type switch.
-    if a.is_heap() {
-        let k = obj_klass(a).raw();
+    if lhs.is_heap() {
+        let k = obj_klass(lhs).raw();
         // a frozen Array (the only raise of Array#<<) goes out of line, keeping the line's store off this path
-        if k == fast_ary_ltlt() && obj_flags(a) & FL_FROZEN == 0 {
-            return crate::builtins::array_methods::a_ltlt(c, a, &[b], Blk::NONE);
+        if k == fast_ary_ltlt() && obj_flags(lhs) & FL_FROZEN == 0 {
+            return crate::builtins::array_methods::a_ltlt(c, lhs, &[rhs], Blk::NONE);
         }
         if k == fast_str_ltlt() {
             // the common case of String#<< (a String of the same encoding onto a modifiable one: neither frozen nor
             // locked, one test as str_modify); the rest, which may raise, is String#<<
-            if is_string(b) && obj_flags(a) & FL_MODIFY_CHECK == 0 && c.str_enc(a) == c.str_enc(b) { c.str_append_same_enc(a, b); return Ok(a); }
+            if is_string(rhs) && obj_flags(lhs) & FL_MODIFY_CHECK == 0 && c.str_enc(lhs) == c.str_enc(rhs) { c.str_append_same_enc(lhs, rhs); return Ok(lhs); }
             line.store(c.frame_mut());
-            return crate::builtins::string_methods::s_ltlt(c, a, &[b], Blk::NONE);
+            return crate::builtins::string_methods::s_ltlt(c, lhs, &[rhs], Blk::NONE);
         }
     }
-    srb_ltlt_out(c, a, b, line.pos(), cc)
+    srb_ltlt_out(c, lhs, rhs, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_gtgt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() {
-        let k = b.as_fix();
-        if k >= 0 { return Ok(Value::fix(if k >= 63 { if a.as_fix() < 0 { -1 } else { 0 } } else { a.as_fix() >> k })); }
+pub fn EVAL_node_opt_gtgt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() {
+        let k = rhs.as_fix();
+        if k >= 0 { return Ok(Value::fix(if k >= 63 { if lhs.as_fix() < 0 { -1 } else { 0 } } else { lhs.as_fix() >> k })); }
     }
-    srb_binop(c, a, b, s::gtgt, line.pos(), cc)
+    srb_binop(c, lhs, rhs, s::gtgt, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_xor<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(a.raw() ^ b.raw()) { return Ok(r); } }
-    srb_binop(c, a, b, s::xor, line.pos(), cc)
+pub fn EVAL_node_opt_xor<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() ^ rhs.raw()) { return Ok(r); } }
+    srb_binop(c, lhs, rhs, s::xor, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_and<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(a.raw() & b.raw()) { return Ok(r); } }
-    srb_binop(c, a, b, s::and, line.pos(), cc)
+pub fn EVAL_node_opt_and<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() & rhs.raw()) { return Ok(r); } }
+    srb_binop(c, lhs, rhs, s::and, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_or<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc) -> RV {
-    if a.is_fixnum() && b.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(a.raw() | b.raw()) { return Ok(r); } }
-    srb_binop(c, a, b, s::or, line.pos(), cc)
+pub fn EVAL_node_opt_or<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: Value, rhs: Value, line: H_line, cc: &OpCc) -> RV {
+    if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() | rhs.raw()) { return Ok(r); } }
+    srb_binop(c, lhs, rhs, s::or, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_aref<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+pub fn EVAL_node_opt_aref<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, idx: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
     // the class load sits between the two tag tests, or they are merged into setcc / or
     // Array#[] / Hash#[] themselves
-    if a.is_heap() && obj_klass(a).raw() == fast_ary_aref() && b.is_fixnum() {
-        return Ok(crate::builtins::array_methods::ary_entry(c, a, b.as_fix()));
-    } else if tf_hash(ty) && is_hash(a) && obj_klass(a) == vm().c_hash.get() && !redef(R_HASH_AREF) {
+    if recv.is_heap() && obj_klass(recv).raw() == fast_ary_aref() && idx.is_fixnum() {
+        return Ok(crate::builtins::array_methods::ary_entry(c, recv, idx.as_fix()));
+    } else if tf_hash(ty) && is_hash(recv) && obj_klass(recv) == vm().c_hash.get() && !redef(R_HASH_AREF) {
         if ty == 0 { tf.add(TF_HASH); }
-        return crate::builtins::hash_methods::h_aref_at(c, a, b, line);
+        return crate::builtins::hash_methods::h_aref_at(c, recv, idx, line);
     }
-    srb_aref_out(c, a, b, line.pos(), cc)
+    srb_aref_out(c, recv, idx, line.pos(), cc)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_opt_aset<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, a: Value, b: Value, v: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
+pub fn EVAL_node_opt_aset<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, idx: Value, val: Value, line: H_line, cc: &OpCc, tf: &TyFb, ty: u32) -> RV {
     // Array#[]= (its in-place case here, the rest in srb_aset_out) / Hash#[]= themselves
-    if a.is_heap() && obj_klass(a).raw() == fast_ary_aset() && b.is_fixnum() {
-        if crate::builtins::array_methods::ary_set_in(c, a, b.as_fix(), v) { return Ok(v); }
-    } else if tf_hash(ty) && is_hash(a) && obj_klass(a) == vm().c_hash.get() && !redef(R_HASH_ASET) {
+    if recv.is_heap() && obj_klass(recv).raw() == fast_ary_aset() && idx.is_fixnum() {
+        if crate::builtins::array_methods::ary_set_in(c, recv, idx.as_fix(), val) { return Ok(val); }
+    } else if tf_hash(ty) && is_hash(recv) && obj_klass(recv) == vm().c_hash.get() && !redef(R_HASH_ASET) {
         if ty == 0 { tf.add(TF_HASH); }
-        return crate::builtins::hash_methods::h_aset_at(c, a, b, v, line);
+        return crate::builtins::hash_methods::h_aset_at(c, recv, idx, val, line);
     }
-    srb_aset_out(c, a, b, v, line.pos(), cc)
+    srb_aset_out(c, recv, idx, val, line.pos(), cc)
 }
 
 

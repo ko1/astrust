@@ -1581,7 +1581,7 @@ impl<'a> Compiler<'a> {
             let a = self.c(args[0]);
             self.binop(recv_node, mid, a, line)
         } else if simple && !self.trace && blk_iseq.is_none() && recv.is_some() && args.is_empty() && mid == s::not && !safe {
-            ALLOC_node_not(recv_node)
+            ALLOC_node_opt_not(recv_node)
         } else if simple && !self.trace && blk_iseq.is_none() && recv.is_some() && args.len() == 2 && mid == s::aset && flags & CF_FCALL == 0 && !safe {
             let a = self.c(args[0]); let b = self.c(args[1]);
             ALLOC_node_opt_aset(recv_node, a, b, line)
@@ -1971,7 +1971,7 @@ impl<'a> Compiler<'a> {
                 let pat = statements.as_deref().and_then(|s| match &s.kind { Kind::StatementsNode { body } => body.first(), _ => None });
                 let a = match pat { Some(pt) => self.pattern(pt, sl), None => ALLOC_node_lit(TRUE) };
                 let cnd = self.c(predicate);
-                let cnd = self.pm_fail(ALLOC_node_not(cnd), PM_GUARD, vec![]);
+                let cnd = self.pm_fail(ALLOC_node_opt_not(cnd), PM_GUARD, vec![]);
                 ALLOC_node_and(a, cnd)
             }
             Kind::ArrayPatternNode { constant, requireds, rest, posts } => {
@@ -2591,9 +2591,9 @@ fn leaf_body(body: NodePtr) -> bool {
     all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar" | "node_ivar" | "node_block" | "node_if" | "node_and" | "node_or"))
 }
 
-/// No call site in the body (operators call only on their slow path).
+/// No call site in the body (operators call only on their slow path; node_opt_not is not in the set, as node_not was not).
 fn nocall_body(body: NodePtr) -> bool {
-    all_kinds(body, &|w| w.starts_with("node_opt_") || matches!(w, "node_self" | "node_lit" | "node_lvar"
+    all_kinds(body, &|w| (w.starts_with("node_opt_") && w != "node_opt_not") || matches!(w, "node_self" | "node_lit" | "node_lvar"
         | "node_lasgn" | "node_ivar" | "node_iasgn" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
 }
 
@@ -2604,7 +2604,7 @@ fn loop_needs_no_poll(cond: NodePtr, body: NodePtr) -> bool {
     let mut dc = String::new();
     dump_node(&mut dc, cond);
     let ok = dc.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).filter(|w| w.starts_with("node_"))
-        .all(|w| w.starts_with("node_opt_") || matches!(w, "node_lvar" | "node_dvar" | "node_lit" | "node_const" | "node_and" | "node_or" | "node_not" | "node_line"));
+        .all(|w| w.starts_with("node_opt_") || matches!(w, "node_lvar" | "node_dvar" | "node_lit" | "node_const" | "node_and" | "node_or" | "node_opt_not" | "node_line"));
     if ok {
         let mut db = String::new();
         dump_node(&mut db, body);

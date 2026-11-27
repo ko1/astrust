@@ -378,11 +378,11 @@ pub fn DISPATCH_node_newarray_minmax(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_not(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_not");
-    let u = node_u::<node_not_struct>(n);
+pub fn DISPATCH_node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_not");
+    let u = node_u::<node_opt_not_struct>(n);
     let v_v = crate::child_keep!(c, <Dyn as Disp>::call(c, u.v, fp)?); crate::child_reread!(c, kept_, v_v);
-    crate::child_done!(c, kept_, EVAL_node_not(c, n, fp, v_v, &u.cc))
+    crate::child_done!(c, kept_, EVAL_node_opt_not(c, n, fp, v_v, &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -613,172 +613,172 @@ pub fn DISPATCH_node_lambda(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 pub fn DISPATCH_node_opt_plus(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_plus");
     let u = node_u::<node_opt_plus_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_plus::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_plus::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_minus(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_minus");
     let u = node_u::<node_opt_minus_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_minus::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_minus::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_mul(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_mul");
     let u = node_u::<node_opt_mul_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_mul::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_mul::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_div(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_div");
     let u = node_u::<node_opt_div_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_div::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_div::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_pow(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_pow");
     let u = node_u::<node_opt_pow_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_pow::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_pow::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_mod(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_mod");
     let u = node_u::<node_opt_mod_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_mod::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_mod::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_lt(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_lt");
     let u = node_u::<node_opt_lt_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_lt::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_lt::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_le(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_le");
     let u = node_u::<node_opt_le_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_le::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_le::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_gt(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_gt");
     let u = node_u::<node_opt_gt_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_gt::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_gt::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_ge(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_ge");
     let u = node_u::<node_opt_ge_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_ge::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_ge::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_eq(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_eq");
     let u = node_u::<node_opt_eq_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_eq::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_eq::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_neq(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_neq");
     let u = node_u::<node_opt_neq_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_neq::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_neq::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_ltlt");
     let u = node_u::<node_opt_ltlt_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_ltlt::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_ltlt::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_gtgt(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_gtgt");
     let u = node_u::<node_opt_gtgt_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_gtgt::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_gtgt::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_xor(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_xor");
     let u = node_u::<node_opt_xor_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_xor::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_xor::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_and(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_and");
     let u = node_u::<node_opt_and_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_and::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_and::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_or(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_or");
     let u = node_u::<node_opt_or_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_or::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
+    let v_lhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.lhs, fp)?);
+    let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);
+    crate::child_done!(c, kept_, EVAL_node_opt_or::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_aref(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_aref");
     let u = node_u::<node_opt_aref_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?); crate::child_reread!(c, kept_, v_a, v_b);
-    crate::child_done!(c, kept_, EVAL_node_opt_aref::<crate::vm::LineAt>(c, n, fp, v_a, v_b, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_recv = crate::child_keep!(c, <Dyn as Disp>::call(c, u.recv, fp)?);
+    let v_idx = crate::child_keep!(c, <Dyn as Disp>::call(c, u.idx, fp)?); crate::child_reread!(c, kept_, v_recv, v_idx);
+    crate::child_done!(c, kept_, EVAL_node_opt_aref::<crate::vm::LineAt>(c, n, fp, v_recv, v_idx, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_opt_aset(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_aset");
     let u = node_u::<node_opt_aset_struct>(n);
-    let v_a = crate::child_keep!(c, <Dyn as Disp>::call(c, u.a, fp)?);
-    let v_b = crate::child_keep!(c, <Dyn as Disp>::call(c, u.b, fp)?);
-    let v_v = crate::child_keep!(c, <Dyn as Disp>::call(c, u.v, fp)?); crate::child_reread!(c, kept_, v_a, v_b, v_v);
-    crate::child_done!(c, kept_, EVAL_node_opt_aset::<crate::vm::LineAt>(c, n, fp, v_a, v_b, v_v, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
+    let v_recv = crate::child_keep!(c, <Dyn as Disp>::call(c, u.recv, fp)?);
+    let v_idx = crate::child_keep!(c, <Dyn as Disp>::call(c, u.idx, fp)?);
+    let v_val = crate::child_keep!(c, <Dyn as Disp>::call(c, u.val, fp)?); crate::child_reread!(c, kept_, v_recv, v_idx, v_val);
+    crate::child_done!(c, kept_, EVAL_node_opt_aset::<crate::vm::LineAt>(c, n, fp, v_recv, v_idx, v_val, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0))
 }
 
 #[allow(non_snake_case, unused_variables)]

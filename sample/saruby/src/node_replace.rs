@@ -288,8 +288,8 @@ fn REPLACE_node_newarray_minmax(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_not(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_not_struct>(n);
+fn REPLACE_node_opt_not(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_opt_not_struct>(n);
     if u.v == old { u.v = new; }
 }
 
@@ -480,135 +480,135 @@ fn REPLACE_node_lambda(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_plus(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_plus_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_minus(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_minus_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_mul(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_mul_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_div(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_div_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_pow(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_pow_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_mod(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_mod_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_lt(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_lt_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_le(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_le_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_gt(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_gt_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_ge(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_ge_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_eq(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_eq_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_neq(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_neq_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_ltlt(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_ltlt_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_gtgt(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_gtgt_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_xor(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_xor_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_and(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_and_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_or(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_or_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_aref(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_aref_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.recv == old { u.recv = new; }
+    if u.idx == old { u.idx = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_opt_aset(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_opt_aset_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
-    if u.v == old { u.v = new; }
+    if u.recv == old { u.recv = new; }
+    if u.idx == old { u.idx = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
