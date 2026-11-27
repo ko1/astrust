@@ -939,7 +939,11 @@ fn interned_str(c: &mut Ctx, v: Value) -> Value {
 fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, opts) = kw_split(c, a);
     check_argc(c, pos, 1, 2)?;
+    // the Values of the Loader (a Rust struct, no root) parked: objs, src (#to_str's), partial, proc_
+    c.park(4, |c, q| {
+    q.set(1, pos[0]); q.set(3, pos.get(1).copied().unwrap_or(NIL));
     let objs = c.ary_new();
+    q.set(0, objs);
     let mut l = Loader { src: pos[0], data: vec![], io: false, pos: 0, syms: vec![], objs, partial: None, proc_: pos.get(1).copied().unwrap_or(NIL), freeze: false };
     if let Some(h) = opts {
         let mut bad = vec![];
@@ -952,11 +956,11 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if let Some(v) = hash_get_opt(c, h, sym_value("freeze"))? { l.freeze = v.truthy(); }
     }
     if !is_string(l.src) {
-        if respond_to(c, l.src, intern(b"to_str"), true) { l.src = expect_str(c, l.src)?; }
+        if respond_to(c, l.src, intern(b"to_str"), true) { l.src = expect_str(c, l.src)?; q.set(1, l.src); }
         else if respond_to(c, l.src, intern(b"getbyte"), false) && respond_to(c, l.src, intern(b"read"), false) { l.io = true; if respond_to(c, l.src, intern(b"binmode"), true) { funcall(c, l.src, intern(b"binmode"), &[], std::ptr::null())?; } }
         else { return io_needed(c); }
     }
-    if l.proc_ != NIL || l.freeze { let p = c.ary_new(); l.partial = Some(p); }
+    if l.proc_ != NIL || l.freeze { let p = c.ary_new(); l.partial = Some(p); q.set(2, p); }
     if !l.io { l.data = c.str_bytes(l.src).to_vec(); }
     let major = l.byte(c)?;
     let minor = l.byte(c)?;
@@ -964,6 +968,7 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         return type_err(c, format!("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; {}.{} given", major, minor));
     }
     l.object(c)
+    })
 }
 
 // ---- Time#_dump / Time._load (time.c time_mdump / time_mload) ---------------------------------
