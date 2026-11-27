@@ -2648,6 +2648,7 @@ fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const Me
         MKind::Cfunc(..) if me == vm().ids.bo_eq.get() => { cc.fast.set(3); }
         MKind::Cfunc(f, arity) if me == vm().ids.c_new.get() => {
             cc.cfunc.set(Some(f)); cc.arity.set(arity);
+            if let Some(i) = crate::args::slot_index(f) { cc.bi.set(crate::inline_builtin::BI_SLOTS | i << 12); }
             // Class#new of a plain-object class whose initialize has a method entry
             let cd = c.class(recv);
             if cd.alloc == AllocKind::Object && !cd.is_singleton && !cd.is_module {

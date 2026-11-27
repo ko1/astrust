@@ -500,12 +500,19 @@ pub fn check_funcall_args(c: &mut Ctx, v: Value, mid: Sym, args: &[Value]) -> Re
 }
 pub fn expect_str(c: &mut Ctx, v: Value) -> RV {
     if is_string(v) { return Ok(v); }
-    if let Some(r) = if crate::rt::conv_target(v) { check_funcall(c, v, s::to_str)? } else { None } {
-        if is_string(r) { return Ok(r); }
-        let cls = class_path(c, real_class_of(c, v));
-        return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, class_path(c, real_class_of(c, r))));
-    }
-    type_err(c, format!("no implicit conversion of {} into String", crate::builtins::kernel::class_name_for_err(c, v)))
+    // v in a slot: #to_str may collect, and the messages read v afterwards
+    c.park(2, |c, p| {
+        p.set(0, v);
+        if let Some(r) = if crate::rt::conv_target(v) { check_funcall(c, v, s::to_str)? } else { None } {
+            if is_string(r) { return Ok(r); }
+            p.set(1, r);
+            let k = real_class_of(c, p.get(0));
+            let cls = class_path(c, k);
+            let k2 = real_class_of(c, p.get(1));
+            return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, class_path(c, k2)));
+        }
+        type_err(c, format!("no implicit conversion of {} into String", crate::builtins::kernel::class_name_for_err(c, p.get(0))))
+    })
 }
 
 // ---- case helpers -----------------------------------------------------------------------

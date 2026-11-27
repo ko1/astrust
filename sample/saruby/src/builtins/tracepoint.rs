@@ -275,11 +275,16 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
         let r = invoke_untraced(c, me, recv, base, argc, blk, flags)?;
         let im = lookup_method(c, real_class_of(c, r), intern(b"initialize"));
         if im == c.vm().ids.bo_init.get() {
-            let mut a = frame_arg(c, EV_C_CALL);
-            let (mid, callee, klass) = method_of(c, im);
-            a.mid = mid; a.callee = callee; a.klass = klass; a.self_ = r;
-            if trace_mask() & EV_C_CALL != 0 { fire(c, a)?; }
-            if trace_mask() & EV_C_RETURN != 0 { fire(c, Arg { ev: EV_C_RETURN, ..a })?; }
+            // the new object in a slot: the hooks may collect
+            return c.park(1, |c, p| {
+                p.set(0, r);
+                let mut a = frame_arg(c, EV_C_CALL);
+                let (mid, callee, klass) = method_of(c, im);
+                a.mid = mid; a.callee = callee; a.klass = klass; a.self_ = p.get(0);
+                if trace_mask() & EV_C_CALL != 0 { fire(c, a)?; }
+                if trace_mask() & EV_C_RETURN != 0 { fire(c, Arg { ev: EV_C_RETURN, self_: p.get(0), ..a })?; }
+                Ok(p.get(0))
+            });
         }
         return Ok(r);
     }
@@ -294,14 +299,23 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
         a.frame = 0; a.iseq = is as usize;
     }
     if trace_mask() & call_ev != 0 { fire(c, a)?; }
-    let r = invoke_untraced(c, me, recv, base, argc, blk, flags);
+    // the receiver again from its staged slot: the call hook may have moved it
+    let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
     let pending = call_ev == EV_C_CALL && RAISE_PENDING.with(|p| p.replace(false)) && r.is_err() && c.esc == EscKind::Raise;
+    let mut r = r;
     if trace_mask() & ret_ev != 0 {
-        let mut b = a;
-        b.ev = ret_ev;
-        b.ret = match &r { Ok(v) => *v, Err(_) => NIL };
-        if call_ev == EV_C_CALL { if let Some(f) = ruby_frame(c) { b.line = f.line(); } } else if end_line != 0 { b.line = end_line; }
-        fire(c, b)?;
+        // the result and the receiver in slots while the return hook runs
+        let (rv, sv) = (match &r { Ok(v) => *v, Err(_) => NIL }, base[0].get());
+        let rv = c.park(2, |c, p| {
+            p.set(0, rv); p.set(1, sv);
+            let mut b = a;
+            b.ev = ret_ev;
+            b.ret = rv; b.self_ = sv;
+            if call_ev == EV_C_CALL { if let Some(f) = ruby_frame(c) { b.line = f.line(); } } else if end_line != 0 { b.line = end_line; }
+            fire(c, b)?;
+            Ok(p.get(0))
+        })?;
+        if r.is_ok() { r = Ok(rv); }
     }
     if pending { let e = c.esc_val; trace_raise(c, e); }
     r
@@ -324,9 +338,13 @@ fn invoke_tp_rb(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, arg
     let before = trace_mask();
     if before & EV_CALL != 0 { fire(c, a)?; }
     if trace_mask() & EV_LINE != 0 { fire(c, Arg { ev: EV_LINE, line: b, ..a })?; }
-    let r = invoke_untraced(c, me, recv, base, argc, blk, flags);
+    let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
     // a return event needs the trace points the method started with
-    if before & trace_mask() & EV_RETURN != 0 { fire(c, Arg { ev: EV_RETURN, line: e, ret: match &r { Ok(v) => *v, Err(_) => NIL }, ..a })?; }
+    if before & trace_mask() & EV_RETURN != 0 {
+        let (rv, sv) = (match &r { Ok(v) => *v, Err(_) => NIL }, base[0].get());
+        let rv = c.park(2, |c, p| { p.set(0, rv); p.set(1, sv); fire(c, Arg { ev: EV_RETURN, line: e, ret: rv, self_: sv, ..a })?; Ok(p.get(0)) })?;
+        if r.is_ok() { return Ok(rv); }
+    }
     r
 }
 
