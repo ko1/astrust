@@ -1,6 +1,6 @@
 // VM core: execution context, frames, blocks, methods, classes, calls, exceptions.
 #![allow(clippy::missing_safety_doc)]
-use crate::heap::{obj_flags, obj_klass, obj_set_flags, obj_set_klass, Member};
+use crate::heap::{obj_flags, obj_klass, obj_set_flags, obj_set_klass, Member, MemberOps};
 use crate::gc::{EdgeVisitor, Saruby, RootVisitor};
 use crate::node::{NodePtr, DispatchFn};
 use crate::object::*;
@@ -2823,6 +2823,7 @@ pub fn invoke_untraced_raw(c: &mut Ctx, me: *const MethodEntry, recv: Value, bas
 // out of line: inlined into invoke_untraced's callers it changed call_slow's register allocation (+2 instructions per call)
 #[inline(never)]
 fn invoke_bmethod(c: &mut Ctx, me: *const MethodEntry, p: Value, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
+    #[allow(unused_mut)]   // Member::set takes &mut under gc-copy-gen
     let mut fr_blk = c.proc_data(p).blk.clone();
     fr_blk.self_.set(recv);
     let args = to_vec(&base[2..2 + argc as usize]);
@@ -3261,6 +3262,7 @@ pub fn yield_with_self_raw(c: &mut Ctx, blk: *const Block, args: &[Value], self_
 /// yield_with_self passing `kw` on (instance_exec / class_exec: the running cfunc's kw_given).
 pub fn yield_with_self_kw(c: &mut Ctx, blk: impl BlkArg, args: &[Value], self_: Value, defined_class: Value, kw: bool) -> RV {
     let b = unsafe { &*blk.ptr() };
+    #[allow(unused_mut)]   // as above
     let mut b2 = b.clone();
     b2.self_.set(self_);
     if defined_class != NIL { b2.defined_class.set(defined_class); }

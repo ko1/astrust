@@ -204,10 +204,13 @@ impl Ctx {
 
 /// A reference field of memory a heap object owns, written through shared references (Block, MethodEntry).
 /// Through `&mut` it is free (an owned value, or a payload heap.rs handed out after the barrier); through `&`
-/// only with a `Wb`.
+/// only with a `Wb`.  Only the generational build has the type: elsewhere it is the `Cell` it was (a wrapper moved
+/// branch layout in the yield paths of the default build), and `MemberOps` gives the Cell the same methods.
+#[cfg(feature = "gc-copy-gen")]
 #[repr(transparent)]
+#[derive(PartialEq)]
 pub struct Member(std::cell::Cell<Value>);
-impl PartialEq for Member { #[inline(always)] fn eq(&self, o: &Member) -> bool { self.0 == o.0 } }
+#[cfg(feature = "gc-copy-gen")]
 impl Member {
     #[inline(always)]
     pub const fn new(v: Value) -> Member { Member(std::cell::Cell::new(v)) }
@@ -215,17 +218,34 @@ impl Member {
     pub fn get(&self) -> Value { self.0.get() }
     #[inline(always)]
     pub fn set(&mut self, v: Value) { self.0.set(v) }
-    #[inline(always)]
-    pub fn set_wb(&self, _: Wb<'_>, v: Value) { self.0.set(v) }
+}
+#[cfg(not(feature = "gc-copy-gen"))]
+pub type Member = std::cell::Cell<Value>;
+
+/// The stores of a `Member` that need no `&mut`.
+pub trait MemberOps {
+    fn set_wb(&self, w: Wb<'_>, v: Value);
     /// The collector's update (the same referent, maybe moved).
+    fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V);
+    fn visit_unless<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V, skip: Value);
+}
+impl MemberOps for Member {
     #[inline(always)]
-    pub fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V) { let mut v = self.0.get(); m.visit(&mut v); self.0.set(v); }
+    fn set_wb(&self, _: Wb<'_>, v: Value) { self.cell().set(v) }
     #[inline(always)]
-    pub fn visit_unless<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V, skip: Value) {
-        let mut v = self.0.get();
-        if v != skip { m.visit(&mut v); self.0.set(v); }
+    fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V) { let c = self.cell(); let mut v = c.get(); m.visit(&mut v); c.set(v); }
+    #[inline(always)]
+    fn visit_unless<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V, skip: Value) {
+        let c = self.cell();
+        let mut v = c.get();
+        if v != skip { m.visit(&mut v); c.set(v); }
     }
 }
+trait AsCell { fn cell(&self) -> &std::cell::Cell<Value>; }
+#[cfg(feature = "gc-copy-gen")]
+impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { &self.0 } }
+#[cfg(not(feature = "gc-copy-gen"))]
+impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { self } }
 
 // ---- hash / range / numeric / data ---------------------------------------------------------
 // Accessors of the second wave (hash.rs, range.rs, numeric.rs, bignum.rs and their builtins).
