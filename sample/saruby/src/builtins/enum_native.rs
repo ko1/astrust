@@ -188,12 +188,11 @@ fn run_each(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, args: &[Value], 
 fn data_new(c: &mut Ctx, fresh: usize, rest: &[Value]) -> Value {
     let mut v = vec![NIL; fresh];
     v.extend_from_slice(rest);
-    let r = c.park(1, |c, p| {
+    c.park_low(1, |c, p| {
         p.set(0, c.ary_from_vec(v));
         for i in 0..fresh { let a = c.ary_new(); c.ary_mut(p.get(0))[i] = a; }
-        Ok(p.get(0))
-    });
-    r.unwrap_or(NIL)
+        p.get(0)
+    })
 }
 /// First and last element of an Integer Range whose #each is Range's own.
 fn int_range(c: &Ctx, recv: Value) -> Option<(i64, i64)> {

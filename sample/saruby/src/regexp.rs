@@ -786,13 +786,12 @@ pub fn match_new(c: &mut Ctx, re: Value, s: Value, groups: Vec<Option<(usize, us
     // CRuby's MatchData keeps a frozen snapshot: a String changed after the match must not move its groups
     if is_frozen(s) { return c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: s, groups }))); }
     // the snapshot parked while the MatchData is allocated
-    let r = c.park(1, |c, p| {
+    c.park_low(1, |c, p| {
         let d = c.str_dup(s);
         obj_set_flags(d, FL_FROZEN);
         p.set(0, d);
-        Ok(c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: p.get(0), groups }))))
-    });
-    r.unwrap_or(NIL)
+        c.alloc_with(c.vm().c_match_data.get(), move || Body::Data(Box::new(RMatch { regexp: re, str: p.get(0), groups })))
+    })
 }
 
 /// The span of group `n` (negative from the end) of MatchData `m`, and its string.
