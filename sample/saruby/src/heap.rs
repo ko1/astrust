@@ -396,7 +396,10 @@ impl Ctx {
     #[inline(always)]
     pub fn env_set(&mut self, env: Value, i: u32, x: Value) {
         // an immediate needs no barrier: captured counters are the common store
+        #[cfg(feature = "gc-copy-gen")]
         let b = if x.is_heap() { body_mut_wb(self, env) } else { body_mut(self, env) };
+        #[cfg(not(feature = "gc-copy-gen"))]
+        let b = body_mut(self, env);
         match b { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
     }
 }
