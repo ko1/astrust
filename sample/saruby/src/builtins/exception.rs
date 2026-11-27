@@ -627,9 +627,14 @@ fn show_cause(c: &mut Ctx, o: &mut Vec<u8>, e: Value, opt: Value, highlight: boo
     let bt = bt_lines(c, cause)?;
     let m = get_detailed_message(c, cause, opt)?;
     if reverse {
-        show_cause(c, o, cause, opt, highlight, reverse, shown)?;
-        print_backtrace(c, o, cause, &bt, true);
-        print_errinfo(c, o, cause, &bt, m, highlight);
+        // the message parked while the causes below are printed
+        c.park(1, |c, p| {
+            p.set(0, m);
+            show_cause(c, o, cause, opt, highlight, reverse, shown)?;
+            print_backtrace(c, o, cause, &bt, true);
+            print_errinfo(c, o, cause, &bt, p.get(0), highlight);
+            Ok(())
+        })?;
     } else {
         print_errinfo(c, o, cause, &bt, m, highlight);
         print_backtrace(c, o, cause, &bt, false);
@@ -638,7 +643,14 @@ fn show_cause(c: &mut Ctx, o: &mut Vec<u8>, e: Value, opt: Value, highlight: boo
     Ok(())
 }
 /// rb_error_write
+// slots: the Array of shown exceptions, e, opt, the message (e and opt may be held only by the caller's locals)
 fn error_write(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool, protect: bool) -> Result<Vec<u8>, Esc> {
+    c.park(4, |c, shown| {
+        shown.set(1, e); shown.set(2, opt);
+        error_write_p(c, e, opt, highlight, reverse, protect, shown)
+    })
+}
+fn error_write_p(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool, protect: bool, shown: crate::gc::Park<'_>) -> Result<Vec<u8>, Esc> {
     let bt = bt_lines(c, e)?;
     let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
     let m = match get_detailed_message(c, e, opt) {
@@ -646,31 +658,36 @@ fn error_write(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool
         Err(_) if protect => { (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved; NIL }
         r => r?,
     };
+    shown.set(3, m);
     let mut o = vec![];
-    c.park(1, |c, shown| {
+    {
         let l = c.ary_new_from(&[e]);
         shown.set(0, l);
+        let m = shown.get(3);
         if reverse {
             if highlight { o.extend_from_slice(BOLD); o.extend_from_slice(b"Traceback"); o.extend_from_slice(RESET); } else { o.extend_from_slice(b"Traceback"); }
             o.extend_from_slice(b" (most recent call last):\n");
             show_cause(c, &mut o, e, opt, highlight, reverse, &shown)?;
             print_backtrace(c, &mut o, e, &bt, true);
-            print_errinfo(c, &mut o, e, &bt, m, highlight);
+            print_errinfo(c, &mut o, shown.get(1), &bt, shown.get(3), highlight);
         } else {
             print_errinfo(c, &mut o, e, &bt, m, highlight);
             print_backtrace(c, &mut o, e, &bt, false);
             show_cause(c, &mut o, e, opt, highlight, reverse, &shown)?;
         }
-        Ok(())
-    })?;
+    }
     Ok(o)
 }
 /// The report of an uncaught exception (rb_ec_error_print): highlighted when stderr is a tty.
 pub fn full_message(c: &mut Ctx, e: Value) -> Result<String, Esc> {
     let hl = stderr_tty();
-    let opt = c.hash_new();
-    crate::hash::hash_set(c, opt, sym_value("highlight"), Value::bool(hl))?;
-    let o = error_write(c, e, opt, hl, false, true)?;
+    // e (the caller's local) parked while opt is made
+    let o = c.park(1, |c, p| {
+        p.set(0, e);
+        let opt = c.hash_new();
+        crate::hash::hash_set(c, opt, sym_value("highlight"), Value::bool(hl))?;
+        error_write(c, p.get(0), opt, hl, false, true)
+    })?;
     Ok(String::from_utf8_lossy(&o).into_owned())
 }
 fn exc_full_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
@@ -686,10 +703,13 @@ fn exc_full_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let
             else if id != Some(sym_value("top")) { let ins = inspect_str(c, ord)?; return arg_err(c, format!("expected :top or :bottom as order: {}", ins)); }
         }
     }
-    let opt = c.hash_new();
-    if let Some(h) = kw { crate::hash::hash_each(c, h, |c, k, v| crate::hash::hash_set(c, opt, k, v))?; }
-    crate::hash::hash_set(c, opt, sym_value("highlight"), hl)?;
-    let o = error_write(c, slf, opt, hl.truthy(), reverse, false)?;
+    // opt parked while the keywords are copied into it (hash_set dups String keys)
+    let o = c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        if let Some(h) = kw { crate::hash::hash_each(c, h, |c, k, v| crate::hash::hash_set(c, p.get(0), k, v))?; }
+        crate::hash::hash_set(c, p.get(0), sym_value("highlight"), hl)?;
+        error_write(c, slf, p.get(0), hl.truthy(), reverse, false)
+    })?;
     Ok(c.str_new(&o))
 }
 fn exc_s_to_tty(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(stderr_tty())) }

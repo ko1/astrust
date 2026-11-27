@@ -40,11 +40,14 @@ fn eh_find(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let Ok(src) = std::fs::read(String::from_utf8_lossy(&path).as_ref()) else { return Ok(NIL) };
     let (root, offsets, consts) = crate::prism_generic::parse(&src, &path);
     let Some(n) = root.find(id) else { return Ok(NIL) };
-    let node = node_value(c, n, &consts)?;
-    let s = c.str_new(&src);
-    let offs: Vec<Value> = offsets.iter().map(|&o| Value::fix(o as i64)).collect();
-    let o = c.ary_from_vec(offs);
-    Ok(c.ary_new_from(&[s, o, node]))
+    // the node and the source parked while the next one is made
+    c.park(2, |c, p| {
+        p.set(0, node_value(c, n, &consts)?);
+        p.set(1, c.str_new(&src));
+        let offs: Vec<Value> = offsets.iter().map(|&o| Value::fix(o as i64)).collect();
+        let o = c.ary_from_vec(offs);
+        Ok(c.ary_new_from(&[p.get(1), o, p.get(0)]))
+    })
 }
 
 /// __saruby__.eh_node_id(location): its prism node id (RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location), or nil
