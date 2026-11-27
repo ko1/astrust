@@ -125,6 +125,7 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 - [ ] [P1][M] 呼び出しのない数えるループが、終わるまで Timeout / Thread#kill / trap した signal を受け取らない（CRuby は後ろ向きジャンプで割り込みを見る）。lead 計測 2026-11-27（9e3e9e4、`--plain`、`i = 0; while i < 3_000_000_000; i += 1; end`、2 回）: Timeout.timeout(0.5) は CRuby 0.6 s / saruby 106.8 s、Thread#kill + join は 0.4 s / 100.7 s、trap("INT") は 0.5 s / 112.7 s。原因: compile.rs `loop_needs_no_poll` が、条件が変数・リテラル・演算子だけでカウンタを本体が代入するループから node_poll を外している（これまでは「数えるループは preempt しない（設計どおり）」としか書いていなかった。t/hand for_loop_preempt_1120 も同じ根）。直す方向: 後ろ向きの辺ごとに flag を 1 つ見る（koruby は毎回 c->interrupt_flag を見ている）。先に sp4 で flag 検査 1 回分の費用を測る（以前の +1.09〜9.13 % はフルの poll の数字）。koruby の lead の指摘で判明。テスト: scratchpad の polltest/{to,kill,int}.rb を小さくして t/hand へ。
 - [ ] [P2][S][推定] `"".upto("a").to_a` が止まらずメモリを食い尽くす（16 GB で kill。CRuby は `[""]`）。master 0f77f68 で再現、t/hand gem_w19_core_fixes_1027 が timeout する原因（2026-11-26 phase 1e で発見）
+- [ ] [P2][S] t/hand huge_index_count_1126 が、どのビルドでも 90 秒で終わらず 2.6〜3.4 GB 使う（lead 2026-11-27、9e3e9e4: 既定 3.35 GB / copy 2.63 GB / copy_gen 3.00 GB、どれも timeout。出力は 86 行で同じ）。全件実行では exit=124 か signal=9 かが揺れる。
 - [ ] [P2][L][推定] AOT の焼きで原因不明の segfault 2 件（2026-11-25 msg-encodings の AOT vs --plain 1 回目、ファイル特定できず、2 回目・単独では再現せず）。次に出たら core を残して特定する
 - [ ] [P2][M][推定] block_to_proc が呼び出し元の Block に *const 経由で proc_val を書く（共有参照由来のポインタへの書き込み、unsafe）（元の親項目: 再定義フラグを 64bit に（REDEF / Ctx::redef、~/ruby/src/trials/2026-11…）
   block_to_proc が呼び出し元の Block に *const 経由で proc_val を書く（共有参照由来のポインタへの書き込み）。Block が Copy なので Cell にできない
