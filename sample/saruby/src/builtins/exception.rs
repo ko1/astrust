@@ -654,13 +654,14 @@ fn show_cause(c: &mut Ctx, o: &mut Vec<u8>, e: Value, opt: Value, highlight: boo
 fn error_write(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool, protect: bool) -> Result<Vec<u8>, Esc> {
     c.park(4, |c, shown| {
         shown.set(1, e); shown.set(2, opt);
-        error_write_p(c, e, opt, highlight, reverse, protect, shown)
+        error_write_p(c, highlight, reverse, protect, shown)
     })
 }
-fn error_write_p(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool, protect: bool, shown: crate::gc::Park<'_>) -> Result<Vec<u8>, Esc> {
-    let bt = bt_lines(c, e)?;
+// the exception is slot 1 of `shown`, the options slot 2: read at each use (every step here may collect)
+fn error_write_p(c: &mut Ctx, highlight: bool, reverse: bool, protect: bool, shown: crate::gc::Park<'_>) -> Result<Vec<u8>, Esc> {
+    let bt = bt_lines(c, shown.get(1))?;
     let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    let m = match get_detailed_message(c, e, opt) {
+    let m = match get_detailed_message(c, shown.get(1), shown.get(2)) {
         // the uncaught report falls back to the class name (rb_ec_error_print's EC_PUSH_TAG)
         Err(_) if protect => { (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved; NIL }
         r => r?,
@@ -668,19 +669,19 @@ fn error_write_p(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bo
     shown.set(3, m);
     let mut o = vec![];
     {
-        let l = c.ary_new_from(&[e]);
+        let l = c.ary_new_from(&[shown.get(1)]);
         shown.set(0, l);
         let m = shown.get(3);
         if reverse {
             if highlight { o.extend_from_slice(BOLD); o.extend_from_slice(b"Traceback"); o.extend_from_slice(RESET); } else { o.extend_from_slice(b"Traceback"); }
             o.extend_from_slice(b" (most recent call last):\n");
-            show_cause(c, &mut o, e, opt, highlight, reverse, &shown)?;
-            print_backtrace(c, &mut o, e, &bt, true);
+            show_cause(c, &mut o, shown.get(1), shown.get(2), highlight, reverse, &shown)?;
+            print_backtrace(c, &mut o, shown.get(1), &bt, true);
             print_errinfo(c, &mut o, shown.get(1), &bt, shown.get(3), highlight);
         } else {
-            print_errinfo(c, &mut o, e, &bt, m, highlight);
-            print_backtrace(c, &mut o, e, &bt, false);
-            show_cause(c, &mut o, e, opt, highlight, reverse, &shown)?;
+            print_errinfo(c, &mut o, shown.get(1), &bt, m, highlight);
+            print_backtrace(c, &mut o, shown.get(1), &bt, false);
+            show_cause(c, &mut o, shown.get(1), shown.get(2), highlight, reverse, &shown)?;
         }
     }
     Ok(o)

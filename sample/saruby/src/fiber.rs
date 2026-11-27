@@ -214,15 +214,22 @@ pub(crate) fn fiber_main(c: &mut Ctx, args: Value, exc: bool) -> ! {
     let f = CUR.get(c);
     let mut top = Frame::empty(c.bottom());
     c.frame = &mut top.h;
-    let p = fd(c, f).proc_;
+    // the arguments and the Proc in slots of this fiber's value stack (above the top frame's self / env), for as long
+    // as the fiber lives: this function does not return
+    let Some(st) = crate::stack::stage_low(c, 4) else { panic!("fiber_main: no value stack") };
+    st[2].set(args);
+    st[3].set(fd(c, f).proc_);
     let thread = f == THREAD_ROOT.get(c);
     let r = if exc { received(c, (args, true)) } else {
         let tb = if thread && trace_mask() & EV_THREAD_BEGIN != 0 { crate::builtins::tracepoint::trace_thread(c, EV_THREAD_BEGIN) } else { Ok(()) };
-        let kw = is_array(args) && crate::heap::obj_flags(args) & crate::object::FL_KWHASH != 0;
-        // copied after trace_thread (a GC point), right before the call stages them
-        tb.and_then(|_| { let argv: Vec<Value> = if is_array(args) { c.ary(args).to_vec() } else { vec![args] }; call_proc_kw(c, p, &argv, std::ptr::null(), kw) })
+        // read after trace_thread (a GC point), right before the call stages them
+        tb.and_then(|_| {
+            let args = st[2].get();
+            let kw = is_array(args) && crate::heap::obj_flags(args) & crate::object::FL_KWHASH != 0;
+            let argv: Vec<Value> = if is_array(args) { c.ary(args).to_vec() } else { vec![args] };
+            call_proc_kw(c, st[3].get(), &argv, std::ptr::null(), kw)
+        })
     };
-    std::hint::black_box(args);   // keeps argv's values on this stack
     // a thread's scheduler is closed at its end, before thread_end (thread_start_func_2); its error wins
     let r = if thread && crate::builtins::thread::schedulers_set() { thread_scheduler_end(c, r) } else { r };
     let r = if thread && trace_mask() & EV_THREAD_END != 0 { crate::builtins::tracepoint::trace_thread(c, EV_THREAD_END).and(r) } else { r };
