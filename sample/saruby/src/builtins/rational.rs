@@ -320,25 +320,29 @@ fn rat_coerce(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 // ---- rounding -------------------------------------------------------------------------------
 
 fn r_floor(c: &mut Ctx, n: Value, d: Value) -> Value { idiv(c, n, d) }
-fn r_ceil(c: &mut Ctx, n: Value, d: Value) -> Value { let m = ineg(c, n); let q = idiv(c, m, d); ineg(c, q) }
+fn r_ceil(c: &mut Ctx, n: Value, d: Value) -> Value { c.park_low(1, |c, p| { p.set(0, d); let m = ineg(c, n); let q = idiv(c, m, p.get(0)); ineg(c, q) }) }
 fn r_trunc(c: &mut Ctx, n: Value, d: Value) -> Value { if isneg(c, n) { r_ceil(c, n, d) } else { r_floor(c, n, d) } }
+// slots: d, 2|n|, 2d, x, q
 fn r_round(c: &mut Ctx, n: Value, d: Value, half: u8) -> Value {
     let neg = isneg(c, n);
-    let an = iabs(c, n);
-    let two = Value::fix(2);
-    let an2 = imul(c, an, two);
-    let dd = imul(c, d, two);
-    let q = match half {
-        2 => { let x = isub(c, an2, d); let y = isub(c, dd, Value::fix(1)); let t = iadd(c, x, y); idiv(c, t, dd) }
-        1 => {
-            let x = iadd(c, an2, d);
-            let q = idiv(c, x, dd);
-            let m = imod(c, x, dd);
-            if iszero(m) && iodd(c, q) { isub(c, q, Value::fix(1)) } else { q }
-        }
-        _ => { let x = iadd(c, an2, d); idiv(c, x, dd) }
-    };
-    if neg { ineg(c, q) } else { q }
+    c.park_low(5, |c, p| {
+        p.set(0, d);
+        let an = iabs(c, n);
+        let two = Value::fix(2);
+        p.set(1, imul(c, an, two));
+        p.set(2, imul(c, p.get(0), two));
+        let q = match half {
+            2 => { p.set(3, isub(c, p.get(1), p.get(0))); let y = isub(c, p.get(2), Value::fix(1)); let t = iadd(c, p.get(3), y); idiv(c, t, p.get(2)) }
+            1 => {
+                p.set(3, iadd(c, p.get(1), p.get(0)));
+                p.set(4, idiv(c, p.get(3), p.get(2)));
+                let m = imod(c, p.get(3), p.get(2));
+                if iszero(m) && iodd(c, p.get(4)) { isub(c, p.get(4), Value::fix(1)) } else { p.get(4) }
+            }
+            _ => { let x = iadd(c, p.get(1), p.get(0)); idiv(c, x, p.get(2)) }
+        };
+        if neg { ineg(c, q) } else { q }
+    })
 }
 fn r_by_mode(c: &mut Ctx, mode: u8, half: u8, n: Value, d: Value) -> Value {
     match mode { b'f' => r_floor(c, n, d), b'c' => r_ceil(c, n, d), b't' => r_trunc(c, n, d), _ => r_round(c, n, d, half) }
@@ -356,15 +360,19 @@ fn rat_round_common(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
     Ok(rat_round_nd(c, s, nd, mode, half))
 }
 /// round/floor/ceil/truncate (mode r/f/c/t) of a Rational to k decimal digits
+// slots: 10^|k|, the scaled Rational, the rounded Integer (s is the caller's)
 pub fn rat_round_nd(c: &mut Ctx, s: Value, k: i64, mode: u8, half: u8) -> Value {
-    let (n, d) = rat_parts(c, s);
-    let p = ipow(c, Value::fix(10), k.unsigned_abs());
-    let sc = if k >= 0 { mul_parts(c, (n, d), (p, Value::fix(1))) } else { mul_parts(c, (n, d), (Value::fix(1), p)) };
-    let (sn, sd) = rat_parts(c, sc);
-    let r = r_by_mode(c, mode, half, sn, sd);
-    let res = if k >= 0 { rat_new(c, r, p) } else { let x = imul(c, r, p); rat_raw(c, x, Value::fix(1)) };
-    if k < 1 { let (rn, rd) = rat_parts(c, res); return r_trunc(c, rn, rd); }
-    res
+    c.park_low(3, |c, q| {
+        q.set(0, ipow(c, Value::fix(10), k.unsigned_abs()));
+        let (n, d) = rat_parts(c, s);
+        let p = q.get(0);
+        q.set(1, if k >= 0 { mul_parts(c, (n, d), (p, Value::fix(1))) } else { mul_parts(c, (n, d), (Value::fix(1), p)) });
+        let (sn, sd) = rat_parts(c, q.get(1));
+        q.set(2, r_by_mode(c, mode, half, sn, sd));
+        let res = if k >= 0 { rat_new(c, q.get(2), q.get(0)) } else { let x = imul(c, q.get(2), q.get(0)); rat_raw(c, x, Value::fix(1)) };
+        if k < 1 { q.set(1, res); let (rn, rd) = rat_parts(c, res); return r_trunc(c, rn, rd); }
+        res
+    })
 }
 fn rat_floor(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b'f') }
 fn rat_ceil(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b'c') }
