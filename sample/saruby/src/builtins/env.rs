@@ -16,6 +16,8 @@ use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 fn name_arg(c: &mut Ctx, v: Value, what: &str) -> Result<Vec<u8>, Esc> {
@@ -44,33 +46,33 @@ fn to_hash(c: &mut Ctx) -> RV {
         Ok(q.get(0))
     })
 }
-fn env_aref(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let k = name_arg(c, a[0], "name")?; Ok(match get(&k) { Some(v) => env_str(c, &v), None => NIL }) }
-fn env_fetch(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let k = name_arg(c, a[0], "name")?;
+cfa!(env_aref, |c, a, _b| { let k = name_arg(c, a.arg(0).v(c), "name")?; Ok(match get(&k) { Some(v) => env_str(c, &v), None => NIL }) });
+cfa!(env_fetch, |c, a, b| {
+    a.check_argc(c, 1, 2)?;
+    let k = name_arg(c, a.arg(0).v(c), "name")?;
     if !b.is_null() && a.len() > 1 { crate::builtins::kernel::gvar_warn(c, "block supersedes default value argument", false)?; }
     if let Some(v) = get(&k) { return Ok(env_str(c, &v)); }
-    if !b.is_null() { return yield1(c, b, a[0]); }
-    if a.len() > 1 { return Ok(a[1]); }
+    if !b.is_null() { return yield1(c, b, a.arg(0).v(c)); }
+    if a.len() > 1 { return Ok(a.arg(1).v(c)); }
     let e = make_exception_rb(c, c.vm().c_key_error.get(), &format!("key not found: {}", inspect_bytes(&k, ENC_UTF8)));
-    ivar_set_raw(c, e, intern(b"receiver"), s); ivar_set_raw(c, e, intern(b"key"), a[0]);
+    ivar_set_raw(c, e, intern(b"receiver"), a.recv().v(c)); ivar_set_raw(c, e, intern(b"key"), a.arg(0).v(c));
     Err(raise_exc(c, e))
-}
-fn env_aset(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let k = name_arg(c, a[0], "name")?;
-    if a[1] == NIL { set(c, &k, None)?; return Ok(NIL); }
-    let v = name_arg(c, a[1], "value")?;
+});
+cfa!(env_aset, |c, a, _b| {
+    let k = name_arg(c, a.arg(0).v(c), "name")?;
+    if a.arg(1).v(c) == NIL { set(c, &k, None)?; return Ok(NIL); }
+    let v = name_arg(c, a.arg(1).v(c), "value")?;
     set(c, &k, Some(&v))?;
-    Ok(a[1])
-}
-fn env_delete(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
-    let k = name_arg(c, a[0], "name")?;
+    Ok(a.arg(1).v(c))
+});
+cfa!(env_delete, |c, a, b| {
+    let k = name_arg(c, a.arg(0).v(c), "name")?;
     match get(&k) {
         Some(v) => { set(c, &k, None)?; Ok(env_str(c, &v)) }
-        None => if b.is_null() { Ok(NIL) } else { yield1(c, b, a[0]) },
+        None => if b.is_null() { Ok(NIL) } else { yield1(c, b, a.arg(0).v(c)) },
     }
-}
-fn env_key_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let k = name_arg(c, a[0], "name")?; Ok(Value::bool(get(&k).is_some())) }
+});
+cfa!(env_key_p, |c, a, _b| { let k = name_arg(c, a.arg(0).v(c), "name")?; Ok(Value::bool(get(&k).is_some())) });
 /// rb_check_string_type: the String (to_str), or None.
 pub fn check_str(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if is_string(v) { return Ok(Some(v)); }
@@ -80,17 +82,17 @@ pub fn check_str(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if !is_string(s) { let k = crate::builtins::kernel::class_name_for_err(c, v); return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
     Ok(Some(s))
 }
-fn env_value_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let Some(v) = check_str(c, a[0])? else { return Ok(NIL) };
+cfa!(env_value_p, |c, a, _b| {
+    let Some(v) = check_str(c, a.arg(0).v(c))? else { return Ok(NIL) };
     let v = c.str_bytes(v).to_vec();
     Ok(Value::bool(pairs().iter().any(|p| p.1 == v)))
-}
-fn env_key(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let v = name_arg(c, a[0], "value")?; Ok(match pairs().into_iter().find(|p| p.1 == v) { Some(p) => env_str(c, &p.0), None => NIL }) }
-fn env_keys(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let out = c.ary_new(); for (k, _) in pairs() { let s = env_str(c, &k); c.ary_push(out, s); } Ok(out) }
-fn env_values(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let out = c.ary_new(); for (_, v) in pairs() { let s = env_str(c, &v); c.ary_push(out, s); } Ok(out) }
+});
+cfa!(env_key, |c, a, _b| { let v = name_arg(c, a.arg(0).v(c), "value")?; Ok(match pairs().into_iter().find(|p| p.1 == v) { Some(p) => env_str(c, &p.0), None => NIL }) });
+cfa!(env_keys, |c, _a, _b| { let out = c.ary_new(); for (k, _) in pairs() { let s = env_str(c, &k); c.ary_push(out, s); } Ok(out) });
+cfa!(env_values, |c, _a, _b| { let out = c.ary_new(); for (_, v) in pairs() { let s = env_str(c, &v); c.ary_push(out, s); } Ok(out) });
 fn pair_ary(c: &mut Ctx, k: &[u8], v: &[u8]) -> Value { let (ks, vs) = (env_str(c, k), env_str(c, v)); c.ary_new_from(&[ks, vs]) }
-/// ENV.to_h: with a block, each [key, value] it returns (the block gets two values).
-fn env_to_h(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
+// ENV.to_h: with a block, each [key, value] it returns (the block gets two values).
+cfa!(env_to_h, |c, _a, b| {
     if b.is_null() { return to_hash(c); }
     let h = c.hash_new();
     for (k, v) in pairs() {
@@ -102,31 +104,31 @@ fn env_to_h(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
         hash_aset(c, h, x, y)?;
     }
     Ok(h)
-}
-fn env_size(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(pairs().len() as i64)) }
-fn env_empty(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(pairs().is_empty())) }
+});
+cfa!(env_size, |_c, _a, _b| { Ok(Value::fix(pairs().len() as i64)) });
+cfa!(env_empty, |_c, _a, _b| { Ok(Value::bool(pairs().is_empty())) });
 fn env_clear(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { sys::clearenv(); Ok(s) }
-fn env_inspect(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let h = to_hash(c)?; crate::builtins::hash_methods::hash_inspect(c, h) }
-fn env_to_s(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.str_new(b"ENV")) }
+cfa!(env_inspect, |c, _a, _b| { let h = to_hash(c)?; crate::builtins::hash_methods::hash_inspect(c, h) });
+cfa!(env_to_s, |c, _a, _b| { Ok(c.str_new(b"ENV")) });
 fn sized_enum(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
     let Some(name) = c.cur_method_name() else { return Ok(NIL) };
     crate::builtins::enumerator::enum_for_sized(c, s, name, a)
 }
-fn env_each_pair(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { return sized_enum(c, s, a); }
+cfa!(env_each_pair, |c, a, b| {
+    if b.is_null() { return sized_enum(c, a.recv().v(c), &a.vals(c)); }
     for (k, v) in pairs() { let p = pair_ary(c, &k, &v); yield1(c, b, p)?; }
-    Ok(s)
-}
-fn env_each_key(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { return sized_enum(c, s, a); }
+    Ok(a.recv().v(c))
+});
+cfa!(env_each_key, |c, a, b| {
+    if b.is_null() { return sized_enum(c, a.recv().v(c), &a.vals(c)); }
     for (k, _) in pairs() { let x = env_str(c, &k); yield1(c, b, x)?; }
-    Ok(s)
-}
-fn env_each_value(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { return sized_enum(c, s, a); }
+    Ok(a.recv().v(c))
+});
+cfa!(env_each_value, |c, a, b| {
+    if b.is_null() { return sized_enum(c, a.recv().v(c), &a.vals(c)); }
     for (_, v) in pairs() { let x = env_str(c, &v); yield1(c, b, x)?; }
-    Ok(s)
-}
+    Ok(a.recv().v(c))
+});
 /// select / filter (keep = true) and reject: a Hash of the pairs the block (key, value) decides.
 fn env_select_impl(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool) -> RV {
     if b.is_null() { return sized_enum(c, s, a); }
@@ -137,8 +139,8 @@ fn env_select_impl(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool) -> RV
     }
     Ok(h)
 }
-fn env_select(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_select_impl(c, s, a, b, true) }
-fn env_reject(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_select_impl(c, s, a, b, false) }
+cfa!(env_select, |c, a, b| { env_select_impl(c, a.recv().v(c), &a.vals(c), b, true) });
+cfa!(env_reject, |c, a, b| { env_select_impl(c, a.recv().v(c), &a.vals(c), b, false) });
 /// select! / keep_if (keep = true), reject! / delete_if: delete the others; `bang` answers nil when nothing changed.
 fn env_filter_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool, bang: bool) -> RV {
     if b.is_null() { return sized_enum(c, s, a); }
@@ -149,10 +151,10 @@ fn env_filter_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool, bang:
     }
     Ok(if bang && !changed { NIL } else { s })
 }
-fn env_select_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_filter_bang(c, s, a, b, true, true) }
-fn env_keep_if(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_filter_bang(c, s, a, b, true, false) }
-fn env_reject_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_filter_bang(c, s, a, b, false, true) }
-fn env_delete_if(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { env_filter_bang(c, s, a, b, false, false) }
+cfa!(env_select_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, true, true) });
+cfa!(env_keep_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, true, false) });
+cfa!(env_reject_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, false, true) });
+cfa!(env_delete_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, false, false) });
 /// ENV.slice: the values of the names that exist, under the given key objects.
 fn env_slice(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let h = c.hash_new();
@@ -172,35 +174,35 @@ fn env_values_at(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     for &k in a { let n = name_arg(c, k, "name")?; let v = match get(&n) { Some(v) => env_str(c, &v), None => NIL }; c.ary_push(out, v); }
     Ok(out)
 }
-fn env_assoc(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let k = expect_str(c, a[0])?;
+cfa!(env_assoc, |c, a, _b| {
+    let k = expect_str(c, a.arg(0).v(c))?;
     let n = c.str_bytes(k).to_vec();
     Ok(match get(&n) { Some(v) => { let vs = env_str(c, &v); c.ary_new_from(&[k, vs]) } None => NIL })
-}
-fn env_rassoc(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let Some(v) = check_str(c, a[0])? else { return Ok(NIL) };
+});
+cfa!(env_rassoc, |c, a, _b| {
+    let Some(v) = check_str(c, a.arg(0).v(c))? else { return Ok(NIL) };
     let v = c.str_bytes(v).to_vec();
     Ok(match pairs().into_iter().find(|p| p.1 == v) { Some((k, v)) => pair_ary(c, &k, &v), None => NIL })
-}
-fn env_invert(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(env_invert, |c, _a, _b| {
     let h = c.hash_new();
     for (k, v) in pairs() { let (ks, vs) = (env_str(c, &k), env_str(c, &v)); hash_aset(c, h, vs, ks)?; }
     Ok(h)
-}
-fn env_to_a(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(env_to_a, |c, _a, _b| {
     let out = c.ary_new();
     for (k, v) in pairs() { let p = pair_ary(c, &k, &v); c.ary_push(out, p); }
     Ok(out)
-}
-fn env_shift(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(env_shift, |c, _a, _b| {
     let Some((k, v)) = pairs().into_iter().next() else { return Ok(NIL) };
     let p = pair_ary(c, &k, &v);
     set(c, &k, None)?;
     Ok(p)
-}
-/// ENV.replace: every name and value is checked before the environment changes.
-fn env_replace(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let Some(h) = check_hash(c, a[0])? else { return type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, a[0]))) };
+});
+// ENV.replace: every name and value is checked before the environment changes.
+cfa!(env_replace, |c, a, _b| {
+    let Some(h) = check_hash(c, a.arg(0).v(c))? else { return type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, a.arg(0).v(c)))) };
     // env_replace_i: each pair is set as it comes (an error keeps the ones before it), the rest deleted after
     let old = pairs();
     let mut want = vec![];
@@ -213,8 +215,8 @@ fn env_replace(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         want.push(kb);
     }
     for (k, _) in old { if !want.contains(&k) { set(c, &k, None)?; } }
-    Ok(s)
-}
+    Ok(a.recv().v(c))
+});
 /// ENV.update / merge!: like ENV[k] = v per pair (nil deletes), the block resolves existing names.
 fn env_update(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
     for &x in a {
@@ -231,11 +233,11 @@ fn env_update(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
     }
     Ok(s)
 }
-fn env_freeze(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { type_err(c, "cannot freeze ENV") }
-fn env_dup(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { type_err(c, "Cannot dup ENV, use ENV.to_h to get a copy of ENV as a hash") }
-fn env_clone(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(env_freeze, |c, _a, _b| { type_err(c, "cannot freeze ENV") });
+cfa!(env_dup, |c, _a, _b| { type_err(c, "Cannot dup ENV, use ENV.to_h to get a copy of ENV as a hash") });
+cfa!(env_clone, |c, a, _b| {
     // rb_get_freeze_opt first
-    if let Some(h) = kw_arg(c, a) { {
+    if let Some(h) = kw_arg(c, &a.vals(c)) { {
         let mut i = 0;
         while let Some((k, v)) = c.hash_entry_at(h, i) {
             i += 1;
@@ -245,7 +247,7 @@ fn env_clone(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
     } }
     type_err(c, "Cannot clone ENV, use ENV.to_h to get a copy of ENV as a hash")
-}
+});
 
 pub fn init(c: &mut Ctx) {
     let env = new_object(c, c.vm().c_object.get());
@@ -255,6 +257,7 @@ pub fn init(c: &mut Ctx) {
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p.get(0), n, f, a);
+cfa_pairs!(env_aref, env_fetch, env_aset, env_delete, env_key_p, env_value_p, env_key, env_keys, env_values, env_to_h, env_size, env_empty, env_inspect, env_to_s, env_each_pair, env_each_key, env_each_value, env_select, env_reject, env_select_bang, env_keep_if, env_reject_bang, env_delete_if, env_assoc, env_rassoc, env_invert, env_to_a, env_shift, env_replace, env_freeze, env_dup, env_clone);
     d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
     for n in ["key?", "has_key?", "include?", "member?"] { d(c, n, env_key_p, 1); }
     for n in ["value?", "has_value?"] { d(c, n, env_value_p, 1); }

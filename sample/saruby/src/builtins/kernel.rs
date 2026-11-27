@@ -300,6 +300,15 @@ pub fn puts_bytes(c: &mut Ctx, args: &[Value]) -> Result<Vec<u8>, Esc> {
     Ok(out)
 }
 
+/// puts_bytes for a converted builtin: each argument is read from its slot when its turn comes (an earlier
+/// argument's #to_s may collect).
+pub fn puts_args(c: &mut Ctx, a: Args<'_>) -> Result<Vec<u8>, Esc> {
+    let mut out = vec![];
+    if a.is_empty() { out.push(b'\n'); }
+    for i in 0..a.len() { puts_one(c, a.arg(i).v(c), &mut out)?; }
+    Ok(out)
+}
+
 /// STDOUT converts what is written to it (set_encoding) or an output method may be overridden:
 /// go through IO#write / #puts.
 #[inline(always)]
@@ -312,9 +321,7 @@ cfa!(k_puts, |c, a, _b| {
     }
     // decided before the arguments' #to_s run: they may move $stdout's object
     let to_err = so == c.vm().stderr.get();
-    let mut out = vec![];
-    if a.is_empty() { out.push(b'\n'); }
-    for i in 0..a.len() { puts_one(c, a.arg(i).v(c), &mut out)?; }
+    let out = puts_args(c, a)?;
     if to_err { err_write(&out); } else { out_write(&out); out_check(c)?; }
     Ok(NIL)
 });
