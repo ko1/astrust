@@ -341,8 +341,15 @@ pub fn hash_aset_at(c: &mut Ctx, h: Value, k: Value, v: Value, line: impl AtLine
 }
 fn hash_aset_rest(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
     if obj_flags(h) & FL_FROZEN != 0 { return Err(raise_frozen(c, h)); }
+    if crate::gc::PRECISE && is_string(k) { return hash_aset_str_kept(c, h, k, v); }
     let k = if is_string(k) { str_key(c, h, k) } else { k };
     hash_set(c, h, k, v)
+}
+/// Feature precise: the Hash and the value parked while a String key's frozen copy is made.
+#[cold]
+#[inline(never)]
+fn hash_aset_str_kept(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
+    c.park(2, |c, q| { q.set(0, h); q.set(1, v); let k = str_key(c, h, k); hash_set(c, q.get(0), k, q.get(1)) })
 }
 /// A String key is stored as a frozen copy (unless frozen already, or compared by identity).
 #[inline(never)]
@@ -361,10 +368,27 @@ pub fn hash_set(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
         if set_imm(c, h, k, v) { return Ok(()); }
         mix(k.raw())
     } else {
+        if crate::gc::PRECISE && !c.hash(h).identity { return hash_set_kept(c, h, k, v); }
         let hc = if c.hash(h).identity { identity_hash(k) } else { key_hash(c, k)? };
         if let Some(i) = lookup_with_hash(c, h, k, hc)? { c.hash_mut(h).entries[i].val = v; return Ok(()); }
         hc
     };
+    hash_insert_new(c, h, k, v, hc)
+}
+/// Feature precise: h / k / v parked while #hash and #eql? of the key run.
+#[cold]
+#[inline(never)]
+fn hash_set_kept(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
+    c.park(3, |c, q| {
+        q.set(0, h); q.set(1, k); q.set(2, v);
+        let hc = key_hash(c, k)?;
+        let (h, k, v) = (q.get(0), q.get(1), q.get(2));
+        if let Some(i) = lookup_with_hash(c, h, k, hc)? { c.hash_mut(q.get(0)).entries[i].val = q.get(2); return Ok(()); }
+        hash_insert_new(c, q.get(0), q.get(1), v, hc)
+    })
+}
+#[inline(always)]
+fn hash_insert_new(c: &mut Ctx, h: Value, k: Value, v: Value, hc: u64) -> Result<(), Esc> {
     let r = c.hash_mut(h);
     if r.iter_lev != 0 { return err(c, c.vm().c_runtime_error.get(), "can't add a new key into hash during iteration"); }
     if r.insert_new(k, v, hc) % 64 == 0 { c.malloc_increase(64 * 24); }
