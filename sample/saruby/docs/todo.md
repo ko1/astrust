@@ -20,6 +20,9 @@
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
+- **状況（2026-11-28、lead）**: GC=copy + gc_check precise + `SARUBY_GC_PRECISE_ALL=1` + stress で master d9691e9 は t/hand 2262 本中 **2106 本が落ちる**（marksweep で落ちる 326 本 + copy でだけ落ちる 1780 本。PD agent の計測）。原因: 組み込み関数が self / 引数 / 根を値で持ったまま GC 点をまたぐ（機械スタックの走査による pin に頼っていた）。対処は phase 1c = 組み込みの呼び出し規約を slots にする（`docs/gc_moving_1c.md`、koruby の規約が基準。user 2026-11-28「呼び出し規約は koruby みたいなのじゃダメ？」「遅くなるのはある程度はしょうがないと思っています」）。試作 branch c1c-proto、記録 ~/ruby/src/trials/2026-11-28-saruby-phase1c-cfunc-abi/。機械スタックを見る通常の設定は、間隔つきの stress（64 / 17）+ PURGE で t/hand 全件が 3 backend とも健全（SG agent、~/ruby/src/trials/2026-11-28-saruby-gc-stress-gate/）。
+- [ ] [P1][S] user 依頼（2026-11-28「ストレステストしてる？ koruby でどうデバッグするかみとくといいと思う」）: koruby の `make test-gc` に当たる関門（t/hand 全件を間隔つきの stress + PURGE で、plain と AOT）を取り込みごとの確認に入れる。道具は branch sg-gate の tools/gc_stress_gate.sh。AOT + stress は MC-1 の不具合を t/hand の 12 / 284 本で検出できた（修正前の 11a6db6）。
+
 user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-moving 領域に、はアリ」。
 
 - [ ] [P1][L] Ctx.sp をレジスタに: 値スタックの先頭の正本が `Ctx.sp`（メモリ上の 1 つ）なので、`&mut Ctx` を渡す呼び出しのたびに書き戻し / 読み直しが入る（koruby_precise は sp を引数で引き回し、`c->sp_top` は korb_alloc だけが書く）。まず呼び出し経路（メソッド呼び出し・yield・stage）の Ctx.sp の load/store を機械語と perf で数える → 一部経路で sp を値として引き回す試作。正本が 2 つになる危険は型で縛る（確保関数だけが sp を受け取って Ctx に書ける、他は書けない＝「sp_top を書くのは korb_alloc だけ」をコンパイラで守らせる）。phase 1e と合わせて設計（user 2026-11-26「ctx の参照がふえちゃうとレジスタにのらないんじゃないの？」）
@@ -145,6 +148,7 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 - [ ] [P2][S] t/hand huge_index_count_1126 が、どのビルドでも 90 秒で終わらず 2.6〜3.4 GB 使う（lead 2026-11-27、9e3e9e4: 既定 3.35 GB / copy 2.63 GB / copy_gen 3.00 GB、どれも timeout。出力は 86 行で同じ）。全件実行では exit=124 か signal=9 かが揺れる。
 - [x] [P1][S] （2026-11-28 修正を master に取り込み、MC-1）AOT で bench/methodchain が SEGV（c9d0fe4 = 2026-11-26 から）。焼いた inline iterator がブロックのフレーム（self / env）を sp より上に書き、最初の step の前に結果の配列を確保する。そこで GC が走ると sp より上が消える。修正: node_call_blk で block_frame の直後に set_sp（iterators AOT +0.158 %）。再現: tools/aot/inline_iter_env_gc_1128.rb（aot_fork_test）。記録 ~/ruby/src/trials/2026-11-28-saruby-aot-methodchain-crash/。
 - [ ] [P1][S] 生成物 src/node_*.rs が repo に入っていて、node.def / saruby_gen.rb だけを変えた commit を git archive からビルドすると古い生成物のままビルドされる（警告なし。2026-11-27〜28 に agent 2 本がはまった）。生成物を repo から外すか、ビルドで必ず生成し直す。
+- [ ] [P1][S] コピーした binary（builds/ や scratchpad に cp したもの）では `--aot-compile` が失敗する（can not find crate）のに終了コードが 0 で、そのまま焼かずに走る。2026-11-27〜28 に lead と agent 2 本が「AOT で確認した」つもりで plain を走らせていた。bake の失敗は 0 以外で終わらせ、実行側も「store が無い / 焼いたコードが 1 つも当たらない」を検出できる手段（環境変数で必須にする等）を用意する。
 - [ ] [P2][S] sp4 で make を使わずに cargo でビルドすると SARUBY_REF_RUBY が未設定で、PATH の ruby（/usr/bin/ruby 3.3）の標準ライブラリが組み込まれる（require "json" が失敗して判明、PD agent 2026-11-28）。sp4 用のビルドスクリプトで SARUBY_REF_RUBY=~/ruby/install/master/bin/ruby を必ず渡す。過去の sp4 計測で stdlib を読むベンチがあったかは未確認。
 - [ ] [P2][S] lead の関門の「AOT + 毎回 GC」（bench 53 本、20 秒上限）は 19 本が上限に達して途中までしか見ていない。反復回数を減らした小さい版を用意する。
 - [ ] [P2][L][推定] AOT の焼きで原因不明の segfault 2 件（2026-11-25 msg-encodings の AOT vs --plain 1 回目、ファイル特定できず、2 回目・単独では再現せず）。次に出たら core を残して特定する
@@ -295,6 +299,11 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] [P3][L][推定] 生成器 astrustgen.rb を build.rs に移す（ideas/idea/astrust-gen-in-rust.md）。ASTrust が成熟してから（user 2026-11-22）
 
 ## 計測の約束
+
+- sp4 では、比べる版を **同じ絶対パス** でビルドする（展開 → ビルド → 退避、を版ごとに繰り返す）。Rust は動的シンボル名にビルドごとの識別子を埋め込み、それがビルドしたパスで変わるので、同じ commit でも別のディレクトリのビルドは起動が +0.045 %、ベンチの行が +0.012 % ずれた（PD agent 2026-11-28、同じソースの対照で確認。機構は「ld.so が違う文字列を扱う」という仮説で未確認）。同じパスにできないときは、同じソースを別パスでビルドした対照を毎回入れ、起動 ±0.06 % / 行 ±0.02 % 以下の差はコードのせいと言わない。過去の「起動 +0.03 %」級の数字は読み直す。
+- sp4 で make を使わないビルドは `SARUBY_REF_RUBY=~/ruby/install/master/bin/ruby` を渡す（標準ライブラリの場所）。
+- PRECISE_ALL の全件実行の本数には、測った GC（marksweep / copy）と時間切れの本数を必ず添える。marksweep の本数は「根が無い」しか見えず、移動する GC にとっては下限。copy の build は番地空間を約 129 GiB 予約するので `prlimit --as` を掛けない（掛けると全件が起動時に落ちる）。
+- 時間（wall）での比較は開発機ではしない（同じバイナリの毎回 GC の実行が 284〜563 秒とぶれた、lead 2026-11-28）。
 
 - 平均（geomean 等）は出さない。ベンチごとの実測値とばらつき
 - 起動時間は `_startup` 行で分離。0.1 秒級のベンチは起動で律速するので長いベンチを使う
