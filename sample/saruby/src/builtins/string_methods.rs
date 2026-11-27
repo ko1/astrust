@@ -776,7 +776,7 @@ cfn!(s_split, |c, slf, a, blk| {
     if limit > i32::MAX as i64 || limit < i32::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'int'", limit, if limit > 0 { "big" } else { "small" })); }
     if limit == 1 {
         let arr = if c.str_bytes(slf).is_empty() { c.ary_new() } else { let d = c.str_copy(slf); c.ary_from_vec(vec![d]) };
-        if !blk.is_null() { if c.ary_len(arr) > 0 { yield1(c, blk, c.ary_get(arr, 0))?; } return Ok(slf); }
+        if !blk.is_null() { if c.ary_len(arr) > 0 { let x = c.ary_get(arr, 0); yield1(c, blk, x)?; } return Ok(slf); }
         return Ok(arr);
     }
     // the pattern ($; warns) is settled before an empty receiver returns
@@ -805,17 +805,21 @@ cfn!(s_split, |c, slf, a, blk| {
         let src = ByteSnap::new(c.str_bytes(slf));
         let (v, enc): (&[u8], u8) = (&src, c.str_enc(slf));
         let n = v.len();
-        let arr = c.ary_new();
-        let mut k = 0;
-        while k < n && sp(v[k]) { k += 1; }
-        while k < n {
-            let st = k;
-            while k < n && !sp(v[k]) { k += 1; }
-            let piece = c.str_new_enc(&v[st..k], enc);
-            c.ary_push(arr, piece);
+        // the result in a slot (a park only under feature precise) while its pieces are made
+        return crate::gc::result_slot(c, |c, sa| {
+            let arr = c.ary_new();
+            sa.set(arr);
+            let mut k = 0;
             while k < n && sp(v[k]) { k += 1; }
-        }
-        return Ok(arr);
+            while k < n {
+                let st = k;
+                while k < n && !sp(v[k]) { k += 1; }
+                let piece = c.str_new_enc(&v[st..k], enc);
+                c.ary_push(crate::gc::kept(sa, arr), piece);
+                while k < n && sp(v[k]) { k += 1; }
+            }
+            Ok(crate::gc::kept(sa, arr))
+        });
     }
     // from here to the end of the scan nothing takes the context
     let v = c.str_bytes(slf);
@@ -894,9 +898,20 @@ cfn!(s_split, |c, slf, a, blk| {
     }
     if limit == 0 { while out.last().map(|x| x.is_empty()).unwrap_or(false) { out.pop(); } }
     let arr = c.ary_of_strs(out, c.str_enc(slf));
-    if !blk.is_null() { let (n, len) = (c.ary_len(arr), c.str_len(slf)); for i in 0..n { yield1(c, blk, c.ary_get(arr, i))?; str_mod_check(c, slf, len)?; } return Ok(slf); }
+    if !blk.is_null() { return split_yield(c, slf, arr, blk); }
     Ok(arr)
 });
+/// String#split with a block: each piece of `arr` (parked: only this call holds it) to the block.
+#[cold]
+#[inline(never)]
+fn split_yield(c: &mut Ctx, slf: Value, arr: Value, blk: Blk) -> RV {
+    c.park(1, |c, q| {
+        q.set(0, arr);
+        let (n, len) = (c.ary_len(arr), c.str_len(slf));
+        for i in 0..n { let x = c.ary_get(q.get(0), i); yield1(c, blk, x)?; str_mod_check(c, slf, len)?; }
+        Ok(slf)
+    })
+}
 
 /// split with this Regexp runs the search loop (rb_str_split_m: not // and / /, which split as Strings).
 fn split_searches(c: &Ctx, p: Value) -> bool { regexp::rregexp(c, p).is_some_and(|r| r.src != b"" && r.src != b" ") }
@@ -1417,10 +1432,30 @@ cfn!(s_casecmp_p, |c, slf, a, b_| {
     let f = |c: &Ctx, v: Value| { let r = c.rstring(v); if r.enc() != ENC_UTF8 && crate::builtins::encoding::is_unicode(r.enc()) && crate::builtins::encoding::is_valid(r.enc(), &r.b) { fold_case(&regexp::to_utf8_form(&r.b, r.enc()), ENC_UTF8) } else { fold_case(&r.b, r.enc()) } };
     Ok(Value::bool(f(c, slf) == f(c, o)))
 });
-fn part3(c: &mut Ctx, slf: Value, ms: usize, me: usize, sep: Value) -> Value {
-    let (x, z) = (c.str_sub(slf, 0..ms), c.str_sub(slf, me..c.str_len(slf)));
-    let y = if sep == NIL { c.str_sub(slf, ms..me) } else { sep };
-    c.ary_from_vec(vec![x, y, z])
+fn part3(c: &mut Ctx, slf: Value, ms: usize, me: usize, sep: Value) -> RV {
+    // slots (parks only under feature precise): `sep` (a #to_str result only this call holds) and the result, each
+    // piece pushed as it is made
+    crate::gc::result_slot(c, |c, ss| crate::gc::result_slot(c, |c, sa| {
+        ss.set(sep);
+        let out = c.ary_new_capa(3);
+        sa.set(out);
+        let x = c.str_sub(slf, 0..ms);
+        c.ary_push(crate::gc::kept(sa, out), x);
+        let y = if sep == NIL { c.str_sub(slf, ms..me) } else { crate::gc::kept(ss, sep) };
+        c.ary_push(crate::gc::kept(sa, out), y);
+        let z = c.str_sub(slf, me..c.str_len(slf));
+        c.ary_push(crate::gc::kept(sa, out), z);
+        Ok(crate::gc::kept(sa, out))
+    }))
+}
+/// [f0(), f1(), f2()] for partition's not-found results, each pushed as it is made.
+fn three(c: &mut Ctx, slf: Value, f: [fn(&mut Ctx, Value) -> Value; 3]) -> RV {
+    crate::gc::result_slot(c, |c, sa| {
+        let out = c.ary_new_capa(3);
+        sa.set(out);
+        for g in f { let x = g(c, slf); c.ary_push(crate::gc::kept(sa, out), x); }
+        Ok(crate::gc::kept(sa, out))
+    })
 }
 cfn!(s_partition, |c, slf, a, b_| {
     let found = if regexp::is_regexp(c, a[0]) {
@@ -1432,8 +1467,8 @@ cfn!(s_partition, |c, slf, a, b_| {
         find_on_boundary(c, slf, sep, 0).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, slf, ms, me, sep),
-        None => { let (x, y, z) = (c.str_copy(slf), c.str_sub(slf, 0..0), c.str_sub(slf, 0..0)); c.ary_from_vec(vec![x, y, z]) }
+        Some((ms, me, sep)) => part3(c, slf, ms, me, sep)?,
+        None => three(c, slf, [|c, s| c.str_copy(s), |c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0)])?,
     })
 });
 cfn!(s_rpartition, |c, slf, a, b_| {
@@ -1446,8 +1481,8 @@ cfn!(s_rpartition, |c, slf, a, b_| {
         rindex_bytes(c, slf, sep, len).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, slf, ms, me, sep),
-        None => { let (x, y, z) = (c.str_sub(slf, 0..0), c.str_sub(slf, 0..0), c.str_copy(slf)); c.ary_from_vec(vec![x, y, z]) }
+        Some((ms, me, sep)) => part3(c, slf, ms, me, sep)?,
+        None => three(c, slf, [|c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0), |c, s| c.str_copy(s)])?,
     })
 });
 /// deleted_prefix_length / deleted_suffix_length: bytes to drop (0: none).
