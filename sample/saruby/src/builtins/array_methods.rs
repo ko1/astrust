@@ -43,15 +43,22 @@ fn enum_unsized<F: FnOnce(&mut Ctx) -> RV>(c: &mut Ctx, slf: Value, mid: &str, a
 
 /// Ruby equality (==) with rb_equal's fast paths (identity, then the unredefined builtins).
 pub fn rb_eq(c: &mut Ctx, a: Value, b: Value) -> Result<bool, Esc> {
-    use crate::rt::*;
-    if a == b { return Ok(!(a.is_flonum() && a.flonum_val().is_nan())); }
-    if a.is_fixnum() {
-        if (b.is_fixnum() || b.is_sym() || b == NIL || b == TRUE || b == FALSE) && !redef(R_INT_EQ) { return Ok(false); }
-    } else if a.is_sym() || a == NIL || a == TRUE || a == FALSE {
-        if !redef(R_IMM_EQ) { return Ok(false); }
-    } else if is_string(a) && is_string(b) && obj_klass(a) == c.vm().c_string.get() && !redef(R_STR_EQ) { return Ok(c.str_eq(a, b)); }
+    if let Some(r) = eq_quick(c, a, b) { return Ok(r); }
     let r = funcall(c, a, s::eq, &[b], std::ptr::null())?;
     Ok(r.truthy())
+}
+/// rb_eq's answers that need no call (None: #== must be called).  `&Ctx`: it cannot reach a GC point, so a loop
+/// over elements may keep its roots' values in locals across it (docs/gc_moving_1c.md 3.2).
+#[inline(always)]
+pub fn eq_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
+    use crate::rt::*;
+    if a == b { return Some(!(a.is_flonum() && a.flonum_val().is_nan())); }
+    if a.is_fixnum() {
+        if (b.is_fixnum() || b.is_sym() || b == NIL || b == TRUE || b == FALSE) && !redef(R_INT_EQ) { return Some(false); }
+    } else if a.is_sym() || a == NIL || a == TRUE || a == FALSE {
+        if !redef(R_IMM_EQ) { return Some(false); }
+    } else if is_string(a) && is_string(b) && obj_klass(a) == c.vm().c_string.get() && !redef(R_STR_EQ) { return Some(c.str_eq(a, b)); }
+    None
 }
 
 /// <=> returning an Ordering (raises ArgumentError when incomparable): CRuby's OPTIMIZED_CMP.
@@ -748,9 +755,14 @@ cfa!(a_eq, a_eq_s, |c, a, blk| {
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
         loop {
+            // one read of the roots per stretch without a GC point: eq_quick cannot collect
             let (s, o) = (slf.read(c), o.read(c));
-            if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
-            if !rb_eq(c, c.ary_get(s.v(), i), c.ary_get(o.v(), i))? { return Ok(false); }
+            let (x, y) = loop {
+                if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+                let (x, y) = (c.ary_get(s.v(), i), c.ary_get(o.v(), i));
+                match eq_quick(c, x, y) { Some(true) => i += 1, Some(false) => return Ok(false), None => break (x, y) }
+            };
+            if !funcall(c, x, s::eq, &[y], std::ptr::null())?.truthy() { return Ok(false); }
             i += 1;
         }
     })();
@@ -769,8 +781,12 @@ cfa!(a_eql, a_eql_s, |c, a, blk| {
     let r: Result<bool, Esc> = (|| {
         loop {
             let (s, o) = (slf.read(c), o.read(c));
-            if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
-            if !rb_eql(c, c.ary_get(s.v(), i), c.ary_get(o.v(), i))? { return Ok(false); }
+            let (x, y) = loop {
+                if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+                let (x, y) = (c.ary_get(s.v(), i), c.ary_get(o.v(), i));
+                match eql_quick(c, x, y) { Some(true) => i += 1, Some(false) => return Ok(false), None => break (x, y) }
+            };
+            if !funcall(c, x, s::eql_p, &[y], std::ptr::null())?.truthy() { return Ok(false); }
             i += 1;
         }
     })();
@@ -801,17 +817,23 @@ cfn!(a_cmp, |c, slf, a, blk| {
 cfn!(a_plus, |c, slf, a, blk| { let o = expect_array(c, a[0])?; let mut v = c.ary(slf).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
 /// rb_eql: identity, opt_equality_specialized (unless == is redefined), then #eql?.
 pub fn rb_eql(c: &mut Ctx, a: Value, b: Value) -> Result<bool, Esc> {
+    if let Some(r) = eql_quick(c, a, b) { return Ok(r); }
+    Ok(funcall(c, a, s::eql_p, &[b], std::ptr::null())?.truthy())
+}
+/// rb_eql's answers that need no call (None: #eql? must be called).  `&Ctx`: no GC point.
+#[inline(always)]
+pub fn eql_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
     use crate::rt::{redef, R_INT_EQ, R_FLO_EQ, R_IMM_EQ, R_STR_EQ};
-    if a == b { return Ok(true); }
-    if a.is_fixnum() && b.is_fixnum() && !redef(R_INT_EQ) { return Ok(false); }
-    if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { return Ok(false); }
-    if a.is_sym() && b.is_sym() && !redef(R_IMM_EQ) { return Ok(false); }
+    if a == b { return Some(true); }
+    if a.is_fixnum() && b.is_fixnum() && !redef(R_INT_EQ) { return Some(false); }
+    if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { return Some(false); }
+    if a.is_sym() && b.is_sym() && !redef(R_IMM_EQ) { return Some(false); }
     if a.is_heap() {
         let k = obj_klass(a);
-        if k == c.vm().c_float.get() && is_float(b) && !redef(R_FLO_EQ) { return Ok(float_val(a) == float_val(b)); }
-        if k == c.vm().c_string.get() && is_string(b) && !redef(R_STR_EQ) { return Ok(c.str_eq(a, b)); }
+        if k == c.vm().c_float.get() && is_float(b) && !redef(R_FLO_EQ) { return Some(float_val(a) == float_val(b)); }
+        if k == c.vm().c_string.get() && is_string(b) && !redef(R_STR_EQ) { return Some(c.str_eq(a, b)); }
     }
-    Ok(funcall(c, a, s::eql_p, &[b], std::ptr::null())?.truthy())
+    None
 }
 /// rb_ary_includes_by_eql
 fn includes_by_eql(c: &mut Ctx, ary: Value, x: Value) -> Result<bool, Esc> {
