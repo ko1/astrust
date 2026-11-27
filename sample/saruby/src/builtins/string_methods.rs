@@ -805,7 +805,20 @@ cfn!(s_split, |c, slf, a, blk| {
         let src = ByteSnap::new(c.str_bytes(slf));
         let (v, enc): (&[u8], u8) = (&src, c.str_enc(slf));
         let n = v.len();
-        // the result in a slot (a park only under feature precise) while its pieces are made
+        if !crate::gc::PRECISE {
+            let arr = c.ary_new();
+            let mut k = 0;
+            while k < n && sp(v[k]) { k += 1; }
+            while k < n {
+                let st = k;
+                while k < n && !sp(v[k]) { k += 1; }
+                let piece = c.str_new_enc(&v[st..k], enc);
+                c.ary_push(arr, piece);
+                while k < n && sp(v[k]) { k += 1; }
+            }
+            return Ok(arr);
+        }
+        // feature precise: the result parked while its pieces are made (the default build's stack scan roots it)
         return crate::gc::result_slot(c, |c, sa| {
             let arr = c.ary_new();
             sa.set(arr);
@@ -898,10 +911,14 @@ cfn!(s_split, |c, slf, a, blk| {
     }
     if limit == 0 { while out.last().map(|x| x.is_empty()).unwrap_or(false) { out.pop(); } }
     let arr = c.ary_of_strs(out, c.str_enc(slf));
-    if !blk.is_null() { return split_yield(c, slf, arr, blk); }
+    if !blk.is_null() {
+        // the default build's machine-stack scan roots arr: its loop as it was
+        if crate::gc::PRECISE { return split_yield(c, slf, arr, blk); }
+        let (n, len) = (c.ary_len(arr), c.str_len(slf)); for i in 0..n { yield1(c, blk, c.ary_get(arr, i))?; str_mod_check(c, slf, len)?; } return Ok(slf);
+    }
     Ok(arr)
 });
-/// String#split with a block: each piece of `arr` (parked: only this call holds it) to the block.
+/// String#split with a block under feature precise: each piece of `arr` (parked: only this call holds it) to the block.
 #[cold]
 #[inline(never)]
 fn split_yield(c: &mut Ctx, slf: Value, arr: Value, blk: Blk) -> RV {
