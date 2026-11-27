@@ -15,6 +15,8 @@ use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 fn str_sym_checked(c: &mut Ctx, s: Value) -> Result<Sym, Esc> {
     if c.str_enc(s) == crate::object::ENC_UTF8 { return crate::builtins::string_methods::utf8_to_sym(c, s).map(|v| v.as_sym()); }
@@ -1490,43 +1492,49 @@ pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
 }
 
 fn c_allocate(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { alloc_instance(c, slf) }
-pub fn c_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    if uninit_class(c, slf) { return type_err(c, "can't instantiate uninitialized class"); }
+cfa!(c_new, |c, a, b| {
+    // the class does not move (non-moving space)
+    let slf = crate::args::Fixed::class(a.recv().raw());
+    if uninit_class(c, slf.v(c)) { return type_err(c, "can't instantiate uninitialized class"); }
     // looked up before allocating: allocating a class (Class.new) moves the hierarchy serial, which a lookup after pays for
-    let me = lookup_method(c, slf, s::initialize);
-    let o = alloc_instance(c, slf)?;
-    debug_assert!(class_of(o) == slf);
-    let kw = kw_arg(c, a).is_some();
-    match me_kind(c, me) {
-        Some(MKind::Cfunc(..)) if me == c.vm().ids.bo_init.get() => {
-            if !a.is_empty() && c.class(slf).alloc == AllocKind::Object && me_owner(c, me) == c.vm().c_basic_object.get() {
-                return crate::vm::cfunc_arity_err(c, me, std::ptr::null(), a.len(), 0);   // inside BasicObject#initialize's frame
+    let me = lookup_method(c, slf.v(c), s::initialize);
+    let o = alloc_instance(c, slf.v(c))?;
+    debug_assert!(class_of(o) == slf.v(c));
+    // the new object in a slot while #initialize runs; the arguments are read from theirs (the allocation may have moved them)
+    c.park(1, |c, p| {
+        p.set(0, o);
+        let kw = kw_arg(c, &a.vals(c)).is_some();
+        match me_kind(c, me) {
+            Some(MKind::Cfunc(..)) if me == c.vm().ids.bo_init.get() => {
+                if !a.is_empty() && c.class(slf.v(c)).alloc == AllocKind::Object && me_owner(c, me) == c.vm().c_basic_object.get() {
+                    return crate::vm::cfunc_arity_err(c, me, std::ptr::null(), a.len(), 0);   // inside BasicObject#initialize's frame
+                }
+                return Ok(p.get(0));
             }
-            return Ok(o);
+            Some(MKind::Iseq(is)) if !kw && trace_mask() & EV_CALLS == 0 => {
+                let done = c.with_iseq(is, |c, is| -> Result<bool, Esc> {
+                    let Some(is) = is else { return Ok(false) };
+                    if !(is.lead_only && is.params.lead.len() == a.len()) { return Ok(false); }
+                    // initialize with only required params: call it directly
+                    let base = c.top();
+                    stack_check(c, a.len() + 4)?;
+                    for i in 0..a.len() { base[2 + i].set(a.arg(i).v(c)); }
+                    c.set_sp(base, 2 + a.len());
+                    let r = invoke_iseq_simple(c, me, is, p.get(0), base, a.len() as u32, b);
+                    c.set_sp(base, 0);
+                    r?;
+                    Ok(true)
+                })?;
+                if done { return Ok(p.get(0)); }
+            }
+            // a builtin initialize (Hash's, Class's, ...): the entry found here, without a second lookup
+            Some(MKind::Cfunc(..)) => { crate::builtins::enum_native::call_me(c, me, p.get(0), s::initialize, &a.vals(c), b)?; return Ok(p.get(0)); }
+            _ => {}
         }
-        Some(MKind::Iseq(is)) if !kw && trace_mask() & EV_CALLS == 0 => {
-            let done = c.with_iseq(is, |c, is| -> Result<bool, Esc> {
-                let Some(is) = is else { return Ok(false) };
-                if !(is.lead_only && is.params.lead.len() == a.len()) { return Ok(false); }
-                // initialize with only required params: call it directly
-                let base = c.top();
-                stack_check(c, a.len() + 4)?;
-                for (i, x) in a.iter().enumerate() { base[2 + i].set(*x); }
-                c.set_sp(base, 2 + a.len());
-                let r = invoke_iseq_simple(c, me, is, o, base, a.len() as u32, b);
-                c.set_sp(base, 0);
-                r?;
-                Ok(true)
-            })?;
-            if done { return Ok(o); }
-        }
-        // a builtin initialize (Hash's, Class's, ...): the entry found here, without a second lookup
-        Some(MKind::Cfunc(..)) => { crate::builtins::enum_native::call_me(c, me, o, s::initialize, a, b)?; return Ok(o); }
-        _ => {}
-    }
-    funcall_kw(c, o, s::initialize, a, b, kw)?;
-    Ok(o)
-}
+        funcall_kw(c, p.get(0), s::initialize, &a.vals(c), b, kw)?;
+        Ok(p.get(0))
+    })
+});
 /// A class from Class.allocate (no superclass yet).
 fn uninit_class(c: &Ctx, k: Value) -> bool { let cd = c.class(k); cd.superclass == NIL && !cd.is_module && !cd.is_singleton && k != c.vm().c_basic_object.get() }
 fn c_superclass(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
@@ -1717,6 +1725,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
+    cfa_pairs!(c_new);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);

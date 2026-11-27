@@ -1,13 +1,17 @@
 // Native helpers for the Ruby-level Enumerable / Set / Data in prelude/core.rb.
-// On the context-borrowing heap accessors (heap.rs, docs/safe_heap.md).
+// On the context-borrowing heap accessors (heap.rs, docs/safe_heap.md); builtins on the slot ABI
+// (docs/gc_moving_1c_recipe.md): a run_each block gets its data Array and packed element in slots (with_dv).
 #![forbid(unsafe_code)]
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
 use crate::heap::no_legacy_hn::*;
+use crate::args::Rooted;
 use crate::builtins::numeric_methods::num_to_long;
+use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
+use crate::{cfa, cfa_pairs};
 
 // Enumerable.__int(n): implicit Integer conversion (to_int) with CRuby's errors.
 fn e_int(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
@@ -15,12 +19,12 @@ fn e_int(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     Ok(c.int_from_i64(n))
 }
 // Enumerable.__hash(h): implicit Hash conversion (to_hash) or TypeError.
-fn e_hash(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    match crate::hash::check_hash(c, a[0])? {
+cfa!(e_hash, |c, a, blk| {
+    match crate::hash::check_hash(c, a.arg(0).v(c))? {
         Some(h) => Ok(h),
-        None => type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, a[0]))),
+        None => type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, a.arg(0).v(c)))),
     }
-}
+});
 // Enumerable.__argc(given, min, max): ArgumentError with CRuby's wording (max -1 = unlimited).
 fn e_argc(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     argc_err(c, a[0].as_fix() as usize, a[1].as_fix() as i32, a[2].as_fix() as i32)
@@ -34,56 +38,60 @@ fn e_kw(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 
 // ---- Comparable (compar.c): x <=> y always called, rb_cmpint of its answer ----
-fn cmpint(c: &mut Ctx, x: Value, y: Value) -> Result<i64, Esc> {
-    let r = funcall(c, x, crate::symbol::s::cmp, &[y], std::ptr::null())?;
-    crate::builtins::array_methods::cmp_result(c, r, x, y)
+fn cmpint(c: &mut Ctx, x: impl Rooted, y: impl Rooted) -> Result<i64, Esc> {
+    let r = funcall(c, x.v(c), crate::symbol::s::cmp, &[y.v(c)], std::ptr::null())?;
+    crate::builtins::array_methods::cmp_result(c, r, x.v(c), y.v(c))
 }
-fn cmp_gt(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cmpint(c, x, a[0])? > 0)) }
-fn cmp_ge(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cmpint(c, x, a[0])? >= 0)) }
-fn cmp_lt(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cmpint(c, x, a[0])? < 0)) }
-fn cmp_le(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cmpint(c, x, a[0])? <= 0)) }
-fn cmp_between(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV {
-    Ok(Value::bool(cmpint(c, x, a[0])? >= 0 && cmpint(c, x, a[1])? <= 0))
-}
-fn cmp_clamp(c: &mut Ctx, x: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let (min, max) = if a.len() == 1 {
-        let r = a[0];
-        let (b, e, excl) = if crate::object::is_range(r) { c.range_parts(r) } else {
-            let s = crate::symbol::s::begin;
-            let ok = r.is_heap() && respond_to(c, r, s, false) && respond_to(c, r, crate::symbol::s::end_, false) && respond_to(c, r, crate::symbol::intern(b"exclude_end?"), false);
-            if !ok { return type_err(c, format!("wrong argument type {} (expected Range)", crate::builtins::kernel::class_name_for_err(c, r))); }
-            let b = funcall(c, r, s, &[], std::ptr::null())?;
-            let e = funcall(c, r, crate::symbol::s::end_, &[], std::ptr::null())?;
-            let x = funcall(c, r, crate::symbol::intern(b"exclude_end?"), &[], std::ptr::null())?.truthy();
-            (b, e, x)
-        };
-        if e != NIL && excl { return arg_err(c, "cannot clamp with an exclusive range"); }
-        (b, e)
-    } else { (a[0], a[1]) };
-    if min != NIL && max != NIL && cmpint(c, min, max)? > 0 { return arg_err(c, "min argument must be less than or equal to max argument"); }
-    if min != NIL {
-        let n = cmpint(c, x, min)?;
-        if n == 0 { return Ok(x); }
-        if n < 0 { return Ok(min); }
-    }
-    if max != NIL && cmpint(c, x, max)? > 0 { return Ok(max); }
-    Ok(x)
+cfa!(cmp_gt, |c, a, blk| Ok(Value::bool(cmpint(c, a.recv(), a.arg(0))? > 0)));
+cfa!(cmp_ge, |c, a, blk| Ok(Value::bool(cmpint(c, a.recv(), a.arg(0))? >= 0)));
+cfa!(cmp_lt, |c, a, blk| Ok(Value::bool(cmpint(c, a.recv(), a.arg(0))? < 0)));
+cfa!(cmp_le, |c, a, blk| Ok(Value::bool(cmpint(c, a.recv(), a.arg(0))? <= 0)));
+cfa!(cmp_between, |c, a, blk| Ok(Value::bool(cmpint(c, a.recv(), a.arg(0))? >= 0 && cmpint(c, a.recv(), a.arg(1))? <= 0)));
+cfa!(cmp_clamp, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let x = a.recv();
+    // q0 min, q1 max
+    c.park(2, |c, q| {
+        if a.len() == 1 {
+            let r = a.arg(0);
+            let excl = if crate::object::is_range(r.v(c)) { let (b, e, x) = c.range_parts(r.v(c)); q.set(0, b); q.set(1, e); x } else {
+                let s = crate::symbol::s::begin;
+                let ok = r.v(c).is_heap() && respond_to(c, r.v(c), s, false) && respond_to(c, r.v(c), crate::symbol::s::end_, false) && respond_to(c, r.v(c), crate::symbol::intern(b"exclude_end?"), false);
+                if !ok { return type_err(c, format!("wrong argument type {} (expected Range)", crate::builtins::kernel::class_name_for_err(c, r.v(c)))); }
+                q.set(0, funcall(c, r.v(c), s, &[], std::ptr::null())?);
+                q.set(1, funcall(c, r.v(c), crate::symbol::s::end_, &[], std::ptr::null())?);
+                funcall(c, r.v(c), crate::symbol::intern(b"exclude_end?"), &[], std::ptr::null())?.truthy()
+            };
+            if q.get(1) != NIL && excl { return arg_err(c, "cannot clamp with an exclusive range"); }
+        } else { q.set(0, a.arg(0).v(c)); q.set(1, a.arg(1).v(c)); }
+        if q.get(0) != NIL && q.get(1) != NIL && cmpint(c, q.slot(0), q.slot(1))? > 0 { return arg_err(c, "min argument must be less than or equal to max argument"); }
+        if q.get(0) != NIL {
+            let n = cmpint(c, x, q.slot(0))?;
+            if n == 0 { return Ok(x.v(c)); }
+            if n < 0 { return Ok(q.get(0)); }
+        }
+        if q.get(1) != NIL && cmpint(c, x, q.slot(1))? > 0 { return Ok(q.get(1)); }
+        Ok(x.v(c))
+    })
+});
+/// obj's #each collected (enum_to_a).
+fn collect(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
+    let d = c.ary_new();
+    crate::args::rooted(c, d, |c, ds| {
+        run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, args, Blk::NONE)?;
+        Ok(ds.get())
+    })
 }
 // Enumerable.__to_a(obj): obj's #each collected (enum_to_a), for the Enumerable methods that sort
-fn e_to_a(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let acc = c.ary_new();
-    run_each(c, a[0], |c, d, args, _, _o| { let v = pack(c, args); c.ary_push(d, v); Ok(NIL) }, acc, &[], Blk::NONE)?;
-    Ok(acc)
-}
+cfa!(e_to_a, |c, a, blk| collect(c, a.arg(0), &[]));
 #[inline(never)]
-fn en_sort_by_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf, crate::symbol::intern(b"sort_by"), a); }
-    let acc = c.ary_new();
-    run_each(c, slf, |c, d, args, _, _o| { let v = pack(c, args); c.ary_push(d, v); Ok(NIL) }, acc, &[], Blk::NONE)?;
+fn en_sort_by_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf.v(c), crate::symbol::intern(b"sort_by"), a); }
+    let acc = collect(c, slf, &[])?;
     crate::builtins::array_methods::sort_by_body(c, acc, blk)
 }
 pub fn init_comparable(c: &mut Ctx, m: Value) {
+    cfa_pairs!(cmp_gt, cmp_ge, cmp_lt, cmp_le, cmp_between, cmp_clamp);
     define_cfunc(c, m, ">", cmp_gt, 1); define_cfunc(c, m, ">=", cmp_ge, 1);
     define_cfunc(c, m, "<", cmp_lt, 1); define_cfunc(c, m, "<=", cmp_le, 1);
     define_cfunc(c, m, "between?", cmp_between, 2); define_cfunc(c, m, "clamp", cmp_clamp, -1);
@@ -91,11 +99,11 @@ pub fn init_comparable(c: &mut Ctx, m: Value) {
 
 // Enumerable.__ivget / __ivset: hidden (non-@) instance slots for Data members; set ignores frozen.
 fn e_ivget(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, a[0], a[1].as_sym())) }
-fn e_ivset(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if !a[0].is_heap() || !a[1].is_sym() { return type_err(c, "bad hidden ivar"); }
-    ivar_set_raw(c, a[0], a[1].as_sym(), a[2]);
-    Ok(a[2])
-}
+cfa!(e_ivset, |c, a, blk| {
+    if !a.arg(0).v(c).is_heap() || !a.arg(1).v(c).is_sym() { return type_err(c, "bad hidden ivar"); }
+    ivar_set_raw(c, a.arg(0).v(c), a.arg(1).v(c).as_sym(), a.arg(2).v(c));
+    Ok(a.arg(2).v(c))
+});
 
 // __ivinit: __ivset for an initialize (a frozen receiver is a FrozenError).
 fn e_ivinit(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { check_frozen(c, a[0])?; e_ivset(c, s, a, b) }
@@ -133,7 +141,6 @@ pub fn call_me(c: &mut Ctx, me: *const MethodEntry, recv: Value, mid: Sym, args:
     r
 }
 
-
 // ---- native Enumerable (hot methods): iterate with #each and a Rust block ----------------------
 // The packed element is CRuby's ENUM_WANT_SVALUE: 0 args -> nil, 1 -> it, n -> [args].
 use crate::array::*;
@@ -151,35 +158,29 @@ fn enum_yield_n(c: &mut Ctx, o: Blk, argc: usize, v: Value) -> RV {
 }
 #[inline]
 fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) } }
-/// Run recv.each with a Rust block; Ok(true) if it was stopped early by `enum_stop`.
+/// A run_each block's body with its data `d` and the packed element in slots: the body collects.
+#[inline(always)]
+fn with_dv(c: &mut Ctx, d: Value, args: &[Value], f: impl FnOnce(&mut Ctx, &Slot, &Slot) -> RV) -> RV {
+    c.park(2, |c, q| { q.set(0, d); let v = pack(c, args); q.set(1, v); f(c, q.slot(0), q.slot(1)) })
+}
+/// Run recv.each with a Rust block over the data in `ds`; Ok(true) if it was stopped early by `enum_stop`.
 /// `f` gets `blk` as its last argument: the Cfunc block's outer block, promoted with it if #each keeps it.
-fn run_each(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, args: &[Value], blk: Blk) -> Result<bool, Esc> {
-    let r = if let (true, Some((lo, hi))) = (args.is_empty(), int_range(c, recv)) {
-        // Integer ranges: no #each dispatch, no Ruby block frames.  Feature `precise`: `data` parked (a Block's data is
-        // visited from its frame); not in the default build, where gc_check found this park under sp with threads
-        // (t/hand flipflop_thread_1125, todo)
-        if crate::gc::PRECISE {
-            c.park(1, |c, p| {
-                p.set(0, data);
-                let mut i = lo;
-                while i <= hi { f(c, p.get(0), &[Value::fix(i)], Blk::NONE, blk)?; i += 1; }
-                Ok(NIL)
-            })
-        } else {
-            let mut i = lo;
-            let mut r = Ok(NIL);
-            while i <= hi { if let Err(e) = f(c, data, &[Value::fix(i)], Blk::NONE, blk) { r = Err(e); break; } i += 1; }
-            r
-        }
+fn run_each(c: &mut Ctx, recv: impl Rooted, f: CBlockFn, ds: &Slot, args: &[Value], blk: Blk) -> Result<bool, Esc> {
+    let r = if let (true, Some((lo, hi))) = (args.is_empty(), int_range(c, recv.v(c))) {
+        // Integer ranges: no #each dispatch, no Ruby block frames; the data read from its slot at each call
+        let mut i = lo;
+        let mut r = Ok(NIL);
+        while i <= hi { if let Err(e) = f(c, ds.get(), &[Value::fix(i)], Blk::NONE, blk) { r = Err(e); break; } i += 1; }
+        r
     } else {
-        let b = Block::cfunc_for(c, f, data, blk);
+        let b = Block::cfunc_for(c, f, ds.get(), blk);
         let kw = kw_arg(c, args).is_some();
-        funcall_kw(c, recv, s::each, args, &b, kw)
+        funcall_kw(c, recv.v(c), s::each, args, &b, kw)
     };
     match r {
         Ok(_) => Ok(false),
         Err(e) => {
-            if c.esc == EscKind::Throw && c.esc_tag_v == data { c.esc = EscKind::None; return Ok(true); }
+            if c.esc == EscKind::Throw && c.esc_tag_v == ds.get() { c.esc = EscKind::None; return Ok(true); }
             Err(e)
         }
     }
@@ -211,29 +212,31 @@ fn enum_stop(c: &mut Ctx, data: Value) -> RV {
     if c.ary_get(data, c.ary_len(data) - 1) != TRUE { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
     c.esc = EscKind::Throw; c.esc_tag_v = data; c.esc_val = NIL; Err(Esc)
 }
-/// run_each for a block that may `enum_stop`: `data` gets the live flag for the call's duration.
-fn run_each_stop(c: &mut Ctx, recv: Value, f: CBlockFn, data: Value, blk: Blk) -> Result<bool, Esc> {
-    c.ary_push(data, TRUE);
-    let r = run_each(c, recv, f, data, &[], blk);
-    let n = c.ary_len(data) - 1;
-    c.ary_mut(data)[n] = FALSE;
+/// run_each for a block that may `enum_stop`: the data gets the live flag for the call's duration.
+fn run_each_stop(c: &mut Ctx, recv: impl Rooted, f: CBlockFn, ds: &Slot, blk: Blk) -> Result<bool, Esc> {
+    c.ary_push(ds.get(), TRUE);
+    let r = run_each(c, recv, f, ds, &[], blk);
+    let n = c.ary_len(ds.get()) - 1;
+    c.ary_mut(ds.get())[n] = FALSE;
     r
 }
 
 /// Array#zip's take_items for a non-Array: the first n values of obj.each (packed); None if no #each.
 pub fn take_items(c: &mut Ctx, obj: Value, n: usize) -> Result<Option<Value>, Esc> {
-    if !crate::rt::check_respond(c, obj, s::each)? { return Ok(None); }
-    if n == 0 { return Ok(Some(c.ary_new())); }
-    let d = data_new(c, 1, &[Value::fix(n as i64)]);
-    let out = c.ary_get(d, 0);
-    run_each_stop(c, obj, |c, d, args, _, _| {
-        let v = pack(c, args);
-        let out = c.ary_get(d, 0);
-        c.ary_push(out, v);
-        if c.ary_len(out) as i64 >= c.ary_get(d, 1).as_fix() { return enum_stop(c, d); }
-        Ok(NIL)
-    }, d, Blk::NONE)?;
-    Ok(Some(out))
+    crate::args::rooted(c, obj, |c, obj| {
+        if !crate::rt::check_respond(c, obj.get(), s::each)? { return Ok(None); }
+        if n == 0 { return Ok(Some(c.ary_new())); }
+        let d = data_new(c, 1, &[Value::fix(n as i64)]);
+        crate::args::rooted(c, d, |c, ds| {
+            run_each_stop(c, obj, |c, d, args, _, _| with_dv(c, d, args, |c, d, v| {
+                let out = c.ary_get(d.get(), 0);
+                c.ary_push(out, v.get());
+                if c.ary_len(out) as i64 >= c.ary_get(d.get(), 1).as_fix() { return enum_stop(c, d.get()); }
+                Ok(NIL)
+            }), ds, Blk::NONE)?;
+            Ok(Some(c.ary_get(ds.get(), 0)))
+        })
+    })
 }
 
 // CRuby owns these on Enumerable; a plain Array / Hash (its #each the builtin) is read directly
@@ -246,6 +249,13 @@ fn hash_direct(c: &Ctx, s: Value) -> bool { is_hash(s) && !each_overridden(c, s,
 fn no_blk(c: &mut Ctx, slf: Value, mid: &str, a: &[Value]) -> RV {
     crate::builtins::enumerator::enum_for_sized(c, slf, crate::symbol::intern(mid.as_bytes()), a)
 }
+/// `f` with a fresh data Array (`fresh` new Arrays, then `rest`) in a slot.
+fn with_data<R>(c: &mut Ctx, fresh: usize, rest: &[Value], f: impl FnOnce(&mut Ctx, &Slot) -> Result<R, Esc>) -> Result<R, Esc> {
+    let d = data_new(c, fresh, rest);
+    crate::args::rooted(c, d, f)
+}
+/// `f` with `d` (a value just made) in a slot.
+fn with_slot<R>(c: &mut Ctx, d: Value, f: impl FnOnce(&mut Ctx, &Slot) -> Result<R, Esc>) -> Result<R, Esc> { crate::args::rooted(c, d, f) }
 
 /// Enumerable#map on a Range of fixnums whose #each is the builtin, yielding through `y` (inline_iter.rs);
 /// None: another receiver.
@@ -256,336 +266,370 @@ pub fn en_map_range_loop(c: &mut Ctx, slf: Value, st: &crate::slots::Slot, y: &m
     let out = c.ary_new();
     st.set(out);
     let mut i = lo;
-    while i <= hi { match y(c, &[Value::fix(i)]) { Ok(r) => c.ary_push(crate::gc::kept(st, out), r), Err(e) => return Some(Err(e)) } i += 1; }
-    Some(Ok(crate::gc::kept(st, out)))
+    while i <= hi { match y(c, &[Value::fix(i)]) { Ok(r) => c.ary_push(st.get(), r), Err(e) => return Some(Err(e)) } i += 1; }
+    Some(Ok(st.get()))
 }
 #[inline(never)]
-fn en_map_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "map", a); }
-    let r = crate::gc::result_slot(c, |c, st| Ok(en_map_range_loop(c, slf, st, &mut |c, a| yield_block(c, blk, a))))?;
+fn en_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
+    if blk.is_null() { return no_blk(c, slf.v(c), "map", a); }
+    let r = c.park(1, |c, p| Ok(en_map_range_loop(c, slf.v(c), p.slot(0), &mut |c, a| yield_block(c, blk, a))))?;
     if let Some(r) = r { return r; }
     let d = c.ary_new();
-    run_each(c, slf, map_blk, d, &[], blk)?;
-    Ok(d)
+    with_slot(c, d, |c, ds| { run_each(c, slf, map_blk, ds, &[], blk)?; Ok(ds.get()) })
 }
 /// Enumerable#map's #each block; Proc#arity of it is the outer block's (rb_lambda_call).
-pub fn map_blk(c: &mut Ctx, d: Value, args: &[Value], _: Blk, o: Blk) -> RV { let r = yield_block(c, o, args)?; c.ary_push(d, r); Ok(NIL) }
+pub fn map_blk(c: &mut Ctx, d: Value, args: &[Value], _: Blk, o: Blk) -> RV {
+    with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; c.ary_push(d.get(), r); Ok(NIL) })
+}
 #[inline(never)]
-fn en_flat_map_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "flat_map", a); }
+fn en_flat_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
+    if blk.is_null() { return no_blk(c, slf.v(c), "flat_map", a); }
     let d = c.ary_new();
-    run_each(c, slf, |c, out, args, _, o| {
-        let r = yield_block(c, o, args)?;
-        match check_array(c, r)? { Some(ra) => c.ary_concat(out, ra), None => c.ary_push(out, r) }
-        Ok(NIL)
-    }, d, &[], blk)?;
-    Ok(d)
+    with_slot(c, d, |c, ds| {
+        run_each(c, slf, |c, out, args, _, o| c.park(2, |c, q| {
+            q.set(0, out);
+            q.set(1, yield_block(c, o, args)?);
+            match check_array(c, q.get(1))? { Some(ra) => c.ary_concat(q.get(0), ra), None => c.ary_push(q.get(0), q.get(1)) }
+            Ok(NIL)
+        }), ds, &[], blk)?;
+        Ok(ds.get())
+    })
 }
 #[inline(never)]
-fn en_filter_map_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "filter_map", a); }
+fn en_filter_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
+    if blk.is_null() { return no_blk(c, slf.v(c), "filter_map", a); }
     let d = c.ary_new();
-    run_each(c, slf, |c, d, args, _, o| { let r = yield_block(c, o, args)?; if r.truthy() { c.ary_push(d, r); } Ok(NIL) }, d, &[], blk)?;
-    Ok(d)
+    with_slot(c, d, |c, ds| {
+        run_each(c, slf, |c, d, args, _, o| with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; if r.truthy() { c.ary_push(d.get(), r); } Ok(NIL) }), ds, &[], blk)?;
+        Ok(ds.get())
+    })
 }
-fn select_impl(c: &mut Ctx, slf: Value, blk: Blk, want: bool) -> RV {
-    let d = data_new(c, 1, &[Value::bool(want)]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let v = pack(c, args);
-        if enum_yield(c, o, args.len(), v)?.truthy() == c.ary_get(d, 1).truthy() { c.ary_push(c.ary_get(d, 0), v); }
-        Ok(NIL)
-    }, d, &[], blk)?;
-    Ok(c.ary_get(d, 0))
+fn select_impl(c: &mut Ctx, slf: impl Rooted, blk: Blk, want: bool) -> RV {
+    with_data(c, 1, &[Value::bool(want)], |c, ds| {
+        run_each(c, slf, |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+            if enum_yield(c, o, n, v.get())?.truthy() == c.ary_get(d.get(), 1).truthy() { c.ary_push(c.ary_get(d.get(), 0), v.get()); }
+            Ok(NIL)
+        }) }, ds, &[], blk)?;
+        Ok(c.ary_get(ds.get(), 0))
+    })
 }
-fn en_select(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "select", a); }
-    select_impl(c, slf, blk, true)
-}
-fn en_reject(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "reject", a); }
-    select_impl(c, slf, blk, false)
+cfa!(en_select, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "select", &a.vals(c)); }
+    select_impl(c, a.recv(), blk, true)
+});
+cfa!(en_reject, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "reject", &a.vals(c)); }
+    select_impl(c, a.recv(), blk, false)
+});
+#[inline(never)]
+fn en_to_a_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> RV {
+    if a.is_empty() { if let Some(r) = crate::builtins::enumerator::arith_to_a_direct(c, slf.v(c)) { return r; } }
+    collect(c, slf, a)
 }
 #[inline(never)]
-fn en_to_a_gen(c: &mut Ctx, slf: Value, a: &[Value], _blk: Blk) -> RV {
-    if a.is_empty() { if let Some(r) = crate::builtins::enumerator::arith_to_a_direct(c, slf) { return r; } }
-    let d = data_new(c, 1, &[]);
-    run_each(c, slf, |c, d, args, _, _o| { let v = pack(c, args); c.ary_push(c.ary_get(d, 0), v); Ok(NIL) }, d, a, Blk::NONE)?;
-    Ok(c.ary_get(d, 0))
-}
-#[inline(never)]
-fn en_each_with_index_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "each_with_index", a); }
+fn en_each_with_index_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
+    if blk.is_null() { return no_blk(c, slf.v(c), "each_with_index", a); }
     let d = c.ary_new_from(&[Value::fix(0)]);
-    run_each(c, slf, |c, d, args, _, o| {
+    with_slot(c, d, |c, ds| run_each(c, slf, |c, d, args, _, o| {
         let i = c.ary_get(d, 0);
         c.ary_mut(d)[0] = Value::fix(i.as_fix() + 1);
         let v = pack(c, args);
         yield_block(c, o, &[v, i])
-    }, d, a, blk)?;
-    Ok(slf)
+    }, ds, a, blk))?;
+    Ok(slf.v(c))
 }
-fn en_each_with_object(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "each_with_object", a); }
-    run_each(c, slf, |c, m, args, _, o| { let v = pack(c, args); yield_block(c, o, &[v, m]) }, a[0], &[], blk)?;
-    Ok(a[0])
-}
+cfa!(en_each_with_object, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "each_with_object", &a.vals(c)); }
+    run_each(c, a.recv(), |c, m, args, _, o| with_dv(c, m, args, |c, m, v| yield_block(c, o, &[v.get(), m.get()])), a.slots().first().unwrap(), &[], blk)?;
+    Ok(a.arg(0).v(c))
+});
 #[inline(never)]
-fn en_include_gen(c: &mut Ctx, slf: Value, a: &[Value], _blk: Blk) -> RV {
-    let d = c.ary_new_from(&[a[0]]);
-    let hit = run_each_stop(c, slf, |c, d, args, _, _o| {
-        let v = pack(c, args);
-        if crate::builtins::array_methods::rb_eq(c, v, c.ary_get(d, 0))? { return enum_stop(c, d); }
+fn en_include_gen(c: &mut Ctx, slf: impl Rooted, x: Value) -> RV {
+    let d = c.ary_new_from(&[x]);
+    let hit = with_slot(c, d, |c, ds| run_each_stop(c, slf, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+        if crate::builtins::array_methods::rb_eq(c, v.get(), c.ary_get(d.get(), 0))? { return enum_stop(c, d.get()); }
         Ok(NIL)
-    }, d, Blk::NONE)?;
+    }), ds, Blk::NONE))?;
     Ok(Value::bool(hit))
 }
 #[cold]
 #[inline(never)]
 fn find_multi(c: &mut Ctx, d: Value, args: &[Value], o: Blk) -> RV {
-    let v = pack(c, args);
-    if enum_yield_n(c, o, args.len(), v)?.truthy() { c.ary_mut(d)[0] = v; return enum_stop(c, d); }
-    Ok(NIL)
+    let n = args.len();
+    with_dv(c, d, args, |c, d, v| {
+        if enum_yield_n(c, o, n, v.get())?.truthy() { c.ary_mut(d.get())[0] = v.get(); return enum_stop(c, d.get()); }
+        Ok(NIL)
+    })
 }
-fn en_find(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, crate::symbol::intern(b"find"), a, NIL); }
-    if let Some(r) = crate::builtins::hash_methods::find_lambda(c, slf, a, blk) { return r; }
+cfa!(en_find, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), crate::symbol::intern(b"find"), &a.vals(c), NIL); }
+    if let Some(r) = crate::builtins::hash_methods::find_lambda(c, a.recv().v(c), &a.vals(c), blk) { return r; }
     let d = c.ary_new_from(&[NIL]);
-    let hit = run_each_stop(c, slf, |c, d, args, _, o| {
-        if let &[v] = args {
-            if yield1(c, o, v)?.truthy() { c.ary_mut(d)[0] = v; return enum_stop(c, d); }
-            return Ok(NIL);
-        }
-        find_multi(c, d, args, o)
-    }, d, blk)?;
-    if hit { return Ok(c.ary_get(d, 0)); }
-    match a.first() { Some(&ifnone) if ifnone != NIL => funcall(c, ifnone, s::call, &[], std::ptr::null()), _ => Ok(NIL) }
-}
-fn en_count(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+    let found = with_slot(c, d, |c, ds| {
+        let hit = run_each_stop(c, a.recv(), |c, d, args, _, o| {
+            if let &[_] = args { return with_dv(c, d, args, |c, d, v| { if yield1(c, o, v.get())?.truthy() { c.ary_mut(d.get())[0] = v.get(); return enum_stop(c, d.get()); } Ok(NIL) }); }
+            find_multi(c, d, args, o)
+        }, ds, blk)?;
+        Ok(if hit { Some(c.ary_get(ds.get(), 0)) } else { None })
+    })?;
+    if let Some(v) = found { return Ok(v); }
+    match a.get(0) { Some(ifnone) if ifnone.v(c) != NIL => funcall(c, ifnone.v(c), s::call, &[], std::ptr::null()), _ => Ok(NIL) }
+});
+cfa!(en_count, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
     if !a.is_empty() && !blk.is_null() { crate::builtins::kernel::gvar_warn(c, "given block not used", false)?; }
     let mode = if !a.is_empty() { 1 } else if !blk.is_null() { 2 } else { 0 };
-    let d = c.ary_new_from(&[Value::fix(0), Value::fix(mode), a.first().copied().unwrap_or(NIL)]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let hit = match c.ary_get(d, 1).as_fix() {
-            0 => true,
-            1 => { let v = pack(c, args); crate::builtins::array_methods::rb_eq(c, v, c.ary_get(d, 2))? }
-            _ => yield_block(c, o, args)?.truthy(),
-        };
-        if hit { c.ary_mut(d)[0] = Value::fix(c.ary_get(d, 0).as_fix() + 1); }
-        Ok(NIL)
-    }, d, &[], blk)?;
-    Ok(c.ary_get(d, 0))
-}
+    let d = c.ary_new_from(&[Value::fix(0), Value::fix(mode), a.get(0).map_or(NIL, |x| x.v(c))]);
+    with_slot(c, d, |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, o| with_slot(c, d, |c, d| {
+            let hit = match c.ary_get(d.get(), 1).as_fix() {
+                0 => true,
+                1 => { let v = pack(c, args); crate::builtins::array_methods::rb_eq(c, v, c.ary_get(d.get(), 2))? }
+                _ => yield_block(c, o, args)?.truthy(),
+            };
+            if hit { let n = c.ary_get(d.get(), 0).as_fix() + 1; c.ary_mut(d.get())[0] = Value::fix(n); }
+            Ok(NIL)
+        }), ds, &[], blk)?;
+        Ok(c.ary_get(ds.get(), 0))
+    })
+});
 // enum.c minmax_by: elements taken in pairs, the smaller key against the minimum, the larger against the maximum.
 // d: [unused, min, max, min_key, max_key, last, last_key, state (bit 0: min/max set, bit 1: last set)]
-fn minmax_by_update(c: &mut Ctx, d: Value, v1: Value, v2: Value, i1: Value, i2: Value) -> Result<(), Esc> {
+// q: [v1, v2, i1, i2] (keys, elements) in slots: <=> collects
+fn minmax_by_update(c: &mut Ctx, d: &Slot, q: &[Slot]) -> Result<(), Esc> {
     use crate::builtins::array_methods::rb_cmp;
-    let st = c.ary_get(d, 7).as_fix();
+    let st = c.ary_get(d.get(), 7).as_fix();
     if st & 1 == 0 {
-        for (k, v) in [(1, i1), (2, i2), (3, v1), (4, v2)] { c.ary_mut(d)[k] = v; }
-        c.ary_mut(d)[7] = Value::fix(st | 1);
+        for (k, j) in [(1, 2), (2, 3), (3, 0), (4, 1)] { let v = q[j].get(); c.ary_mut(d.get())[k] = v; }
+        c.ary_mut(d.get())[7] = Value::fix(st | 1);
         return Ok(());
     }
-    let mn = c.ary_get(d, 3);
-    if rb_cmp(c, v1, mn)?.is_lt() { c.ary_mut(d)[3] = v1; c.ary_mut(d)[1] = i1; }
-    let mx = c.ary_get(d, 4);
-    if rb_cmp(c, v2, mx)?.is_gt() { c.ary_mut(d)[4] = v2; c.ary_mut(d)[2] = i2; }
+    if rb_cmp(c, q[0].get(), c.ary_get(d.get(), 3))?.is_lt() { let (v1, i1) = (q[0].get(), q[2].get()); let a = c.ary_mut(d.get()); a[3] = v1; a[1] = i1; }
+    if rb_cmp(c, q[1].get(), c.ary_get(d.get(), 4))?.is_gt() { let (v2, i2) = (q[1].get(), q[3].get()); let a = c.ary_mut(d.get()); a[4] = v2; a[2] = i2; }
     Ok(())
 }
-fn en_minmax_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "minmax_by", a); }
+cfa!(en_minmax_by, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "minmax_by", &a.vals(c)); }
     let d = c.ary_new_from(&[NIL, NIL, NIL, NIL, NIL, NIL, NIL, Value::fix(0)]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let mut i = pack(c, args);
-        let mut vi = enum_yield(c, o, args.len(), i)?;
-        let st = c.ary_get(d, 7).as_fix();
-        if st & 2 == 0 { c.ary_mut(d)[5] = i; c.ary_mut(d)[6] = vi; c.ary_mut(d)[7] = Value::fix(st | 2); return Ok(NIL); }
-        let (mut j, mut vj) = (c.ary_get(d, 5), c.ary_get(d, 6));
-        c.ary_mut(d)[7] = Value::fix(st & !2);
-        let n = crate::builtins::array_methods::rb_cmp(c, vj, vi)?;
-        if n.is_eq() { i = j; vi = vj; } else if n.is_lt() { std::mem::swap(&mut i, &mut j); std::mem::swap(&mut vi, &mut vj); }
-        minmax_by_update(c, d, vi, vj, i, j)?;
-        Ok(NIL)
-    }, d, &[], blk)?;
-    if c.ary_get(d, 7).as_fix() & 2 != 0 { let (l, lv) = (c.ary_get(d, 5), c.ary_get(d, 6)); minmax_by_update(c, d, lv, lv, l, l)?; }
-    Ok(c.ary_new_from(&[c.ary_get(d, 1), c.ary_get(d, 2)]))
+    with_slot(c, d, |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, o| c.park(5, |c, q| {
+            // q0 d, q1 vi, q2 vj, q3 i, q4 j
+            q.set(0, d);
+            q.set(3, pack(c, args));
+            q.set(1, enum_yield(c, o, args.len(), q.get(3))?);
+            let d = q.get(0);
+            let st = c.ary_get(d, 7).as_fix();
+            if st & 2 == 0 { let (i, vi) = (q.get(3), q.get(1)); let a = c.ary_mut(d); a[5] = i; a[6] = vi; a[7] = Value::fix(st | 2); return Ok(NIL); }
+            q.set(4, c.ary_get(d, 5)); q.set(2, c.ary_get(d, 6));
+            c.ary_mut(d)[7] = Value::fix(st & !2);
+            let n = crate::builtins::array_methods::rb_cmp(c, q.get(2), q.get(1))?;
+            if n.is_eq() { q.set(3, q.get(4)); q.set(1, q.get(2)); }
+            else if n.is_lt() { let (i, j, vi, vj) = (q.get(3), q.get(4), q.get(1), q.get(2)); q.set(3, j); q.set(4, i); q.set(1, vj); q.set(2, vi); }
+            // [v1, v2, i1, i2] = [vi, vj, i, j]
+            let s = q.slots(5);
+            minmax_by_pair(c, &s[0], &s[1], &s[2], &s[3], &s[4])?;
+            Ok(NIL)
+        }), ds, &[], blk)?;
+        if c.ary_get(ds.get(), 7).as_fix() & 2 != 0 {
+            let (l, lv) = (c.ary_get(ds.get(), 5), c.ary_get(ds.get(), 6));
+            c.park(4, |c, q| { q.set(0, lv); q.set(1, lv); q.set(2, l); q.set(3, l); minmax_by_update(c, ds, q.slots(4)) })?;
+        }
+        Ok(c.ary_new_from(&[c.ary_get(ds.get(), 1), c.ary_get(ds.get(), 2)]))
+    })
+});
+/// minmax_by_update with the closure's slots (d, vi, vj, i, j).
+fn minmax_by_pair(c: &mut Ctx, d: &Slot, vi: &Slot, vj: &Slot, i: &Slot, j: &Slot) -> Result<(), Esc> {
+    c.park(4, |c, q| { q.set(0, vi.get()); q.set(1, vj.get()); q.set(2, i.get()); q.set(3, j.get()); minmax_by_update(c, d, q.slots(4)) })
 }
 // enum.c min_by / max_by: OPTIMIZED_CMP(key, best key); with n, rb_nmin_run over (key, value) pairs
-fn minmax_by_one(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, mx: bool) -> RV {
+fn minmax_by_one(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, mx: bool) -> RV {
     use crate::builtins::array_methods::Nmin;
-    check_argc(c, a, 0, 1)?;
+    a.check_argc(c, 0, 1)?;
     let name = if mx { "max_by" } else { "min_by" };
-    if blk.is_null() { return no_blk(c, slf, name, a); }
-    if let Some(&n) = a.first().filter(|n| **n != NIL) {
-        let n = Nmin::size(c, n, true)?;
+    if blk.is_null() { return no_blk(c, a.recv().v(c), name, &a.vals(c)); }
+    if let Some(n) = a.get(0).filter(|n| n.v(c) != NIL) {
+        let n = Nmin::size(c, n.v(c), true)?;
         if n == 0 { return Ok(c.ary_new()); }
         let d = Nmin::state(c, n, true, mx);
         // the state and each value parked across the calls (docs/gc_moving.md 2.2)
         return c.park(1, |c, q| {
             q.set(0, d);
-            run_each(c, slf, |c, d, args, _, o| c.park(2, |c, r| {
+            run_each(c, a.recv(), |c, d, args, _, o| c.park(2, |c, r| {
                 r.set(0, d);
                 let v = pack(c, args);
                 r.set(1, v);
                 let k = enum_yield(c, o, args.len(), v)?;
                 Nmin::on(c, r.slot(0), o).add(c, r.get(1), k)?;
                 Ok(NIL)
-            }), q.get(0), &[], blk)?;
+            }), q.slot(0), &[], blk)?;
             Nmin::on(c, q.slot(0), blk).finish(c)
         });
     }
     // d: [unused, best, best key, set?, max?]
     let d = c.ary_new_from(&[NIL, NIL, NIL, FALSE, Value::bool(mx)]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let v = pack(c, args);
-        let k = enum_yield(c, o, args.len(), v)?;
-        let take = if c.ary_get(d, 3) == FALSE { true } else {
-            let o = crate::builtins::array_methods::rb_cmp(c, k, c.ary_get(d, 2))?;
-            if c.ary_get(d, 4) == TRUE { o.is_gt() } else { o.is_lt() }
-        };
-        if take { let a = c.ary_mut(d); a[1] = v; a[2] = k; a[3] = TRUE; }
-        Ok(NIL)
-    }, d, &[], blk)?;
-    Ok(c.ary_get(d, 1))
+    with_slot(c, d, |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+            let k = enum_yield(c, o, n, v.get())?;
+            with_slot(c, k, |c, k| {
+                let take = if c.ary_get(d.get(), 3) == FALSE { true } else {
+                    let o = crate::builtins::array_methods::rb_cmp(c, k.get(), c.ary_get(d.get(), 2))?;
+                    if c.ary_get(d.get(), 4) == TRUE { o.is_gt() } else { o.is_lt() }
+                };
+                if take { let (v, k) = (v.get(), k.get()); let a = c.ary_mut(d.get()); a[1] = v; a[2] = k; a[3] = TRUE; }
+                Ok(NIL)
+            })
+        }) }, ds, &[], blk)?;
+        Ok(c.ary_get(ds.get(), 1))
+    })
 }
 // Enumerable#min / #max: min_i (OPTIMIZED_CMP(element, best)) / min_ii; with n, rb_nmin_run
-fn en_min_max(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, mx: bool) -> RV {
+fn en_min_max(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, mx: bool) -> RV {
     use crate::builtins::array_methods::{cmp_result, minmax_impl, rb_cmp};
-    check_argc(c, a, 0, 1)?;
-    let all = e_to_a(c, NIL, &[slf], Blk::NONE)?;
-    if a.first().is_some_and(|n| *n != NIL) { return minmax_impl(c, all, a, blk, mx); }
-    let mut best = match c.ary(all).first() { Some(&v) => v, None => return Ok(NIL) };
-    let mut i = 1;
-    while let Some(&x) = c.ary(all).get(i) {
-        let k = if blk.is_null() { rb_cmp(c, x, best)? as i64 } else { let r = yield_block(c, blk, &[x, best])?; cmp_result(c, r, x, best)? };
-        if (mx && k > 0) || (!mx && k < 0) { best = x; }
-        i += 1;
-    }
-    Ok(best)
+    a.check_argc(c, 0, 1)?;
+    let all = collect(c, a.recv(), &[])?;
+    if a.get(0).is_some_and(|n| n.v(c) != NIL) { return minmax_impl(c, all, &a.vals(c), blk, mx); }
+    // q0 all, q1 best, q2 the element
+    c.park(3, |c, q| {
+        q.set(0, all);
+        match c.ary(all).first() { Some(&v) => q.set(1, v), None => return Ok(NIL) }
+        let mut i = 1;
+        while let Some(&x) = c.ary(q.get(0)).get(i) {
+            q.set(2, x);
+            let k = if blk.is_null() { rb_cmp(c, x, q.get(1))? as i64 } else { let r = yield_block(c, blk, &[x, q.get(1)])?; cmp_result(c, r, q.get(2), q.get(1))? };
+            if (mx && k > 0) || (!mx && k < 0) { q.set(1, q.get(2)); }
+            i += 1;
+        }
+        Ok(q.get(1))
+    })
 }
-fn en_min(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { en_min_max(c, slf, a, blk, false) }
-fn en_max(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { en_min_max(c, slf, a, blk, true) }
-fn en_minmax(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
-    let all = e_to_a(c, NIL, &[slf], Blk::NONE)?;
+cfa!(en_min, |c, a, blk| en_min_max(c, a, blk, false));
+cfa!(en_max, |c, a, blk| en_min_max(c, a, blk, true));
+cfa!(en_minmax, |c, a, blk| {
+    let all = collect(c, a.recv(), &[])?;
     crate::builtins::array_methods::minmax_pairs(c, all, blk)
-}
-fn en_min_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { minmax_by_one(c, slf, a, blk, false) }
-fn en_max_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { minmax_by_one(c, slf, a, blk, true) }
-fn en_group_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "group_by", a); }
+});
+cfa!(en_min_by, |c, a, blk| minmax_by_one(c, a, blk, false));
+cfa!(en_max_by, |c, a, blk| minmax_by_one(c, a, blk, true));
+cfa!(en_group_by, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "group_by", &a.vals(c)); }
     let acc0 = c.hash_new();
-    run_each(c, slf, |c, h, args, _, o| {
-        let v = pack(c, args);
-        let k = enum_yield(c, o, args.len(), v)?;
-        // the element and its key in slots (feature precise) while the group is looked up and made
-        crate::gc::result_slot(c, |c, vs| crate::gc::result_slot(c, |c, ks| {
-            vs.set(v); ks.set(k);
-            // group_by_i: rb_hash_aref (a redefined Hash#default answers a miss)
-            let got = match crate::hash::hash_get_opt(c, h, k)? { Some(x) => x, None => crate::hash::hash_default_value(c, h, crate::gc::kept(ks, k))? };
-            let (v, k) = (crate::gc::kept(vs, v), crate::gc::kept(ks, k));
-            if is_array(got) { c.ary_push(got, v); } else { let arr = c.ary_new_from(&[v]); crate::hash::hash_aset(c, h, crate::gc::kept(ks, k), arr)?; }
-            Ok(NIL)
-        }))
-    }, acc0, &[], blk)?;
-    Ok(acc0)
-}
+    with_slot(c, acc0, |c, hs| {
+        run_each(c, a.recv(), |c, h, args, _, o| { let n = args.len(); with_dv(c, h, args, |c, h, v| {
+            let k = enum_yield(c, o, n, v.get())?;
+            // the key in a slot while the group is looked up and made
+            with_slot(c, k, |c, ks| {
+                // group_by_i: rb_hash_aref (a redefined Hash#default answers a miss)
+                let got = match crate::hash::hash_get_opt(c, h.get(), ks.get())? { Some(x) => x, None => crate::hash::hash_default_value(c, h.get(), ks.get())? };
+                if is_array(got) { c.ary_push(got, v.get()); } else { let arr = c.ary_new_from(&[v.get()]); crate::hash::hash_aset(c, h.get(), ks.get(), arr)?; }
+                Ok(NIL)
+            })
+        }) }, hs, &[], blk)?;
+        Ok(hs.get())
+    })
+});
 #[inline(never)]
-fn en_inject_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { check_argc(c, a, 1, 2)?; } else { check_argc(c, a, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { crate::builtins::kernel::gvar_warn(c, "given block not used", false)?; } }
+fn en_inject_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV {
+    if blk.is_null() { a.check_argc(c, 1, 2)?; } else { a.check_argc(c, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { crate::builtins::kernel::gvar_warn(c, "given block not used", false)?; } }
     // d = [acc (UNDEF = first element pending), op (nil = block)]
     let (acc, op) = match (a.len(), blk.is_null()) {
-        (2, _) => (a[0], a[1]),
-        (1, true) => (UNDEF, a[0]),
-        (1, false) => (a[0], NIL),
+        (2, _) => (a.arg(0).v(c), a.arg(1).v(c)),
+        (1, true) => (UNDEF, a.arg(0).v(c)),
+        (1, false) => (a.arg(0).v(c), NIL),
         _ => (UNDEF, NIL),
     };
     let op = if op == NIL || op.is_sym() { op } else { Value::sym(crate::builtins::object::to_sym_arg(c, op)?) };
+    // acc read again: to_sym_arg may have run #to_str
+    let acc = match (a.len(), blk.is_null()) { (2, _) | (1, false) => a.arg(0).v(c), _ => acc };
     let d = c.ary_new_from(&[acc, op]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let v = pack(c, args);
-        let acc = c.ary_get(d, 0);
-        if acc == UNDEF { c.ary_mut(d)[0] = v; return Ok(NIL); }
-        let op = c.ary_get(d, 1);
-        let r = if op == NIL { yield_block(c, o, &[acc, v])? } else {
-            let m = op.as_sym();
-            if m == s::plus && acc.is_fixnum() && v.is_fixnum() {
-                match acc.as_fix().checked_add(v.as_fix()) { Some(x) if Value::fixable(x) => Value::fix(x), _ => funcall_public(c, acc, m, &[v], std::ptr::null())? }
-            } else { funcall_public(c, acc, m, &[v], std::ptr::null())? }
-        };
-        c.ary_mut(d)[0] = r;
-        Ok(NIL)
-    }, d, &[], blk)?;
-    let r = c.ary_get(d, 0);
-    Ok(if r == UNDEF { NIL } else { r })
+    with_slot(c, d, |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, o| with_dv(c, d, args, |c, d, v| {
+            let acc = c.ary_get(d.get(), 0);
+            if acc == UNDEF { c.ary_mut(d.get())[0] = v.get(); return Ok(NIL); }
+            let op = c.ary_get(d.get(), 1);
+            let r = if op == NIL { yield_block(c, o, &[acc, v.get()])? } else {
+                let m = op.as_sym();
+                if m == s::plus && acc.is_fixnum() && v.get().is_fixnum() {
+                    match acc.as_fix().checked_add(v.get().as_fix()) { Some(x) if Value::fixable(x) => Value::fix(x), _ => funcall_public(c, acc, m, &[v.get()], std::ptr::null())? }
+                } else { funcall_public(c, acc, m, &[v.get()], std::ptr::null())? }
+            };
+            c.ary_mut(d.get())[0] = r;
+            Ok(NIL)
+        }), ds, &[], blk)?;
+        let r = c.ary_get(ds.get(), 0);
+        Ok(if r == UNDEF { NIL } else { r })
+    })
 }
 
-fn slice_cons(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, cons: bool) -> RV {
-    let n = num_to_long(c, a[0])?;
+fn slice_cons(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, cons: bool) -> RV {
+    let slf = a.recv();
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, if cons { "invalid size" } else { "invalid slice size" }); }
     let mid = if cons { "each_cons" } else { "each_slice" };
     // the size is asked for when wanted (enum_each_slice_size), not now
-    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, slf, crate::symbol::intern(mid.as_bytes()), &[nv], NIL); }
+    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, slf.v(c), crate::symbol::intern(mid.as_bytes()), &[nv], NIL); }
     // limit_by_enum_size / enum_size_over_p: rb_check_funcall(obj, :size); each_cons stops on a short one
-    let sz = if respond_to(c, slf, s::size, true) { funcall(c, slf, s::size, &[], std::ptr::null())? } else { NIL };
-    if cons && sz.is_fixnum() && (n as u64) > sz.as_fix() as u64 { return Ok(slf); }
-    let d = data_new(c, 1, &[Value::fix(n.min(1 << 60)), Value::bool(cons)]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let v = pack(c, args);
-        let buf = c.ary_get(d, 0);
-        let n = c.ary_get(d, 1).as_fix() as usize;
-        c.ary_push(buf, v);
-        if c.ary_get(d, 2).truthy() {
-            if c.ary_len(buf) > n { c.ary_mut(buf).remove(0); }
-            if c.ary_len(buf) == n { let cp = c.ary_from_vec(c.ary(buf).to_vec()); return yield1(c, o, cp); }
-        } else if c.ary_len(buf) == n {
-            c.ary_mut(d)[0] = c.ary_new();
-            return yield1(c, o, buf);
-        }
-        Ok(NIL)
-    }, d, &[], blk)?;
-    let buf = c.ary_get(d, 0);
-    if !cons && c.ary_len(buf) > 0 { yield1(c, blk, buf)?; }
-    Ok(slf)
+    let sz = if respond_to(c, slf.v(c), s::size, true) { funcall(c, slf.v(c), s::size, &[], std::ptr::null())? } else { NIL };
+    if cons && sz.is_fixnum() && (n as u64) > sz.as_fix() as u64 { return Ok(slf.v(c)); }
+    with_data(c, 1, &[Value::fix(n.min(1 << 60)), Value::bool(cons)], |c, ds| {
+        run_each(c, slf, |c, d, args, _, o| with_dv(c, d, args, |c, d, v| {
+            let buf = c.ary_get(d.get(), 0);
+            let n = c.ary_get(d.get(), 1).as_fix() as usize;
+            c.ary_push(buf, v.get());
+            if c.ary_get(d.get(), 2).truthy() {
+                if c.ary_len(buf) > n { c.ary_mut(buf).remove(0); }
+                if c.ary_len(buf) == n { let cp = c.ary_from_vec(c.ary(buf).to_vec()); return yield1(c, o, cp); }
+            } else if c.ary_len(buf) == n {
+                let fresh = c.ary_new();
+                let buf = c.ary_get(d.get(), 0);
+                c.ary_mut(d.get())[0] = fresh;
+                return yield1(c, o, buf);
+            }
+            Ok(NIL)
+        }), ds, &[], blk)?;
+        let buf = c.ary_get(ds.get(), 0);
+        if !cons && c.ary_len(buf) > 0 { yield1(c, blk, buf)?; }
+        Ok(slf.v(c))
+    })
 }
 #[inline(never)]
-fn en_each_slice_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { slice_cons(c, slf, a, blk, false) }
+fn en_each_slice_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV { slice_cons(c, a, blk, false) }
 #[inline(never)]
-fn en_each_cons_gen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { slice_cons(c, slf, a, blk, true) }
+fn en_each_cons_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV { slice_cons(c, a, blk, true) }
 
 // Enumerable's own entries of the methods Array / Hash answer natively: a thin test, then a tail call
-// to the Array / Hash body or the generic one (so the call costs what the Array / Hash method did)
-fn en_map(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if hash_direct(c, slf) { hm::h_map(c, slf, a, blk) } else { en_map_gen(c, slf, a, blk) }
-}
-fn en_flat_map(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_flat_map(c, slf, a, blk) } else if hash_direct(c, slf) { hm::h_flat_map(c, slf, a, blk) } else { en_flat_map_gen(c, slf, a, blk) }
-}
-fn en_filter_map(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_filter_map(c, slf, a, blk) } else if hash_direct(c, slf) { hm::h_filter_map(c, slf, a, blk) } else { en_filter_map_gen(c, slf, a, blk) }
-}
-fn en_to_a(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if a.is_empty() && ary_direct(c, slf) { am::a_entries(c, slf, a, blk) } else { en_to_a_gen(c, slf, a, blk) }
-}
-fn en_each_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if a.is_empty() && ary_direct(c, slf) { am::a_each_with_index(c, slf, a, blk) }
-    else if a.is_empty() && hash_direct(c, slf) { hm::h_each_with_index(c, slf, a, blk) } else { en_each_with_index_gen(c, slf, a, blk) }
-}
-fn en_include(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_include(c, slf, a, blk) } else { en_include_gen(c, slf, a, blk) }
-}
-fn en_inject(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_inject(c, slf, a, blk) } else { en_inject_gen(c, slf, a, blk) }
-}
-fn en_sort_by(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_sort_by(c, slf, a, blk) } else { en_sort_by_gen(c, slf, a, blk) }
-}
-fn en_each_slice(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_each_slice(c, slf, a, blk) } else { en_each_slice_gen(c, slf, a, blk) }
-}
-fn en_each_cons(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if ary_direct(c, slf) { am::a_each_cons(c, slf, a, blk) } else { en_each_cons_gen(c, slf, a, blk) }
-}
+// to the Array / Hash body or the generic one (the direct bodies get the values: they stage their own)
+cfa!(en_map, |c, a, blk| {
+    if hash_direct(c, a.recv().v(c)) { hm::h_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_map_gen(c, a.recv(), &a.vals(c), blk) }
+});
+cfa!(en_flat_map, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_flat_map(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_flat_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_flat_map_gen(c, a.recv(), &a.vals(c), blk) }
+});
+cfa!(en_filter_map, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_filter_map(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_filter_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_filter_map_gen(c, a.recv(), &a.vals(c), blk) }
+});
+cfa!(en_to_a, |c, a, blk| {
+    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_entries(c, a.recv().v(c), &[], blk) } else { en_to_a_gen(c, a.recv(), &a.vals(c)) }
+});
+cfa!(en_each_with_index, |c, a, blk| {
+    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_each_with_index(c, a.recv().v(c), &[], blk) }
+    else if a.is_empty() && hash_direct(c, a.recv().v(c)) { hm::h_each_with_index(c, a.recv().v(c), &[], blk) } else { en_each_with_index_gen(c, a.recv(), &a.vals(c), blk) }
+});
+cfa!(en_include, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_include(c, a.recv().v(c), &a.vals(c), blk) } else { en_include_gen(c, a.recv(), a.arg(0).v(c)) }
+});
+cfa!(en_inject, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_inject(c, a.recv().v(c), &a.vals(c), blk) } else { en_inject_gen(c, a, blk) }
+});
+cfa!(en_sort_by, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_sort_by(c, a.recv().v(c), &a.vals(c), blk) } else { en_sort_by_gen(c, a.recv(), &a.vals(c), blk) }
+});
+cfa!(en_each_slice, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_each_slice(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_slice_gen(c, a, blk) }
+});
+cfa!(en_each_cons, |c, a, blk| {
+    if ary_direct(c, a.recv().v(c)) { am::a_each_cons(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_cons_gen(c, a, blk) }
+});
 
 /// (Enumerable's entry, of Hash?, the body, its arity): what fill_cc caches for an Array / Hash site (direct_body)
 static DIRECT: std::sync::OnceLock<Vec<(usize, bool, CFunc, i32)>> = std::sync::OnceLock::new();
@@ -610,148 +654,159 @@ pub fn direct_body(c: &Ctx, me: *const MethodEntry, klass: Value) -> Option<(CFu
     DIRECT.get()?.iter().find(|&&(m, h, _, _)| m == me as usize && h == hash).map(|&(_, _, f, a)| (f, a))
 }
 
+
 // enum.c partition_i / tally_i (no Ruby-level packing: ENUM_WANT_SVALUE is `pack`)
-fn en_partition(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return no_blk(c, slf, "partition", a); }
-    let d = data_new(c, 2, &[]);
-    run_each(c, slf, |c, d, args, _, o| {
-        let v = pack(c, args);
-        let i = if enum_yield(c, o, args.len(), v)?.truthy() { 0 } else { 1 };
-        c.ary_push(c.ary_get(d, i), v);
-        Ok(NIL)
-    }, d, &[], blk)?;
-    Ok(d)
-}
-fn en_tally(c: &mut Ctx, slf: Value, a: &[Value], _blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+cfa!(en_partition, |c, a, blk| {
+    if blk.is_null() { return no_blk(c, a.recv().v(c), "partition", &a.vals(c)); }
+    with_data(c, 2, &[], |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+            let i = if enum_yield(c, o, n, v.get())?.truthy() { 0 } else { 1 };
+            c.ary_push(c.ary_get(d.get(), i), v.get());
+            Ok(NIL)
+        }) }, ds, &[], blk)?;
+        Ok(ds.get())
+    })
+});
+cfa!(en_tally, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
     let h = if a.is_empty() { c.hash_new() } else {
-        let h = e_hash(c, NIL, a, Blk::NONE)?;
+        let h = e_hash(c, NIL, &a.vals(c), Blk::NONE)?;
         if is_frozen(h) { return Err(raise_frozen(c, h)); }
         h
     };
-    run_each(c, slf, |c, h, args, _, _o| { let v = pack(c, args); crate::hash::hash_tally_up(c, h, v)?; Ok(NIL) }, h, &[], Blk::NONE)?;
-    Ok(h)
-}
+    with_slot(c, h, |c, hs| {
+        run_each(c, a.recv(), |c, h, args, _, _o| with_dv(c, h, args, |c, h, v| { crate::hash::hash_tally_up(c, h.get(), v.get())?; Ok(NIL) }), hs, &[], Blk::NONE)?;
+        Ok(hs.get())
+    })
+});
 
 // enum.c first_i / take_i: the value kept, then rb_iter_break; from another thread / fiber the break is a
 // LocalJumpError there, and a kept block called after #first returned is "unexpected break"
-fn en_take(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
+cfa!(en_take, |c, a, blk| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "attempt to take negative size"); }
     if n >= 1 << 60 { return arg_err(c, "array size too big"); }
     if n == 0 { return Ok(c.ary_new()); }
     let fib = crate::fiber::current(c);
-    let d = data_new(c, 1, &[Value::fix(n), fib]);
-    run_each(c, slf, |c, d, args, _, _o| {
-        let v = pack(c, args);
-        let out = c.ary_get(d, 0);
-        c.ary_push(out, v);
-        let left = c.ary_get(d, 1).as_fix() - 1;
-        c.ary_mut(d)[1] = Value::fix(left);
-        if left == 0 {
-            let f = c.ary_get(d, 2);
-            if f == NIL { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
-            if crate::fiber::current(c) != f { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
-            c.esc = EscKind::Throw; c.esc_tag_v = d; c.esc_val = NIL; return Err(Esc);
-        }
-        Ok(NIL)
-    }, d, &[], Blk::NONE)?;
-    c.ary_mut(d)[2] = NIL;
-    Ok(c.ary_get(d, 0))
-}
-fn en_first(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if !a.is_empty() { return en_take(c, slf, a, b); }
+    with_data(c, 1, &[Value::fix(n), fib], |c, ds| {
+        run_each(c, a.recv(), |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+            let d = d.get();
+            let out = c.ary_get(d, 0);
+            c.ary_push(out, v.get());
+            let left = c.ary_get(d, 1).as_fix() - 1;
+            c.ary_mut(d)[1] = Value::fix(left);
+            if left == 0 {
+                let f = c.ary_get(d, 2);
+                if f == NIL { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
+                if crate::fiber::current(c) != f { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
+                c.esc = EscKind::Throw; c.esc_tag_v = d; c.esc_val = NIL; return Err(Esc);
+            }
+            Ok(NIL)
+        }), ds, &[], Blk::NONE)?;
+        c.ary_mut(ds.get())[2] = NIL;
+        Ok(c.ary_get(ds.get(), 0))
+    })
+});
+cfa!(en_first, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    if !a.is_empty() { return en_take(c, a.recv().v(c), &a.vals(c), blk); }
     let fib = crate::fiber::current(c);
     let d = c.ary_new_from(&[NIL, fib]);
-    let r = run_each(c, slf, |c, d, args, _, _o| {
-        let v = pack(c, args);
-        c.ary_mut(d)[0] = v;
-        let f = c.ary_get(d, 1);
-        if f == NIL { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
-        if crate::fiber::current(c) != f { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
-        c.esc = EscKind::Throw; c.esc_tag_v = d; c.esc_val = NIL; Err(Esc)
-    }, d, &[], Blk::NONE);
-    c.ary_mut(d)[1] = NIL;
-    r?;
-    Ok(c.ary_get(d, 0))
-}
+    with_slot(c, d, |c, ds| {
+        let r = run_each(c, a.recv(), |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+            let d = d.get();
+            c.ary_mut(d)[0] = v.get();
+            let f = c.ary_get(d, 1);
+            if f == NIL { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
+            if crate::fiber::current(c) != f { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
+            c.esc = EscKind::Throw; c.esc_tag_v = d; c.esc_val = NIL; Err(Esc)
+        }), ds, &[], Blk::NONE);
+        c.ary_mut(ds.get())[1] = NIL;
+        r?;
+        Ok(c.ary_get(ds.get(), 0))
+    })
+});
 
 // Enumerable.__each(obj, *args) { |v| }: obj.each(*args) with each yield packed (ENUM_WANT_SVALUE)
-fn e_each(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
+cfa!(e_each, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    run_each(c, a[0], |c, _d, args, _, o| { let v = pack(c, args); enum_yield(c, o, args.len(), v) }, NIL, &a[1..], blk)?;
-    Ok(a[0])
-}
+    c.park(1, |c, q| {
+        run_each(c, a.arg(0), |c, _d, args, _, o| { let v = pack(c, args); enum_yield(c, o, args.len(), v) }, q.slot(0), &a.from(1).vals(c), blk)?;
+        Ok(a.arg(0).v(c))
+    })
+});
 // Enumerable.__set_init(h, enum) { |x| }: set.c set_i_initialize (an Array is read directly, no #each)
-fn e_set_init(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
-    let (h, e) = (a[0], a[1]);
-    set_merge_one(c, h, e, blk)
-}
+cfa!(e_set_init, |c, a, blk| set_merge_one(c, a.arg(0), a.arg(1), blk));
 /// set_merge_enum_into (a Set's table or an Array read directly), or set_i_initialize with a block
-fn set_merge_one(c: &mut Ctx, h: Value, e: Value, blk: Blk) -> RV {
-    if blk.is_null() && e.is_heap() && !is_array(e) {
-        let src = ivar_get(c, e, crate::symbol::intern(b"__h"));
+fn set_merge_one(c: &mut Ctx, h: impl Rooted, e: impl Rooted, blk: Blk) -> RV {
+    if blk.is_null() && e.v(c).is_heap() && !is_array(e.v(c)) {
+        let src = ivar_get(c, e.v(c), crate::symbol::intern(b"__h"));
         if is_hash(src) {
-            let mut slot = 0;
-            while let Some((k, _)) = c.hash_entry_at(src, slot) { slot += 1; if k != UNDEF { crate::hash::hash_aset(c, h, k, TRUE)?; } }
-            return Ok(NIL);
+            return with_slot(c, src, |c, src| {
+                let mut slot = 0;
+                while let Some((k, _)) = c.hash_entry_at(src.get(), slot) { slot += 1; if k != UNDEF { crate::hash::hash_aset(c, h.v(c), k, TRUE)?; } }
+                Ok(NIL)
+            });
         }
     }
-    if is_array(e) {
+    if is_array(e.v(c)) {
         let mut i = 0;
-        while i < c.ary_len(e) {
-            let x = c.ary_get(e, i);
+        while i < c.ary_len(e.v(c)) {
+            let x = c.ary_get(e.v(c), i);
             let k = if blk.is_null() { x } else { yield1(c, blk, x)? };
-            crate::hash::hash_aset(c, h, k, TRUE)?;
+            crate::hash::hash_aset(c, h.v(c), k, TRUE)?;
             i += 1;
         }
         return Ok(NIL);
     }
     let ee = crate::symbol::intern(b"each_entry");
-    let has_ee = respond_to(c, e, ee, true);
-    if !has_ee && !respond_to(c, e, s::each, true) { return arg_err(c, "value must be enumerable"); }
-    let f: CBlockFn = |c, h, args, _, o| {
-        let v = pack(c, args);
-        let k = if o.is_null() { v } else { yield1(c, o, v)? };
-        crate::hash::hash_aset(c, h, k, TRUE)?;
+    let has_ee = respond_to(c, e.v(c), ee, true);
+    if !has_ee && !respond_to(c, e.v(c), s::each, true) { return arg_err(c, "value must be enumerable"); }
+    let f: CBlockFn = |c, h, args, _, o| with_dv(c, h, args, |c, h, v| {
+        let k = if o.is_null() { v.get() } else { yield1(c, o, v.get())? };
+        crate::hash::hash_aset(c, h.get(), k, TRUE)?;
         Ok(NIL)
-    };
+    });
     // enum_method_id: #each_entry when it responds (Enumerable's own is #each with the same packing)
-    if has_ee && !c.me_ref(lookup_method(c, class_of(e), ee)).is_some_and(|m| m.owner == c.vm().m_enumerable.get()) {
-        let b = Block::cfunc_for(c, f, h, blk);
-        funcall(c, e, ee, &[], &b)?;
-    } else { run_each(c, e, f, h, &[], blk)?; }
+    if has_ee && !c.me_ref(lookup_method(c, class_of(e.v(c)), ee)).is_some_and(|m| m.owner == c.vm().m_enumerable.get()) {
+        let b = Block::cfunc_for(c, f, h.v(c), blk);
+        funcall(c, e.v(c), ee, &[], &b)?;
+    } else { with_slot(c, h.v(c), |c, hs| run_each(c, e, f, hs, &[], blk))?; }
     Ok(NIL)
 }
 // Enumerable.__set_merge(h, enums): set_i_merge's loop over its arguments
 // Enumerable.__set_like(set): set.class.new, compare_by_identity when set is (4.0.10's &, classify, divide, flatten)
-fn e_set_like(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let k = funcall(c, a[0], crate::symbol::intern(b"class"), &[], std::ptr::null())?;
+cfa!(e_set_like, |c, a, blk| {
+    let k = funcall(c, a.arg(0).v(c), crate::symbol::intern(b"class"), &[], std::ptr::null())?;
     let n = funcall(c, k, crate::symbol::intern(b"new"), &[], std::ptr::null())?;
-    let h = ivar_get(c, a[0], crate::symbol::intern(b"__h"));
-    if is_hash(h) && c.hash(h).identity { funcall(c, n, crate::symbol::intern(b"compare_by_identity"), &[], std::ptr::null())?; }
-    Ok(n)
-}
-fn e_set_merge(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+    with_slot(c, n, |c, n| {
+        let h = ivar_get(c, a.arg(0).v(c), crate::symbol::intern(b"__h"));
+        if is_hash(h) && c.hash(h).identity { funcall(c, n.get(), crate::symbol::intern(b"compare_by_identity"), &[], std::ptr::null())?; }
+        Ok(n.get())
+    })
+});
+cfa!(e_set_merge, |c, a, blk| {
     let mut i = 0;
-    while i < c.ary_len(a[1]) { let e = c.ary_get(a[1], i); set_merge_one(c, a[0], e, Blk::NONE)?; i += 1; }
+    while i < c.ary_len(a.arg(1).v(c)) { let e = c.ary_get(a.arg(1).v(c), i); with_slot(c, e, |c, e| set_merge_one(c, a.arg(0), e, Blk::NONE))?; i += 1; }
     Ok(NIL)
-}
+});
 // Enumerable.__set_eq(h1, h2): set_i_eq after the class test (sizes, identity, then each key looked up)
-fn e_set_eq(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (h1, h2) = (a[0], a[1]);
-    if c.hash_len(h1) != c.hash_len(h2) || c.hash(h1).identity != c.hash(h2).identity { return Ok(FALSE); }
+cfa!(e_set_eq, |c, a, blk| {
+    let (h1, h2) = (a.arg(0), a.arg(1));
+    if c.hash_len(h1.v(c)) != c.hash_len(h2.v(c)) || c.hash(h1.v(c)).identity != c.hash(h2.v(c)).identity { return Ok(FALSE); }
     let mut slot = 0;
-    while let Some((k, _)) = c.hash_entry_at(h1, slot) {
+    while let Some((k, _)) = c.hash_entry_at(h1.v(c), slot) {
         slot += 1;
         if k == UNDEF { continue; }
-        if crate::hash::hash_lookup(c, h2, k)?.is_none() { return Ok(FALSE); }
+        if crate::hash::hash_lookup(c, h2.v(c), k)?.is_none() { return Ok(FALSE); }
     }
     Ok(TRUE)
-}
+});
 
 fn define_enumerable_natives(c: &mut Ctx, m: Value) {
+    cfa_pairs!(e_hash, e_to_a, e_ivset, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
+               en_min_by, en_max_by, en_group_by, en_map, en_flat_map, en_filter_map, en_to_a, en_each_with_index, en_include, en_inject,
+               en_sort_by, en_each_slice, en_each_cons, en_partition, en_tally, en_take, en_first, e_each, e_set_init, e_set_like, e_set_merge, e_set_eq);
     define_cfunc(c, m, "partition", en_partition, 0); define_cfunc(c, m, "tally", en_tally, -1);
     define_cfunc(c, m, "each_slice", en_each_slice, 1); define_cfunc(c, m, "each_cons", en_each_cons, 1);
     define_cfunc(c, m, "map", en_map, 0); define_cfunc(c, m, "collect", en_map, 0);
@@ -785,7 +840,7 @@ pub fn init(c: &mut Ctx, m: Value) {
     define_singleton_cfunc(c, m, "__argc", e_argc, 3);
     define_singleton_cfunc(c, m, "__kw", e_kw, -1);
     define_singleton_cfunc(c, m, "__to_a", e_to_a, 1);
-    define_singleton_cfunc(c, m, "__to_a_n", |c, _s, a, b| en_to_a_gen(c, a[0], &a[1..], b), -1);
+    define_singleton_cfunc(c, m, "__to_a_n", |c, _s, a, _b| crate::args::rooted(c, a[0], |c, r| en_to_a_gen(c, r, &a[1..])), -1);
     define_singleton_cfunc(c, m, "__range_sum", |c, _s, a, b| crate::builtins::range_methods::r_sum(c, a[0], &a[1..], b), 2);
     define_singleton_cfunc(c, m, "__ivget", e_ivget, 2);
     define_singleton_cfunc(c, m, "__ivinit", e_ivinit, 3);

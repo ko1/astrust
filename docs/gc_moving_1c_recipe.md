@@ -77,8 +77,15 @@ cfa!(a_foo, |c, a, blk| {                            // a: Args; there is no `sl
 | `blk` | unchanged |
 | `kw_arg(c, a)` / `kw_split(c, a)` | on `&a.vals(c)`; take the Hash's **position** (`a.len() - 1`) and use `a.arg(pos)` from then on |
 
-Inside a payload borrow the context cannot be read (`let v = c.ary_mut(x.v(c)); v.push(y.v(c))` is a borrow
-error): use `y.raw()` there — no GC point can run while a payload reference lives.
+Inside a payload borrow the context cannot be read (`let v = c.ary_mut(x.v(c)); v.push(y.v(c))` and
+`let d = rt_mut(c, t); d.f = x.v(c);` are borrow errors): use `y.raw()` there — no GC point can run while a payload
+reference lives — or write it as one expression (`rt_mut(c, t).f = x.v(c);` compiles: the argument is read before
+the borrow starts).
+
+**Block cfuncs** (`CBlockFn`: `fn(c, data: Value, args: &[Value], blk, outer)`, made with `Block::cfunc`) are not
+covered by `cfa!` yet: `data` and `args` arrive by value.  The collector keeps the block's own copy of `data`
+current, but not yours.  If the body needs `data` (or an argument) after a GC point, park it at entry —
+`c.park(1, |c, p| { p.set(0, data); ... p.get(0) ... })` — that is the right form until block cfuncs get slots too.
 
 `.v(c)` is for argument positions only: `f(c, x.v(c))`, `c.method(x.v(c), y)`.  **Never** `let v = x.v(c);`
 (heap_audit rejects it).  To bind, use `let v = x.read(c);` and then `v.v()` in argument positions: the compiler
@@ -171,6 +178,8 @@ ruby tools/moving_gate.rb --list LIST --out OUT --base BASE/state.tsv ./saruby
 * A crash that remains: `SARUBY_GC_STRESS=1 SARUBY_GC_PRECISE_ALL=1 gdb -batch -ex run -ex bt --args ./saruby FILE`
   (cwd t/hand).  The top frames are usually an accessor; the function that kept the stale value is the first
   non-accessor frame — or its caller, if it was handed a stale value.
+* Comparing lists of file names with `comm` / `sort`: set `LC_ALL=C` for both (without it the two tools can order
+  names differently and `comm` prints spurious lines).  `moving_gate.rb --base` does the comparison for you.
 * Before reporting: the gate again with `--interval 7` and `--interval 17`.
 * After the copy build, `make` again restores the default binary (`.features` must not be committed).
 * Then the usual gates for a merge (t/hand of the default build against CRuby master; the lead says which).

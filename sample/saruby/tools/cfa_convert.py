@@ -73,8 +73,8 @@ def convert_body(body, c, slf, a, blk):
     b = re.sub(r"(?<=[(,] )%s(?=[,)])" % a, "&%s.vals(%s)" % (a, c), b)
     b = re.sub(r"(?<=\()%s(?=[,)])" % a, "&%s.vals(%s)" % (a, c), b)
     b = re.sub(r"(?<![\w.])%s\b(?!\w)" % slf, "%s.recv().v(%s)" % (a, c), b)
-    left = re.search(r"(?<![\w.&])%s\b(?!\.(recv|arg|get|len|is_empty|vals|check_argc|from|first_n|slots)\b)(?!\w)" % a, b)
-    if left: return None, 'an unhandled use of `%s` near `%s`' % (a, b[max(0, left.start() - 20):left.end() + 20].replace('\n', ' '))
+    left = re.search(r"(?<![\w.&])%s\b(?!\.(recv|arg|get|len|is_empty|vals|check_argc|from|first_n|slots)\b)(?!\w)" % a, re.sub(r"//[^\n]*", "", b))
+    if left: return None, "an unhandled use of `%s` (outside comments)" % a
     return b, None
 
 def main():

@@ -91,7 +91,8 @@ pub fn init(stack_base: usize) {
 }
 
 /// The VM has booted: SARUBY_GC_STRESS=n (collect at every n-th allocation) takes effect.
-pub fn booted() { heap(&mut Scope).set_stress(STRESS.load(Relaxed)); }
+pub fn booted() {
+    #[cfg(feature = "gc_check")] { let _ = rt::arena::DIE_NOTE.set(who::note); } heap(&mut Scope).set_stress(STRESS.load(Relaxed)); }
 
 #[inline]
 pub fn malloc_increase(n: usize) { heap(&mut Scope).account_external(n); }
@@ -490,6 +491,7 @@ unsafe impl GcLang for Saruby {
         // a gc::fixed husk a stack word still points at: nothing to visit
         #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
         if o.klass == poison_klass() { return; }
+        #[cfg(feature = "gc_check")] who::at(who::OBJECT, o as *mut RObj as usize, who::body_kind(&o.body));
         v.visit(&mut o.klass);
         if o.flags & (FL_EXIVAR | FL_WEAK_KEYS | FL_WEAK_VALS) != 0 && rare_edges(o, v) { return; }
         scan_body(&mut o.body, v);
@@ -584,13 +586,70 @@ pub fn stack_fill() -> Value {
 
 /// The slots below a context's sp, exactly: each holds a valid Value (12.2), the gc_check fill excepted.
 pub fn visit_slots<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, live: &[crate::slots::Slot]) {
+    #[cfg(feature = "gc_check")] let mut i = 0usize;
     for s in live {
+        #[cfg(feature = "gc_check")] { who::at(who::SLOT, i, live.len()); i += 1; }
         let v = s.get();
         if !v.is_heap() { continue; }
         #[cfg(feature = "gc_check")] if v == poison_klass() { continue; }
         let mut w = v;
         m.visit(&mut w);
         if w != v { s.set(w); }
+    }
+}
+
+/// gc_check: what the collector is visiting, for its stale-reference abort (docs/gc_moving_1c.md: finding the writer
+/// of a stale copy).  `at` is a store per visited slot / object; the frame table is built per visited context.
+#[cfg(feature = "gc_check")]
+pub mod who {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    pub const OTHER: u8 = 0;
+    pub const SLOT: u8 = 1;
+    pub const OBJECT: u8 = 2;
+    thread_local! {
+        static AT: Cell<(u8, usize, usize)> = const { Cell::new((0, 0, 0)) };
+        // the context whose slots are visited: (slot index of the frame's base, what the frame is), innermost first
+        static FRAMES: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+        static PHASE: Cell<&'static str> = const { Cell::new("") };
+    }
+    #[inline(always)] pub fn at(kind: u8, a: usize, b: usize) { AT.set((kind, a, b)); }
+    pub fn phase(p: &'static str) { PHASE.set(p); AT.set((OTHER, 0, 0)); }
+    pub fn body_kind(b: &Body) -> usize {
+        match b { Body::Object(_) => 1, Body::Array(_) => 2, Body::Hash(_) => 3, Body::Range(..) => 4, Body::Proc(_) => 5, Body::Env(..) => 6,
+                  Body::Method(_) => 7, Body::Class(_) => 8, Body::Data(_) => 9, Body::String(_) => 10, _ => 0 }
+    }
+    const KINDS: [&str; 11] = ["?", "Object", "Array", "Hash", "Range", "Proc", "Env", "Method", "Class", "Data", "String"];
+    /// The frames of `c`, with the slot index of each frame's base.
+    pub fn frames(c: &Ctx) {
+        let base = c.stack_id();
+        let mut v = Vec::new();
+        let mut f = c.cur_frame();
+        while let Some(fr) = f {
+            let idx = (fr.fp.as_ptr() as usize).wrapping_sub(base) / std::mem::size_of::<crate::slots::Slot>();
+            let name = c.me_ref(fr.me).map_or("-".to_string(), |m| crate::symbol::sym_str(m.name).to_string());
+            let kind = ["method", "block", "lambda", "top", "class", "cfunc", "eval"].get(fr.kind as usize).copied().unwrap_or("?");
+            v.push((idx, format!("{kind} {name} at {}:{}", crate::vm::frame_file(fr), fr.line())));
+            f = c.prev_frame(fr);
+        }
+        FRAMES.set(v);
+        PHASE.set("a context's value stack and frames");
+    }
+    pub fn note() -> String {
+        let (k, a, b) = AT.get();
+        match k {
+            SLOT => {
+                let fr = FRAMES.with_borrow(|f| {
+                    // the innermost frame whose base is at or below the slot, and the frame above it (whose staged call the slot may be)
+                    let own = f.iter().filter(|(i, _)| *i <= a && *i < 1 << 40).max_by_key(|(i, _)| *i).map(|(i, d)| format!("slot {} of frame [{d}] (base {i})", a - i));
+                    let above = f.iter().filter(|(i, _)| *i > a && *i < 1 << 40).min_by_key(|(i, _)| *i).map(|(i, d)| format!("; the next frame up is [{d}] (base {i})"));
+                    format!("{}{}", own.unwrap_or_else(|| "no frame below it".into()), above.unwrap_or_default())
+                });
+                format!("value-stack slot {a} of {b} live: {fr}")
+            }
+            OBJECT => format!("an edge of the {} object at {a:#x}", KINDS.get(b).copied().unwrap_or("?")),
+            _ => format!("{} (not a value-stack slot, not an object's edge)", PHASE.get()),
+        }
     }
 }
 

@@ -239,34 +239,34 @@ cfa!(a_initialize, |c, a, blk| {
 });
 cfa!(a_s_aref, |c, a, blk| { let v = c.ary_new_from(&a.vals(c)); obj_set_klass(v, a.recv().v(c)); Ok(v) });
 cfa!(a_aref, |c, a, blk| ary_aref(c, a.recv().v(c), &a.vals(c)));
-cfn!(a_aset, |c, slf, a, blk| {
-    check_argc(c, a, 2, 3)?;
-    c.ary_modify(slf)?;
-    let n = c.ary_len(slf);
+cfa!(a_aset, |c, a, blk| {
+    a.check_argc(c, 2, 3)?;
+    c.ary_modify(a.recv().v(c))?;
+    let n = c.ary_len(a.recv().v(c));
     let (st, l, val) = if a.len() == 3 {
-        let st = num_to_long(c, a[0])?; let l = num_to_long(c, a[1])?; let n = c.ary_len(slf);
+        let st = num_to_long(c, a.arg(0).v(c))?; let l = num_to_long(c, a.arg(1).v(c))?; let n = c.ary_len(a.recv().v(c));
         if l < 0 { return err(c, c.vm().c_index_error.get(), format!("negative length ({})", l)); }
         let st2 = if st < 0 { st + n as i64 } else { st };
         if st2 < 0 { return err(c, c.vm().c_index_error.get(), format!("index {} too small for array; minimum: {}", st, -(n as i64))); }
-        (st2 as usize, l as usize, a[2])
-    } else if is_range(a[0]) {
-        match crate::range::range_beg_len(c, a[0], n as i64, 1)? { Some((st, l)) => (st as usize, l as usize, a[1]), None => return Ok(a[1]) }
+        (st2 as usize, l as usize, a.arg(2).v(c))
+    } else if is_range(a.arg(0).v(c)) {
+        match crate::range::range_beg_len(c, a.arg(0).v(c), n as i64, 1)? { Some((st, l)) => (st as usize, l as usize, a.arg(1).v(c)), None => return Ok(a.arg(1).v(c)) }
     } else {
-        let i = num_to_long(c, a[0])?;
-        return ary_store(c, slf, i, a[1]);
+        let i = num_to_long(c, a.arg(0).v(c))?;
+        return ary_store(c, a.recv().v(c), i, a.arg(1).v(c));
     };
     if st as i64 >= ARY_MAX { return err(c, c.vm().c_index_error.get(), format!("index {} too big", st)); }
-    if st > c.ary_len(slf) { alloc_check(c, st as i64 + 1)?; }
-    // a[st, l] = an Array of l elements inside a: in place (no Vec, a stays inline)
-    if is_array(val) && l <= 16 && c.ary_len(val) == l && st + l <= c.ary_len(slf) {
+    if st > c.ary_len(a.recv().v(c)) { alloc_check(c, st as i64 + 1)?; }
+    // a.arg(st, l).v(c) = an Array of l elements inside a: in place (no Vec, a stays inline)
+    if is_array(val) && l <= 16 && c.ary_len(val) == l && st + l <= c.ary_len(a.recv().v(c)) {
         let mut buf = [NIL; 16];
         buf[..l].copy_from_slice(c.ary(val));
-        c.ary_mut(slf)[st..st + l].copy_from_slice(&buf[..l]);
+        c.ary_mut(a.recv().v(c))[st..st + l].copy_from_slice(&buf[..l]);
         return Ok(val);
     }
     // rb_ary_to_ary: #to_ary (rb_check_array_type), else the value itself
     let repl: Vec<Value> = match crate::array::check_array(c, val)? { Some(x) => c.ary(x).to_vec(), None => vec![val] };
-    let v = c.ary_mut(slf);
+    let v = c.ary_mut(a.recv().v(c));
     if st > v.len() { v.resize(st, NIL); }
     let e = (st + l).min(v.len());
     v.splice(st..e, repl);
@@ -630,29 +630,39 @@ fn check_string_type(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
     }
 }
 /// ary_join_1_str: append, the first String also gives its encoding.
-fn join_str(c: &mut Ctx, out: Value, x: Value, first: &mut bool) -> Result<(), Esc> {
-    crate::string::str_append_str(c, out, x)?;
-    if *first { let e = c.str_enc(x); c.rstring_mut(out).set_enc(e); *first = false; }
+fn join_str(c: &mut Ctx, out: &Slot, x: Value, first: &mut bool) -> Result<(), Esc> {
+    let e = c.str_enc(x);
+    crate::string::str_append_str(c, out.get(), x)?;
+    if *first { c.rstring_mut(out.get()).set_enc(e); *first = false; }
     Ok(())
 }
-fn join_ary(c: &mut Ctx, obj: Value, ary: Value, sep: Value, out: Value, val: Value, first: &mut bool) -> Result<(), Esc> {
-    if val == ary { return arg_err(c, "recursive array join"); }
+// The join helpers take slots (the receiver, the Array being joined, the separator, the result, a nested Array):
+// every element conversion may collect (docs/gc_moving_1c.md 3.2).
+fn join_ary(c: &mut Ctx, obj: &Slot, ary: &Slot, sep: &Slot, out: &Slot, val: &Slot, first: &mut bool) -> Result<(), Esc> {
+    if val.get() == ary.get() { return arg_err(c, "recursive array join"); }
     *first = false;
-    if !rec_enter(c, obj, s::join)? { return arg_err(c, "recursive array join"); }
+    if !rec_enter(c, obj.get(), s::join)? { return arg_err(c, "recursive array join"); }
     let r = join_1(c, obj, val, sep, 0, out, first);
-    rec_leave(c, obj, s::join);
+    rec_leave(c, obj.get(), s::join);
     r
 }
 /// ary_join_1: from element i on, converting non-Strings.
-fn join_1(c: &mut Ctx, obj: Value, ary: Value, sep: Value, mut i: usize, out: Value, first: &mut bool) -> Result<(), Esc> {
-    while i < c.ary_len(ary) {
-        if i > 0 && sep != NIL { crate::string::str_append_str(c, out, sep)?; }
-        let x = c.ary_get(ary, i);
+fn join_1(c: &mut Ctx, obj: &Slot, ary: &Slot, sep: &Slot, mut i: usize, out: &Slot, first: &mut bool) -> Result<(), Esc> {
+    while i < c.ary_len(ary.get()) {
+        if i > 0 && sep.get() != NIL { crate::string::str_append_str(c, out.get(), sep.get())?; }
+        let x = c.ary_get(ary.get(), i);
         if is_string(x) { join_str(c, out, x, first)?; }
-        else if is_array(x) { join_ary(c, x, ary, sep, out, x, first)?; }
-        else if let Some(t) = check_string_type(c, x)? { join_str(c, out, t, first)?; }
-        else if let Some(t) = if crate::rt::conv_target(x) { check_array(c, x)? } else { None } { join_ary(c, obj, ary, sep, out, t, first)?; }
-        else { let t = crate::rt::srb_tostr(c, x)?; join_str(c, out, t, first)?; }
+        else {
+            // the element (and what it converts to) in slots: the conversions run Ruby code
+            c.park(2, |c, q| {
+                q.set(0, x);
+                if is_array(x) { return join_ary(c, q.slot(0), ary, sep, out, q.slot(0), first); }
+                if let Some(t) = check_string_type(c, x)? { return join_str(c, out, t, first); }
+                if let Some(t) = if crate::rt::conv_target(q.get(0)) { check_array(c, q.get(0))? } else { None } { q.set(1, t); return join_ary(c, obj, ary, sep, out, q.slot(1), first); }
+                let t = crate::rt::srb_tostr(c, q.get(0))?;
+                join_str(c, out, t, first)
+            })?;
+        }
         i += 1;
     }
     Ok(())
@@ -660,30 +670,30 @@ fn join_1(c: &mut Ctx, obj: Value, ary: Value, sep: Value, mut i: usize, out: Va
 /// rb_ary_join: the leading Strings as they are, the rest by join_1.
 pub fn ary_join_value(c: &mut Ctx, ary: Value, sep: Value) -> RV {
     if c.ary_len(ary) == 0 { return Ok(c.str_new_enc(b"", ENC_ASCII)); }
-    let sep = if sep != NIL { expect_str(c, sep)? } else { NIL };
-    // the result and sep (#to_str's) parked: #to_str of the elements runs Ruby code
-    c.park(2, |c, p| {
-        p.set(1, sep);
+    // slot 0: the result, 1: sep (#to_str's), 2: the Array.  #to_str of sep and of the elements runs Ruby code
+    c.park(3, |c, p| {
+        p.set(2, ary); p.set(1, sep);
+        if sep != NIL { let s2 = expect_str(c, sep)?; p.set(1, s2); }
         p.set(0, c.str_new_enc(b"", ENC_ASCII));
         let mut i = 0;
-        while i < c.ary_len(ary) {
-            let x = c.ary_get(ary, i);
-            if check_string_type(c, x)? != Some(x) { break; }
+        while i < c.ary_len(p.get(2)) {
+            let x = c.ary_get(p.get(2), i);
+            // a non-String ends the run (its #to_str is still asked once here, as before)
+            if !is_string(x) { check_string_type(c, x)?; break; }
             i += 1;
         }
-        let (out, sep) = (p.get(0), p.get(1));
-        let max = i.min(c.ary_len(ary));
+        let max = i.min(c.ary_len(p.get(2)));
         // ary_join_0
-        if max > 0 { let e = c.str_enc(c.ary_get(ary, 0)); c.rstring_mut(out).set_enc(e); }
+        if max > 0 { let e = c.str_enc(c.ary_get(p.get(2), 0)); c.rstring_mut(p.get(0)).set_enc(e); }
         let mut j = 0;
         while j < max {
-            let x = c.ary_get(ary, j);
+            let x = c.ary_get(p.get(2), j);
             if !is_string(x) { break; }
-            if j > 0 && sep != NIL { crate::string::str_append_str(c, out, sep)?; }
-            crate::string::str_append_str(c, out, x)?;
+            if j > 0 && p.get(1) != NIL { crate::string::str_append_str(c, p.get(0), p.get(1))?; }
+            crate::string::str_append_str(c, p.get(0), c.ary_get(p.get(2), j))?;
             j += 1;
         }
-        if j < c.ary_len(ary) { let mut first = j == 0; join_1(c, ary, ary, sep, j, out, &mut first)?; }
+        if j < c.ary_len(p.get(2)) { let mut first = j == 0; join_1(c, p.slot(2), p.slot(2), p.slot(1), j, p.slot(0), &mut first)?; }
         Ok(p.get(0))
     })
 }
@@ -795,25 +805,25 @@ cfa!(a_eql, |c, a, blk| {
     Ok(Value::bool(r?))
 });
 cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix((h >> 2) as i64)) });
-cfn!(a_cmp, |c, slf, a, blk| {
-    let o = if is_array(a[0]) { a[0] } else if a[0].is_heap() { match check_array(c, a[0])? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
-    if slf == o { return Ok(Value::fix(0)); }
+cfa!(a_cmp, |c, a, blk| {
+    let o = if is_array(a.arg(0).v(c)) { a.arg(0).v(c) } else if a.arg(0).v(c).is_heap() { match check_array(c, a.arg(0).v(c))? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
+    if a.recv().v(c) == o { return Ok(Value::fix(0)); }
     // recursive_cmp under rb_exec_recursive_paired: a recursive pair compares by length
-    if rec_enter(c, slf, s::cmp)? {
+    if rec_enter(c, a.recv().v(c), s::cmp)? {
         let r = (|| -> RV {
             let mut i = 0;
-            while i < c.ary_len(slf) && i < c.ary_len(o) {
-                let r = funcall(c, c.ary_get(slf, i), s::cmp, &[c.ary_get(o, i)], std::ptr::null())?;
+            while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(o) {
+                let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(o, i)], std::ptr::null())?;
                 if r != Value::fix(0) { return Ok(r); }
                 i += 1;
             }
             Ok(UNDEF)
         })();
-        rec_leave(c, slf, s::cmp);
+        rec_leave(c, a.recv().v(c), s::cmp);
         let r = r?;
         if r != UNDEF { return Ok(r); }
     }
-    Ok(Value::fix((c.ary_len(slf) as i64 - c.ary_len(o) as i64).signum()))
+    Ok(Value::fix((c.ary_len(a.recv().v(c)) as i64 - c.ary_len(o) as i64).signum()))
 });
 cfa!(a_plus, |c, a, blk| { let o = expect_array(c, a.arg(0).v(c))?; let mut v = c.ary(a.recv().v(c)).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
 /// rb_eql: identity, opt_equality_specialized (unless == is redefined), then #eql?.
@@ -1190,20 +1200,20 @@ impl<'a, 'p> Nmin<'a, 'p> {
 }
 cfa!(a_min, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, false));
 cfa!(a_max, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, true));
-cfn!(a_sum, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
-    let mut acc = if a.is_empty() { Value::fix(0) } else { a[0] };
+cfa!(a_sum, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    let mut acc = if a.is_empty() { Value::fix(0) } else { a.arg(0).v(c) };
     let mut fsum: Option<(f64, f64)> = None; // Kahan-Babuska for floats
     let mut i = 0;
     // a run of fixnums with no block runs no Ruby code: one borrow of the elements for the whole run
     if blk.is_null() && acc.is_fixnum() {
         let mut sum = acc.as_fix();
-        for &x in c.ary(slf) {
+        for &x in c.ary(a.recv().v(c)) {
             if !x.is_fixnum() { break; }
             match sum.checked_add(x.as_fix()) { Some(r) if Value::fixable(r) => { sum = r; i += 1; } _ => break }
         }
         acc = Value::fix(sum);
     }
-    'elems: while let Some(&x0) = c.ary(slf).get(i) {
+    'elems: while let Some(&x0) = c.ary(a.recv().v(c)).get(i) {
         let mut x = x0;
         if !blk.is_null() { x = yield1(c, blk, x)?; }
         // the same x again after switching to the float sum: its block must not run twice
@@ -1543,9 +1553,9 @@ fn random_kw_n(c: &mut Ctx, a: &[Value], maxpos: usize) -> RV {
     if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
     Ok(gen)
 }
-cfn!(a_shuffle, |c, slf, a, blk| {
-    let gen = random_kw(c, a)?;
-    let v = c.ary(slf).to_vec();
+cfa!(a_shuffle, |c, a, blk| {
+    let gen = random_kw(c, &a.vals(c))?;
+    let v = c.ary(a.recv().v(c)).to_vec();
     let out = c.ary_from_vec(v);   // a #rand of gen may run Ruby: keep the elements in a Ruby Array
     // CRuby's order: i from len down to 1, j = rand(i), swap(i - 1, j)
     let mut i = c.ary_len(out);
@@ -1579,14 +1589,14 @@ pub fn ary_cycle_size(c: &mut Ctx, ary: Value, args: Value) -> RV {
     let m = num_to_long(c, n)?;
     Ok(if m <= 0 { Value::fix(0) } else { c.int_from_i128(l as i128 * m as i128) })
 }
-cfn!(a_cycle, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
+cfa!(a_cycle, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
     // the size is computed when asked (rb_ary_cycle_size): a count that is no long fails only then
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"cycle"), a, Value::sym(s::ary_cycle_size)); }
-    enum_or(c, slf, "cycle", a, blk, |c| {
-    let n = if a.is_empty() || a[0] == NIL { -1 } else { num_to_long(c, a[0])? };
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"cycle"), &a.vals(c), Value::sym(s::ary_cycle_size)); }
+    enum_or(c, a.recv().v(c), "cycle", &a.vals(c), blk, |c| {
+    let n = if a.is_empty() || a.arg(0).v(c) == NIL { -1 } else { num_to_long(c, a.arg(0).v(c))? };
     let mut k = 0;
-    while n < 0 || k < n { if c.ary_len(slf) == 0 { break; } let mut i = 0; while i < c.ary_len(slf) { yield1(c, blk, c.ary_get(slf, i))?; i += 1; } k += 1; }
+    while n < 0 || k < n { if c.ary_len(a.recv().v(c)) == 0 { break; } let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, c.ary_get(a.recv().v(c), i))?; i += 1; } k += 1; }
     Ok(NIL)
 }) });
 cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c), blk, |c| {
@@ -1837,5 +1847,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
-    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind);
+    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind, a_aset, a_cmp, a_sum, a_shuffle, a_cycle);
 }
