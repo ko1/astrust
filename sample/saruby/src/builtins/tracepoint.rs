@@ -18,6 +18,8 @@ use crate::heap::no_legacy_str::*;
 use crate::symbol::{intern, sym_str};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::{Fixed, Rooted};
+use crate::{cfa, cfa_pairs};
 use std::cell::Cell;
 
 const PRELUDE_FILE: &str = "<internal:prelude>";
@@ -163,48 +165,58 @@ pub fn fire(c: &mut Ctx, a: Arg) -> Result<(), Esc> {
     if IN_HOOK.with(|h| h.get()) && !REENTRY.with(|r| r.get()) { return Ok(()); }
     let l = c.vm().trace_list.get();
     if l == NIL { return Ok(()); }
-    // by index: enable / disable replace the list, so `l` (kept on the stack) holds the hooks alive
-    let mut thread = None;
-    for i in 0..c.ary(l).len() {
-        let Some(&tp) = c.ary(l).get(i) else { break };
-        let Some(d) = rt(c, tp) else { continue };
-        if !d.enabled || d.events & a.ev == 0 { continue; }
-        if d.target != 0 && (a.iseq == 0 || !in_target(c, a.iseq, d.target)) { continue; }
-        if d.target_line != 0 && a.line != d.target_line { continue; }
-        let tt = d.target_thread;
-        if tt != NIL {
-            let cur = match thread { Some(t) => t, None => { let t = current_thread(c); thread = Some(t); t } };
-            if cur != tt { continue; }
+    // by index over the list as it was: enable / disable replace the list.  Parked: 0 that list, 1 a target thread, 2.. the event's
+    // values (the hooks collect, `a` is rebuilt from them for each hook)
+    c.park(6, |c, p| {
+        p.set(0, l); p.set(2, a.self_); p.set(3, a.ret); p.set(4, a.exc); p.set(5, a.script);
+        for i in 0..c.ary(p.get(0)).len() {
+            let Some(&tp) = c.ary(p.get(0)).get(i) else { break };
+            let Some(d) = rt(c, tp) else { continue };
+            if !d.enabled || d.events & a.ev == 0 { continue; }
+            if d.target != 0 && (a.iseq == 0 || !in_target(c, a.iseq, d.target)) { continue; }
+            if d.target_line != 0 && a.line != d.target_line { continue; }
+            let tt = d.target_thread;
+            if tt != NIL {
+                p.set(1, tt);
+                let cur = current_thread(c);
+                if cur != p.get(1) { continue; }
+            }
+            let Some(&tp) = c.ary(p.get(0)).get(i) else { break };
+            call_hook(c, tp, Arg { self_: p.get(2), ret: p.get(3), exc: p.get(4), script: p.get(5), ..a })?;
         }
-        call_hook(c, tp, a)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-fn call_hook(c: &mut Ctx, tp: Value, a: Arg) -> Result<(), Esc> {
+fn call_hook(c: &mut Ctx, tp: Value, a: Arg) -> Result<(), Esc> { crate::args::rooted(c, tp, |c, ts| call_hook_r(c, ts, a)) }
+fn call_hook_r(c: &mut Ctx, tp: impl Rooted, a: Arg) -> Result<(), Esc> {
     let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
     c.errinfo = NIL;
-    let (p, stf) = { let d = rt_mut(c, tp); d.cur = Some(a); (d.proc_, d.stf) };
+    let stf = { let d = rt_mut(c, tp.v(c)); d.cur = Some(a); d.stf };
     // allow_reentry lets events reach hooks again, but not the hooks those run
     let was = IN_HOOK.with(|h| h.replace(true));
     let re = REENTRY.with(|r| r.replace(false));
-    let r = if stf { stf_call(c, p, &a) } else { call_proc(c, p, &[tp], std::ptr::null()) };
+    let r = if stf { stf_call(c, tp, &a) } else { let p = rt(c, tp.v(c)).map_or(NIL, |d| d.proc_); call_proc(c, p, &[tp.v(c)], std::ptr::null()) };
     REENTRY.with(|r| r.set(re));
     IN_HOOK.with(|h| h.set(was));
-    if let Some(d) = c.data_mut::<RTrace>(tp) { d.cur = None; }
+    if let Some(d) = c.data_mut::<RTrace>(tp.v(c)) { d.cur = None; }
     r?;
     (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved;
     Ok(())
 }
 
 /// set_trace_func's proc: (event, file, line, id, binding, classname).
-fn stf_call(c: &mut Ctx, p: Value, a: &Arg) -> RV {
+fn stf_call(c: &mut Ctx, tp: impl Rooted, a: &Arg) -> RV {
     let name = match a.ev { EV_C_CALL => "c-call", EV_C_RETURN => "c-return", e => ev_name(e) };
-    let ev = c.str_new(name.as_bytes());
-    let file = if a.path.is_empty() { NIL } else { c.str_new(a.path.as_bytes()) };
-    let id = a.mid.map(Value::sym).unwrap_or(NIL);
-    let b = if a.frame != 0 && !matches!(a.ev, EV_C_CALL | EV_C_RETURN) { crate::builtins::binding::binding_of_frame_at(c, a.frame)? } else { NIL };
-    call_proc(c, p, &[ev, file, Value::fix(a.line as i64), id, b, a.klass], std::ptr::null())
+    // parked: 0 the event name, 1 the file, 2 the binding
+    c.park(3, |c, p| {
+        p.set(0, c.str_new(name.as_bytes()));
+        if !a.path.is_empty() { p.set(1, c.str_new(a.path.as_bytes())); }
+        let id = a.mid.map(Value::sym).unwrap_or(NIL);
+        if a.frame != 0 && !matches!(a.ev, EV_C_CALL | EV_C_RETURN) { p.set(2, crate::builtins::binding::binding_of_frame_at(c, a.frame)?); }
+        let pr = rt(c, tp.v(c)).map_or(NIL, |d| d.proc_);
+        call_proc(c, pr, &[p.get(0), p.get(1), Value::fix(a.line as i64), id, p.get(2), a.klass], std::ptr::null())
+    })
 }
 
 // ---- event sources (called from the VM when trace_mask() has the event) --------------------------
@@ -368,11 +380,11 @@ pub fn trace_script_compiled(c: &mut Ctx, src: &[u8]) -> Result<(), Esc> {
 
 // ---- TracePoint ---------------------------------------------------------------------------------
 
-fn event_of(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
-    let s = if v.is_sym() { v } else if is_string(v) { Value::sym(intern(c.str_bytes(v))) } else {
-        let cn = crate::builtins::kernel::class_name_for_err(c, v);
-        if !respond_to(c, v, intern(b"to_sym"), true) { return type_err(c, format!("no implicit conversion of {} into Symbol", cn)); }
-        let r = funcall(c, v, intern(b"to_sym"), &[], std::ptr::null())?;
+fn event_of(c: &mut Ctx, v: impl Rooted) -> Result<u32, Esc> {
+    let s = if v.v(c).is_sym() { v.v(c) } else if is_string(v.v(c)) { Value::sym(intern(c.str_bytes(v.v(c)))) } else {
+        let cn = crate::builtins::kernel::class_name_for_err(c, v.v(c));
+        if !respond_to(c, v.v(c), intern(b"to_sym"), true) { return type_err(c, format!("no implicit conversion of {} into Symbol", cn)); }
+        let r = funcall(c, v.v(c), intern(b"to_sym"), &[], std::ptr::null())?;
         if !r.is_sym() { return type_err(c, format!("can't convert {} to Symbol ({}#to_sym gives {})", cn, cn, crate::builtins::kernel::class_name_for_err(c, r))); }
         r
     };
@@ -388,44 +400,49 @@ fn event_of(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
     }
 }
 
-fn tp_new(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
+cfa!(tp_new, |c, a, blk| {
+    let slf = a.recv();
     let mut ev = 0;
-    for &v in a { ev |= event_of(c, v)?; }
+    for i in 0..a.len() { ev |= event_of(c, a.arg(i))?; }
     if a.is_empty() { ev = EV_ALL; }
     if blk.is_null() { return arg_err(c, "must be called with a block"); }
     let p = block_to_proc(c, blk)?;
     TRACE_COMPILE.store(true, std::sync::atomic::Ordering::Relaxed);
-    let k = if is_class_or_module(slf) { slf } else { c.vm().c_tracepoint.get() };
-    let t = alloc_data(c, k)?.unwrap();
-    let d = rt_mut(c, t);
-    d.events = ev; d.proc_ = p;
-    Ok(t)
-}
-fn tp_s_trace(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let t = tp_new(c, slf, a, blk)?;
-    enable(c, t, 0, 0, NIL)?;
-    Ok(t)
-}
+    // the Proc is parked across the allocation; slf is a class (it does not move)
+    c.park(1, |c, pk| {
+        pk.set(0, p);
+        let k = if is_class_or_module(slf.v(c)) { slf.v(c) } else { c.vm().c_tracepoint.get() };
+        let t = alloc_data(c, k)?.unwrap();
+        let d = rt_mut(c, t);
+        d.events = ev; d.proc_ = pk.get(0);
+        Ok(t)
+    })
+});
+cfa!(tp_s_trace, |c, a, blk| {
+    let t = tp_new(c, a.recv().v(c), &a.vals(c), blk)?;
+    crate::args::rooted(c, t, |c, ts| { enable(c, ts, 0, 0, Fixed::imm(NIL))?; Ok(ts.v(c)) })
+});
 
-fn enable(c: &mut Ctx, t: Value, target: usize, line: u32, thread: Value) -> Result<(), Esc> {
+fn enable(c: &mut Ctx, t: impl Rooted, target: usize, line: u32, thread: impl Rooted) -> Result<(), Esc> {
     let l = list(c);
-    let d = rt_mut(c, t);
-    d.enabled = true; d.target = target; d.target_line = line; d.target_thread = thread;
+    rt_mut(c, t.v(c)).target_thread = thread.v(c);   // the value is read first (assignment order)
+    let d = rt_mut(c, t.v(c));
+    d.enabled = true; d.target = target; d.target_line = line;
     // global hooks run first, the latest enabled first; then targeted ones, the latest first
     let pos = if target == 0 { 0 } else { c.ary(l).iter().position(|&x| rt(c, x).is_some_and(|d| d.target != 0)).unwrap_or(c.ary(l).len()) };
-    let mut v: Vec<Value> = c.ary(l).iter().copied().filter(|&x| x != t).collect();
-    v.insert(pos.min(v.len()), t);
+    let mut v: Vec<Value> = c.ary(l).iter().copied().filter(|&x| x != t.v(c)).collect();
+    v.insert(pos.min(v.len()), t.v(c));
     let na = c.ary_from_vec(v);
     c.vm().trace_list.set(na);
     update_mask(c);
     Ok(())
 }
-fn disable(c: &mut Ctx, t: Value) {
+fn disable(c: &mut Ctx, t: impl Rooted) {
     let l = list(c);
-    let v: Vec<Value> = c.ary(l).iter().copied().filter(|&x| x != t).collect();
+    let v: Vec<Value> = c.ary(l).iter().copied().filter(|&x| x != t.v(c)).collect();
     let na = c.ary_from_vec(v);
     c.vm().trace_list.set(na);
-    let d = rt_mut(c, t);
+    let d = rt_mut(c, t.v(c));
     d.enabled = false; d.target = 0; d.target_line = 0; d.target_thread = NIL;
     update_mask(c);
 }
@@ -445,93 +462,107 @@ fn target_iseq(c: &mut Ctx, v: Value) -> Result<usize, Esc> {
     match is { Some(is) => Ok(is as usize), None => arg_err(c, "specified target is not supported") }
 }
 
-fn tp_enable(c: &mut Ctx, t: Value, a: &[Value], blk: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    if !pos.is_empty() { return argc_err(c, pos.len(), 0, 0); }
-    let get = |c: &mut Ctx, k: &str| -> Result<Option<Value>, Esc> { match kw { Some(h) => crate::hash::hash_get_opt(c, h, sym_value(k)), None => Ok(None) } };
-    let target_v = get(c, "target")?.filter(|&v| v != NIL);
-    let line_v = get(c, "target_line")?.filter(|&v| v != NIL);
-    let thread_v = get(c, "target_thread")?;
-    let was = rt(c, t).is_some_and(|d| d.enabled);
-    let had_target = rt(c, t).is_some_and(|d| d.target != 0);
-    if was && (target_v.is_some() || had_target) { return arg_err(c, "can't nest-enable a targeting TracePoint"); }
-    let target = match target_v { Some(v) => target_iseq(c, v)?, None => 0 };
-    let line = match line_v {
-        Some(v) => {
-            if target == 0 { return arg_err(c, "only target_line is specified"); }
-            let n = crate::builtins::numeric_methods::num_to_long(c, v)?;
-            if rt(c, t).map_or(0, |d| d.events) & EV_LINE == 0 { return arg_err(c, "target_line is specified, but line event is not specified"); }
-            let (s, e) = c.iseq_ref(target as *const Iseq).map_or((0, 0), |i| (i.info.line, i.info.end_line));
-            if n < s as i64 || n > e as i64 { return arg_err(c, "can not enable any hooks"); }
-            n as u32
-        }
-        None => 0,
-    };
+cfa!(tp_enable, |c, a, blk| {
+    let t = a.recv();
+    let kwp = kw_arg(c, &a.vals(c)).is_some();
+    let npos = a.len() - kwp as usize;
+    if npos > 0 { return argc_err(c, npos, 0, 0); }
+    // the keyword Hash stays an Arg; each option is read when it is used (a value kept across a GC point would be stale)
+    let kwh = if kwp { Some(a.arg(a.len() - 1)) } else { None };
+    let get = |c: &mut Ctx, k: &str| -> Result<Option<Value>, Esc> { match kwh { Some(h) => crate::hash::hash_get_opt(c, h.v(c), sym_value(k)), None => Ok(None) } };
+    let has_target = get(c, "target")?.is_some_and(|v| v != NIL);
+    let has_line = get(c, "target_line")?.is_some_and(|v| v != NIL);
+    let was = rt(c, t.v(c)).is_some_and(|d| d.enabled);
+    let had_target = rt(c, t.v(c)).is_some_and(|d| d.target != 0);
+    if was && (has_target || had_target) { return arg_err(c, "can't nest-enable a targeting TracePoint"); }
+    let target = if has_target { let tv = get(c, "target")?.unwrap_or(NIL); target_iseq(c, tv)? } else { 0 };
+    let line = if has_line {
+        if target == 0 { return arg_err(c, "only target_line is specified"); }
+        let lv = get(c, "target_line")?.unwrap_or(NIL);
+        let n = crate::builtins::numeric_methods::num_to_long(c, lv)?;
+        if rt(c, t.v(c)).map_or(0, |d| d.events) & EV_LINE == 0 { return arg_err(c, "target_line is specified, but line event is not specified"); }
+        let (s, e) = c.iseq_ref(target as *const Iseq).map_or((0, 0), |i| (i.info.line, i.info.end_line));
+        if n < s as i64 || n > e as i64 { return arg_err(c, "can not enable any hooks"); }
+        n as u32
+    } else { 0 };
     if target != 0 {
         // a Proc reports no method events, a method no block-only ones
-        let ev = rt(c, t).map_or(0, |d| d.events);
+        let ev = rt(c, t.v(c)).map_or(0, |d| d.events);
         let kind = c.iseq_ref(target as *const Iseq).map(|i| i.kind);
         let ok = match kind { Some(IseqKind::Block) | Some(IseqKind::Lambda) => ev & (EV_LINE | EV_B_CALL | EV_B_RETURN | EV_RAISE | EV_RESCUE | EV_C_CALL | EV_C_RETURN) != 0, _ => ev & !(EV_THREAD_BEGIN | EV_THREAD_END | EV_SCRIPT_COMPILED) != 0 };
         if !ok { return arg_err(c, "can not enable any hooks"); }
     }
-    let thread = match thread_v { Some(v) => v, None => if !blk.is_null() && target == 0 { current_thread(c) } else { NIL } };
     if was && blk.is_null() { return Ok(TRUE); }
-    let saved = rt(c, t).map(|d| (d.target, d.target_line, d.target_thread));
-    enable(c, t, target, line, thread)?;
-    if blk.is_null() { return Ok(Value::bool(was)); }
-    let r = yield_block(c, blk, &[]);
-    if was { if let Some((tg, ln, th)) = saved { let d = rt_mut(c, t); d.target = tg; d.target_line = ln; d.target_thread = th; } }
-    else { disable(c, t); }
-    r
-}
-fn tp_disable(c: &mut Ctx, t: Value, _a: &[Value], blk: Blk) -> RV {
-    let (was, targeted) = rt(c, t).map_or((false, false), |d| (d.enabled, d.target != 0));
+    // slots: 0 the target thread, 1 the thread to restore, 2 the block's result
+    c.park(3, |c, p| {
+        match get(c, "target_thread")? {
+            Some(v) => p.set(0, v),
+            None => if !blk.is_null() && target == 0 { let th = current_thread(c); p.set(0, th); },
+        }
+        let saved = rt(c, t.v(c)).map(|d| (d.target, d.target_line, d.target_thread));
+        if let Some((_, _, th)) = saved { p.set(1, th); }
+        enable(c, t, target, line, p.slot(0))?;
+        if blk.is_null() { return Ok(Value::bool(was)); }
+        let r = yield_block(c, blk, &[]);
+        if let Ok(v) = &r { p.set(2, *v); }
+        if was { if let Some((tg, ln, _)) = saved { let d = rt_mut(c, t.v(c)); d.target = tg; d.target_line = ln; d.target_thread = p.get(1); } }
+        else { disable(c, t); }
+        r.map(|_| p.get(2))
+    })
+});
+cfa!(tp_disable, |c, a, blk| {
+    let t = a.recv();
+    let (was, targeted) = rt(c, t.v(c)).map_or((false, false), |d| (d.enabled, d.target != 0));
     if blk.is_null() { if was { disable(c, t); } return Ok(Value::bool(was)); }
     if targeted { return arg_err(c, "can't disable a targeting TracePoint in a block"); }
-    let th = rt(c, t).map_or(NIL, |d| d.target_thread);
-    if was { disable(c, t); }
-    let r = yield_block(c, blk, &[]);
-    if was { enable(c, t, 0, 0, th)?; }
-    r
-}
-fn tp_enabled_p(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(rt(c, t).is_some_and(|d| d.enabled))) }
+    // slots: 0 the target thread, 1 the block's result
+    c.park(2, |c, p| {
+        p.set(0, rt(c, t.v(c)).map_or(NIL, |d| d.target_thread));
+        if was { disable(c, t); }
+        let r = yield_block(c, blk, &[]);
+        if let Ok(v) = &r { p.set(1, *v); }
+        if was { enable(c, t, 0, 0, p.slot(0))?; }
+        r.map(|_| p.get(1))
+    })
+});
+cfa!(tp_enabled_p, |c, a, _b| Ok(Value::bool(rt(c, a.recv().v(c)).is_some_and(|d| d.enabled))));
 
 fn cur(c: &mut Ctx, t: Value) -> Result<Arg, Esc> {
     match rt(c, t).and_then(|d| d.cur) { Some(a) => Ok(a), None => err(c, c.vm().c_runtime_error.get(), "access from outside") }
 }
-fn tp_event(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(sym_value(ev_name(a.ev))) }
-fn tp_lineno(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(Value::fix(a.line as i64)) }
-fn tp_path(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(if a.path.is_empty() { NIL } else { c.str_new(a.path.as_bytes()) }) }
-fn tp_method_id(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(a.mid.map(Value::sym).unwrap_or(NIL)) }
-fn tp_callee_id(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(a.callee.map(Value::sym).unwrap_or(NIL)) }
-fn tp_defined_class(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV { let a = cur(c, t)?; Ok(a.klass) }
-fn tp_self(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+// the event's values are returned (or passed on) at once after `cur`: no GC point between
+cfa!(tp_event, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(sym_value(ev_name(a.ev))) });
+cfa!(tp_lineno, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(Value::fix(a.line as i64)) });
+cfa!(tp_path, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(if a.path.is_empty() { NIL } else { c.str_new(a.path.as_bytes()) }) });
+cfa!(tp_method_id, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(a.mid.map(Value::sym).unwrap_or(NIL)) });
+cfa!(tp_callee_id, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(a.callee.map(Value::sym).unwrap_or(NIL)) });
+cfa!(tp_defined_class, |c, a, _b| { let a = cur(c, a.recv().v(c))?; Ok(a.klass) });
+cfa!(tp_self, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     Ok(a.self_)
-}
-fn tp_binding(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+});
+cfa!(tp_binding, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     if a.frame == 0 || matches!(a.ev, EV_C_CALL | EV_C_RETURN) { return Ok(NIL); }
     crate::builtins::binding::binding_of_frame_at(c, a.frame)
-}
-fn tp_return_value(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+});
+cfa!(tp_return_value, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     if !matches!(a.ev, EV_RETURN | EV_C_RETURN | EV_B_RETURN) { return err(c, c.vm().c_runtime_error.get(), "not supported by this event"); }
     Ok(a.ret)
-}
-fn tp_raised_exception(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+});
+cfa!(tp_raised_exception, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     if !matches!(a.ev, EV_RAISE | EV_RESCUE) { return err(c, c.vm().c_runtime_error.get(), "not supported by this event"); }
     Ok(a.exc)
-}
-fn tp_eval_script(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+});
+cfa!(tp_eval_script, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     if a.ev != EV_SCRIPT_COMPILED { return err(c, c.vm().c_runtime_error.get(), "not supported by this event"); }
     Ok(a.script)
-}
-fn tp_parameters(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = cur(c, t)?;
+});
+cfa!(tp_parameters, |c, a, _b| {
+    let a = cur(c, a.recv().v(c))?;
     match a.ev {
         EV_CALL | EV_RETURN | EV_B_CALL | EV_B_RETURN if a.iseq != 0 => {
             let lambda = !matches!(a.ev, EV_B_CALL | EV_B_RETURN) || a.lambda;
@@ -540,10 +571,11 @@ fn tp_parameters(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
         EV_CALL | EV_RETURN | EV_B_CALL | EV_B_RETURN | EV_C_CALL | EV_C_RETURN => Ok(c.ary_new()),
         _ => err(c, c.vm().c_runtime_error.get(), "not supported by this event"),
     }
-}
-fn tp_inspect(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = match rt(c, t).and_then(|d| d.cur) {
-        None => if rt(c, t).is_some_and(|d| d.enabled) { "#<TracePoint:enabled>".to_string() } else { "#<TracePoint:disabled>".to_string() },
+});
+cfa!(tp_inspect, |c, a, _b| {
+    let t = a.recv();
+    let s = match rt(c, t.v(c)).and_then(|d| d.cur) {
+        None => if rt(c, t.v(c)).is_some_and(|d| d.enabled) { "#<TracePoint:enabled>".to_string() } else { "#<TracePoint:disabled>".to_string() },
         Some(a) => match a.ev {
             EV_LINE => format!("#<TracePoint:line {}:{}>", a.path, a.line),
             EV_CALL | EV_C_CALL | EV_RETURN | EV_C_RETURN => format!("#<TracePoint:{} '{}' {}:{}>", ev_name(a.ev), a.mid.map(sym_str).unwrap_or_default(), a.path, a.line),
@@ -552,8 +584,8 @@ fn tp_inspect(c: &mut Ctx, t: Value, _a: &[Value], _b: Blk) -> RV {
         },
     };
     Ok(c.str_new(s.as_bytes()))
-}
-fn tp_s_allow_reentry(c: &mut Ctx, _s: Value, _a: &[Value], blk: Blk) -> RV {
+});
+cfa!(tp_s_allow_reentry, |c, a, blk| {
     if !IN_HOOK.with(|h| h.get()) { return err(c, c.vm().c_runtime_error.get(), "No need to allow reentrance."); }
     let was = REENTRY.with(|r| r.replace(true));
     let in_hook = IN_HOOK.with(|h| h.replace(false));
@@ -561,41 +593,45 @@ fn tp_s_allow_reentry(c: &mut Ctx, _s: Value, _a: &[Value], blk: Blk) -> RV {
     IN_HOOK.with(|h| h.set(in_hook));
     REENTRY.with(|r| r.set(was));
     r
-}
-fn tp_s_stat(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.hash_new()) }
+});
+cfa!(tp_s_stat, |c, a, _b| Ok(c.hash_new()));
 
-/// Kernel#set_trace_func(proc or nil)
-fn k_set_trace_func(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+// Kernel#set_trace_func(proc or nil)
+cfa!(k_set_trace_func, |c, a, _b| {
     // re-found in the current list each time (disable replaces it): no Vec copy across its allocation
-    while let Some(t) = { let l = list(c); c.ary(l).iter().copied().find(|&x| rt(c, x).is_some_and(|d| d.stf)) } { disable(c, t); }
-    if a[0] == NIL { return Ok(NIL); }
-    if !is_proc(a[0]) { return type_err(c, "trace_func needs to be Proc"); }
+    while let Some(t) = { let l = list(c); c.ary(l).iter().copied().find(|&x| rt(c, x).is_some_and(|d| d.stf)) } { crate::args::rooted(c, t, |c, ts| { disable(c, ts); Ok(()) })?; }
+    if a.arg(0).v(c) == NIL { return Ok(NIL); }
+    if !is_proc(a.arg(0).v(c)) { return type_err(c, "trace_func needs to be Proc"); }
     let before = trace_mask();
     TRACE_COMPILE.store(true, std::sync::atomic::Ordering::Relaxed);
     init_class(c);
     let k = c.vm().c_tracepoint.get();
     let t = alloc_data(c, k)?.unwrap();
+    rt_mut(c, t).proc_ = a.arg(0).v(c);
     let d = rt_mut(c, t);
     d.events = EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_RAISE;
-    d.proc_ = a[0]; d.stf = true;
-    enable(c, t, 0, 0, NIL)?;
+    d.stf = true;
+    crate::args::rooted(c, t, |c, ts| enable(c, ts, 0, 0, Fixed::imm(NIL)))?;
     // its own c-return, which invoke_traced did not see coming
     if before & EV_CALLS == 0 {
         let mut ar = frame_arg(c, EV_C_RETURN);
-        ar.mid = Some(intern(b"set_trace_func")); ar.callee = ar.mid; ar.klass = c.vm().m_kernel.get(); ar.ret = a[0];
+        ar.mid = Some(intern(b"set_trace_func")); ar.callee = ar.mid; ar.klass = c.vm().m_kernel.get(); ar.ret = a.arg(0).v(c);
         fire(c, ar)?;
     }
-    Ok(a[0])
-}
+    Ok(a.arg(0).v(c))
+});
 
 /// set_trace_func at boot; TracePoint itself is defined on its first reference ("saruby/tracepoint").
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(k_set_trace_func);
     let vmr = c.vm();
     define_module_function(c, vmr.m_kernel.get(), "set_trace_func", k_set_trace_func, 1);
     crate::builtins::lazy_const(c, vmr.c_object.get(), "TracePoint", "saruby/tracepoint");
 }
 pub fn init_class(c: &mut Ctx) {
     if c.vm().c_tracepoint.get() != NIL { return; }
+    cfa_pairs!(tp_new, tp_s_trace, tp_enable, tp_disable, tp_enabled_p, tp_event, tp_lineno, tp_path, tp_method_id, tp_callee_id, tp_defined_class,
+        tp_self, tp_binding, tp_return_value, tp_raised_exception, tp_eval_script, tp_parameters, tp_inspect, tp_s_allow_reentry, tp_s_stat);
     let k = define_class(c, "TracePoint", c.vm().c_object.get());
     class_set_alloc(c, k, AllocKind::None);
     c.vm().c_tracepoint.set(k);
