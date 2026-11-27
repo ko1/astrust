@@ -936,8 +936,8 @@ cfa!(io_gets, |c, a, _b| {
     let la = line_args_s(c, a.slots())?;
     let (v, lineno) = gets_value(c, a.recv(), &la)?;
     if v != NIL { global_set("$.", Value::fix(lineno)); }
-    crate::builtins::svar::set_last_line(c, v);
-    Ok(v)
+    // v is parked: set_last_line may collect
+    crate::args::rooted(c, v, |c, r| { crate::builtins::svar::set_last_line(c, r.v(c)); Ok(r.v(c)) })
 });
 fn eof_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_eof_error.get(), "end of file reached") }
 cfa!(io_readline, |c, a, b| {
@@ -955,10 +955,15 @@ fn each_line_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk, last_lin
     if la.limit == Some(0) { return arg_err(c, "invalid limit: 0 for each_line"); }
     loop {
         let (l, lineno) = gets_value(c, slf, &la)?;
-        if last_line { crate::builtins::svar::set_last_line(c, l); }
-        if l == NIL { break; }
-        global_set("$.", Value::fix(lineno));
-        yield1(c, blk, l)?;
+        // l is parked: set_last_line and the block may collect
+        let more = crate::args::rooted(c, l, |c, lr| {
+            if last_line { crate::builtins::svar::set_last_line(c, lr.v(c)); }
+            if lr.v(c) == NIL { return Ok(false); }
+            global_set("$.", Value::fix(lineno));
+            yield1(c, blk, lr.v(c))?;
+            Ok(true)
+        })?;
+        if !more { break; }
     }
     Ok(slf.v(c))
 }
@@ -2305,76 +2310,89 @@ fn read_mode(c: &mut Ctx, opts: Option<Value>, bin: bool) -> Result<OpenMode, Es
     om.bin |= bin;
     Ok(om)
 }
-fn io_s_read_impl(c: &mut Ctx, slf: Value, a: &[Value], bin: bool) -> RV {
-    let (pos, opts) = kw_split(c, a);
+fn io_s_read_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
+    let (np, has_kw) = kw_info(c, a);
     // "13:" takes a 4th positional, which IO#read then refuses (given 3, expected 0..2) once the file is open
-    if pos.is_empty() || pos.len() > 4 { return argc_err(c, pos.len(), 1, 4); }
-    let om = read_mode(c, opts, bin)?;
-    let (len, off) = (pos.get(1).copied().unwrap_or(NIL), pos.get(2).copied().unwrap_or(NIL));
-    if off != NIL && !bin { let o = num_to_long(c, off)?; if o < 0 { return arg_err(c, format!("negative offset {} given", o)); } }
-    with_file(c, slf, pos[0], om, |c, io| {
-        if pos.len() == 4 { return argc_err(c, 3, 0, 2); }
-        if off != NIL { let o = num_to_long(c, off)?; if o < 0 { if bin { let p = spath_of(c, io); return Err(raise_errno_at(c, 22, "rb_io_seek - ", &p)); } return arg_err(c, format!("negative offset {} given", o)); } do_seek(c, io, o, 0)?; }
-        let r = io_read(c, io, if len == NIL { &[] } else { std::slice::from_ref(&len) }, Blk::NONE)?;
-        Ok(r)
-    })
+    if np == 0 || np > 4 { return argc_err(c, np, 1, 4); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, bin)?;
+    // len / offset are read from their slots at each use (opening the file collects)
+    let len_nil = np < 2 || a.arg(1).v(c) == NIL;
+    let off_nil = np < 3 || a.arg(2).v(c) == NIL;
+    if !off_nil && !bin { let o = num_to_long(c, a.arg(2).v(c))?; if o < 0 { return arg_err(c, format!("negative offset {} given", o)); } }
+    with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        if np == 4 { return argc_err(c, 3, 0, 2); }
+        if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; if o < 0 { if bin { let p = spath_of(c, ior.v(c)); return Err(raise_errno_at(c, 22, "rb_io_seek - ", &p)); } return arg_err(c, format!("negative offset {} given", o)); } do_seek(c, ior.v(c), o, 0)?; }
+        let lv: Vec<Value> = if len_nil { vec![] } else { vec![a.arg(1).v(c)] };
+        io_read(c, ior.v(c), &lv, Blk::NONE)
+    }))
 }
-cfa!(io_s_read, |c, a, _b| io_s_read_impl(c, a.recv().v(c), &a.vals(c), false));
-cfa!(io_s_binread, |c, a, _b| io_s_read_impl(c, a.recv().v(c), &a.vals(c), true));
+cfa!(io_s_read, |c, a, _b| io_s_read_impl(c, a, false));
+cfa!(io_s_binread, |c, a, _b| io_s_read_impl(c, a, true));
 /// (path, sep/limit args) plus the chomp: option as a Hash, for readlines / foreach.
-fn line_opts(c: &mut Ctx, pos: &[Value], opts: Option<Value>) -> Result<Vec<Value>, Esc> {
-    let chomp = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("chomp"))?, None => None };
-    // the args copied after hash_new (an allocation)
-    let h = match chomp { Some(v) => { let h = c.hash_new(); crate::hash::hash_set(c, h, sym_value("chomp"), v)?; Some(h) } None => None };
-    let mut la: Vec<Value> = pos[1..].to_vec();
-    la.extend(h);
-    Ok(la)
-}
-fn io_s_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let om = read_mode(c, opts, false)?;
-    let la = line_opts(c, pos, opts)?;
-    // `keep` roots the chomp Hash while the file is opened (a Vec is no root); the args are re-read from it
-    crate::gc::result_slot(c, |c, q| {
-        let keep = c.ary_new_from(&la);
-        q.set(keep);
-        let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(crate::gc::kept(q, keep)).to_vec(); io_readlines(c, io, &la, Blk::NONE) });
-        std::hint::black_box(keep);
-        r
+/// A new Array of (sep/limit args after the path) plus the chomp: option as a Hash, for readlines / foreach.
+fn line_opts_ary(c: &mut Ctx, a: crate::args::Args<'_>, np: usize, has_kw: bool) -> RV {
+    // the Array (0), the chomp value (1) and its Hash (2) are parked: each step allocates
+    c.park(3, |c, q| {
+        let ary = c.ary_new();
+        q.set(0, ary);
+        for i in 1..np { c.ary_push(q.get(0), a.arg(i).v(c)); }
+        if has_kw {
+            if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("chomp"))? {
+                q.set(1, v);
+                let h = c.hash_new();
+                q.set(2, h);
+                crate::hash::hash_set(c, q.get(2), sym_value("chomp"), q.get(1))?;
+                c.ary_push(q.get(0), q.get(2));
+            }
+        }
+        Ok(q.get(0))
     })
 }
-fn io_s_foreach(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"foreach"), a, NIL); }
-    let (pos, opts) = kw_split(c, a);
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let om = read_mode(c, opts, false)?;
-    let la = line_opts(c, pos, opts)?;
-    // the line options (separator / limit Values) parked across the file's lines
-    c.park(1, |c, q| {
-        q.set(0, c.ary_new_from(&la));
-        with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(q.get(0)).to_vec(); crate::args::rooted(c, io, |c, r| each_line_impl(c, r, &la, blk, true)) })?;
+cfa!(io_s_readlines, |c, a, _b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, false)?;
+    let la = line_opts_ary(c, a, np, has_kw)?;
+    // the line options stay in their Array while the file is opened
+    crate::args::rooted(c, la, |c, lar| with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        let la = c.ary(lar.v(c)).to_vec();
+        io_readlines(c, ior.v(c), &la, Blk::NONE)
+    })))
+});
+cfa!(io_s_foreach, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"foreach"), &a.vals(c), NIL); }
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, false)?;
+    let la = line_opts_ary(c, a, np, has_kw)?;
+    // the line options (separator / limit Values) stay in their Array across the file's lines
+    crate::args::rooted(c, la, |c, lar| {
+        with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+            let la = c.ary(lar.v(c)).to_vec();
+            each_line_impl(c, ior, &la, blk, true)
+        }))?;
         Ok(NIL)
     })
-}
-fn io_s_write_impl(c: &mut Ctx, slf: Value, a: &[Value], bin: bool) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    if pos.len() < 2 || pos.len() > 3 { return argc_err(c, pos.len(), 2, 3); }
-    let off = pos.get(2).copied().unwrap_or(NIL);
+});
+fn io_s_write_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
+    let (np, has_kw) = kw_info(c, a);
+    if np < 2 || np > 3 { return argc_err(c, np, 2, 3); }
+    let off_nil = np < 3 || a.arg(2).v(c) == NIL;
+    // the options Hash is read from its slot at each use
+    let opts = |c: &Ctx| if has_kw { Some(a.arg(np).v(c)) } else { None };
     // without a mode: option the file is opened write-only (flags: adds to that)
-    let wmode = Value::fix((sys::O_WRONLY | sys::O_CREAT | if off == NIL { sys::O_TRUNC } else { 0 }) as i64);
-    let has_mode = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("mode"))?.is_some_and(|m| m != NIL), None => false };
-    let mut om = match (open_args(c, opts)?, opts) { (Some(oa), _) => { let (p, o) = last_hash_opts(&oa); parse_mode(c, p, o)? } (_, Some(h)) if has_mode => parse_mode(c, &[], Some(h))?, (_, o) => parse_mode(c, &[wmode], o)? };
+    let wmode = Value::fix((sys::O_WRONLY | sys::O_CREAT | if off_nil { sys::O_TRUNC } else { 0 }) as i64);
+    let has_mode = if has_kw { crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("mode"))?.is_some_and(|m| m != NIL) } else { false };
+    let mut om = match (open_args(c, opts(c))?, has_kw) { (Some(oa), _) => { let (p, o) = last_hash_opts(&oa); parse_mode(c, p, o)? } (_, true) if has_mode => parse_mode(c, &[], opts(c))?, _ => parse_mode(c, &[wmode], opts(c))? };
     om.bin |= bin;
-    let data = pos[1];
-    with_file(c, slf, pos[0], om, |c, io| {
-        if bin { io_binmode(c, io, &[], Blk::NONE)?; }
-        if off != NIL { let o = num_to_long(c, off)?; do_seek(c, io, o, 0)?; }
-        io_write(c, io, &[data], Blk::NONE)
-    })
+    with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        if bin { io_binmode(c, ior.v(c), &[], Blk::NONE)?; }
+        if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; do_seek(c, ior.v(c), o, 0)?; }
+        io_write(c, ior.v(c), &[a.arg(1).v(c)], Blk::NONE)
+    }))
 }
-cfa!(io_s_write, |c, a, _b| io_s_write_impl(c, a.recv().v(c), &a.vals(c), false));
-cfa!(io_s_binwrite, |c, a, _b| io_s_write_impl(c, a.recv().v(c), &a.vals(c), true));
+cfa!(io_s_write, |c, a, _b| io_s_write_impl(c, a, false));
+cfa!(io_s_binwrite, |c, a, _b| io_s_write_impl(c, a, true));
 /// IO.copy_stream (copy_stream_body / copy_stream_fallback; files opened here are closed as by copy_stream_finalize).
 fn io_s_copy_stream(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 2, 4)?;
@@ -2577,7 +2595,7 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe);
+    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach);
     let vmr = c.vm();
     // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
     // gives a program the same fd numbers (IO.pipe is [5, 6] in both)
