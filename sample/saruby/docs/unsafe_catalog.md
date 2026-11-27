@@ -1203,7 +1203,7 @@ full `no_legacy` bans). Counts, base -> after: `fn->&'static mut` 8 -> 1 (gc.rs'
 object-accessor sites 233 -> 0, context-free Array API 27 -> 0, `unsafe` 377 -> 380 (object.rs
 -7, rt.rs -3, heap.rs +9 and node.def +4: the env accessors below).
 
-*Env access stays unchecked, now marked:* node_dvar / node_dasgn use
+*Env access stays unchecked, now marked:* node_dvar_get / node_dvar_set use
 `Ctx::env_{up,get,set}_unchecked` (heap.rs, `unsafe fn`, rule H6: a frame's env slot holds an
 Env). They borrow the context like every accessor, so the aliasing assumption of base's
 `obj(env)` is gone; base's `unreachable_unchecked` kind assumption remains, as a marked `unsafe`.

@@ -417,30 +417,30 @@ pub struct node_range_lit_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_lvar_struct {
+pub struct node_lvar_get_struct {
     pub idx: u32,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_lasgn_struct {
+pub struct node_lvar_set_struct {
     pub idx: u32,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dvar_struct {
+pub struct node_dvar_get_struct {
     pub hops: u32,
     pub idx: u32,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dasgn_struct {
+pub struct node_dvar_set_struct {
     pub hops: u32,
     pub idx: u32,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -611,7 +611,7 @@ pub struct node_newarray_minmax_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_not_struct {
+pub struct node_opt_not_struct {
     pub v: NodePtr,
     pub cc: OpCc,
 }
@@ -841,8 +841,8 @@ pub struct node_lambda_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_plus_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -850,8 +850,8 @@ pub struct node_opt_plus_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_minus_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -859,8 +859,8 @@ pub struct node_opt_minus_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_mul_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -868,8 +868,8 @@ pub struct node_opt_mul_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_div_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -877,24 +877,24 @@ pub struct node_opt_div_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_pow_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_mod_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_lt_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -902,8 +902,8 @@ pub struct node_opt_lt_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_le_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -911,8 +911,8 @@ pub struct node_opt_le_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_gt_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -920,8 +920,8 @@ pub struct node_opt_gt_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_ge_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -929,8 +929,8 @@ pub struct node_opt_ge_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_eq_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -938,8 +938,8 @@ pub struct node_opt_eq_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_neq_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -947,48 +947,48 @@ pub struct node_opt_neq_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_ltlt_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_gtgt_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_xor_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_and_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_or_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub lhs: NodePtr,
+    pub rhs: NodePtr,
     pub cc: OpCc,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_aref_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
+    pub recv: NodePtr,
+    pub idx: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -996,9 +996,9 @@ pub struct node_opt_aref_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_opt_aset_struct {
-    pub a: NodePtr,
-    pub b: NodePtr,
-    pub v: NodePtr,
+    pub recv: NodePtr,
+    pub idx: NodePtr,
+    pub val: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
 }
@@ -1210,23 +1210,23 @@ pub fn ALLOC_node_range_lit(b: Value, e: Value, excl: bool) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_lvar(idx: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_lvar, node_lvar_struct { idx }, |_| { })
+pub fn ALLOC_node_lvar_get(idx: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_lvar_get, node_lvar_get_struct { idx }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_lasgn(idx: u32, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_lasgn, node_lasgn_struct { idx, v }, |_| { })
+pub fn ALLOC_node_lvar_set(idx: u32, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_lvar_set, node_lvar_set_struct { idx, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dvar(hops: u32, idx: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_dvar, node_dvar_struct { hops, idx }, |_| { })
+pub fn ALLOC_node_dvar_get(hops: u32, idx: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_dvar_get, node_dvar_get_struct { hops, idx }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dasgn(hops: u32, idx: u32, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_dasgn, node_dasgn_struct { hops, idx, v }, |_| { })
+pub fn ALLOC_node_dvar_set(hops: u32, idx: u32, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_dvar_set, node_dvar_set_struct { hops, idx, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1350,8 +1350,8 @@ pub fn ALLOC_node_newarray_minmax(a: NodePtr, mx: u32, line: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_not(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_not, node_not_struct { v, cc: Default::default() }, |_| { })
+pub fn ALLOC_node_opt_not(v: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_not, node_opt_not_struct { v, cc: Default::default() }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1495,98 +1495,98 @@ pub fn ALLOC_node_lambda(blk: IseqRef) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_plus(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_plus, node_opt_plus_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_plus(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_plus, node_opt_plus_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_minus(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_minus, node_opt_minus_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_minus(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_minus, node_opt_minus_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_mul(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_mul, node_opt_mul_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_mul(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_mul, node_opt_mul_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_div(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_div, node_opt_div_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_div(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_div, node_opt_div_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_pow(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_pow, node_opt_pow_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_pow(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_pow, node_opt_pow_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_mod(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_mod, node_opt_mod_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_mod(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_mod, node_opt_mod_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_lt(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_lt, node_opt_lt_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_lt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_lt, node_opt_lt_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_le(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_le, node_opt_le_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_le(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_le, node_opt_le_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_gt(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_gt, node_opt_gt_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_gt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_gt, node_opt_gt_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_ge(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_ge, node_opt_ge_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_ge(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_ge, node_opt_ge_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_eq(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_eq, node_opt_eq_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_eq(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_eq, node_opt_eq_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_neq(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_neq, node_opt_neq_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_neq(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_neq, node_opt_neq_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_ltlt(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_ltlt, node_opt_ltlt_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_ltlt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_ltlt, node_opt_ltlt_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_gtgt(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_gtgt, node_opt_gtgt_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_gtgt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_gtgt, node_opt_gtgt_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_xor(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_xor, node_opt_xor_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_xor(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_xor, node_opt_xor_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_and(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_and, node_opt_and_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_and(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_and, node_opt_and_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_or(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_or, node_opt_or_struct { a, b, cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_or(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_or, node_opt_or_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_aref(a: NodePtr, b: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_aref, node_opt_aref_struct { a, b, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_aref(recv: NodePtr, idx: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_aref, node_opt_aref_struct { recv, idx, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_opt_aset(a: NodePtr, b: NodePtr, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_aset, node_opt_aset_struct { a, b, v, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_opt_aset(recv: NodePtr, idx: NodePtr, val: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_opt_aset, node_opt_aset_struct { recv, idx, val, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1775,27 +1775,27 @@ fn CHILDREN_node_range_lit(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_lvar(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_lvar_struct>(n);
+fn CHILDREN_node_lvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_lvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_lasgn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_lasgn_struct>(n);
-    f(&mut u.v);
+fn CHILDREN_node_lvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_lvar_set_struct>(n);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dvar(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dvar_struct>(n);
+fn CHILDREN_node_dvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_dvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dasgn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dasgn_struct>(n);
-    f(&mut u.v);
+fn CHILDREN_node_dvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_dvar_set_struct>(n);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -1948,8 +1948,8 @@ fn CHILDREN_node_newarray_minmax(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut N
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_not(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_not_struct>(n);
+fn CHILDREN_node_opt_not(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_opt_not_struct>(n);
     f(&mut u.v);
 }
 
@@ -2140,135 +2140,135 @@ fn CHILDREN_node_lambda(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_plus(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_plus_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_minus(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_minus_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_mul(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_mul_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_div(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_div_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_pow(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_pow_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_mod(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_mod_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_lt(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_lt_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_le(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_le_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_gt(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_gt_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_ge(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_ge_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_eq(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_eq_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_neq(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_neq_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_ltlt(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_ltlt_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_gtgt(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_gtgt_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_xor(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_xor_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_and(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_and_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_or(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_or_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.lhs);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_aref(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_aref_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
+    f(&mut u.recv);
+    f(&mut u.idx);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_opt_aset(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_opt_aset_struct>(n);
-    f(&mut u.a);
-    f(&mut u.b);
-    f(&mut u.v);
+    f(&mut u.recv);
+    f(&mut u.idx);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -2663,68 +2663,68 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_range_lit_struct>>() % 8 =
 impl NodeStruct for node_range_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_range_lit } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_lvar: NodeKind = NodeKind {
-    name: "node_lvar",
-    default_dispatcher: DISPATCH_node_lvar,
-    hash_func: HASH_node_lvar,
-    profile: PROF_node_lvar,
-    specializer: SPECIALIZE_node_lvar,
-    dumper: DUMP_node_lvar,
-    replacer: REPLACE_node_lvar,
+pub static KIND_node_lvar_get: NodeKind = NodeKind {
+    name: "node_lvar_get",
+    default_dispatcher: DISPATCH_node_lvar_get,
+    hash_func: HASH_node_lvar_get,
+    profile: PROF_node_lvar_get,
+    specializer: SPECIALIZE_node_lvar_get,
+    dumper: DUMP_node_lvar_get,
+    replacer: REPLACE_node_lvar_get,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_lvar_struct>>(),
-    children: CHILDREN_node_lvar,
+    size: std::mem::size_of::<NodeOf<node_lvar_get_struct>>(),
+    children: CHILDREN_node_lvar_get,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_struct>>() <= 8);
-impl NodeStruct for node_lvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_get_struct>>() <= 8);
+impl NodeStruct for node_lvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_get } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_lasgn: NodeKind = NodeKind {
-    name: "node_lasgn",
-    default_dispatcher: DISPATCH_node_lasgn,
-    hash_func: HASH_node_lasgn,
-    profile: PROF_node_lasgn,
-    specializer: SPECIALIZE_node_lasgn,
-    dumper: DUMP_node_lasgn,
-    replacer: REPLACE_node_lasgn,
+pub static KIND_node_lvar_set: NodeKind = NodeKind {
+    name: "node_lvar_set",
+    default_dispatcher: DISPATCH_node_lvar_set,
+    hash_func: HASH_node_lvar_set,
+    profile: PROF_node_lvar_set,
+    specializer: SPECIALIZE_node_lvar_set,
+    dumper: DUMP_node_lvar_set,
+    replacer: REPLACE_node_lvar_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_lasgn_struct>>(),
-    children: CHILDREN_node_lasgn,
+    size: std::mem::size_of::<NodeOf<node_lvar_set_struct>>(),
+    children: CHILDREN_node_lvar_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_lasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lasgn_struct>>() <= 8);
-impl NodeStruct for node_lasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lasgn } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_set_struct>>() <= 8);
+impl NodeStruct for node_lvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_set } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dvar: NodeKind = NodeKind {
-    name: "node_dvar",
-    default_dispatcher: DISPATCH_node_dvar,
-    hash_func: HASH_node_dvar,
-    profile: PROF_node_dvar,
-    specializer: SPECIALIZE_node_dvar,
-    dumper: DUMP_node_dvar,
-    replacer: REPLACE_node_dvar,
+pub static KIND_node_dvar_get: NodeKind = NodeKind {
+    name: "node_dvar_get",
+    default_dispatcher: DISPATCH_node_dvar_get,
+    hash_func: HASH_node_dvar_get,
+    profile: PROF_node_dvar_get,
+    specializer: SPECIALIZE_node_dvar_get,
+    dumper: DUMP_node_dvar_get,
+    replacer: REPLACE_node_dvar_get,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dvar_struct>>(),
-    children: CHILDREN_node_dvar,
+    size: std::mem::size_of::<NodeOf<node_dvar_get_struct>>(),
+    children: CHILDREN_node_dvar_get,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_struct>>() <= 8);
-impl NodeStruct for node_dvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_get_struct>>() <= 8);
+impl NodeStruct for node_dvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_get } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dasgn: NodeKind = NodeKind {
-    name: "node_dasgn",
-    default_dispatcher: DISPATCH_node_dasgn,
-    hash_func: HASH_node_dasgn,
-    profile: PROF_node_dasgn,
-    specializer: SPECIALIZE_node_dasgn,
-    dumper: DUMP_node_dasgn,
-    replacer: REPLACE_node_dasgn,
+pub static KIND_node_dvar_set: NodeKind = NodeKind {
+    name: "node_dvar_set",
+    default_dispatcher: DISPATCH_node_dvar_set,
+    hash_func: HASH_node_dvar_set,
+    profile: PROF_node_dvar_set,
+    specializer: SPECIALIZE_node_dvar_set,
+    dumper: DUMP_node_dvar_set,
+    replacer: REPLACE_node_dvar_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dasgn_struct>>(),
-    children: CHILDREN_node_dasgn,
+    size: std::mem::size_of::<NodeOf<node_dvar_set_struct>>(),
+    children: CHILDREN_node_dvar_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dasgn_struct>>() <= 8);
-impl NodeStruct for node_dasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dasgn } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_set_struct>>() <= 8);
+impl NodeStruct for node_dvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_set } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_ivar: NodeKind = NodeKind {
@@ -3111,20 +3111,20 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_newarray_minmax_struct>>()
 impl NodeStruct for node_newarray_minmax_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_newarray_minmax } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_not: NodeKind = NodeKind {
-    name: "node_not",
-    default_dispatcher: DISPATCH_node_not,
-    hash_func: HASH_node_not,
-    profile: PROF_node_not,
-    specializer: SPECIALIZE_node_not,
-    dumper: DUMP_node_not,
-    replacer: REPLACE_node_not,
+pub static KIND_node_opt_not: NodeKind = NodeKind {
+    name: "node_opt_not",
+    default_dispatcher: DISPATCH_node_opt_not,
+    hash_func: HASH_node_opt_not,
+    profile: PROF_node_opt_not,
+    specializer: SPECIALIZE_node_opt_not,
+    dumper: DUMP_node_opt_not,
+    replacer: REPLACE_node_opt_not,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_not_struct>>(),
-    children: CHILDREN_node_not,
+    size: std::mem::size_of::<NodeOf<node_opt_not_struct>>(),
+    children: CHILDREN_node_opt_not,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_not_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_not_struct>>() <= 8);
-impl NodeStruct for node_not_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_not } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_not_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_not_struct>>() <= 8);
+impl NodeStruct for node_opt_not_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_not } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_while: NodeKind = NodeKind {
