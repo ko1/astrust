@@ -82,6 +82,12 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
     }
 
     pub fn purge(&self) -> bool { self.a.purge }
+    /// Is `p` not an object of the heap as it is now (a released or never-used page, or outside the arena)?
+    /// For a language's checks of what the mutator writes; only between collections.
+    pub fn is_stale(&self, p: *const L::Obj) -> bool {
+        let pg = (p as usize).wrapping_sub(self.a.base) >> PAGE_SHIFT;
+        !matches!(self.a.state.get(pg), Some(&st) if st == self.cur || st == P_FIXED)
+    }
     pub fn threshold(&self) -> usize { self.threshold }
     /// Pages of the non-moving space now.
     pub fn fixed_pages(&self) -> usize { self.f.pages.len() }

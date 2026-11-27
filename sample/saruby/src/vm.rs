@@ -1237,6 +1237,7 @@ pub fn ivar_set(c: &mut Ctx, v: Value, name: Sym, val: Value) -> RV {
 }
 
 pub fn ivar_set_raw(c: &mut Ctx, v: Value, name: Sym, val: Value) {
+    crate::gc::live(v, "ivar_set_raw: the object"); crate::gc::live(val, "ivar_set_raw: the value");
     if is_object(v) {
         let k = real_class_of(c, v);
         let i = ivar_index_for(c, k, name) as usize;
@@ -2904,6 +2905,8 @@ pub fn invoke_cfunc(c: &mut Ctx, me: *const MethodEntry, f: CFunc, arity: i32, r
     let mut fr = Frame::cfunc(pf, me, blk);
     fr.pad.set(kwf);
     c.frame = &mut fr;
+    #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+    { crate::gc::live(recv, "invoke_cfunc: the receiver"); for i in 0..argc as usize { crate::gc::live(base[2 + i].get(), "invoke_cfunc: an argument"); } }
     let r = with_args(base, argc as usize, |a| f(c, recv, a, vm_blk(blk)));
     c.frame = pf;
     r
