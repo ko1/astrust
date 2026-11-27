@@ -950,7 +950,16 @@ pub fn define_methods_me(c: &mut Ctx, klass: Value, ents: &[(Sym, *const MethodE
 /// define_method_me for a definition made by Ruby code (def, alias, attr_*, define_method, module_function,
 /// import_methods): the redefinition warning and Coverage's method entries (boot definitions skip both).
 pub fn define_user_method(c: &mut Ctx, klass: Value, name: Sym, me: *const MethodEntry) {
-    if crate::builtins::misc::warning_category_enabled(2) { let _ = warn_opt_redefinition(c, klass, name, me); }
+    if crate::builtins::misc::warning_category_enabled(2) {
+        // the warning allocates before `me` is in a table the collector visits: its body (a Proc) is parked meanwhile
+        let body = c.me_ref(me).map_or(NIL, |m| m.body.get());
+        let _ = c.park(1, |c, p| {
+            p.set(0, body);
+            let r = warn_opt_redefinition(c, klass, name, me);
+            if let Some(m) = c.me_ref(me) { m.body.set(p.get(0)); }
+            r
+        });
+    }
     let old = c.class_mut(klass).mtbl.insert(name, me);
     if let Some(old) = old { if vm().verbose.get() == TRUE { warn_redefined(c, klass, name, old, me); } }
     if crate::builtins::coverage::setup() { crate::builtins::coverage::on_me(c, me); }

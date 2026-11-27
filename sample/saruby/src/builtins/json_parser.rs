@@ -174,8 +174,7 @@ struct St {
     frames: Vec<Frame>,
     nesting: i64,
     in_array: i64,
-    cache: Vec<Value>,     // sorted frozen key Strings, rooted by `cache_root`
-    cache_root: Value,
+    cache: Value,          // nil or an Array of frozen key Strings, sorted (by length, then bytes)
     resumable: bool,
     v2: bool,
 }
@@ -412,22 +411,24 @@ impl<'a> M<'a> {
         let len = b - a;
         if is_name && self.st.in_array > 0 && !symbolize && len > 0 && len <= CACHE_MAX_LEN && self.src[a].is_ascii_alphabetic() {
             let key = &self.src[a..b];
-            let (mut lo, mut hi) = (0usize, self.st.cache.len());
+            let root = self.st.cache;
+            let n = if root == NIL { 0 } else { c.ary_len(root) };
+            let (mut lo, mut hi) = (0usize, n);
             while lo < hi {
                 let mid = (lo + hi) / 2;
-                let e = c.str_bytes(self.st.cache[mid]);
+                let x = c.ary_get(root, mid);
+                let e = c.str_bytes(x);
                 match e.len().cmp(&key.len()).then_with(|| e.cmp(key)) {
-                    std::cmp::Ordering::Equal => return self.st.cache[mid],
+                    std::cmp::Ordering::Equal => return x,
                     std::cmp::Ordering::Less => lo = mid + 1,
                     std::cmp::Ordering::Greater => hi = mid,
                 }
             }
             let src = self.src;
             let v = self.build_string(c, &src[a..b], true, false);
-            if self.st.cache.len() < CACHE_CAPA {
-                if self.st.cache_root == NIL { self.st.cache_root = c.ary_new(); }
-                c.ary_push(self.st.cache_root, v);
-                self.st.cache.insert(lo, v);
+            if n < CACHE_CAPA {
+                // v goes into the Array by the allocation that makes it (no GC point between v and its root)
+                if self.st.cache == NIL { self.st.cache = c.ary_new_from(&[v]); } else { c.ary_mut(self.st.cache).insert(lo, v); }
             }
             return v;
         }
@@ -953,7 +954,7 @@ impl<'a> M<'a> {
 
 fn new_state(c: &mut Ctx, resumable: bool) -> St {
     let stack = c.ary_new();
-    St { cur: 0, stack, frames: Vec::new(), nesting: 0, in_array: if resumable { 1 } else { 0 }, cache: Vec::new(), cache_root: NIL, resumable, v2: v2(c) }
+    St { cur: 0, stack, frames: Vec::new(), nesting: 0, in_array: if resumable { 1 } else { 0 }, cache: NIL, resumable, v2: v2(c) }
 }
 
 /// convert_encoding: UTF-8 as is, binary read as UTF-8, anything else encoded.
@@ -1024,7 +1025,7 @@ pub struct Resumable {
 impl RData for Resumable {
     fn visit(&mut self, m: &mut crate::gc::Visitor) {
         m.visit(&mut self.cfg.on_load); m.visit(&mut self.cfg.decimal_class);
-        if let Some(st) = self.st.as_mut() { m.visit(&mut st.stack); m.visit(&mut st.cache_root); for v in st.cache.iter_mut() { m.visit(v); } }
+        if let Some(st) = self.st.as_mut() { m.visit(&mut st.stack); m.visit(&mut st.cache); }
     }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
@@ -1137,7 +1138,7 @@ fn partial_value(c: &mut Ctx, slf: Value) -> RV {
     if c.ary_len(stack0) == 0 { return Ok(NIL); }
     let copy = c.ary_new_from(&[]);
     c.ary_concat(copy, stack0);
-    let mut st = St { cur: 0, stack: copy, frames, nesting: 0, in_array: 1, cache: Vec::new(), cache_root: NIL, resumable: true, v2: false };
+    let mut st = St { cur: 0, stack: copy, frames, nesting: 0, in_array: 1, cache: NIL, resumable: true, v2: false };
     let top = *st.frames.last().unwrap();
     if top.t == FT::Object && (top.ph == Ph::Value || top.ph == Ph::ObjectColon) { c.ary_push(copy, NIL); }
     let mut m = M { src: &buf, st: &mut st, cfg: &cfg };
