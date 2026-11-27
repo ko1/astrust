@@ -336,7 +336,7 @@ cfa!(a_shift, |c, a, blk| {
     let head: Vec<Value> = v.drain(..k).collect();
     Ok(c.ary_from_vec(head))
 });
-cfn!(a_unshift, |c, slf, a, blk| { let v = c.ary_modify(slf)?; v.splice(0..0, a.iter().copied()); Ok(slf) });
+cfa!(a_unshift, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; v.splice(0..0, a.slots().iter().map(std::cell::Cell::get)); Ok(a.recv().v(c)) });
 cfn!(a_insert, |c, slf, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     c.ary_modify(slf)?;
@@ -929,7 +929,7 @@ cfa!(a_and, |c, a, blk| c.park(3, |c, q| {
     Ok(out)
 }));
 // the running result parked across each a_and
-cfn!(a_intersection, |c, slf, a, blk| c.park(1, |c, q| { q.set(0, c.ary_from_vec(c.ary(slf).to_vec())); for &x in a { let r = a_and(c, q.get(0), &[x], blk)?; q.set(0, r); } Ok(q.get(0)) }));
+cfa!(a_intersection, |c, a, blk| c.park(1, |c, q| { q.set(0, c.ary_from_vec(c.ary(a.recv().v(c)).to_vec())); for i in 0..a.len() { let r = a_and(c, q.get(0), &[a.arg(i).v(c)], blk)?; q.set(0, r); } Ok(q.get(0)) }));
 cfa!(a_intersect_p, |c, a, blk| c.park(2, |c, q| {
     let o = expect_array(c, a.arg(0).v(c))?;
     q.set(0, o);
@@ -1649,12 +1649,17 @@ cfa!(a_one, |c, a, blk| {
     }
     Ok(Value::bool(n == 1))
 });
-cfn!(a_find, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"find"), a, NIL); }
-    check_argc(c, a, 0, 1)?;
-    let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { if yield1(c, blk, x)?.truthy() { return Ok(x); } i += 1; }
-    match a.first() { Some(&f) if f != NIL => funcall(c, f, s::call, &[], std::ptr::null()), _ => Ok(NIL) }
+cfa!(a_find, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"find"), &a.vals(c), NIL); }
+    a.check_argc(c, 0, 1)?;
+    // the element in a slot while the block runs (it is the result)
+    let found = c.park(1, |c, p| {
+        let mut i = 0;
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) { p.set(0, x); if yield1(c, blk, x)?.truthy() { return Ok(Some(p.get(0))); } i += 1; }
+        Ok(None)
+    })?;
+    if let Some(x) = found { return Ok(x); }
+    match a.get(0) { Some(f) if f.v(c) != NIL => funcall(c, f.v(c), s::call, &[], std::ptr::null()), _ => Ok(NIL) }
 });
 /// limit_by_enum_size / enum_size_over_p's rb_check_funcall(ary, :size), made only when it is not the builtin.
 fn ary_size_call(c: &mut Ctx, slf: Value) -> Result<Option<Value>, Esc> {
@@ -1758,22 +1763,27 @@ pub fn minmax_pairs(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     if mn == UNDEF { return Ok(c.ary_new_from(&[NIL, NIL])); }
     Ok(c.ary_new_from(&[mn, mx]))
 }
-cfn!(a_fetch_values, |c, slf, a, blk| {
-    let out = c.ary_new_capa(a.len());
-    for &x in a { let v = a_fetch(c, slf, &[x], blk)?; c.ary_push(out, v); }
-    Ok(out)
-});
-cfn!(a_rfind, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"rfind"), a, NIL); }
-    let mut i = c.ary_len(slf);
-    while i > 0 {
-        i -= 1;
-        if i >= c.ary_len(slf) { i = c.ary_len(slf); continue; }
-        let x = c.ary_get(slf, i);
-        if yield1(c, blk, x)?.truthy() { return Ok(x); }
-    }
-    if let Some(&ifnone) = a.first() { if ifnone != NIL { return funcall(c, ifnone, s::call, &[], std::ptr::null()); } }
+cfa!(a_fetch_values, |c, a, blk| c.park(1, |c, p| {
+    p.set(0, c.ary_new_capa(a.len()));
+    for i in 0..a.len() { let v = a_fetch(c, a.recv().v(c), &[a.arg(i).v(c)], blk)?; c.ary_push(p.get(0), v); }
+    Ok(p.get(0))
+}));
+cfa!(a_rfind, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rfind"), &a.vals(c), NIL); }
+    let found = c.park(1, |c, p| {
+        let mut i = c.ary_len(a.recv().v(c));
+        while i > 0 {
+            i -= 1;
+            if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; }
+            let x = c.ary_get(a.recv().v(c), i);
+            p.set(0, x);
+            if yield1(c, blk, x)?.truthy() { return Ok(Some(p.get(0))); }
+        }
+        Ok(None)
+    })?;
+    if let Some(x) = found { return Ok(x); }
+    if let Some(ifnone) = a.get(0) { if ifnone.v(c) != NIL { return funcall(c, ifnone.v(c), s::call, &[], std::ptr::null()); } }
     Ok(NIL)
 });
 cfa!(a_bsearch_index, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch_index", &a.vals(c), blk, |c| {
@@ -1827,5 +1837,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
-    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert);
+    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind);
 }
