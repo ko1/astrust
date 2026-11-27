@@ -64,26 +64,31 @@ pub fn is_float(v: Value) -> bool { v.is_flonum() || is_heap_float(v) }
 fn body(_c: &Ctx, v: Value) -> &Body { unsafe { &(*robj(v)).body } }   // SAFETY: H1, H2
 #[inline(always)]
 fn body_mut(_c: &mut Ctx, v: Value) -> &mut Body { unsafe { &mut (*robj(v)).body } }   // SAFETY: H1, H2
+// body_mut of a kind that holds references: the write barrier first (docs/gc_moving.md 14.6).  Sound because the
+// barrier is holder-centric and the borrow of the context keeps any GC point out until the stores are done.
+#[inline(always)]
+fn body_mut_wb(c: &mut Ctx, v: Value) -> &mut Body { crate::gc::wb(v); body_mut(c, v) }
 
+// $mut: body_mut for payloads without references, body_mut_wb for the others
 macro_rules! payload {
-    ($get:ident, $get_mut:ident, $variant:ident, $t:ty, $name:literal) => {
+    ($get:ident, $get_mut:ident, $mut:ident, $variant:ident, $t:ty, $name:literal) => {
         #[inline(always)]
         pub fn $get(&self, v: Value) -> &$t { match body(self, v) { Body::$variant(x) => x, _ => wrong_kind(v, $name) } }
         #[inline(always)]
-        pub fn $get_mut(&mut self, v: Value) -> &mut $t { match body_mut(self, v) { Body::$variant(x) => x, _ => wrong_kind(v, $name) } }
+        pub fn $get_mut(&mut self, v: Value) -> &mut $t { match $mut(self, v) { Body::$variant(x) => x, _ => wrong_kind(v, $name) } }
     };
 }
 
 impl Ctx {
-    payload!(ary_vec, ary_mut, Array, crate::avec::AVec, "an Array");
-    payload!(rstring, rstring_mut, String, RString, "a String");
-    payload!(ivars, ivars_mut, Object, crate::ivbuf::IvBuf, "a plain object");
+    payload!(ary_vec, ary_mut, body_mut_wb, Array, crate::avec::AVec, "an Array");
+    payload!(rstring, rstring_mut, body_mut, String, RString, "a String");
+    payload!(ivars, ivars_mut, body_mut_wb, Object, crate::ivbuf::IvBuf, "a plain object");
     // boxed payloads: `&mut T`, not the Box
-    payload!(hash, hash_mut, Hash, RHash, "a Hash");
-    payload!(class, class_mut, Class, ClassData, "a Class or Module");
-    payload!(proc_data, proc_data_mut, Proc, ProcData, "a Proc");
-    payload!(method_obj, method_obj_mut, Method, MethodObj, "a Method");
-    payload!(big, big_mut, Bignum, crate::bignum::BigInt, "a bignum");
+    payload!(hash, hash_mut, body_mut_wb, Hash, RHash, "a Hash");
+    payload!(class, class_mut, body_mut_wb, Class, ClassData, "a Class or Module");
+    payload!(proc_data, proc_data_mut, body_mut_wb, Proc, ProcData, "a Proc");
+    payload!(method_obj, method_obj_mut, body_mut_wb, Method, MethodObj, "a Method");
+    payload!(big, big_mut, body_mut, Bignum, crate::bignum::BigInt, "a bignum");
 
     /// The elements of Array `v`.
     #[inline(always)]
@@ -97,12 +102,13 @@ impl Ctx {
     }
     pub fn data_mut<T: 'static>(&mut self, v: Value) -> Option<&mut T> {
         if !v.is_heap() { return None; }
-        match body_mut(self, v) { Body::Data(d) => d.as_any_mut().downcast_mut::<T>(), _ => None }
+        match body_mut_wb(self, v) { Body::Data(d) => d.as_any_mut().downcast_mut::<T>(), _ => None }
     }
 
     /// Array `v` for writing, and read access to every other object meanwhile.
     #[inline(always)]
     pub fn ary_mut_and(&mut self, v: Value) -> (&mut crate::avec::AVec, Others<'_>) {
+        crate::gc::wb(v);
         let c: &Ctx = self;
         // SAFETY: H1, H2; `Others` refuses `v`, and distinct objects own disjoint payloads
         match unsafe { &mut (*robj(v)).body } { Body::Array(x) => (x, Others { except: v, c }), _ => wrong_kind(v, "an Array") }
@@ -199,12 +205,13 @@ impl Ctx {
     }
     /// Overwrite the fields of Range `v` (Range#initialize); the kind stays.
     pub fn range_set(&mut self, v: Value, b: Value, e: Value, excl: bool) {
-        match body_mut(self, v) { r @ Body::Range(..) => *r = Body::Range(b, e, excl), _ => wrong_kind(v, "a Range") }
+        match body_mut_wb(self, v) { r @ Body::Range(..) => *r = Body::Range(b, e, excl), _ => wrong_kind(v, "a Range") }
     }
 
     /// Hash `v` for writing, and read access to every other object meanwhile.
     #[inline(always)]
     pub fn hash_mut_and(&mut self, v: Value) -> (&mut RHash, Others<'_>) {
+        crate::gc::wb(v);
         let c: &Ctx = self;
         // SAFETY: as `ary_mut_and`
         match unsafe { &mut (*robj(v)).body } { Body::Hash(x) => (x, Others { except: v, c }), _ => wrong_kind(v, "a Hash") }
@@ -212,6 +219,7 @@ impl Ctx {
     /// Native payload of `v` for writing, and read access to every other object meanwhile.
     pub fn data_mut_and<T: 'static>(&mut self, v: Value) -> Option<(&mut T, Others<'_>)> {
         if !v.is_heap() { return None; }
+        crate::gc::wb(v);
         let c: &Ctx = self;
         // SAFETY: as `ary_mut_and`
         match unsafe { &mut (*robj(v)).body } { Body::Data(d) => d.as_any_mut().downcast_mut::<T>().map(|x| (x, Others { except: v, c })), _ => None }
@@ -270,12 +278,12 @@ impl Ctx {
     pub fn body_of(&self, v: Value) -> &Body { body(self, v) }
     /// The whole body of `v` for writing (gc::reachable_from runs the collector's edge scan on it).
     #[inline(always)]
-    pub fn body_mut_of(&mut self, v: Value) -> &mut Body { body_mut(self, v) }
+    pub fn body_mut_of(&mut self, v: Value) -> &mut Body { body_mut_wb(self, v) }
     /// The ivars of heap object `v` when it is a plain object, None for any other kind.
     #[inline(always)]
     pub fn obj_ivars(&self, v: Value) -> Option<&crate::ivbuf::IvBuf> { match body(self, v) { Body::Object(x) => Some(x), _ => None } }
     #[inline(always)]
-    pub fn obj_ivars_mut(&mut self, v: Value) -> Option<&mut crate::ivbuf::IvBuf> { match body_mut(self, v) { Body::Object(x) => Some(x), _ => None } }
+    pub fn obj_ivars_mut(&mut self, v: Value) -> Option<&mut crate::ivbuf::IvBuf> { match body_mut_wb(self, v) { Body::Object(x) => Some(x), _ => None } }
 
     /// The frame of the code that called the running builtin; None at the bottom.
     #[inline(always)]
@@ -387,7 +395,7 @@ impl Ctx {
     }
     #[inline(always)]
     pub fn env_set(&mut self, env: Value, i: u32, x: Value) {
-        match body_mut(self, env) { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
+        match body_mut_wb(self, env) { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
     }
 }
 
@@ -416,6 +424,7 @@ impl Ctx {
     /// H6: `env` is an Env.
     #[inline(always)]
     pub unsafe fn env_set_unchecked(&mut self, env: Value, i: u32, x: Value) {
+        crate::gc::wb(env);
         // SAFETY: H1, H2 (an exclusive borrow of the context), H6
         match unsafe { &mut (*env.ptr()).body } { Body::Env(v, _) => v.set(i as usize, x), _ => unsafe { std::hint::unreachable_unchecked() } }
     }

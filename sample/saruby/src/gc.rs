@@ -32,8 +32,8 @@ pub type Backend = rt::mark_sweep::MarkSweep<Saruby, true>;
 pub type Backend = rt::copy::Copy<Saruby>;
 #[cfg(all(feature = "gc-copy", not(feature = "gc-copy-gen"), feature = "gc_check"))]
 pub type Backend = rt::copy::Copy<Saruby, true>;
-// make GC=copy_gen (docs/gc_moving.md 14).  Saruby's stores do not go through the write barrier yet
-// (GcLang::WRITE_BARRIERS is false), so every old object is a root of each minor collection.
+// make GC=copy_gen (docs/gc_moving.md 14).  heap.rs's accessors run the write barrier (`wb`), but not every store
+// goes through them yet (GcLang::WRITE_BARRIERS is false), so every old object is a root of each minor collection.
 #[cfg(all(feature = "gc-copy-gen", not(feature = "gc_check")))]
 pub type Backend = rt::copy_gen::CopyGen<Saruby>;
 #[cfg(all(feature = "gc-copy-gen", feature = "gc_check"))]
@@ -239,13 +239,36 @@ pub fn profile_clear() { if let Some(r) = &mut heap(&mut Scope).ctl.profile { r.
 pub fn collect_minor(c: &mut Ctx) { heap(&mut Scope).collect_minor(c); }
 
 /// Store `v` into `slot`, a reference slot of heap object `holder`, with the write barrier.
-/// No backend needs the barrier yet and saruby's stores do not go through here; a
-/// generational or incremental backend requires every such store to (docs/gc.md).
+/// Unused: saruby's stores go through heap.rs's accessors, which call `wb` (docs/gc_moving.md 14.6).
 #[inline(always)]
 pub fn store(holder: Value, slot: &mut Value, v: Value) {
     debug_assert!(holder.is_heap());
     // SAFETY: a heap Value is a non-null object pointer
     heap(&mut Scope).store(unsafe { NonNull::new_unchecked(holder.ptr()) }, slot, v);
+}
+
+/// Write barrier: `holder`'s payload is about to be written (docs/gc_moving.md 14.6).  Empty unless the backend is
+/// generational.
+#[inline(always)]
+pub fn wb(holder: Value) {
+    #[cfg(feature = "gc-copy-gen")]
+    if let Some(p) = <Saruby as GcLang>::as_object(holder) { if Heap::barrier_wanted(p) { wb_slow(p) } }
+    #[cfg(not(feature = "gc-copy-gen"))]
+    let _ = holder;
+}
+
+// Inside a collection (the finalizer queue) the heap is borrowed by the collector: sweep_weak applies the barrier.
+#[cfg(feature = "gc-copy-gen")]
+static IN_GC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "gc-copy-gen")]
+thread_local! { static WB_DEFERRED: std::cell::RefCell<Vec<NonNull<RObj>>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+#[cfg(feature = "gc-copy-gen")]
+#[cold]
+#[inline(never)]
+fn wb_slow(p: NonNull<RObj>) {
+    if IN_GC.load(Relaxed) { WB_DEFERRED.with_borrow_mut(|d| d.push(p)); return; }
+    heap(&mut Scope).barrier_holder(p);
 }
 
 /// Call `GcLang::allocated` (objspace's allocation tracer) for every allocation, or stop.
@@ -444,6 +467,8 @@ unsafe impl GcLang for Saruby {
 
     fn visit_roots<V: RootVisitor<Self>>(&mut self, v: &mut V) {
         COLLECTING.set(true);
+        #[cfg(feature = "gc-copy-gen")]
+        IN_GC.store(true, Relaxed);
         crate::slots::slots_epoch_bump();
         // SAFETY: current_stack_top() is the end of the stack this code runs on
         let top = crate::fiber::current_stack_top();
@@ -473,11 +498,23 @@ unsafe impl GcLang for Saruby {
             let vals = obj_flags(t) & FL_WEAK_VALS != 0;
             self.hash_mut(t).prune(|e| w.alive(&mut e.key) && (!vals || w.alive(&mut e.val)));
         }
+        #[cfg(feature = "gc-copy-gen")]
+        for p in WB_DEFERRED.take() { w.barrier_holder(p); }
     }
 
     // a value stack released by this collection's finalization holds Values the collection freed or moved:
     // it must not pass for one released since (slots::slots_new compares epochs)
-    fn collected(&mut self) { crate::slots::slots_epoch_bump(); }
+    fn collected(&mut self) {
+        crate::slots::slots_epoch_bump();
+        #[cfg(feature = "gc-copy-gen")]
+        {
+            IN_GC.store(false, Relaxed);
+            debug_assert!(WB_DEFERRED.with_borrow(|d| d.is_empty()), "gc: a barrier deferred after sweep_weak");
+        }
+    }
+
+    #[cfg(feature = "gc-copy-gen")]
+    fn describe_edge(&mut self, o: &mut RObj, young: Value) -> String { wb_report::describe(self, o, young) }
 
     #[inline(always)]
     fn wants_moved(o: &RObj) -> bool { o.flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0 }
@@ -803,5 +840,110 @@ impl Ctx {
             for (i, &a) in args.iter().enumerate() { p.set(1 + i, a); }
             precise(c, |c| f(c, p))
         })
+    }
+}
+
+// ARO_GC_VERIFY_WB=report: holder, field and where the mutator is (under SARUBY_GC_STRESS=1 the store was made since
+// the previous allocation).  SARUBY_WB_BT=n: a Rust backtrace for the first n reports.
+#[cfg(feature = "gc-copy-gen")]
+mod wb_report {
+    use super::*;
+    use crate::vm::{frame_file, FK_CFUNC};
+
+    fn cname(c: &Ctx, k: Value) -> String {
+        if !k.is_heap() || !crate::heap::is_class_or_module(k) { return format!("{k:?}"); }
+        let cd = c.class(k);
+        if cd.is_singleton { return format!("singleton({})", kind(c, cd.attached)); }
+        match cd.name { Some(n) if crate::heap::is_string(n) => String::from_utf8_lossy(c.str_bytes(n)).into_owned(), _ => "anonymous".into() }
+    }
+
+    fn kind(c: &Ctx, v: Value) -> String {
+        if !v.is_heap() { return format!("{v:?}"); }
+        let k = match c.body_of(v) {
+            Body::Object(_) => "Object", Body::Class(_) => "Class", Body::String(_) => "String", Body::Array(_) => "Array",
+            Body::Hash(_) => "Hash", Body::Float(_) => "Float", Body::Bignum(_) => "Bignum", Body::Range(..) => "Range",
+            Body::Proc(_) => "Proc", Body::Env(..) => "Env", Body::Method(_) => "Method", Body::Data(_) => "Data", Body::Free(_) => "Free",
+        };
+        format!("{k}<{}>", cname(c, obj_klass(v)))
+    }
+
+    fn block_field(c: &Ctx, b: &crate::vm::Block, y: Value) -> &'static str {
+        for (f, n) in [(&b.self_, "self"), (&b.env, "env"), (&b.proc_val, "proc_val"), (&b.defined_class, "defined_class"), (&b.data, "data")] {
+            if f.get() == y { return n; }
+        }
+        if c.me_ref(b.me).is_some_and(|m| m.body.get() == y) { return "me.body"; }
+        "outer_blk.proc_val"
+    }
+
+    fn field(c: &Ctx, o: &mut RObj, holder: Value, y: Value) -> String {
+        if o.klass == y { return "klass".into(); }
+        if o.flags & FL_EXIVAR != 0 {
+            if let Some(iv) = c.vm().gen_ivars.borrow().get(&(holder.raw() as usize)) {
+                if let Some((n, _)) = iv.iter().find(|e| e.1 == y) { return format!("gen_ivar {}", crate::symbol::sym_str(*n)); }
+            }
+        }
+        match &mut o.body {
+            Body::Object(ivs) => {
+                let i = ivs.iter().position(|x| x == y).unwrap_or(usize::MAX);
+                let names = &c.class(crate::vm::real_class_of(c, holder)).ivar_names;
+                format!("ivar {}", names.get(i).map_or_else(|| format!("#{i}"), |&n| crate::symbol::sym_str(n)))
+            }
+            Body::Array(a) => format!("element {} of {}", a.iter().position(|&x| x == y).map_or(-1, |i| i as i64), a.len()),
+            Body::Hash(h) => {
+                let w = if o.flags & (FL_WEAK_KEYS | FL_WEAK_VALS) != 0 { " (weak table)" } else { "" };
+                if h.default == y { return format!("default{w}"); }
+                if h.default_proc == y { return format!("default_proc{w}"); }
+                match h.entries.iter().position(|e| e.key == y || e.val == y) {
+                    Some(i) => format!("{} of entry {i} of {}{w}", if h.entries[i].key == y { "key" } else { "value" }, h.entries.len()),
+                    None => format!("?{w}"),
+                }
+            }
+            Body::Range(b, _, _) => (if *b == y { "begin" } else { "end" }).into(),
+            Body::Proc(pd) => if pd.from_method == y { "from_method".into() } else { format!("blk.{}", block_field(c, &pd.blk, y)) },
+            Body::Env(vals, parent) => {
+                if *parent == y { return "parent".into(); }
+                format!("slot {}", vals.iter_mut().position(|x| *x == y).map_or(-1, |i| i as i64))
+            }
+            Body::Method(m) => (if m.recv == y { "recv" } else if m.owner == y { "owner" } else { "me.body" }).into(),
+            Body::Class(cd) => {
+                let s = crate::symbol::sym_str;
+                if cd.name == Some(y) { return "name".into(); }
+                for (f, n) in [(cd.superclass, "superclass"), (cd.attached, "attached"), (cd.lexical_parent, "lexical_parent")] { if f == y { return n.into(); } }
+                if let Some((k, _)) = cd.consts.iter().find(|e| *e.1 == y) { return format!("const {}", s(*k)); }
+                if let Some((k, _)) = cd.autoload.iter().find(|e| *e.1 == y) { return format!("autoload {}", s(*k)); }
+                if let Some(k) = cd.cvars.keys().find(|k| cd.cvars.get(k) == Some(&y)) { return format!("cvar {}", s(*k)); }
+                if let Some((k, _)) = cd.mtbl.iter().find(|e| c.me_ref(*e.1).is_some_and(|m| m.body.get() == y)) { return format!("method body {}", s(*k)); }
+                for (l, n) in [(&cd.includes, "includes"), (&cd.prepends, "prepends"), (&cd.subclasses, "subclasses"), (&cd.extended_by, "extended_by")] {
+                    if l.contains(&y) { return n.into(); }
+                }
+                "other (autoloading, ancestors)".into()
+            }
+            Body::Data(_) => "payload".into(),
+            Body::String(_) | Body::Float(_) | Body::Bignum(_) | Body::Free(_) => "?".into(),
+        }
+    }
+
+    // the innermost Ruby frame, and the builtin running above it if any
+    fn site(c: &Ctx) -> String {
+        let m = c.cur_method_name().map(crate::symbol::sym_str);
+        let mut f = c.cur_frame();
+        while let Some(fr) = f { if fr.kind != FK_CFUNC && frame_file(fr) != "-" { break; } f = c.prev_frame(fr); }
+        let at = f.map_or_else(|| "-".to_string(), |fr| format!("{}:{}", frame_file(fr), fr.line()));
+        format!("at {at} in {}", m.unwrap_or_else(|| "-".into()))
+    }
+
+    pub fn describe(c: &mut Ctx, o: &mut RObj, y: Value) -> String {
+        static BT: AtomicUsize = AtomicUsize::new(usize::MAX);
+        let holder = <Saruby as GcLang>::from_object(NonNull::from(&mut *o));
+        let s = format!("holder={} field={} young={} {}", kind(c, holder), field(c, o, holder, y), kind(c, y), site(c));
+        if BT.load(Relaxed) == usize::MAX { BT.store(std::env::var("SARUBY_WB_BT").ok().and_then(|v| v.parse().ok()).unwrap_or(0), Relaxed); }
+        let n = BT.load(Relaxed);
+        if n == 0 { return s; }
+        BT.store(n - 1, Relaxed);
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let fns: Vec<&str> = bt.lines().filter(|l| l.trim_start().split(':').next().is_some_and(|x| x.trim().parse::<u32>().is_ok()))
+            .filter_map(|l| l.split_once(": ").map(|x| x.1)).filter(|f| f.starts_with("saruby::") && !f.contains("gc::") && !f.contains("astrust_gc"))
+            .take(12).collect();
+        format!("{s}\n  bt: {}", fns.join(" < "))
     }
 }

@@ -1230,6 +1230,8 @@ pub fn ivar_set_raw(c: &mut Ctx, v: Value, name: Sym, val: Value) {
 pub fn ivar_set_generic(v: Value, name: Sym, val: Value) {
     assert!(!is_object(v), "ivar_set_generic on a plain object");
     obj_set_flags(v, FL_EXIVAR);
+    // the table is visited by the owner's scan_edges
+    crate::gc::wb(v);
     let mut g = vm().gen_ivars.borrow_mut();
     let e = g.entry(v.raw() as usize).or_default();
     for (n, x) in e.iter_mut() { if *n == name { *x = val; return; } }

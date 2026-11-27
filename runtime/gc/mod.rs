@@ -101,6 +101,9 @@ pub unsafe trait GcLang: Sized {
     /// before it moves anything; exact slots need not be visited.
     #[inline(always)]
     fn scan_ambiguous<V: RootVisitor<Self>>(&mut self, _obj: &mut Self::Obj, _v: &mut V) {}
+    /// For a VERIFY_WB report: which field of `obj` refers to `young`, and where the mutator is.  Must not allocate
+    /// from the heap.
+    fn describe_edge(&mut self, _obj: &mut Self::Obj, _young: Self::Ref) -> String { String::new() }
 }
 
 /// What `GcLang::sweep_weak` asks the backend.
@@ -108,6 +111,10 @@ pub trait WeakVisitor<L: GcLang> {
     /// Does the slot's referent survive this collection (immediates do)?  A moving backend
     /// also writes the new reference into the slot.
     fn alive(&mut self, slot: &mut L::Ref) -> bool;
+    /// The write barrier for a store `sweep_weak` made into `holder` (the mutator's barrier cannot run inside a
+    /// collection).
+    #[inline(always)]
+    fn barrier_holder(&mut self, _holder: NonNull<L::Obj>) {}
 }
 
 /// Receives reference slots.  The same enumeration serves marking, forwarding and
@@ -160,6 +167,9 @@ pub trait GcBackend<L: GcLang>: Sized {
     /// Write barrier without the value: some slots of `holder` were overwritten.
     #[inline(always)]
     fn barrier_holder(&mut self, _holder: NonNull<L::Obj>) {}
+    /// The barrier's test alone, without the heap: does a store into `holder` need `barrier_holder`?
+    #[inline(always)]
+    fn barrier_wanted(_holder: NonNull<L::Obj>) -> bool { false }
     /// `obj` keeps its address from now on.
     fn pin(&mut self, _obj: NonNull<L::Obj>) {}
     /// Objects grew by `bytes` of memory outside the heap (a collection trigger).
@@ -334,6 +344,9 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     /// The barrier alone, for slots of `holder` already written (a bulk copy, a side table).
     #[inline(always)]
     pub fn barrier_holder(&mut self, holder: NonNull<L::Obj>) { self.backend.barrier_holder(holder) }
+    /// The barrier's test without a borrow of the heap: true when a store into `holder` must call `barrier_holder`.
+    #[inline(always)]
+    pub fn barrier_wanted(holder: NonNull<L::Obj>) -> bool { B::barrier_wanted(holder) }
 
     pub fn pin(&mut self, obj: NonNull<L::Obj>) { self.backend.pin(obj) }
     #[inline(always)]

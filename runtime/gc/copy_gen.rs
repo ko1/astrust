@@ -58,6 +58,9 @@ pub struct Config {
     /// Before each minor, abort on an old object that is not remembered and refers to a young one (with
     /// `remember_all` too: the barriers are checked while nothing relies on them).
     pub verify_wb: bool,
+    /// VERIFY_WB reports each such edge (`GcLang::describe_edge`) and remembers the holder instead of aborting
+    /// (`ARO_GC_VERIFY_WB=report`): the inventory of the stores left without a barrier.
+    pub verify_wb_report: bool,
     /// No remembered set is trusted: every old object is a root of each minor.
     pub remember_all: bool,
     pub purge: bool,
@@ -69,7 +72,7 @@ impl Config {
     /// The defaults; `barriers`: the language's stores go through the barrier.
     pub fn new(check: bool, barriers: bool) -> Config {
         Config { young_bytes: YOUNG_BYTES, major_threshold_min: MAJOR_THRESHOLD_MIN, promote_age: PROMOTE_AGE, major_every: 0, young_fixed: false,
-                 grow_div: 4, shrink_div: 16, shrink_n: 8, young_log: false, verify_wb: check && barriers, remember_all: !barriers,
+                 grow_div: 4, shrink_div: 16, shrink_n: 8, young_log: false, verify_wb: check && barriers, verify_wb_report: false, remember_all: !barriers,
                  purge: check, release_from: false, arena_bytes: ARENA_BYTES }
     }
 
@@ -91,6 +94,7 @@ impl Config {
             shrink_n: knob("ARO_GC_YOUNG_SHRINK_N", 8, 0),
             young_log: set("ARO_GC_YOUNG_LOG"),
             verify_wb: d.verify_wb || set("ARO_GC_VERIFY_WB"),
+            verify_wb_report: std::env::var_os("ARO_GC_VERIFY_WB").is_some_and(|v| v == "report"),
             remember_all: d.remember_all || set("ARO_GC_REMEMBER_ALL"),
             purge: check || set("ASTRO_GC_PURGE"),
             release_from: set("ASTRO_GC_RELEASE_FROM"),
@@ -324,7 +328,8 @@ impl<L: GcLang, const CHECK: bool> CopyGen<L, CHECK> {
     /// ARO_GC_VERIFY_WB: an old object that is not remembered must not refer to a young one.
     fn verify(&mut self, lang: &mut L) {
         let pages = self.old_extents();
-        let mut v = Verify { b: self, holder: std::ptr::null_mut() };
+        let report = self.cfg.verify_wb_report;
+        let mut v = Verify { b: self, holder: std::ptr::null_mut(), report, found: vec![] };
         for (pg, n) in pages {
             let fixed = v.b.a.state[pg] == P_FIXED;
             for i in 0..n {
@@ -336,6 +341,16 @@ impl<L: GcLang, const CHECK: bool> CopyGen<L, CHECK> {
                 // SAFETY: an initialized old object; the mutator is stopped
                 lang.scan_edges(unsafe { &mut *p }, &mut v);
             }
+        }
+        let found = std::mem::take(&mut v.found);
+        let mut last = std::ptr::null_mut();
+        for (p, young) in found {
+            if p == last { continue; }
+            last = p;
+            // SAFETY: as above
+            let what = lang.describe_edge(unsafe { &mut *p }, young);
+            eprintln!("VERIFY_WB: old object {p:p}, not remembered, refers to young: {what}");
+            self.remember(p);
         }
     }
 
@@ -720,8 +735,9 @@ impl<L: GcLang, const CHECK: bool, const MAJOR: bool> RootVisitor<L> for Fwd<'_,
 }
 
 // after tracing: copied or marked means alive; a minor does not judge the old space
-struct Survivors<'a, L: GcLang, const CHECK: bool, const MAJOR: bool> { b: &'a CopyGen<L, CHECK> }
+struct Survivors<'a, L: GcLang, const CHECK: bool, const MAJOR: bool> { b: &'a mut CopyGen<L, CHECK> }
 impl<L: GcLang, const CHECK: bool, const MAJOR: bool> WeakVisitor<L> for Survivors<'_, L, CHECK, MAJOR> {
+    fn barrier_holder(&mut self, holder: NonNull<L::Obj>) { GcBackend::barrier_holder(self.b, holder) }
     fn alive(&mut self, slot: &mut L::Ref) -> bool {
         let Some(p) = L::as_object(*slot) else { return true };
         let p = p.as_ptr();
@@ -740,11 +756,12 @@ impl<L: GcLang, const CHECK: bool, const MAJOR: bool> WeakVisitor<L> for Survivo
 }
 
 // VERIFY_WB: the edges of an old object that is not remembered
-struct Verify<'a, L: GcLang, const CHECK: bool> { b: &'a CopyGen<L, CHECK>, holder: *mut L::Obj }
+struct Verify<'a, L: GcLang, const CHECK: bool> { b: &'a CopyGen<L, CHECK>, holder: *mut L::Obj, report: bool, found: Vec<(*mut L::Obj, L::Ref)> }
 impl<L: GcLang, const CHECK: bool> EdgeVisitor<L> for Verify<'_, L, CHECK> {
     fn visit(&mut self, slot: &mut L::Ref) {
         let Some(p) = L::as_object(*slot) else { return };
         if self.b.a.page_of(p.as_ptr() as usize).is_some_and(|pg| self.b.a.state[pg] == P_YOUNG) {
+            if self.report { self.found.push((self.holder, *slot)); return; }
             die(&format!("VERIFY_WB: old object {:p}, not remembered, refers to young {:p} (a store without the write barrier)", self.holder, p.as_ptr()));
         }
     }
@@ -806,8 +823,13 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for CopyGen<L, CHECK> {
 
     #[inline(always)]
     fn barrier_holder(&mut self, holder: NonNull<L::Obj>) {
+        if Self::barrier_wanted(holder) { self.remember(holder.as_ptr()); }
+    }
+
+    #[inline(always)]
+    fn barrier_wanted(holder: NonNull<L::Obj>) -> bool {
         // SAFETY: an object of this heap (the caller's): its header is initialized
-        if unsafe { header::<L>(holder.as_ptr()) }.get() & (OLD | DIRTY) == OLD { self.remember(holder.as_ptr()); }
+        unsafe { header::<L>(holder.as_ptr()) }.get() & (OLD | DIRTY) == OLD
     }
 
     fn pin(&mut self, obj: NonNull<L::Obj>) {
