@@ -695,6 +695,10 @@ macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => {{ let r = $e; $k.rel
 #[macro_export]
 macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => { $e } }
 
+#[cold]
+#[inline(never)]
+fn no_low_room() -> ! { panic!("value stack: no room for a park even in the frame reserve") }
+
 impl Ctx {
     /// Reserve `n` nil slots above sp for `f`; sp is restored when `f` returns.
     pub fn park<R>(&mut self, n: usize, f: impl for<'s> FnOnce(&mut Ctx, Park<'s>) -> Result<R, crate::vm::Esc>) -> Result<R, crate::vm::Esc> {
@@ -705,6 +709,24 @@ impl Ctx {
         #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| p.push((id, self.top_addr())));
         let r = f(self, Park { st, _brand: std::marker::PhantomData });
         // this stack's innermost park: fibers / threads on this OS thread interleave their parks in PARKS
+        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| if let Some(i) = p.iter().rposition(|e| e.0 == id) { p.remove(i); });
+        self.sp_reset(m);
+        r
+    }
+
+    /// park() in the room kept for frames (stage_low), for helpers that return no Result.  Bound: a frame starts
+    /// only with FRAME (65536) slots ahead; Ruby code run inside the closure cannot take them (its stage needs
+    /// n + FRAME, SystemStackError), so only Rust chains of park_low nest: at most 2 deep today (e.g. name_and_set >
+    /// name_class; name_class's recursion over nested modules parks once), a few slots besides the frame's locals.  raw_stack: stage_low never fails (enter keeps 16 + 64 slack slots past the frame top).
+    /// Inline: out of line cost startup +0.08 % (sp4, trial README "Phase 1f, PA agent").
+    #[inline]
+    pub fn park_low<R>(&mut self, n: usize, f: impl for<'s> FnOnce(&mut Ctx, Park<'s>) -> R) -> R {
+        let m = self.sp_mark();
+        let Some(st) = crate::stack::stage_low(self, n) else { no_low_room() };
+        for i in 0..n { st[i].set(NIL); }
+        #[cfg(feature = "gc_check")] let id = self.stack_id();
+        #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| p.push((id, self.top_addr())));
+        let r = f(self, Park { st, _brand: std::marker::PhantomData });
         #[cfg(feature = "gc_check")] PARKS.with_borrow_mut(|p| if let Some(i) = p.iter().rposition(|e| e.0 == id) { p.remove(i); });
         self.sp_reset(m);
         r

@@ -247,7 +247,7 @@ fn env_clone(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 pub fn init(c: &mut Ctx) {
     let env = new_object(c, c.vm().c_object.get());
     // parked: nothing refers to ENV before its constant is set
-    let _ = c.park(1, |c, p| {
+    c.park_low(1, |c, p| {
     p.set(0, env);
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
@@ -266,6 +266,5 @@ pub fn init(c: &mut Ctx) {
     d(c, "freeze", env_freeze, 0); d(c, "dup", env_dup, 0); d(c, "clone", env_clone, -1); d(c, "rehash", |_c, _s, _a, _b| Ok(NIL), 0);
     obj_set_flags(p.get(0), crate::object::FL_SHAREABLE);   // as CRuby's (Ractor.shareable?)
     const_set(c, c.vm().c_object.get(), intern(b"ENV"), p.get(0));
-    Ok(())
     });
 }

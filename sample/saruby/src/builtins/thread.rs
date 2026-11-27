@@ -299,13 +299,13 @@ fn schedule(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
 #[cold]
 fn deadlock_message(c: &mut Ctx, main_op: Id) -> String {
     // the threads in a parked Array, re-read by index after each backtrace (an allocation)
-    c.park(1, |c, q| {
+    c.park_low(1, |c, q| {
         let l = c.ary_new_from(&[MAIN.get(c)]);
         q.set(0, l);
         let mut i = 0;
         while let Some(&t) = c.ary(LIST.get(c)).get(i) { i += 1; if !th(c, t).dead && th(c, t).ractor == NIL { c.ary_push(q.get(0), t); } }
-        Ok(deadlock_message_of(c, main_op, &q))
-    }).unwrap_or_default()
+        deadlock_message_of(c, main_op, &q)
+    })
 }
 fn deadlock_message_of(c: &mut Ctx, main_op: Id, q: &crate::gc::Park<'_>) -> String {
     let n = c.ary_len(q.get(0));

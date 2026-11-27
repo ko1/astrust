@@ -773,13 +773,12 @@ pub fn define_class_under(c: &mut Ctx, outer: Value, name: &str, superclass: Val
 }
 // k parked while its name is made (nothing refers to it before the constant)
 fn name_and_set(c: &mut Ctx, k: Value, outer: Value, name: &str) -> Value {
-    let r = c.park(1, |c, p| {
+    c.park_low(1, |c, p| {
         p.set(0, k);
         name_class(c, k, outer, intern_str(name));
         const_set(c, outer, intern_str(name), p.get(0));
-        Ok(p.get(0))
-    });
-    r.unwrap_or(k)
+        p.get(0)
+    })
 }
 /// How instances of class `k` are allocated (boot-time setup of builtin classes).
 pub fn class_set_alloc(c: &mut Ctx, k: Value, a: AllocKind) { c.class_mut(k).alloc = a; }
@@ -795,7 +794,13 @@ pub fn define_module(c: &mut Ctx, name: &str) -> Value { define_module_under(c, 
 
 /// k is assigned to outer::name: a permanent path under a named outer (and its nested modules with it),
 /// else a temporary one "#<Module:0x...>::name" unless it has a name already.
+// k parked: a new class is referred to by nothing yet; its nested modules are in its table, so the recursion
+// (name_class_in) parks nothing more: one park_low however deep the nesting
 pub fn name_class(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
+    if has_perm_name(c, k) { return; }
+    c.park_low(1, |c, p| { p.set(0, k); name_class_in(c, k, outer, name) })
+}
+fn name_class_in(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
     if has_perm_name(c, k) { return; }
     let vm = vm();
     let perm = outer == vm.c_object.get() || outer == NIL || has_perm_name(c, outer);
@@ -803,23 +808,19 @@ pub fn name_class(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
     let path = if outer == vm.c_object.get() || outer == NIL { sym_str(name).to_string() } else {
         match c.class(outer).name { Some(n) => format!("{}::{}", String::from_utf8_lossy(c.str_bytes(n)), sym_str(name)), None => format!("{}::{}", class_path(c, outer), sym_str(name)) }
     };
-    // k parked: a new class is referred to by nothing yet (its nested modules are in its table)
-    let _ = c.park(1, |c, p| {
-        p.set(0, k);
-        let s = c.str_new_frozen(path.as_bytes());
-        let cd = c.class_mut(k);
-        cd.name = Some(s);
-        cd.temp_name = !perm;
-        cd.base_name = name;
-        cd.lexical_parent = outer;
-        if !perm { return Ok(()); }
-        // name nested modules too
-        let consts: Vec<(Sym, Value)> = cd.consts.iter().map(|(a, b)| (*a, *b)).collect();
-        for (cn, cv) in consts {
-            if is_class_or_module(cv) && !has_perm_name(c, cv) { name_class(c, cv, k, cn); }
-        }
-        Ok(())
-    });
+    let s = c.str_new_frozen(path.as_bytes());
+    let cd = c.class_mut(k);
+    cd.name = Some(s);
+    cd.temp_name = !perm;
+    cd.base_name = name;
+    cd.lexical_parent = outer;
+    if !perm { return; }
+    // name nested modules too (each read from the table when its turn comes: the names allocate)
+    let names: Vec<Sym> = cd.consts.keys().copied().collect();
+    for cn in names {
+        let Some(&cv) = c.class(k).consts.get(&cn) else { continue };
+        if is_class_or_module(cv) && !has_perm_name(c, cv) { name_class_in(c, cv, k, cn); }
+    }
 }
 
 pub fn class_path(c: &Ctx, k: Value) -> String {
@@ -1627,13 +1628,12 @@ pub fn make_exception(c: &mut Ctx, klass: Value, msg: &str) -> Value {
 /// An exception of `klass` with the message String `m` (parked while the exception is allocated).
 pub fn make_exception_with(c: &mut Ctx, klass: Value, m: Value) -> Value { exc_with_mesg(c, klass, m) }
 fn exc_with_mesg(c: &mut Ctx, klass: Value, m: Value) -> Value {
-    let r = c.park(1, |c, p| {
+    c.park_low(1, |c, p| {
         p.set(0, m);
         let e = new_object(c, klass);
         ivar_set_raw(c, e, s::mesg, p.get(0));
-        Ok(e)
-    });
-    r.unwrap_or_else(|_| c.esc_val)
+        e
+    })
 }
 
 /// rb_sprintf's result: ASCII text is BINARY, else UTF-8.
@@ -1674,7 +1674,7 @@ pub fn compile_error_exc(c: &mut Ctx, ce: crate::compile::CompileError, path: &s
     let m = c.str_new_enc(&ce.msg, enc);
     let e = make_exception_with(c, klass, m);
     // e parked while its backtrace and path are made
-    let r = c.park(1, |c, pk| {
+    c.park_low(1, |c, pk| {
         pk.set(0, e);
         if ce.compile { let p = c.str_new(path.as_bytes()); let bt = c.ary_new_from(&[p]); let _ = crate::builtins::exception::exc_set_backtrace(c, pk.get(0), &[bt], Blk::NONE); }
         match ce.level {
@@ -1682,9 +1682,8 @@ pub fn compile_error_exc(c: &mut Ctx, ce: crate::compile::CompileError, path: &s
             2 => ivar_set_raw(c, pk.get(0), crate::symbol::intern(b"path"), NIL),
             _ => {}
         }
-        Ok(pk.get(0))
-    });
-    r.unwrap_or(e)
+        pk.get(0)
+    })
 }
 pub fn arg_err<T>(c: &mut Ctx, msg: impl AsRef<str>) -> Result<T, Esc> { err(c, vm().c_argument_error.get(), msg) }
 pub fn type_err<T>(c: &mut Ctx, msg: impl AsRef<str>) -> Result<T, Esc> { err(c, vm().c_type_error.get(), msg) }
@@ -1857,16 +1856,15 @@ pub fn exc_bt(c: &mut Ctx, e: Value) -> Value {
     let Some(raw) = c.data::<RawBt>(v) else { return v };
     let lines = format_frames_n(c, &raw.frames, raw.skip, usize::MAX, false).unwrap_or_default();
     // both Arrays parked while the lines' Strings are made
-    let r = c.park(2, |c, p| {
+    c.park_low(2, |c, p| {
         p.set(0, c.ary_new_capa(lines.len()));
         p.set(1, c.ary_new_capa(lines.len()));
         for l in &lines { let s = c.str_new(l.to_string().as_bytes()); c.ary_push(p.get(0), s); c.ary_push(p.get(1), nid_value(l.nid)); }
         ivar_set_raw(c, e, s::bt, p.get(0));
         ivar_set_raw(c, e, intern(b"__bt_nids"), p.get(1));
         crate::builtins::exception::keep_raw_bt(c, e, v);
-        Ok(p.get(0))
-    });
-    r.unwrap_or(NIL)
+        p.get(0)
+    })
 }
 
 fn capture_frames(c: &Ctx) -> Vec<RawFrame> {
