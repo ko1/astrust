@@ -43,8 +43,12 @@ mod sys {
     pub const MADV_DONTNEED: i32 = 4;
 }
 
+/// Set by the language: what it was visiting when the collector gives up (printed with the message).
+pub static DIE_NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
 pub(super) fn die(name: &str, what: &str) -> ! {
     eprintln!("astrust gc={name}: {what}");
+    if let Some(f) = DIE_NOTE.get() { eprintln!("astrust gc={name}: where: {}", f()); }
     std::process::abort()
 }
 

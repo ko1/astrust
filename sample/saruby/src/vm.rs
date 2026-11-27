@@ -3513,7 +3513,9 @@ fn visit_main_ctx<V: RootVisitor<Saruby>>(m: &mut V) {
 /// One execution context: its value stack and the values it holds.
 pub fn visit_ctx<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, c: &mut Ctx) {
     // exact: a slot no frame wrote yet holds nil or a Value alive at the last collection (gc_moving.md 12.2)
+    #[cfg(feature = "gc_check")] crate::gc::who::frames(c);
     crate::gc::visit_slots(m, c.live());
+    #[cfg(feature = "gc_check")] crate::gc::who::phase("a context's esc_val / errinfo / last_match, or a frame's method entry / block");
     m.visit(&mut c.esc_val); m.visit(&mut c.errinfo); m.visit(&mut c.last_match); m.visit(&mut c.esc_tag_v);
     // running frames' entries (one replaced in its class while it runs is in no class table) and blocks
     // (a caller's stack Block: gc_moving.md 12.4)
