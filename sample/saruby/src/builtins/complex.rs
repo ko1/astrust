@@ -368,7 +368,7 @@ fn cpx_abs2(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn cpx_arg(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { cpx_arg_v(c, s) }
 fn cpx_rect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); Ok(c.ary_new_from(&[re, im])) }
-fn cpx_polar_m(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let r = cpx_abs_v(c, s)?; let t = cpx_arg_v(c, s)?; Ok(c.ary_new_from(&[r, t])) }
+fn cpx_polar_m(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let r = cpx_abs_v(c, s)?; crate::builtins::numeric_methods::pair_after(c, r, |c| cpx_arg_v(c, s)) }
 fn cpx_conj(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); let i = f_neg(c, im)?; Ok(cpx_raw(c, re, i)) }
 fn cpx_real_p(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(FALSE) }
 fn f_finite(c: &mut Ctx, x: Value) -> Result<bool, Esc> {
@@ -600,8 +600,7 @@ fn num_to_c(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_raw(c, 
 fn num_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_raw(c, Value::fix(0), s)) }
 fn num_polar(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let a = funcall(c, s, intern(b"abs"), &[], nul())?;
-    let t = funcall(c, s, intern(b"arg"), &[], nul())?;
-    Ok(c.ary_new_from(&[a, t]))
+    crate::builtins::numeric_methods::pair_after(c, a, |c| funcall(c, s, intern(b"arg"), &[], nul()))
 }
 fn num_abs2(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { funcall(c, s, s::mul, &[s], nul()) }
 fn flo_arg(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
