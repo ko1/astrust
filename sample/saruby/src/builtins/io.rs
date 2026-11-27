@@ -77,10 +77,10 @@ pub fn raise_errno_at(c: &mut Ctx, no: i64, pre: &str, path: impl ErrPath) -> Es
     let k = crate::builtins::exception::errno_class(c, no);
     let mut m = crate::builtins::exception::errno_text(Value::fix(no)).into_bytes();
     if !pre.is_empty() || !path.is_empty() { m.extend_from_slice(b" @ "); m.extend_from_slice(pre.as_bytes()); m.extend_from_slice(path); }
-    let e = make_exception(c, k, "");
+    // the message first: make_exception_with parks it while the exception is made
     let enc = errno_msg_enc(path, penc);
     let ms = c.str_new_enc(&m, enc);
-    ivar_set_raw(c, e, s::mesg, ms);
+    let e = crate::vm::make_exception_with(c, k, ms);
     ivar_set_raw(c, e, s::errno, Value::fix(no));
     raise_exc(c, e)
 }
@@ -1989,37 +1989,45 @@ fn io_s_pipe(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     // rb_class_new_instance(fd, mode): a redefined #initialize runs (not .new)
     let me = lookup_method(c, slf, intern(b"initialize"));
     let plain = c.me_ref(me).is_some_and(|m| matches!(m.kind, MKind::Cfunc(f, _) if f as usize == io_initialize as *const () as usize));
-    let (r, w) = if plain { (new_io(c, slf, fds[0], b"", true, false), new_io(c, slf, fds[1], b"", false, true)) } else {
+    // both ends parked: an unrooted end is finalized (its fd closed) by a collection while the other is made
+    c.park(2, |c, p| {
+    if plain {
+        p.set(0, new_io(c, slf, fds[0], b"", true, false));
+        p.set(1, new_io(c, slf, fds[1], b"", false, true));
+    } else {
         let mk = |c: &mut Ctx, fd: i32, m: i32| -> RV {
-            let o = c.alloc(slf, Body::Data(Box::new(blank())));
-            funcall(c, o, intern(b"initialize"), &[Value::fix(fd as i64), Value::fix(m as i64)], std::ptr::null())?;
-            Ok(o)
+            c.park(1, |c, q| {
+                q.set(0, c.alloc(slf, Body::Data(Box::new(blank()))));
+                funcall(c, q.get(0), intern(b"initialize"), &[Value::fix(fd as i64), Value::fix(m as i64)], std::ptr::null())?;
+                Ok(q.get(0))
+            })
         };
-        let r = match mk(c, fds[0], 0) { Ok(r) => r, Err(e) => { sys::close(fds[0]); sys::close(fds[1]); return Err(e); } };
-        let w = match mk(c, fds[1], sys::O_WRONLY) { Ok(w) => w, Err(e) => { sys::close(fds[1]); let _ = close_io(c, r); return Err(e); } };
-        (r, w)
-    };
+        match mk(c, fds[0], 0) { Ok(r) => p.set(0, r), Err(e) => { sys::close(fds[0]); sys::close(fds[1]); return Err(e); } }
+        match mk(c, fds[1], sys::O_WRONLY) { Ok(w) => p.set(1, w), Err(e) => { sys::close(fds[1]); let _ = close_io(c, p.get(0)); return Err(e); } }
+    }
+    let w = p.get(1);
     io_mut(c, w).sync = true;
     let v1 = pos.first().copied().unwrap_or(NIL);
     // with nothing given and no default_internal the read end keeps the defaults it was made with
     if v1 != NIL || opt.is_some() || crate::builtins::encoding::default_internal().is_some() {
         let (e, eo) = encoding_set(c, v1, pos.get(1).copied().unwrap_or(NIL), opt, 0)?;
         validate_enc_binmode(c, true, false, Some(e))?;
-        set_encs(c, r, e, eo);
+        set_encs(c, p.get(0), e, eo);
     }
     if let Some(h) = opt {
         let b = crate::hash::hash_get_opt(c, h, sym_value("binmode"))?;
         if b.is_some_and(|b| b.truthy()) && v1 == NIL {
-            for x in [r, w] { let io = io_mut(c, x); io.binmode = true; io.enc = Some(ENC_BINARY); io.enc2 = None; io.ecflags = 0; io.ecrep = None; io.textmode = false; conv_note(io); }
-        } else if b.is_some_and(|b| b.truthy()) { for x in [r, w] { io_mut(c, x).binmode = true; } }
+            for x in [p.get(0), p.get(1)] { let io = io_mut(c, x); io.binmode = true; io.enc = Some(ENC_BINARY); io.enc2 = None; io.ecflags = 0; io.ecrep = None; io.textmode = false; conv_note(io); }
+        } else if b.is_some_and(|b| b.truthy()) { for x in [p.get(0), p.get(1)] { io_mut(c, x).binmode = true; } }
     }
-    let pair = c.ary_new_from(&[r, w]);
+    let pair = c.ary_new_from(&[p.get(0), p.get(1)]);
     if blk.is_null() { return Ok(pair); }
-    let res = yield_block(c, blk, &[r, w]);
+    let res = yield_block(c, blk, &[p.get(0), p.get(1)]);
     let (ek, ev) = (c.esc, c.esc_val);
-    let _ = close_io(c, r); let _ = close_io(c, w);
+    let _ = close_io(c, p.get(0)); let _ = close_io(c, p.get(1));
     if res.is_err() { c.esc = ek; c.esc_val = ev; }
     res
+    })
 }
 fn io_s_popen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     let (mut pos, opts): (Vec<Value>, Option<Value>) = match a.last() { Some(&l) if is_hash(l) && a.len() > 1 => (a[..a.len() - 1].to_vec(), Some(l)), _ => (a.to_vec(), None) };
@@ -2215,11 +2223,12 @@ fn io_s_foreach(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if pos.is_empty() { return argc_err(c, 0, 1, 3); }
     let om = read_mode(c, opts, false)?;
     let la = line_opts(c, pos, opts)?;
-    let keep = c.ary_new_from(&la);
-    let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(keep).to_vec(); each_line_impl(c, io, &la, blk, true) });
-    std::hint::black_box(keep);
-    r?;
-    Ok(NIL)
+    // the line options (separator / limit Values) parked across the file's lines
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_from(&la));
+        with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(q.get(0)).to_vec(); each_line_impl(c, io, &la, blk, true) })?;
+        Ok(NIL)
+    })
 }
 fn io_s_write_impl(c: &mut Ctx, slf: Value, a: &[Value], bin: bool) -> RV {
     let (pos, opts) = kw_split(c, a);

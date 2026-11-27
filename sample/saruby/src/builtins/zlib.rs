@@ -733,8 +733,9 @@ fn with_gz(c: &mut Ctx, ov: Value, ready: bool, f: impl FnOnce(&mut Ctx, &mut Gz
 }
 
 fn gz_raise<T>(c: &mut Ctx, g: &GzCore, klass: Value, msg: &str) -> Result<T, Esc> {
-    let e = make_exception(c, klass, msg);
-    if let Some(i) = &g.z.input { let s = c.str_new_enc(i, ENC_BINARY); ivar_set_raw(c, e, intern(b"@input"), s); }
+    // the input String first: the exception is in no slot while it is made
+    let s = match &g.z.input { Some(i) => c.str_new_enc(i, ENC_BINARY), None => UNDEF };
+    let e = c.park_low(1, |c, q| { q.set(0, s); let e = make_exception(c, klass, msg); if q.get(0) != UNDEF { ivar_set_raw(c, e, intern(b"@input"), q.get(0)); } e });
     Err(raise_exc(c, e))
 }
 

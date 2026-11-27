@@ -36,10 +36,13 @@ fn set(c: &mut Ctx, name: &[u8], val: Option<&[u8]>) -> Result<(), Esc> {
     Ok(())
 }
 fn pairs() -> Vec<(Vec<u8>, Vec<u8>)> { std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec())).collect() }
+// the Hash and each key parked while the next String is made
 fn to_hash(c: &mut Ctx) -> RV {
-    let h = c.hash_new();
-    for (k, v) in pairs() { let ks = env_str(c, &k); let vs = env_str(c, &v); hash_set(c, h, ks, vs)?; }
-    Ok(h)
+    c.park(2, |c, q| {
+        q.set(0, c.hash_new());
+        for (k, v) in pairs() { q.set(1, env_str(c, &k)); let vs = env_str(c, &v); hash_set(c, q.get(0), q.get(1), vs)?; }
+        Ok(q.get(0))
+    })
 }
 fn env_aref(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let k = name_arg(c, a[0], "name")?; Ok(match get(&k) { Some(v) => env_str(c, &v), None => NIL }) }
 fn env_fetch(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {

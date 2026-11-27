@@ -43,7 +43,9 @@ fn attr(c: &Ctx, v: Value, k: &[u8]) -> Value { let x = ivar_get(c, v, intern(k)
 /// The conversion errors' messages are ASCII-8BIT in CRuby (rb_sprintf of dumped bytes).
 fn bin_message(c: &mut Ctx, e: Value, msg: &str) { let m = c.str_new_enc(msg.as_bytes(), ENC_BINARY); ivar_set_raw(c, e, crate::symbol::s::mesg, m); }
 /// make_econv_exception: the exception for the last error, None if there was none.
-pub fn econv_exception(c: &mut Ctx, ec: &Econv) -> Option<Value> {
+// the exception parked while its message and attribute Strings are made
+pub fn econv_exception(c: &mut Ctx, ec: &Econv) -> Option<Value> { c.park_low(1, |c, q| econv_exception_p(c, ec, &q)) }
+fn econv_exception_p(c: &mut Ctx, ec: &Econv, q: &crate::gc::Park<'_>) -> Option<Value> {
     let le = &ec.last_error;
     let e = match le.result {
         Some(r @ (Res::InvalidByteSequence | Res::IncompleteInput)) => {
@@ -52,6 +54,7 @@ pub fn econv_exception(c: &mut Ctx, ec: &Econv) -> Option<Value> {
                       else if !le.readagain.is_empty() { format!("{} followed by {} on {}", d, dump_bin(&le.readagain), le.src) }
                       else { format!("{} on {}", d, le.src) };
             let e = make_exception(c, c.vm().c_invalid_byte_seq_error.get(), "");
+            q.set(0, e);
             bin_message(c, e, &msg);
             let b = c.str_new_enc(&le.error_bytes, ENC_BINARY);
             set(c, e, b"__tc_bytes", b);
@@ -73,6 +76,7 @@ pub fn econv_exception(c: &mut Ctx, ec: &Econv) -> Option<Value> {
                 m
             };
             let e = make_exception(c, c.vm().c_undef_conv_error.get(), "");
+            q.set(0, e);
             bin_message(c, e, &msg);
             let ch = c.str_new_enc(b, enc_id(le.src).unwrap_or(ENC_BINARY));
             set(c, e, b"__tc_char", ch);

@@ -1076,10 +1076,13 @@ fn dir_list(c: &mut Ctx, p: &PathArg, children: bool) -> Result<Vec<Vec<u8>>, Es
     }
 }
 /// Entry names as Strings in `enc` (or default_internal).
+// the result parked while each String is made
 fn strs(c: &mut Ctx, v: Vec<Vec<u8>>, enc: u8) -> Value {
-    let out = c.ary_new();
-    for n in v { let s = crate::builtins::encoding::external_str(c, n, enc); c.ary_push(out, s); }
-    out
+    c.park_low(1, |c, p| {
+        p.set(0, c.ary_new());
+        for n in v { let s = crate::builtins::encoding::external_str(c, n, enc); c.ary_push(p.get(0), s); }
+        p.get(0)
+    })
 }
 /// yield each element of Array `l`, re-reading its length at every step
 fn each_elem(c: &mut Ctx, l: Value, blk: Blk) -> Result<(), Esc> {

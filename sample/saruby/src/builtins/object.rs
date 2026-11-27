@@ -1310,10 +1310,13 @@ fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if b.is_null() { return arg_err(c, "no block given"); }
     let list = refinements_of(c, slf);
     let found = c.ary(list).iter().copied().find(|&r| c.class(r).attached == k);
+    // the refinement module (new: in no table yet) and the Array of the active refinements parked
+    c.park(2, |c, q| {
     let r = match found {
         Some(r) => r,
         None => {
             let r = new_module(c);
+            q.set(0, r);
             if let Some(rc) = const_get_at(c, c.vm().c_object.get(), intern(b"Refinement")) { obj_set_klass(r, rc); }
             let cd = c.class_mut(r);
             cd.refined = true; cd.attached = k;
@@ -1330,7 +1333,9 @@ fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let outer = cref_refinements(blk.cref);
     let mut v = if outer != NIL { c.ary(outer).to_vec() } else { vec![] };
     for &x in c.ary(list) { if !v.contains(&x) { v.push(x); } }
+    q.set(0, r);
     let active = c.ary_from_vec(v);
+    q.set(1, active);
     let act = match ivar_get(c, slf, intern(b"__activated")) { NIL => { let a = c.ary_new(); ivar_set_raw(c, slf, intern(b"__activated"), a); a } a => a };
     c.ary_push(act, active);
     let cr = new_cref(r, blk.cref);
@@ -1339,6 +1344,7 @@ fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     blk.cref = cr;
     yield_with_self(c, &blk, &[r], r, r)?;
     Ok(r)
+    })
 }
 /// rb_top_main_class: the wrapper module in a wrapped load, else Object.
 fn top_main_class(c: &mut Ctx, method: &str) -> RV {

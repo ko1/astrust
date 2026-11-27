@@ -334,20 +334,25 @@ fn exc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     // rb_obj_as_string(exc): #to_s, not #message
     let sv = to_s_value(c, slf)?;
     if c.str_bytes(sv).is_empty() { return Ok(c.str_new_enc(cls.as_bytes(), if cls.is_ascii() { crate::object::ENC_ASCII } else { ENC_UTF8 })); }
-    // rb_str_buf_new2("#<") + appends: the encodings follow the parts
-    let acc = c.str_new_enc(b"#<", ENC_BINARY);
-    let cs = c.str_new_enc(cls.as_bytes(), if cls.is_ascii() { crate::object::ENC_ASCII } else { ENC_UTF8 });
-    crate::string::str_append_str(c, acc, cs)?;
-    let part = if c.str_bytes(sv).contains(&b'\n') {
-        c.rstring_mut(acc).b.push(b':');
-        let r = crate::string::inspect_resenc();
-        let r = if crate::builtins::encoding::ascii_compat(r) { r } else { crate::object::ENC_ASCII };
-        let v = crate::string::inspect_vec(c.str_bytes(sv), c.str_enc(sv));
-        c.str_new_enc(&v, r)
-    } else { c.rstring_mut(acc).b.extend_from_slice(b": "); sv };
-    crate::string::str_append_str(c, acc, part)?;
-    c.rstring_mut(acc).b.push(b'>');
-    Ok(acc)
+    // the #to_s result and the result parked while the parts are made
+    c.park(2, |c, p| {
+        p.set(0, sv);
+        // rb_str_buf_new2("#<") + appends: the encodings follow the parts
+        p.set(1, c.str_new_enc(b"#<", ENC_BINARY));
+        let cs = c.str_new_enc(cls.as_bytes(), if cls.is_ascii() { crate::object::ENC_ASCII } else { ENC_UTF8 });
+        crate::string::str_append_str(c, p.get(1), cs)?;
+        let (sv, acc) = (p.get(0), p.get(1));
+        let part = if c.str_bytes(sv).contains(&b'\n') {
+            c.rstring_mut(acc).b.push(b':');
+            let r = crate::string::inspect_resenc();
+            let r = if crate::builtins::encoding::ascii_compat(r) { r } else { crate::object::ENC_ASCII };
+            let v = crate::string::inspect_vec(c.str_bytes(sv), c.str_enc(sv));
+            c.str_new_enc(&v, r)
+        } else { c.rstring_mut(acc).b.extend_from_slice(b": "); sv };
+        crate::string::str_append_str(c, p.get(1), part)?;
+        c.rstring_mut(p.get(1)).b.push(b'>');
+        Ok(p.get(1))
+    })
 }
 fn exc_backtrace(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(exc_bt(c, slf)) }
 pub fn exc_set_backtrace(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
@@ -361,12 +366,15 @@ pub fn exc_set_backtrace(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
     }
     if is_array(bt) && c.ary_len(bt) > 0 && c.ary(bt).iter().all(|&x| x.is_heap() && is_kind_of(c, x, loc)) {
-        let strs = c.ary_new();
-        let mut i = 0;
-        while let Some(&x) = c.ary(bt).get(i) { let s = funcall(c, x, s::to_s, &[], std::ptr::null())?; c.ary_push(strs, s); i += 1; }
-        ivar_set_raw(c, slf, s::bt, strs);
-        ivar_set_raw(c, slf, intern(b"__bt_locs"), bt);
-        return Ok(bt);
+        // the Strings' Array parked while each Location's #to_s runs (bt is the argument)
+        return c.park(1, |c, p| {
+            p.set(0, c.ary_new());
+            let mut i = 0;
+            while let Some(&x) = c.ary(bt).get(i) { let s = funcall(c, x, s::to_s, &[], std::ptr::null())?; c.ary_push(p.get(0), s); i += 1; }
+            ivar_set_raw(c, slf, s::bt, p.get(0));
+            ivar_set_raw(c, slf, intern(b"__bt_locs"), bt);
+            Ok(bt)
+        });
     }
     ivar_set_raw(c, slf, s::bt, bt);
     ivar_set_raw(c, slf, intern(b"__bt_locs"), NIL);
@@ -379,21 +387,26 @@ fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV
     if locs != NIL { return Ok(locs); }
     let bt = exc_bt(c, slf);
     if bt == NIL || ivar_get(c, slf, intern(b"__bt_set")) == TRUE { return Ok(NIL); }
-    let out = c.ary_new();
-    let nids = ivar_get(c, slf, intern(b"__bt_nids"));
-    let mut i = 0;
-    while let Some(&l) = c.ary(bt).get(i) {
-        if is_string(l) {
-            let s = String::from_utf8_lossy(c.str_bytes(l)).into_owned();
-            let loc = location_from_str(c, &s);
-            if is_array(nids) { let n = c.ary_get(nids, i); ivar_set_raw(c, loc, intern(b"__nid"), n); }
-            c.ary_push(out, loc);
+    // the result, the lines and their node ids parked while each Location is made
+    c.park(3, |c, p| {
+        p.set(1, bt);
+        p.set(2, ivar_get(c, slf, intern(b"__bt_nids")));
+        p.set(0, c.ary_new());
+        let mut i = 0;
+        while let Some(&l) = c.ary(p.get(1)).get(i) {
+            if is_string(l) {
+                let s = String::from_utf8_lossy(c.str_bytes(l)).into_owned();
+                let loc = location_from_str(c, &s);
+                let nids = p.get(2);
+                if is_array(nids) { let n = c.ary_get(nids, i); ivar_set_raw(c, loc, intern(b"__nid"), n); }
+                c.ary_push(p.get(0), loc);
+            }
+            else { c.ary_push(p.get(0), l); }
+            i += 1;
         }
-        else { c.ary_push(out, l); }
-        i += 1;
-    }
-    ivar_set_raw(c, slf, intern(b"__bt_locs"), out);
-    Ok(out)
+        ivar_set_raw(c, slf, intern(b"__bt_locs"), p.get(0));
+        Ok(p.get(0))
+    })
 }
 
 // ---- Thread::Backtrace::Location ----------------------------------------------------------
@@ -408,25 +421,33 @@ pub fn location_from_str(c: &mut Ctx, s: &str) -> Value {
 fn location_new(c: &mut Ctx, path: &str, line: i64, label: &str, nid: Value) -> Value {
     static SYMS: std::sync::OnceLock<[crate::value::Sym; 4]> = std::sync::OnceLock::new();
     let [sp, sl, sb, sn] = *SYMS.get_or_init(|| [intern(b"path"), intern(b"lineno"), intern(b"label"), intern(b"__nid")]);
-    let o = new_object(c, c.vm().c_location.get());
-    let p = c.str_new_enc(path.as_bytes(), crate::compile::file_enc(path));
-    ivar_set_raw(c, o, sp, p);
-    ivar_set_raw(c, o, sl, Value::fix(line));
-    let l = c.str_new(label.as_bytes());
-    ivar_set_raw(c, o, sb, l);
-    if nid != NIL { ivar_set_raw(c, o, sn, nid); }
-    o
+    // the Location parked while its Strings are made (nid is a Fixnum or false)
+    c.park_low(1, |c, q| {
+        q.set(0, new_object(c, c.vm().c_location.get()));
+        let p = c.str_new_enc(path.as_bytes(), crate::compile::file_enc(path));
+        ivar_set_raw(c, q.get(0), sp, p);
+        ivar_set_raw(c, q.get(0), sl, Value::fix(line));
+        let l = c.str_new(label.as_bytes());
+        ivar_set_raw(c, q.get(0), sb, l);
+        if nid != NIL { ivar_set_raw(c, q.get(0), sn, nid); }
+        q.get(0)
+    })
 }
+// the result parked while each Location is made
 pub fn locations_from_lines(c: &mut Ctx, lines: Vec<String>) -> Value {
-    let out = c.ary_new();
-    for l in lines { let v = location_from_str(c, &l); c.ary_push(out, v); }
-    out
+    c.park_low(1, |c, p| {
+        p.set(0, c.ary_new());
+        for l in lines { let v = location_from_str(c, &l); c.ary_push(p.get(0), v); }
+        p.get(0)
+    })
 }
 /// Locations with their prism node ids (error_highlight).
 pub fn locations_from_locs(c: &mut Ctx, locs: Vec<BtLine>) -> Value {
-    let out = c.ary_new_capa(locs.len());
-    for l in locs { let v = location_new(c, l.file, l.line as i32 as i64, &l.label, nid_value(l.nid)); c.ary_push(out, v); }
-    out
+    c.park_low(1, |c, p| {
+        p.set(0, c.ary_new_capa(locs.len()));
+        for l in locs { let v = location_new(c, l.file, l.line as i32 as i64, &l.label, nid_value(l.nid)); c.ary_push(p.get(0), v); }
+        p.get(0)
+    })
 }
 fn loc_path(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"path"))) }
 /// Real paths of the files loaded from disk, taken when they were read (an iseq's realpath).

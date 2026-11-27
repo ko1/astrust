@@ -242,11 +242,14 @@ fn e_with_object(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     enum_each_with(c, slf, Blk::of(&b))?;
     Ok(memo)
 }
+// the result parked: the Block's data is visited only once the Block is on a frame
 fn collect_all(c: &mut Ctx, slf: Value) -> RV {
-    let out = c.ary_new();
-    let b = Block::cfunc(c, |c, d, args, _b, _o| { let v = match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) }; c.ary_push(d, v); Ok(NIL) }, out);
-    enum_each_with(c, slf, Blk::of(&b))?;
-    Ok(out)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        let b = Block::cfunc(c, |c, d, args, _b, _o| { let v = match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) }; c.ary_push(d, v); Ok(NIL) }, q.get(0));
+        enum_each_with(c, slf, Blk::of(&b))?;
+        Ok(q.get(0))
+    })
 }
 /// ary2sv: the values #next / #peek return for the packed Array vs.
 fn ary2sv(c: &mut Ctx, vs: Value, dup: bool) -> Value {

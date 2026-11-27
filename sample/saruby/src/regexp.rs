@@ -144,9 +144,9 @@ pub fn regexp_new_enc(c: &mut Ctx, src: &[u8], enc: u8, opts: u32) -> RV {
 }
 /// RegexpError from rb_enc_reg_error_desc: the message is in the pattern's encoding (even UTF-16).
 pub fn regexp_error(c: &mut Ctx, m: &str, enc: u8) -> Esc {
-    let e = make_exception(c, c.vm().c_regexp_error.get(), "");
+    // the message first: make_exception_with parks it while the exception is made
     let ms = c.str_new_enc(m.as_bytes(), enc);
-    ivar_set_raw(c, e, crate::symbol::s::mesg, ms);
+    let e = make_exception_with(c, c.vm().c_regexp_error.get(), ms);
     raise_exc(c, e)
 }
 
