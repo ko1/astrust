@@ -179,26 +179,27 @@ fn rfind_bytes(h: &[u8], n: &[u8], upto: usize) -> Option<usize> {
     None
 }
 
-cfn!(s_initialize, |c, slf, a, _b| {
-    let kw = kw_arg(c, a);
-    let pos: &[Value] = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 0, 1)?;
-    if let Some(&v) = pos.first() {
-        let sv = expect_str(c, v)?;
-        if sv == slf { check_frozen(c, slf)?; }
-        if sv != slf { let nb = c.str_bytes(sv).to_vec(); let e = c.str_enc(sv); let r = c.str_modify(slf)?; r.set_bytes(nb.into()); r.set_enc(e); }
+cfa!(s_initialize, |c, a, blk| {
+    let slf = a.recv();
+    let np = if kw_arg(c, &a.vals(c)).is_some() { a.len() - 1 } else { a.len() };
+    if np > 1 { return argc_err(c, np, 0, 1); }
+    if np == 1 {
+        let sv = expect_str(c, a.arg(0).v(c))?;
+        if sv == slf.v(c) { check_frozen(c, slf.v(c))?; }
+        else { let nb = c.str_bytes(sv).to_vec(); let e = c.str_enc(sv); let r = c.str_modify(slf.v(c))?; r.set_bytes(nb.into()); r.set_enc(e); }
     }
-    if let Some(h) = kw {
-        if let Some(e) = crate::hash::hash_get_opt(c, h, sym_value("encoding"))? { let e = crate::builtins::encoding::to_enc(c, e)?; c.str_modify(slf)?.set_enc(e); }
-        if let Some(cap) = crate::hash::hash_get_opt(c, h, sym_value("capacity"))? { let n = num_to_long(c, cap)?; if n == i64::MAX { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); } if n > 1 << 40 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); } }
+    if np < a.len() {
+        let h = a.arg(np);
+        if let Some(e) = crate::hash::hash_get_opt(c, h.v(c), sym_value("encoding"))? { let e = crate::builtins::encoding::to_enc(c, e)?; c.str_modify(slf.v(c))?.set_enc(e); }
+        if let Some(cap) = crate::hash::hash_get_opt(c, h.v(c), sym_value("capacity"))? { let n = num_to_long(c, cap)?; if n == i64::MAX { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); } if n > 1 << 40 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); } }
     }
-    Ok(slf)
+    Ok(slf.v(c))
 });
-cfn!(s_s_new, |c, slf, a, blk| {
-    let o = crate::builtins::object::alloc_instance(c, slf)?;
+cfa!(s_s_new, |c, a, blk| {
+    let o = crate::builtins::object::alloc_instance(c, a.recv().v(c))?;
     if is_string(o) { c.rstring_mut(o).set_enc(ENC_BINARY); }
-    funcall_kw(c, o, s::initialize, a, blk, kw_arg(c, a).is_some())?;
-    Ok(o)
+    // the new String parked; the arguments read after its allocation
+    crate::args::rooted(c, o, |c, o| { let kw = kw_arg(c, &a.vals(c)).is_some(); funcall_kw(c, o.get(), s::initialize, &a.vals(c), blk, kw)?; Ok(o.get()) })
 });
 cfn!(#[inline] s_length, |c, slf, a, b_| Ok(Value::fix(c.str_char_len(slf) as i64)));
 cfn!(#[inline] s_bytesize, |c, slf, a, b_| Ok(Value::fix(c.str_bytes(slf).len() as i64)));
@@ -2068,7 +2069,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto);
+    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
