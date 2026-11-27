@@ -228,45 +228,49 @@ fn peek(c: &mut Ctx) -> RV {
         }
         (g.mode, rows)
     });
-    let out = c.hash_new();
-    for r in rows {
-        let lines = if mode & T_ONESHOT != 0 {
-            let v: Vec<Value> = r.oneshot.iter().map(|&l| Value::fix(l as i64)).collect(); c.ary_from_vec(v)
-        } else {
-            let v: Vec<Value> = r.lines.iter().map(|x| x.map_or(NIL, Value::fix)).collect(); c.ary_from_vec(v)
-        };
-        obj_set_flags(lines, FL_FROZEN);
-        let val = if mode == 0 { lines } else {
-            let h = c.hash_new();
-            if mode & T_LINES != 0 { let k = if mode & T_ONESHOT != 0 { "oneshot_lines" } else { "lines" }; crate::hash::hash_aset(c, h, sym_value(k), lines)?; }
-            if mode & T_BRANCHES != 0 {
-                // branch_coverage: ids numbered over bases and their targets in order
-                let b = c.hash_new();
-                let mut id = 0;
-                let key = |c: &mut Ctx, ty: &str, id: i64, p: [u32; 4]| c.ary_from_vec(vec![sym_value(ty), Value::fix(id), Value::fix(p[0] as i64), Value::fix(p[1] as i64), Value::fix(p[2] as i64), Value::fix(p[3] as i64)]);
-                for (ty, p, ts) in r.branches {
-                    let k = key(c, ty, id, p); id += 1;
-                    let ch = c.hash_new();
-                    for (l, tp, cnt) in ts { let tk = key(c, l, id, tp); id += 1; crate::hash::hash_aset(c, ch, tk, Value::fix(cnt))?; }
-                    crate::hash::hash_aset(c, b, k, ch)?;
+    // cold: every object under construction parked (0 out, 1 lines / val, 2 h, 3 b / m, 4 k / key, 5 ch)
+    c.park(6, |c, q| {
+        q.set(0, c.hash_new());
+        for r in rows {
+            q.set(1, if mode & T_ONESHOT != 0 {
+                let v: Vec<Value> = r.oneshot.iter().map(|&l| Value::fix(l as i64)).collect(); c.ary_from_vec(v)
+            } else {
+                let v: Vec<Value> = r.lines.iter().map(|x| x.map_or(NIL, Value::fix)).collect(); c.ary_from_vec(v)
+            });
+            obj_set_flags(q.get(1), FL_FROZEN);
+            if mode != 0 {
+                q.set(2, c.hash_new());
+                if mode & T_LINES != 0 { let k = if mode & T_ONESHOT != 0 { "oneshot_lines" } else { "lines" }; crate::hash::hash_aset(c, q.get(2), sym_value(k), q.get(1))?; }
+                if mode & T_BRANCHES != 0 {
+                    // branch_coverage: ids numbered over bases and their targets in order
+                    q.set(3, c.hash_new());
+                    let mut id = 0;
+                    let key = |c: &mut Ctx, ty: &str, id: i64, p: [u32; 4]| c.ary_from_vec(vec![sym_value(ty), Value::fix(id), Value::fix(p[0] as i64), Value::fix(p[1] as i64), Value::fix(p[2] as i64), Value::fix(p[3] as i64)]);
+                    for (ty, p, ts) in r.branches {
+                        q.set(4, key(c, ty, id, p)); id += 1;
+                        q.set(5, c.hash_new());
+                        for (l, tp, cnt) in ts { let tk = key(c, l, id, tp); id += 1; crate::hash::hash_aset(c, q.get(5), tk, Value::fix(cnt))?; }
+                        crate::hash::hash_aset(c, q.get(3), q.get(4), q.get(5))?;
+                    }
+                    crate::hash::hash_aset(c, q.get(2), sym_value("branches"), q.get(3))?;
                 }
-                crate::hash::hash_aset(c, h, sym_value("branches"), b)?;
-            }
-            if mode & T_METHODS != 0 {
-                let m = c.hash_new();
-                for (k, n, p, cnt) in r.methods {
-                    let key = c.ary_from_vec(vec![k, Value::sym(n), Value::fix(p[0] as i64), Value::fix(p[1] as i64), Value::fix(p[2] as i64), Value::fix(p[3] as i64)]);
-                    crate::hash::hash_aset(c, m, key, Value::fix(cnt))?;
+                if mode & T_METHODS != 0 {
+                    q.set(3, c.hash_new());
+                    for (k, n, p, cnt) in r.methods {
+                        let key = c.ary_from_vec(vec![k, Value::sym(n), Value::fix(p[0] as i64), Value::fix(p[1] as i64), Value::fix(p[2] as i64), Value::fix(p[3] as i64)]);
+                        crate::hash::hash_aset(c, q.get(3), key, Value::fix(cnt))?;
+                    }
+                    crate::hash::hash_aset(c, q.get(2), sym_value("methods"), q.get(3))?;
                 }
-                crate::hash::hash_aset(c, h, sym_value("methods"), m)?;
+                q.set(1, q.get(2));
             }
-            h
-        };
-        let ks = c.str_new(r.path.as_bytes());
-        crate::hash::hash_aset(c, out, ks, val)?;
-    }
-    obj_set_flags(out, FL_FROZEN);
-    Ok(out)
+            let ks = c.str_new(r.path.as_bytes());
+            crate::hash::hash_aset(c, q.get(0), ks, q.get(1))?;
+        }
+        let out = q.get(0);
+        obj_set_flags(out, FL_FROZEN);
+        Ok(out)
+    })
 }
 fn cv_peek_result(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { peek(c) }
 fn cv_result(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
