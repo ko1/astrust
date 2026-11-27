@@ -1099,10 +1099,13 @@ cfn!(num_divmod, |c, s, a| {
     let q = funcall(c, s, intern(b"div"), &[a[0]], std::ptr::null())?;
     pair_after(c, q, |c| funcall(c, s, s::modulo, &[a[0]], std::ptr::null()))
 });
-/// [a, b()] with `a` in a slot while b is made (a park only under feature precise: the default build's stack scan roots it).
+/// [a, b()] with `a` in a slot while b is made: a park under feature precise; the default build's stack scan roots
+/// it, and its code is the plain pair (result_slot's local slot cost num_divmod +0.10 / +0.16 %).
 #[inline(always)]
 pub fn pair_after(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> RV) -> RV {
-    crate::gc::result_slot(c, |c, s| { s.set(a); let b = b(c)?; Ok(c.ary_new_from(&[crate::gc::kept(s, a), b])) })
+    if crate::gc::PRECISE { return c.park(1, |c, q| { q.set(0, a); let b = b(c)?; Ok(c.ary_new_from(&[q.get(0), b])) }); }
+    let b = b(c)?;
+    Ok(c.ary_new_from(&[a, b]))
 }
 fn cmp_zero(c: &mut Ctx, v: Value, op: Sym) -> Result<bool, Esc> {
     if !respond_to(c, v, op, true) { return coerce_fail(c, v, Value::fix(0), true); }
