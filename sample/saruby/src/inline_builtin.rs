@@ -52,7 +52,7 @@ pub const BI_INT_AREF: u32 = 21;
 /// cache_key of Kernel#send / BasicObject#__send__ (vm.rs send_fast); no body here.  Not public_send:
 /// CRuby keeps its frame on the backtrace.
 pub const BI_SEND: u32 = 1 << 10;
-/// A converted builtin with no inline body here: bits 12.. are its slots entry's index (args.rs, vm.rs special_fast).
+/// A converted builtin with no inline body here: bits 12.. are its slots entry's index (args.rs, vm.rs slots_entry).
 pub const BI_SLOTS: u32 = 1 << 11;
 
 /// The receivers body b expects: C_INT (fixnums), C_FLO (flonums), else any heap object.
