@@ -10,6 +10,8 @@ runtime/gc/stack.rs        ambiguous roots from machine stacks (register dump, s
 runtime/gc/mark_sweep.rs   backend "marksweep": mark/free bits in the object header, free list
 runtime/gc/mark_bitmap.rs  backend "bitmap":    mark/live bitmaps per page, header untouched
 runtime/gc/copy.rs         backend "copy":      Cheney copying over pages + a non-moving space (docs/gc_moving.md 13)
+runtime/gc/copy_gen.rs     backend "copy_gen":  generational copying: young / old pages, remembered set (docs/gc_moving.md 14)
+runtime/gc/arena.rs        the page arena and the non-moving space of the two copying backends
 runtime/gc_test/           unit tests of the backends with a toy language (cargo test)
 sample/saruby/src/gc.rs    saruby's binding (the only user so far)
 ```
@@ -108,10 +110,11 @@ Points of the design:
   that `Marker::mark` uses, so it added no `unsafe`.  Which slots are weak, and where they are, is
   the binding's business (saruby: below).
 * **Write barrier.** `Gc::store(holder, slot, v)` writes the slot and calls the backend's
-  `barrier`; `barrier_holder` is the barrier alone, for payloads written in bulk.  Both backends
-  have an empty barrier and **nothing calls `store` yet** (saruby exposes it as `gc::store`).  A
-  generational or incremental backend makes it mandatory for every store of a reference into a
-  heap object; inserting those calls is future work.
+  `barrier`; `barrier` / `barrier_holder` are the barrier alone (a slot already written, payloads
+  written in bulk).  Only `copy_gen` has one (remember an old holder); the others' is empty.
+  A language whose stores all go through it declares `GcLang::WRITE_BARRIERS`; without that
+  `copy_gen` takes every old object for a root of each minor collection.  **Nothing in saruby calls
+  the barrier yet**; the contract and the plan are in docs/gc_moving.md 14.5 / 14.6.
 * **What is not there yet.** One fixed-size `Obj` per object: there is no variable-size or
   byte allocation, so payloads stay Rust-owned (`Vec`, `Box`) and are released by `finalize`.
   Weak references, but no ephemerons (a weak-keyed table holds its values strongly).  One heap per process is assumed by nothing in the framework,
@@ -284,5 +287,5 @@ Blocking a moving backend (in addition):
 * `Value` is `NonZeroU64` with nil = 0x04 (`src/value.rs`): zero-filled memory is not a valid
   object, so a backend cannot hand out zeroed slots for later initialization (`alloc` takes a
   complete object instead).
-* No store goes through the write barrier (`gc::store`): required before any generational
-  backend.
+* No store goes through the write barrier (`gc::store`): `GC=copy_gen` runs with every old object as a
+  root of each minor until they do (docs/gc_moving.md 14.5; the conversion plan is 14.6).
