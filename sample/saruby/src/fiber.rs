@@ -536,44 +536,57 @@ use crate::builtins::enumerator::REnum;
 fn renum(c: &Ctx, e: Value) -> &REnum { c.data::<REnum>(e).expect("an Enumerator") }
 
 fn enum_fiber(c: &mut Ctx, e: Value) -> Value {
-    let blk = Block::cfunc(c, enum_body, e);
-    let pk = c.vm().c_proc.get();
-    let p = c.alloc(pk, Body::Proc(Box::new(ProcData { blk, is_lambda: false, from_method: NIL })));
-    c.proc_data_mut(p).blk.proc_val.set(p);
-    let fk = c.vm().c_fiber.get();
-    let f = new_fiber(c, fk, p);
-    // a copy of the storage of the fiber that calls next (as Fiber.new)
-    let st = storage(c, CUR.get(c));
-    if st != NIL { let st = crate::builtins::object::obj_dup(c, st, false, None).unwrap_or(NIL); fdm(c, f).storage = st; }
-    let en = c.data_mut::<REnum>(e).expect("an Enumerator");
-    en.fiber = f; en.look = UNDEF;
-    f
+    // slot 0: the Enumerator, slot 1: the new Fiber (the allocations below may move them)
+    c.park_low(2, |c, q| {
+        q.set(0, e);
+        let blk = Block::cfunc(c, enum_body, e);
+        let pk = c.vm().c_proc.get();
+        let p = c.alloc(pk, Body::Proc(Box::new(ProcData { blk, is_lambda: false, from_method: NIL })));
+        c.proc_data_mut(p).blk.proc_val.set(p);
+        let fk = c.vm().c_fiber.get();
+        let f = new_fiber(c, fk, p);
+        q.set(1, f);
+        // a copy of the storage of the fiber that calls next (as Fiber.new)
+        let st = storage(c, CUR.get(c));
+        if st != NIL { let st = crate::builtins::object::obj_dup(c, st, false, None).unwrap_or(NIL); fdm(c, q.get(1)).storage = st; }
+        let f = q.get(1);
+        let en = c.data_mut::<REnum>(q.get(0)).expect("an Enumerator");
+        en.fiber = f; en.look = UNDEF;
+        f
+    })
 }
 
 /// get_next_values: the next yielded values (an Array); a fiber ended by an exception starts over.
 pub fn enum_next_values(c: &mut Ctx, e: Value) -> RV {
-    let stop = renum(c, e).stop;
-    if stop != NIL {
-        let res = ivar_get(c, stop, crate::symbol::intern(b"result"));
-        let m = ivar_get(c, stop, crate::symbol::s::mesg);
-        let m = if is_string(m) { c.str_copy(m) } else { m };
-        let k = c.vm().c_stop_iteration.get();
-        let ex = crate::vm::new_object(c, k);
-        ivar_set_raw(c, ex, crate::symbol::s::mesg, m);
-        ivar_set_raw(c, ex, crate::symbol::s::cause, stop);
-        ivar_set_raw(c, ex, crate::symbol::intern(b"result"), res);
-        return Err(raise_exc(c, ex));
-    }
-    let f = renum(c, e).fiber;
-    let f = if f == NIL || fd(c, f).done { enum_fiber(c, e) } else { f };
-    let v = resume(c, f, NIL)?;
-    let stop = renum(c, e).stop;
-    if stop != NIL {
-        let en = c.data_mut::<REnum>(e).expect("an Enumerator");
-        en.fiber = NIL; en.look = UNDEF; en.feed = UNDEF;
-        return Err(raise_exc(c, stop));
-    }
-    Ok(v)
+    // slot 0: the Enumerator; 1 - 3: what is kept across the allocations and the resume
+    c.park(4, |c, p| {
+        p.set(0, e);
+        let stop = renum(c, e).stop;
+        if stop != NIL {
+            p.set(1, stop);
+            p.set(2, ivar_get(c, stop, crate::symbol::intern(b"result")));
+            let m = ivar_get(c, stop, crate::symbol::s::mesg);
+            let m = if is_string(m) { c.str_copy(m) } else { m };
+            p.set(3, m);
+            let k = c.vm().c_stop_iteration.get();
+            let ex = crate::vm::new_object(c, k);
+            p.set(3, { let m = p.get(3); ivar_set_raw(c, ex, crate::symbol::s::mesg, m); ex });
+            ivar_set_raw(c, p.get(3), crate::symbol::s::cause, p.get(1));
+            ivar_set_raw(c, p.get(3), crate::symbol::intern(b"result"), p.get(2));
+            return Err(raise_exc(c, p.get(3)));
+        }
+        let f = renum(c, e).fiber;
+        let f = if f == NIL || fd(c, f).done { enum_fiber(c, p.get(0)) } else { f };
+        let v = resume(c, f, NIL)?;
+        p.set(1, v);
+        let stop = renum(c, p.get(0)).stop;
+        if stop != NIL {
+            let en = c.data_mut::<REnum>(p.get(0)).expect("an Enumerator");
+            en.fiber = NIL; en.look = UNDEF; en.feed = UNDEF;
+            return Err(raise_exc(c, stop));
+        }
+        Ok(p.get(1))
+    })
 }
 /// Enumerator `e` is between #next calls (CRuby's e->fib, cleared when the iteration ended).
 pub fn enum_fiber_live(c: &Ctx, e: Value) -> bool { let f = renum(c, e).fiber; f != NIL && !fd(c, f).done }

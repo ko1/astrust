@@ -433,12 +433,16 @@ fn table(c: &mut Ctx, s: Value) -> Value {
     let h = ivar_get(c, s, intern(b"__h"));
     if h != NIL { return h; }
     let map = obj_klass(s) != NIL && is_kind_of(c, s, c.vm().c_object_space_weak_map.get());
-    let h = c.alloc(NIL, Body::Hash(Box::new(RHash::with_capacity(0))));
-    // WeakMap: by identity, keys and values weak; WeakKeyMap: by eql?, keys weak
-    c.hash_mut(h).identity = map;
-    obj_set_flags(h, if map { FL_WEAK_KEYS | FL_WEAK_VALS } else { FL_WEAK_KEYS });
-    ivar_set_raw(c, s, intern(b"__h"), h);
-    h
+    // the map in a slot while its table is allocated
+    c.park_low(1, |c, q| {
+        q.set(0, s);
+        let h = c.alloc(NIL, Body::Hash(Box::new(RHash::with_capacity(0))));
+        // WeakMap: by identity, keys and values weak; WeakKeyMap: by eql?, keys weak
+        c.hash_mut(h).identity = map;
+        obj_set_flags(h, if map { FL_WEAK_KEYS | FL_WEAK_VALS } else { FL_WEAK_KEYS });
+        ivar_set_raw(c, q.get(0), intern(b"__h"), h);
+        h
+    })
 }
 fn wm_init(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { table(c, s); Ok(NIL) }
 fn wm_aref(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let h = table(c, s); Ok(hash_get_opt(c, h, a[0])?.unwrap_or(NIL)) }
