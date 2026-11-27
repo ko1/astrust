@@ -296,21 +296,28 @@ fn syntax_err_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> 
     let kw = kw_arg(c, a);
     if crate::builtins::syntax_suggest::disabled() { return super_from_ss(c, slf, a, b, kw.is_some()); }
     // `super` passes highlight:, syntax_suggest: and the rest as keywords
+    // parked: 0 the keywords Hash, 1 highlight:, 2 the message (path and annotate may collect)
+    c.park(3, |c, q| {
     let h = c.hash_new();
+    q.set(0, h);
     if let Some(k) = kw { crate::hash::hash_each(c, k, |c, x, v| crate::hash::hash_set(c, h, x, v))?; }
     let highlight = match crate::hash::hash_get_opt(c, h, sym_value("highlight"))? { Some(v) => v, None => { crate::hash::hash_set(c, h, sym_value("highlight"), TRUE)?; TRUE } };
+    q.set(1, highlight);
     let ss = match crate::hash::hash_get_opt(c, h, sym_value("syntax_suggest"))? { Some(v) => v, None => { crate::hash::hash_set(c, h, sym_value("syntax_suggest"), TRUE)?; TRUE } };
     let saved = (c.errinfo, c.esc_tag, c.esc_tag_v);
     // its `rescue => e` returns `message`, still nil when `super` raised
-    let msg = match super_from_ss(c, slf, &[h], b, true) {
+    let msg = match super_from_ss(c, slf, &[q.get(0)], b, true) {
         Ok(m) => m,
         Err(e) if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) => { let _ = e; c.esc = EscKind::None; (c.errinfo, c.esc_tag, c.esc_tag_v) = saved; return Ok(NIL); }
         Err(e) => return Err(e),
     };
+    q.set(2, msg);
     if !ss.truthy() { return Ok(msg); }
     let path = funcall(c, slf, intern(b"path"), &[], std::ptr::null())?;
+    let msg = q.get(2);
     if path == NIL || !is_string(msg) { return Ok(msg); }
-    crate::builtins::syntax_suggest::annotate(c, path, highlight.truthy(), msg)
+    crate::builtins::syntax_suggest::annotate(c, path, q.get(1).truthy(), msg)
+    })
 }
 /// `super` from the prepended module's #detailed_message.
 fn super_from_ss(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, kw: bool) -> RV {
