@@ -46,9 +46,26 @@ pub fn idiv(c: &mut Ctx, a: Value, b: Value) -> Value {
     if a.is_fixnum() && b.is_fixnum() { let (x, y) = (a.as_fix(), b.as_fix()); let q = x / y; return c.int_from_i64(if x % y != 0 && ((x < 0) != (y < 0)) { q - 1 } else { q }); }
     let r = c.to_big(a).divmod(&c.to_big(b)).0; c.big_to_value(r)
 }
-// helpers that allocate more than once park their inputs and intermediates (each primitive above reads its inputs
-// before its one allocation)
+// Helpers that allocate more than once park their inputs and intermediates (each primitive above reads its inputs
+// before its one allocation).  When every part is a Fixnum they compute in i128 instead: no allocation but the
+// result, so no park; a result that does not fit Fixnums takes the parked path.
+#[inline(always)]
+fn fx(v: Value) -> Option<i128> { if v.is_fixnum() { Some(v.as_fix() as i128) } else { None } }
+#[inline(always)]
+fn fixable128(x: i128) -> bool { x >= FIXNUM_MIN as i128 && x <= FIXNUM_MAX as i128 }
+fn gcd128(a: i128, b: i128) -> i128 { let (mut a, mut b) = (a.abs(), b.abs()); while b != 0 { let r = a % b; a = b; b = r; } a }
+/// n/d reduced (d != 0) when both fit Fixnums: its only allocation is the Rational
+fn rat_from_i128(c: &mut Ctx, n: i128, d: i128) -> Option<Value> {
+    let (mut n, mut d) = if d < 0 { (-n, -d) } else { (n, d) };
+    let g = gcd128(n, d);
+    if g > 1 { n /= g; d /= g; }
+    if fixable128(n) && fixable128(d) { Some(rat_raw(c, Value::fix(n as i64), Value::fix(d as i64))) } else { None }
+}
+/// floored a / b (b != 0)
+#[inline(always)]
+fn fdiv128(a: i128, b: i128) -> i128 { let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } }
 pub fn imod(c: &mut Ctx, a: Value, b: Value) -> Value {
+    if let (Some(x), Some(y)) = (fx(a), fx(b)) { return c.int_from_i128(x - fdiv128(x, y) * y); }
     c.park_low(3, |c, p| { p.set(0, a); p.set(1, b); p.set(2, idiv(c, a, b)); let m = imul(c, p.get(2), p.get(1)); isub(c, p.get(0), m) })
 }
 pub fn icmp(c: &Ctx, a: Value, b: Value) -> Ordering {
@@ -94,6 +111,7 @@ pub fn rat_raw(c: &mut Ctx, num: Value, den: Value) -> Value {
 }
 /// num/den (den != 0), reduced.
 pub fn rat_new(c: &mut Ctx, num: Value, den: Value) -> Value {
+    if let (Some(n), Some(d)) = (fx(num), fx(den)) { if let Some(v) = rat_from_i128(c, n, d) { return v; } }
     c.park_low(3, |c, p| {
         p.set(0, num); p.set(1, den);
         if isneg(c, den) { p.set(0, ineg(c, p.get(0))); p.set(1, ineg(c, p.get(1))); }
@@ -148,12 +166,22 @@ pub fn ex_div(c: &mut Ctx, a: Value, b: Value) -> Value { let (n, d) = ep(c, b);
 pub fn ex_cmp(c: &mut Ctx, a: Value, b: Value) -> Ordering {
     if is_integer(a) && is_integer(b) { return icmp(c, a, b); }
     let ((an, ad), (bn, bd)) = (ep(c, a), ep(c, b));
+    if let (Some(an), Some(ad), Some(bn), Some(bd)) = (fx(an), fx(ad), fx(bn), fx(bd)) { return (an * bd).cmp(&(bn * ad)); }
     // x parked while y is made (a and b are the caller's)
     c.park_low(1, |c, p| { p.set(0, imul(c, an, bd)); let y = imul(c, bn, ad); icmp(c, p.get(0), y) })
 }
 pub fn ex_floor(c: &mut Ctx, a: Value) -> Value { if is_integer(a) { a } else { let (n, d) = rat_parts(c, a); idiv(c, n, d) } }
 /// a mod m (m > 0 exact)
 pub fn ex_mod(c: &mut Ctx, a: Value, m: Value) -> Value {
+    // (n/d) mod m = (n mod m*d) / d
+    if let (Some((n, d)), Some(mm)) = (exact_parts(c, a), fx(m)) {
+        if let (Some(n), Some(d)) = (fx(n), fx(d)) {
+            let md = mm * d;
+            let r = n - fdiv128(n, md) * md;
+            if d == 1 { return c.int_from_i128(r); }
+            if let Some(v) = rat_from_i128(c, r, d) { return ex_canon(c, v); }
+        }
+    }
     c.park_low(3, |c, s| {
         s.set(0, a); s.set(1, m);
         s.set(2, ex_div(c, a, m));
@@ -169,6 +197,11 @@ pub fn ex_to_s(c: &Ctx, a: Value) -> String { if is_integer(a) { istr(c, a) } el
 
 // slots: an ad bn bd x y
 fn add_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value), sub: bool) -> Value {
+    if let (Some(an), Some(ad), Some(bn), Some(bd)) = (fx(a.0), fx(a.1), fx(b.0), fx(b.1)) {
+        let bn = if sub { -bn } else { bn };
+        let (n, d) = if ad == bd { (an + bn, ad) } else { (an * bd + bn * ad, ad * bd) };
+        if let Some(v) = rat_from_i128(c, n, d) { return v; }
+    }
     c.park_low(6, |c, p| {
         p.set(0, a.0); p.set(1, a.1); p.set(2, b.0); p.set(3, b.1);
         if sub { p.set(2, ineg(c, p.get(2))); }
@@ -183,6 +216,9 @@ fn add_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value), sub: bool) -> Va
 fn mul_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value)) -> Value {
     let (an, ad) = a; let (bn, bd) = b;
     if iszero(an) || iszero(bn) { return rat_raw(c, Value::fix(0), Value::fix(1)); }
+    if let (Some(an), Some(ad), Some(bn), Some(bd)) = (fx(an), fx(ad), fx(bn), fx(bd)) {
+        if let Some(v) = rat_from_i128(c, an * bn, ad * bd) { return v; }
+    }
     // slots: an ad bn bd g1 g2 x n
     c.park_low(8, |c, p| {
         p.set(0, an); p.set(1, ad); p.set(2, bn); p.set(3, bd);
@@ -320,11 +356,22 @@ fn rat_coerce(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 // ---- rounding -------------------------------------------------------------------------------
 
 fn r_floor(c: &mut Ctx, n: Value, d: Value) -> Value { idiv(c, n, d) }
-fn r_ceil(c: &mut Ctx, n: Value, d: Value) -> Value { c.park_low(1, |c, p| { p.set(0, d); let m = ineg(c, n); let q = idiv(c, m, p.get(0)); ineg(c, q) }) }
+fn r_ceil(c: &mut Ctx, n: Value, d: Value) -> Value {
+    if let (Some(x), Some(y)) = (fx(n), fx(d)) { return c.int_from_i128(-fdiv128(-x, y)); }
+    c.park_low(1, |c, p| { p.set(0, d); let m = ineg(c, n); let q = idiv(c, m, p.get(0)); ineg(c, q) }) }
 fn r_trunc(c: &mut Ctx, n: Value, d: Value) -> Value { if isneg(c, n) { r_ceil(c, n, d) } else { r_floor(c, n, d) } }
 // slots: d, 2|n|, 2d, x, q
 fn r_round(c: &mut Ctx, n: Value, d: Value, half: u8) -> Value {
     let neg = isneg(c, n);
+    if let (Some(x), Some(d)) = (fx(n), fx(d)) {
+        let (an2, dd) = (x.abs() * 2, d * 2);
+        let q = match half {
+            2 => fdiv128(an2 - d + dd - 1, dd),
+            1 => { let t = an2 + d; let q = fdiv128(t, dd); if t - q * dd == 0 && q & 1 == 1 { q - 1 } else { q } }
+            _ => fdiv128(an2 + d, dd),
+        };
+        return c.int_from_i128(if neg { -q } else { q });
+    }
     c.park_low(5, |c, p| {
         p.set(0, d);
         let an = iabs(c, n);
@@ -362,6 +409,15 @@ fn rat_round_common(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
 /// round/floor/ceil/truncate (mode r/f/c/t) of a Rational to k decimal digits
 // slots: 10^|k|, the scaled Rational, the rounded Integer (s is the caller's)
 pub fn rat_round_nd(c: &mut Ctx, s: Value, k: i64, mode: u8, half: u8) -> Value {
+    // Fixnum scale and scaled parts: the scaled Rational's parts are immediates, nothing to park
+    if k >= 1 {
+        if let Some(p) = u32::try_from(k).ok().and_then(|k| 10i64.checked_pow(k)).filter(|&p| Value::fixable(p)) {
+            let (n, d) = rat_parts(c, s);
+            let sc = mul_parts(c, (n, d), (Value::fix(p), Value::fix(1)));
+            let (sn, sd) = rat_parts(c, sc);
+            if sn.is_fixnum() && sd.is_fixnum() { let r = r_by_mode(c, mode, half, sn, sd); return rat_new(c, r, Value::fix(p)); }
+        }
+    }
     c.park_low(3, |c, q| {
         q.set(0, ipow(c, Value::fix(10), k.unsigned_abs()));
         let (n, d) = rat_parts(c, s);
