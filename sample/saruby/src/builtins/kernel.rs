@@ -304,16 +304,20 @@ pub fn puts_bytes(c: &mut Ctx, args: &[Value]) -> Result<Vec<u8>, Esc> {
 /// go through IO#write / #puts.
 #[inline(always)]
 fn stdout_slow() -> bool { crate::builtins::io::STDOUT_CONV.load(std::sync::atomic::Ordering::Relaxed) != 0 }
-fn k_puts(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_puts, |c, a, _b| {
     crate::builtins::thread::blocking_point(c)?;
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     if so != c.vm().stdout.get() && (so != c.vm().stderr.get() || crate::builtins::io::out_redef()) || so == c.vm().stdout.get() && stdout_slow() {
-        return funcall(c, so, s::puts, args, std::ptr::null());
+        return funcall(c, so, s::puts, &a.vals(c), std::ptr::null());
     }
-    let out = puts_bytes(c, args)?;
-    if so == c.vm().stderr.get() { err_write(&out); } else { out_write(&out); out_check(c)?; }
+    // decided before the arguments' #to_s run: they may move $stdout's object
+    let to_err = so == c.vm().stderr.get();
+    let mut out = vec![];
+    if a.is_empty() { out.push(b'\n'); }
+    for i in 0..a.len() { puts_one(c, a.arg(i).v(c), &mut out)?; }
+    if to_err { err_write(&out); } else { out_write(&out); out_check(c)?; }
     Ok(NIL)
-}
+});
 
 fn k_print(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV {
     use crate::builtins::io;
@@ -1732,22 +1736,23 @@ fn k_dir(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
 
 // ---- eval / binding --------------------------------------------------------------------
 
-fn k_eval(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 4)?;
-    let src = expect_str(c, args[0])?;
+cfa!(k_eval, |c, a, _b| {
+    a.check_argc(c, 1, 4)?;
+    let src = expect_str(c, a.arg(0).v(c))?;
     // read before eval_file_line allocates (src may be a #to_str result)
     let (srcb, enc) = (c.str_bytes(src).to_vec(), c.str_enc(src));
-    let bind = if args.len() > 1 { args[1] } else { NIL };
-    if bind != NIL && !crate::builtins::binding::is_binding(c, bind) {
-        return type_err(c, format!("wrong argument type {} (expected binding)", class_name_for_err(c, bind)));
+    let has_bind = a.len() > 1 && a.arg(1).v(c) != NIL;
+    if has_bind && !crate::builtins::binding::is_binding(c, a.arg(1).v(c)) {
+        return type_err(c, format!("wrong argument type {} (expected binding)", class_name_for_err(c, a.arg(1).v(c))));
     }
-    let (file, line) = crate::builtins::binding::eval_file_line(c, args.get(2).copied(), args.get(3).copied())?;
-    if bind != NIL { return crate::builtins::binding::eval_in_binding(c, bind, &srcb, enc, file, line); }
+    let (f, l) = (a.get(2).map(|x| x.v(c)), a.get(3).map(|x| x.v(c)));
+    let (file, line) = crate::builtins::binding::eval_file_line(c, f, l)?;
+    if has_bind { return crate::builtins::binding::eval_in_binding(c, a.arg(1).v(c), &srcb, enc, file, line); }
     let b = crate::builtins::binding::binding_of_caller(c)?;
     // eval_string_with_cref(self, ...): the receiver (Kernel.eval) is self, the locals are the caller's
-    crate::builtins::binding::set_receiver(c, b, slf);
+    crate::builtins::binding::set_receiver(c, b, a.recv().v(c));
     crate::builtins::binding::eval_in_binding(c, b, &srcb, enc, file, line)
-}
+});
 
 fn k_binding(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV { crate::builtins::binding::binding_of_caller(c) }
 
@@ -1763,7 +1768,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_p);
+    cfa_pairs!(k_p, k_puts, k_eval);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);

@@ -783,8 +783,10 @@ fn singleton_class_new(c: &mut Ctx, p: crate::gc::Park<'_>, k: Value) -> Value {
 
 /// rb_singleton_class: a class's metaclass, once exposed, gets its own metaclass (ENSURE_EIGENCLASS).
 pub fn singleton_class_exposed(c: &mut Ctx, v: Value) -> Value {
+    // read before the classes are made: v may move
+    let is_class = v.is_heap() && is_class_or_module(v) && !c.class(v).is_module;
     let k = singleton_class(c, v);
-    if k != NIL && is_class_or_module(v) && !c.class(v).is_module { singleton_class(c, k); }
+    if k != NIL && is_class { singleton_class(c, k); }
     k
 }
 
@@ -1673,11 +1675,15 @@ pub fn make_exception_rb(c: &mut Ctx, klass: Value, msg: &str) -> Value {
 }
 
 pub fn make_name_error(c: &mut Ctx, klass: Value, msg: &str, name: Value, recv: Value) -> RV {
-    let e = make_exception_rb(c, klass, msg);
-    ivar_set_raw(c, e, s::name, name);
-    ivar_set_raw(c, e, s::receiver, recv);
-    let _ = c;
-    Ok(e)
+    // name and receiver in slots while the exception is made (they may move), then the exception too
+    c.park(3, |c, p| {
+        p.set(0, name); p.set(1, recv);
+        let e = make_exception_rb(c, klass, msg);
+        p.set(2, e);
+        ivar_set_raw(c, p.get(2), s::name, p.get(0));
+        ivar_set_raw(c, p.get(2), s::receiver, p.get(1));
+        Ok(p.get(2))
+    })
 }
 
 /// A conservative zone (gc_check): a caller in a precise zone does not root the new exception.
@@ -1729,15 +1735,21 @@ pub fn raise_frozen(c: &mut Ctx, v: Value) -> Esc { crate::gc::conservative(c, |
 fn raise_frozen_body(c: &mut Ctx, v: Value) -> Esc {
     // rb_error_frozen_object: an #inspect that modifies the object gives " ..." (rb_exec_recursive)
     let tag = crate::symbol::intern(b"__frozen_inspect__");
-    let insp = if crate::legacy::recursion_enter(v, tag) {
-        let r = crate::builtins::kernel::inspect_str(c, v);
-        crate::legacy::recursion_leave(v, tag);
-        match r { Ok(s) => s, Err(e) => return e }
-    } else { " ...".into() };
-    let msg = format!("can't modify frozen {}: {}", class_path(c, real_class_of(c, v)), insp);
-    let e = make_exception_rb(c, vm().c_frozen_error.get(), &msg);
-    ivar_set_raw(c, e, s::receiver, v);
-    raise_exc(c, e)
+    // the object in a slot: its #inspect and the exception's allocation may move it
+    c.park_low(2, |c, p| {
+        p.set(0, v);
+        let insp = if crate::legacy::recursion_enter(v, tag) {
+            let r = crate::builtins::kernel::inspect_str(c, v);
+            crate::legacy::recursion_leave(p.get(0), tag);
+            match r { Ok(s) => s, Err(e) => return e }
+        } else { " ...".into() };
+        let k = real_class_of(c, p.get(0));
+        let msg = format!("can't modify frozen {}: {}", class_path(c, k), insp);
+        let e = make_exception_rb(c, vm().c_frozen_error.get(), &msg);
+        p.set(1, e);
+        ivar_set_raw(c, p.get(1), s::receiver, p.get(0));
+        raise_exc(c, p.get(1))
+    })
 }
 
 #[inline]
