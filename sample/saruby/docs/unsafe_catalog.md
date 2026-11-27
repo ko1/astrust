@@ -1386,7 +1386,7 @@ Trial: `2026-11-23-saruby-ic-borrow` (base `b459991`, commit `f507c19`). A node'
 @ref cache across calls; a re-entered dispatch of the same node made a second `&mut` while the first was live.
 A detector build (each DISPATCH of a kind with @ref counts the node's live dispatches) found re-entry in 119 of
 1896 t/hand files (`--plain`): node_call 76, node_call_blk 51, node_yield 25, node_call_x 21, node_opt_ltlt 5,
-node_opt_eq 3, node_opt_aref 2, node_call_kw 2, node_send_sym 2, node_iasgn 1 (FrozenError's message runs
+node_opt_eq 3, node_opt_aref 2, node_call_kw 2, node_send_sym 2, node_ivar_set 1 (FrozenError's message runs
 `#inspect`, which runs the same `@x = ..`). It was miscompiled, not only unsound: `call_spec_out` reused the
 pre-call `cc.klass` after a re-entered call had refilled the cache, so an AOT site ran B#f for an A (bug table
 row 44; correct with `-Zmutable-noalias=no`, which isolates the cause).

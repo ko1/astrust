@@ -277,7 +277,7 @@ disables).  `SARUBY_AOT_VERBOSE=1` shows the rustc command.
   item names and its baked operands (`@bake` values, speculated callees), so two sites with one hash
   that saw different things get their own code; only `SD_<hash>` (the dispatcher swap) is by hash alone.
 * **Baked facts are hints.**  A `@bake` operand records what the interpreter saw at a site: the
-  ivar slot (`slot`, node_ivar / node_iasgn / node_ivar_arith), the operand kinds of an operator
+  ivar slot (`slot`, node_ivar_get / node_ivar_set / node_ivar_arith), the operand kinds of an operator
   besides fixnums (`ty`, from the site's `TyFb`), the callee kind of a call.  Baked items are named
   by the tree's hash and are not rewritten when another program reuses them, so the code tests
   each fact at run time (the slot against the site's cache) or keeps a complete out-of-line path

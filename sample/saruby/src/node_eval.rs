@@ -221,14 +221,14 @@ pub fn EVAL_node_str(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
+pub fn EVAL_node_str_chilled(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32) -> RV {
     Ok(c.str_new_chilled(s, enc as u8, FL_CHILLED))
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_str_frozen(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_fstr(c, s, enc, lc))
 }
@@ -236,7 +236,7 @@ pub fn EVAL_node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc: &Li
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_str_freeze_lit(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { if !c.redef_any(R_STR_FREEZE | R_STR_UMINUS) { return Ok(v); } }
     Ok(srb_fstr_recv(c, s, enc, um, lc))
 }
@@ -282,7 +282,7 @@ pub fn EVAL_node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s: Value) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_regex(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc: &LitCache) -> RV {
+pub fn EVAL_node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     srb_regex_lit(c, src, opts, lc)
 }
@@ -298,7 +298,7 @@ pub fn EVAL_node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s: Value, opts: u32, on
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
+pub fn EVAL_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_biglit(c, digits, lc))
 }
@@ -371,7 +371,7 @@ pub fn EVAL_node_hash<D_items: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, items:
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_range(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool) -> RV {
+pub fn EVAL_node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool) -> RV {
     srb_range_new(c, b, e, excl)
 }
 
@@ -420,7 +420,7 @@ pub fn EVAL_node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache, slot: u32) -> RV {
+pub fn EVAL_node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache, slot: u32) -> RV {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() {
         if let Some(ivs) = c.obj_ivars(slf) {
@@ -439,7 +439,7 @@ pub fn EVAL_node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarCache
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_iasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, ic: &IvarCache, slot: u32) -> RV {
+pub fn EVAL_node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, ic: &IvarCache, slot: u32) -> RV {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
         if let Some(ivs) = c.obj_ivars_mut(slf) {
@@ -488,14 +488,14 @@ pub fn EVAL_node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cvar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
+pub fn EVAL_node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
     srb_cvar_get(c, name)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cvasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
+pub fn EVAL_node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
     srb_cvar_set(c, name, v)
 }
 
@@ -528,7 +528,7 @@ pub fn EVAL_node_top_const<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr,
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cdecl<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
     srb_cdecl(c, NIL, name, v)
 }
@@ -536,7 +536,7 @@ pub fn EVAL_node_cdecl<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp:
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cdecl_path<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set_on<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, v: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
     srb_cdecl_path(c, parent, name, v)
 }
@@ -558,7 +558,7 @@ pub fn EVAL_node_nth_ref(c: &mut Ctx, n: NodePtr, fp: Fp, nth: u32) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_back_ref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32) -> RV {
+pub fn EVAL_node_backref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32) -> RV {
     srb_back_ref(c, kind)
 }
 
@@ -615,27 +615,27 @@ pub fn EVAL_node_if<D_cond: Disp, D_then_b: Disp, D_else_b: Disp>(c: &mut Ctx, n
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_and<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> RV {
-    let v = <D_a as Disp>::call(c, a, fp)?;
-    if v.falsy() { Ok(v) } else { <D_b as Disp>::call(c, b, fp) }
+pub fn EVAL_node_and<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> RV {
+    let v = <D_lhs as Disp>::call(c, lhs, fp)?;
+    if v.falsy() { Ok(v) } else { <D_rhs as Disp>::call(c, rhs, fp) }
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_and<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> Result<bool, Esc> {
-    if <D_a as Disp>::test(c, a, fp)? { <D_b as Disp>::test(c, b, fp) } else { Ok(false) }
+pub fn EVAL_TEST_node_and<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> Result<bool, Esc> {
+    if <D_lhs as Disp>::test(c, lhs, fp)? { <D_rhs as Disp>::test(c, rhs, fp) } else { Ok(false) }
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_or<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> RV {
-    let v = <D_a as Disp>::call(c, a, fp)?;
-    if v.truthy() { Ok(v) } else { <D_b as Disp>::call(c, b, fp) }
+pub fn EVAL_node_or<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> RV {
+    let v = <D_lhs as Disp>::call(c, lhs, fp)?;
+    if v.truthy() { Ok(v) } else { <D_rhs as Disp>::call(c, rhs, fp) }
 }
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_TEST_node_or<D_a: Disp, D_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, a: NodePtr, b: NodePtr) -> Result<bool, Esc> {
-    if <D_a as Disp>::test(c, a, fp)? { Ok(true) } else { <D_b as Disp>::test(c, b, fp) }
+pub fn EVAL_TEST_node_or<D_lhs: Disp, D_rhs: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NodePtr, rhs: NodePtr) -> Result<bool, Esc> {
+    if <D_lhs as Disp>::test(c, lhs, fp)? { Ok(true) } else { <D_rhs as Disp>::test(c, rhs, fp) }
 }
 
 
@@ -1609,7 +1609,7 @@ pub fn EVAL_node_def(c: &mut Ctx, n: NodePtr, fp: Fp, mid: Sym, body: IseqRef) -
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_sdef(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, mid: Sym, body: IseqRef) -> RV {
+pub fn EVAL_node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, mid: Sym, body: IseqRef) -> RV {
     srb_sdef(c, recv, mid, body)
 }
 

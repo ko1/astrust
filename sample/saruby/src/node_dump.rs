@@ -41,18 +41,18 @@ fn DUMP_node_str(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cstr(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cstr_struct>(n);
-    out.push_str("(node_cstr");
+fn DUMP_node_str_chilled(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_str_chilled_struct>(n);
+    out.push_str("(node_str_chilled");
     out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.s)));
     out.push(' '); out.push_str(&format!("{:?}", u.enc));
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_fstr(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_fstr_struct>(n);
-    out.push_str("(node_fstr");
+fn DUMP_node_str_frozen(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_str_frozen_struct>(n);
+    out.push_str("(node_str_frozen");
     out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.s)));
     out.push(' '); out.push_str(&format!("{:?}", u.enc));
     out.push(' '); out.push_str("<lc>");
@@ -60,9 +60,9 @@ fn DUMP_node_fstr(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_fstr_recv(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_fstr_recv_struct>(n);
-    out.push_str("(node_fstr_recv");
+fn DUMP_node_str_freeze_lit(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_str_freeze_lit_struct>(n);
+    out.push_str("(node_str_freeze_lit");
     out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.s)));
     out.push(' '); out.push_str(&format!("{:?}", u.enc));
     out.push(' '); out.push_str(&format!("{:?}", u.um));
@@ -97,9 +97,9 @@ fn DUMP_node_dsym(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_regex(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_regex_struct>(n);
-    out.push_str("(node_regex");
+fn DUMP_node_regexp(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_regexp_struct>(n);
+    out.push_str("(node_regexp");
     out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.src)));
     out.push(' '); out.push_str(&format!("{:?}", u.opts));
     out.push(' '); out.push_str("<lc>");
@@ -118,9 +118,9 @@ fn DUMP_node_dregex(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_biglit(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_biglit_struct>(n);
-    out.push_str("(node_biglit");
+fn DUMP_node_bignum(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_bignum_struct>(n);
+    out.push_str("(node_bignum");
     out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.digits)));
     out.push(' '); out.push_str("<lc>");
     out.push(')');
@@ -153,9 +153,9 @@ fn DUMP_node_hash(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_range(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_range_struct>(n);
-    out.push_str("(node_range");
+fn DUMP_node_range_new(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_range_new_struct>(n);
+    out.push_str("(node_range_new");
     out.push(' '); dump_node(out, u.b);
     out.push(' '); dump_node(out, u.e);
     out.push(' '); out.push_str(&format!("{:?}", u.excl));
@@ -210,9 +210,9 @@ fn DUMP_node_dvar_set(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_ivar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_ivar_struct>(n);
-    out.push_str("(node_ivar");
+fn DUMP_node_ivar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_ivar_get_struct>(n);
+    out.push_str("(node_ivar_get");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); out.push_str("<ic>");
     out.push(' '); 
@@ -220,9 +220,9 @@ fn DUMP_node_ivar(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_iasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_iasgn_struct>(n);
-    out.push_str("(node_iasgn");
+fn DUMP_node_ivar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_ivar_set_struct>(n);
+    out.push_str("(node_ivar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(' '); out.push_str("<ic>");
@@ -262,17 +262,17 @@ fn DUMP_node_gasgn(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cvar(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cvar_struct>(n);
-    out.push_str("(node_cvar");
+fn DUMP_node_cvar_get(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_cvar_get_struct>(n);
+    out.push_str("(node_cvar_get");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(')');
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cvasgn(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cvasgn_struct>(n);
-    out.push_str("(node_cvasgn");
+fn DUMP_node_cvar_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_cvar_set_struct>(n);
+    out.push_str("(node_cvar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(')');
@@ -308,9 +308,9 @@ fn DUMP_node_top_const(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cdecl(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cdecl_struct>(n);
-    out.push_str("(node_cdecl");
+fn DUMP_node_const_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_const_set_struct>(n);
+    out.push_str("(node_const_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
@@ -318,9 +318,9 @@ fn DUMP_node_cdecl(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cdecl_path(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cdecl_path_struct>(n);
-    out.push_str("(node_cdecl_path");
+fn DUMP_node_const_set_on(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_const_set_on_struct>(n);
+    out.push_str("(node_const_set_on");
     out.push(' '); dump_node(out, u.parent);
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
@@ -345,9 +345,9 @@ fn DUMP_node_nth_ref(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_back_ref(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_back_ref_struct>(n);
-    out.push_str("(node_back_ref");
+fn DUMP_node_backref(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_backref_struct>(n);
+    out.push_str("(node_backref");
     out.push(' '); out.push_str(&format!("{:?}", u.kind));
     out.push(')');
 }
@@ -411,8 +411,8 @@ fn DUMP_node_if(out: &mut String, n: NodePtr) {
 fn DUMP_node_and(out: &mut String, n: NodePtr) {
     let u = node_u::<node_and_struct>(n);
     out.push_str("(node_and");
-    out.push(' '); dump_node(out, u.a);
-    out.push(' '); dump_node(out, u.b);
+    out.push(' '); dump_node(out, u.lhs);
+    out.push(' '); dump_node(out, u.rhs);
     out.push(')');
 }
 
@@ -420,8 +420,8 @@ fn DUMP_node_and(out: &mut String, n: NodePtr) {
 fn DUMP_node_or(out: &mut String, n: NodePtr) {
     let u = node_u::<node_or_struct>(n);
     out.push_str("(node_or");
-    out.push(' '); dump_node(out, u.a);
-    out.push(' '); dump_node(out, u.b);
+    out.push(' '); dump_node(out, u.lhs);
+    out.push(' '); dump_node(out, u.rhs);
     out.push(')');
 }
 
@@ -1014,9 +1014,9 @@ fn DUMP_node_def(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_sdef(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_sdef_struct>(n);
-    out.push_str("(node_sdef");
+fn DUMP_node_singleton_def(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_singleton_def_struct>(n);
+    out.push_str("(node_singleton_def");
     out.push(' '); dump_node(out, u.recv);
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.mid));
     out.push(' '); out.push_str("<body>");

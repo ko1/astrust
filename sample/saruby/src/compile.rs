@@ -710,14 +710,14 @@ impl<'a> Compiler<'a> {
             }
             Kind::StringNode { unescaped } => {
                 let enc = self.lit_enc(n.flags);
-                if n.flags & pa::STRING_FLAGS_FROZEN != 0 { ALLOC_node_fstr(lstr(unescaped), enc) }
+                if n.flags & pa::STRING_FLAGS_FROZEN != 0 { ALLOC_node_str_frozen(lstr(unescaped), enc) }
                 else if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(unescaped), enc) }
-                else { ALLOC_node_cstr(lstr(unescaped), enc) }
+                else { ALLOC_node_str_chilled(lstr(unescaped), enc) }
             }
             Kind::XStringNode { unescaped } => {
                 // the command is a frozen literal (putobject)
                 let enc = self.lit_enc(n.flags);
-                let s = ALLOC_node_fstr(lstr(unescaped), enc);
+                let s = ALLOC_node_str_frozen(lstr(unescaped), enc);
                 self.fcall("`", vec![s], line)
             }
             Kind::InterpolatedXStringNode { parts } => {
@@ -728,7 +728,7 @@ impl<'a> Compiler<'a> {
             Kind::InterpolatedStringNode { parts } => {
                 // "a" "b": one chilled literal, as CRuby
                 if n.flags & (pa::INTERPOLATED_STRING_NODE_FLAGS_FROZEN | pa::INTERPOLATED_STRING_NODE_FLAGS_MUTABLE) == 0 {
-                    if let Some((b, enc)) = self.static_concat(parts) { return ALLOC_node_cstr(lstr(&b), enc); }
+                    if let Some((b, enc)) = self.static_concat(parts) { return ALLOC_node_str_chilled(lstr(&b), enc); }
                 }
                 let d = self.dstr(parts);
                 if n.flags & pa::INTERPOLATED_STRING_NODE_FLAGS_FROZEN != 0 { self.call_node(d, s::freeze, vec![], 0, line) } else { d }
@@ -740,7 +740,7 @@ impl<'a> Compiler<'a> {
                 ALLOC_node_dregex(d, regex_opts(n.flags, self.src_enc), n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0)
             }
             Kind::MatchLastLineNode { unescaped } => {
-                let re = ALLOC_node_regex(lstr(unescaped), regex_opts(n.flags, self.src_enc));
+                let re = ALLOC_node_regexp(lstr(unescaped), regex_opts(n.flags, self.src_enc));
                 let ll = ALLOC_node_gvar(intern(b"$_"));
                 self.call_node(re, s::match_op, vec![ll], 0, line)
             }
@@ -761,11 +761,11 @@ impl<'a> Compiler<'a> {
                 if let (Some(a), Some(b)) = (lit(left), lit(right)) { if !(a == NIL && b == NIL) || true { return ALLOC_node_range_lit(a, b, excl); } }
                 let a = match left { Some(x) => self.c(x), None => ALLOC_node_lit(NIL) };
                 let b = match right { Some(x) => self.c(x), None => ALLOC_node_lit(NIL) };
-                ALLOC_node_range(a, b, excl)
+                ALLOC_node_range_new(a, b, excl)
             }
             Kind::SourceFileNode { filepath } => {
                 let e = file_enc(self.file) as u32;
-                if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(filepath), e) } else { ALLOC_node_cstr(lstr(filepath), e) }
+                if n.flags & pa::STRING_FLAGS_MUTABLE != 0 { ALLOC_node_str(lstr(filepath), e) } else { ALLOC_node_str_chilled(lstr(filepath), e) }
             }
             Kind::SourceLineNode => ALLOC_node_lit(Value::fix(line as i32 as i64)),
             Kind::SourceEncodingNode => {
@@ -798,8 +798,8 @@ impl<'a> Compiler<'a> {
                 let w = self.var_write(nm, *depth, v);
                 ALLOC_node_and(r, w)
             }
-            Kind::InstanceVariableReadNode { name } => ALLOC_node_ivar(self.ivname(*name)),
-            Kind::InstanceVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_iasgn(self.ivname(*name), v) }
+            Kind::InstanceVariableReadNode { name } => ALLOC_node_ivar_get(self.ivname(*name)),
+            Kind::InstanceVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_ivar_set(self.ivname(*name), v) }
             Kind::InstanceVariableOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name);
                 let op = self.cst(*binary_operator);
@@ -809,18 +809,18 @@ impl<'a> Compiler<'a> {
                     let v = self.c(value);
                     ALLOC_node_ivar_arith(nm, op == s::minus, v, line)
                 } else {
-                    let r = ALLOC_node_ivar(nm); let v = self.c(value);
+                    let r = ALLOC_node_ivar_get(nm); let v = self.c(value);
                     let e = self.binop(r, op, v, line);
-                    ALLOC_node_iasgn(nm, e)
+                    ALLOC_node_ivar_set(nm, e)
                 }
             }
             Kind::InstanceVariableOrWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_or(ALLOC_node_ivar(nm), ALLOC_node_iasgn(nm, v))
+                ALLOC_node_or(ALLOC_node_ivar_get(nm), ALLOC_node_ivar_set(nm, v))
             }
             Kind::InstanceVariableAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_ivar(nm), ALLOC_node_iasgn(nm, v))
+                ALLOC_node_and(ALLOC_node_ivar_get(nm), ALLOC_node_ivar_set(nm, v))
             }
             Kind::GlobalVariableReadNode { name } => { let nm = self.cst(*name); let r = ALLOC_node_gvar(nm); if gvar_warns(nm) { ALLOC_node_line(line, r) } else { r } }
             Kind::GlobalVariableWriteNode { name, value } => {
@@ -843,40 +843,40 @@ impl<'a> Compiler<'a> {
                 let nm = self.cst(*name); let v = self.c(value);
                 ALLOC_node_and(ALLOC_node_gvar(nm), ALLOC_node_gasgn(nm, v))
             }
-            Kind::ClassVariableReadNode { name } => ALLOC_node_cvar(self.cst(*name)),
-            Kind::ClassVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cvasgn(self.cst(*name), v) }
+            Kind::ClassVariableReadNode { name } => ALLOC_node_cvar_get(self.cst(*name)),
+            Kind::ClassVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cvar_set(self.cst(*name), v) }
             Kind::ClassVariableOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name);
-                let r = ALLOC_node_cvar(nm); let v = self.c(value);
+                let r = ALLOC_node_cvar_get(nm); let v = self.c(value);
                 let e = self.binop(r, self.cst(*binary_operator), v, line);
-                ALLOC_node_cvasgn(nm, e)
+                ALLOC_node_cvar_set(nm, e)
             }
             Kind::ClassVariableOrWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
                 let d = ALLOC_node_defined(DEF_CVAR, nm, ALLOC_node_lit(NIL));
-                let cond = ALLOC_node_and(d, ALLOC_node_cvar(nm));
-                ALLOC_node_or(cond, ALLOC_node_cvasgn(nm, v))
+                let cond = ALLOC_node_and(d, ALLOC_node_cvar_get(nm));
+                ALLOC_node_or(cond, ALLOC_node_cvar_set(nm, v))
             }
             Kind::ClassVariableAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_cvar(nm), ALLOC_node_cvasgn(nm, v))
+                ALLOC_node_and(ALLOC_node_cvar_get(nm), ALLOC_node_cvar_set(nm, v))
             }
             Kind::ConstantReadNode { name } => ALLOC_node_const(self.cst(*name), line),
-            Kind::ConstantWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cdecl(self.cst(*name), v, line) }
+            Kind::ConstantWriteNode { name, value } => { let v = self.c(value); ALLOC_node_const_set(self.cst(*name), v, line) }
             Kind::ConstantOrWriteNode { name, value } => {
                 // defined?(C) && C || (C = v): a nil constant is overwritten
                 let nm = self.cst(*name); let v = self.c(value);
                 let d = ALLOC_node_defined(DEF_CONST, nm, ALLOC_node_lit(NIL));
-                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_const(nm, line), ALLOC_node_lit(NIL)), ALLOC_node_cdecl(nm, v, line))
+                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_const(nm, line), ALLOC_node_lit(NIL)), ALLOC_node_const_set(nm, v, line))
             }
             Kind::ConstantAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_const(nm, line), ALLOC_node_cdecl(nm, v, line))
+                ALLOC_node_and(ALLOC_node_const(nm, line), ALLOC_node_const_set(nm, v, line))
             }
             Kind::ConstantOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name); let v = self.c(value);
                 let e = self.binop(ALLOC_node_const(nm, line), self.cst(*binary_operator), v, line);
-                ALLOC_node_cdecl(nm, e, line)
+                ALLOC_node_const_set(nm, e, line)
             }
             Kind::ConstantPathNode { parent, name } => {
                 let nm = self.cst(name.unwrap_or(0));
@@ -914,7 +914,7 @@ impl<'a> Compiler<'a> {
             Kind::BackReferenceReadNode { name } => {
                 let nm = &self.pr.constants[*name as usize];
                 let k = match nm.as_slice() { b"$&" => 0, b"$`" => 1, b"$'" => 2, b"$+" => 3, _ => 0 };
-                ALLOC_node_back_ref(k)
+                ALLOC_node_backref(k)
             }
             // prism gives 0 for a number too large to be a group
             Kind::NumberedReferenceReadNode { number } => if *number == 0 { ALLOC_node_lit(NIL) } else { ALLOC_node_nth_ref(*number) },
@@ -1118,7 +1118,7 @@ impl<'a> Compiler<'a> {
                 let nm = self.cst(*name);
                 let is = self.compile_def(n, nm, parameters.as_deref(), body.as_deref(), locals, line);
                 let d = match receiver {
-                    Some(r) => { let rv = self.c(r); ALLOC_node_sdef(rv, nm, is) }
+                    Some(r) => { let rv = self.c(r); ALLOC_node_singleton_def(rv, nm, is) }
                     None => ALLOC_node_def(nm, is),
                 };
                 ALLOC_node_line(line, d)
@@ -1210,7 +1210,7 @@ impl<'a> Compiler<'a> {
             if v.neg && x == (1u64 << 62) { return ALLOC_node_lit(Value::fix(FIXNUM_MIN)); }
         }
         let s = crate::bignum::BigInt::from_words(v.neg, &v.words).to_string_radix(10);
-        ALLOC_node_biglit(lstr(s.as_bytes()))
+        ALLOC_node_bignum(lstr(s.as_bytes()))
     }
 
     fn dstr(&mut self, parts: &[PNode]) -> NodePtr {
@@ -1218,12 +1218,12 @@ impl<'a> Compiler<'a> {
         self.dstr_parts(parts, &mut v);
         // buffer size guess: the literal bytes plus a little per interpolated value
         let cap: usize = v.iter().map(|&n| unsafe {
-            if std::ptr::eq((*n).head.kind, &KIND_node_fstr) { let s: Str = (*(n as *mut NodeOf<node_fstr_struct>)).u.s; s.len() } else { 12 }
+            if std::ptr::eq((*n).head.kind, &KIND_node_str_frozen) { let s: Str = (*(n as *mut NodeOf<node_str_frozen_struct>)).u.s; s.len() } else { 12 }
         }).sum();
         // short results start inside the object slot (spilling copies at most 23 bytes)
         let cap = if cap <= 48 { 0 } else { cap.min(4096) };
         // rb_str_concat_literals: a result of 2+ parts starting with an interpolation takes the first part's encoding (flag 0x100)
-        let lead = v.len() >= 2 && !std::ptr::eq(crate::node::node_kind(v[0]), &KIND_node_fstr);
+        let lead = v.len() >= 2 && !std::ptr::eq(crate::node::node_kind(v[0]), &KIND_node_str_frozen);
         ALLOC_node_dstr(leak(v), self.src_enc | if lead { 0x100 } else { 0 }, cap as u32)
     }
     /// Bytes of an all-literal string concatenation whose parts share one encoding.
@@ -1242,11 +1242,11 @@ impl<'a> Compiler<'a> {
             match &p.kind {
                 Kind::StringNode { unescaped } => {
                     let enc = self.lit_enc(p.flags);
-                    v.push(ALLOC_node_fstr(lstr(unescaped), enc))
+                    v.push(ALLOC_node_str_frozen(lstr(unescaped), enc))
                 }
                 Kind::InterpolatedStringNode { parts } => {
                     // a lone "#{x}" is a UTF-8 String of its own in CRuby
-                    if parts.len() == 1 && !matches!(parts[0].kind, Kind::StringNode { .. }) { v.push(ALLOC_node_fstr(lstr(b""), self.src_enc as u32)); }
+                    if parts.len() == 1 && !matches!(parts[0].kind, Kind::StringNode { .. }) { v.push(ALLOC_node_str_frozen(lstr(b""), self.src_enc as u32)); }
                     self.dstr_parts(parts, v)
                 }
                 // srb_dstr_append converts (no intermediate String for Integers)
@@ -1358,18 +1358,18 @@ impl<'a> Compiler<'a> {
                 let sl = self.hidden_slot();
                 let pv = self.c(p);
                 let rd = ALLOC_node_const_path(ALLOC_node_lvar_get(sl), nm, line);
-                ((Some(ALLOC_node_lvar_set(sl, pv)), Some(sl), nm), rd, Box::new(move |v| ALLOC_node_cdecl_path(ALLOC_node_lvar_get(sl), nm, v, line)))
+                ((Some(ALLOC_node_lvar_set(sl, pv)), Some(sl), nm), rd, Box::new(move |v| ALLOC_node_const_set_on(ALLOC_node_lvar_get(sl), nm, v, line)))
             }
             _ => {
                 let nm = match &t.kind { Kind::ConstantPathNode { name, .. } => self.cst(name.unwrap_or(0)), _ => Sym(0) };
                 let rd = self.cpath_read(t, line);
-                ((None, None, nm), rd, Box::new(move |v| ALLOC_node_cdecl_path(ALLOC_node_lit(UNDEF), nm, v, line)))
+                ((None, None, nm), rd, Box::new(move |v| ALLOC_node_const_set_on(ALLOC_node_lit(UNDEF), nm, v, line)))
             }
         }
     }
     fn cpath_write(&mut self, target: &PNode, v: NodePtr, line: u32) -> NodePtr {
         let (p, nm) = self.cpath_parts(target);
-        ALLOC_node_cdecl_path(p, nm, v, line)
+        ALLOC_node_const_set_on(p, nm, v, line)
     }
 
     // ---- calls ---------------------------------------------------------------------------
@@ -1538,7 +1538,7 @@ impl<'a> Compiler<'a> {
             // "lit".freeze / -"lit": the receiver is the interned literal
             Some(PNode { kind: Kind::StringNode { unescaped }, flags: rf, .. }) if args.is_empty() && block.is_none() && (mid == s::freeze || mid == s::uminus) => {
                 let enc = self.lit_enc(*rf);
-                ALLOC_node_fstr_recv(lstr(unescaped), enc, (mid == s::uminus) as u32)
+                ALLOC_node_str_freeze_lit(lstr(unescaped), enc, (mid == s::uminus) as u32)
             }
             Some(r) => self.c(r),
             None => ALLOC_node_self(),
@@ -1754,13 +1754,13 @@ impl<'a> Compiler<'a> {
             Kind::LocalVariableTargetNode { name, depth } => { let nm = self.cst(*name); self.var_write(nm, *depth, v) }
             Kind::LocalVariableReadNode { name, depth } => { let nm = self.cst(*name); self.var_write(nm, *depth, v) }
             Kind::RequiredParameterNode { name } => { let nm = self.cst(*name); self.var_write(nm, 0, v) }
-            Kind::InstanceVariableTargetNode { name } => ALLOC_node_iasgn(self.cst(*name), v),
+            Kind::InstanceVariableTargetNode { name } => ALLOC_node_ivar_set(self.cst(*name), v),
             Kind::GlobalVariableTargetNode { name } => ALLOC_node_gasgn(self.cst(*name), v),
-            Kind::ClassVariableTargetNode { name } => ALLOC_node_cvasgn(self.cst(*name), v),
-            Kind::ConstantTargetNode { name } => ALLOC_node_cdecl(self.cst(*name), v, line),
+            Kind::ClassVariableTargetNode { name } => ALLOC_node_cvar_set(self.cst(*name), v),
+            Kind::ConstantTargetNode { name } => ALLOC_node_const_set(self.cst(*name), v, line),
             Kind::ConstantPathTargetNode { parent: Some(p), name } => {
                 let pv = self.hoisted(p, &mut pre);
-                ALLOC_node_cdecl_path(pv, self.cst(name.unwrap_or(0)), v, line)
+                ALLOC_node_const_set_on(pv, self.cst(name.unwrap_or(0)), v, line)
             }
             Kind::ConstantPathTargetNode { .. } => self.cpath_write(t, v, line),
             Kind::CallTargetNode { receiver, name } => {
@@ -2583,18 +2583,18 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
 fn has_lit_cache(body: NodePtr) -> bool {
-    !all_kinds(body, &|w| !matches!(w, "node_fstr" | "node_fstr_recv" | "node_regex" | "node_dregex" | "node_biglit" | "node_range_lit"))
+    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_dregex" | "node_bignum" | "node_range_lit"))
 }
 
 /// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
 fn leaf_body(body: NodePtr) -> bool {
-    all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar_get" | "node_ivar" | "node_block" | "node_if" | "node_and" | "node_or"))
+    all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar_get" | "node_ivar_get" | "node_block" | "node_if" | "node_and" | "node_or"))
 }
 
 /// No call site in the body (operators call only on their slow path; node_opt_not is not in the set, as node_not was not).
 fn nocall_body(body: NodePtr) -> bool {
     all_kinds(body, &|w| (w.starts_with("node_opt_") && w != "node_opt_not") || matches!(w, "node_self" | "node_lit" | "node_lvar_get"
-        | "node_lvar_set" | "node_ivar" | "node_iasgn" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
+        | "node_lvar_set" | "node_ivar_get" | "node_ivar_set" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
 }
 
 /// A loop whose condition reads only variables, literals, constants and operators, one of the variables
@@ -2688,7 +2688,7 @@ impl<'a> Compiler<'a> {
                 if let Some(m) = e { self.errors.push(format!("{}:{}: {}", self.file, line, m)); self.rx_error = true; }
             }
         }
-        ALLOC_node_regex(s, opts)
+        ALLOC_node_regexp(s, opts)
     }
 }
 

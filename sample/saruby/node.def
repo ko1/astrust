@@ -56,13 +56,13 @@ node_str(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
 
 // a string literal without a frozen_string_literal comment: chilled (4.0)
 NODE_DEF
-node_cstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
+node_str_chilled(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32)
 {
     Ok(c.str_new_chilled(s, enc as u8, FL_CHILLED))
 }
 
 NODE_DEF
-node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
+node_str_frozen(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_fstr(c, s, enc, lc))
@@ -70,7 +70,7 @@ node_fstr(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, lc@ref: LitCache)
 
 // the receiver of "lit".freeze (um 0) / -"lit" (um 1): a fresh String once that method is redefined, as opt_str_freeze
 NODE_DEF
-node_fstr_recv(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc@ref: LitCache)
+node_str_freeze_lit(c: &mut Ctx, n: NodePtr, fp: Fp, s: Str, enc: u32, um: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { if !c.redef_any(R_STR_FREEZE | R_STR_UMINUS) { return Ok(v); } }
     Ok(srb_fstr_recv(c, s, enc, um, lc))
@@ -112,7 +112,7 @@ node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value)
 }
 
 NODE_DEF
-node_regex(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCache)
+node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     srb_regex_lit(c, src, opts, lc)
@@ -126,7 +126,7 @@ node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value, opts: u32, once: bo
 }
 
 NODE_DEF
-node_biglit(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
+node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_biglit(c, digits, lc))
@@ -197,7 +197,7 @@ node_hash(c: &mut Ctx, n: NodePtr, fp: Fp, items: NODES, kinds: Str)
 }
 
 NODE_DEF
-node_range(c: &mut Ctx, n: NodePtr, fp: Fp, b@child: Value, e@child: Value, excl: bool)
+node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b@child: Value, e@child: Value, excl: bool)
 {
     srb_range_new(c, b, e, excl)
 }
@@ -245,7 +245,7 @@ node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, val@child: V
 // so which slot is known there; a stale one only sends the site out of line.  The slot is part of
 // the SD's name (profile_node): a program with another ivar order gets its own SD.
 NODE_DEF
-node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() {
@@ -263,7 +263,7 @@ node_ivar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slot@ba
 }
 
 NODE_DEF
-node_iasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
@@ -310,13 +310,13 @@ node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
 }
 
 NODE_DEF
-node_cvar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
+node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 {
     srb_cvar_get(c, name)
 }
 
 NODE_DEF
-node_cvasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
+node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
 {
     srb_cvar_set(c, name, v)
 }
@@ -345,14 +345,14 @@ node_top_const(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, line@hole: u32)
 }
 
 NODE_DEF
-node_cdecl(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, line@hole: u32)
+node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl(c, NIL, name, v)
 }
 
 NODE_DEF
-node_cdecl_path(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, v@child: Value, line@hole: u32)
+node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, v@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl_path(c, parent, name, v)
@@ -371,7 +371,7 @@ node_nth_ref(c: &mut Ctx, n: NodePtr, fp: Fp, nth: u32)
 }
 
 NODE_DEF
-node_back_ref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32)
+node_backref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32)
 {
     srb_back_ref(c, kind)
 }
@@ -429,25 +429,25 @@ node_if(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, then_b: NODE, else_b: NODE)
 }
 
 NODE_DEF
-node_and(c: &mut Ctx, n: NodePtr, fp: Fp, a: NODE, b: NODE)
+node_and(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NODE, rhs: NODE)
 {
-    let v = EVAL_ARG!(c, a)?;
-    if v.falsy() { Ok(v) } else { EVAL_ARG!(c, b) }
+    let v = EVAL_ARG!(c, lhs)?;
+    if v.falsy() { Ok(v) } else { EVAL_ARG!(c, rhs) }
 }
 NODE_TEST
 {
-    if EVAL_TEST!(c, a)? { EVAL_TEST!(c, b) } else { Ok(false) }
+    if EVAL_TEST!(c, lhs)? { EVAL_TEST!(c, rhs) } else { Ok(false) }
 }
 
 NODE_DEF
-node_or(c: &mut Ctx, n: NodePtr, fp: Fp, a: NODE, b: NODE)
+node_or(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NODE, rhs: NODE)
 {
-    let v = EVAL_ARG!(c, a)?;
-    if v.truthy() { Ok(v) } else { EVAL_ARG!(c, b) }
+    let v = EVAL_ARG!(c, lhs)?;
+    if v.truthy() { Ok(v) } else { EVAL_ARG!(c, rhs) }
 }
 NODE_TEST
 {
-    if EVAL_TEST!(c, a)? { Ok(true) } else { EVAL_TEST!(c, b) }
+    if EVAL_TEST!(c, lhs)? { Ok(true) } else { EVAL_TEST!(c, rhs) }
 }
 
 // [a, b, ...].max / .min of a literal built at run time: CRuby's opt_newarray_send (each element
@@ -1384,7 +1384,7 @@ node_def(c: &mut Ctx, n: NodePtr, fp: Fp, mid: Sym, body: IseqRef)
 }
 
 NODE_DEF
-node_sdef(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, mid: Sym, body: IseqRef)
+node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, mid: Sym, body: IseqRef)
 {
     srb_sdef(c, recv, mid, body)
 }

@@ -60,12 +60,12 @@ and sit on paths that are already slow:
 | constant assignment of a non-shareable value | `srb_cdecl`, `Module#const_set` |
 | global variables except the Ractor-local ones (`$~ $_ $! $@ $1.. $stdout $stderr $stdin $> $/ $VERBOSE $DEBUG $$ $? ...`) | `srb_gvar_get / set` (node_gvar is always a call), `global_variables` |
 | class variables | `srb_cvar_get / set`, `class_variable_get / set` |
-| class / module ivars: non-shareable read, any write | writes: `srb_ivar_set`; reads: attr reader on a singleton class (`ractor::attr_get`, out of line from `invoke_untraced`; the attr fast path is for plain objects only) and `instance_variable_get` raise at once. `@x` itself (node_ivar's miss path: a class's ivars never hit the object cache) is `&Ctx -> Value` and cannot raise: it records the read and sets the interrupt bit, so the error is raised at the Ractor's next check point (the next call site, loop back edge, or the end of its block), before the value reaches a method call. Making that path return `RV` cost poly 1.4-2 % (baked code) |
+| class / module ivars: non-shareable read, any write | writes: `srb_ivar_set`; reads: attr reader on a singleton class (`ractor::attr_get`, out of line from `invoke_untraced`; the attr fast path is for plain objects only) and `instance_variable_get` raise at once. `@x` itself (node_ivar_get's miss path: a class's ivars never hit the object cache) is `&Ctx -> Value` and cannot raise: it records the read and sets the interrupt bit, so the error is raised at the Ractor's next check point (the next call site, loop back edge, or the end of its block), before the value reaches a method call. Making that path return `RV` cost poly 1.4-2 % (baked code) |
 
 ## Cost (trial `2026-11-23-saruby-ractor`, instruction counts, CODEGEN_UNITS=1)
 
 The 15 icount benchmarks, interp and AOT, startup and optcarrot are in the trial's README. What did not
-fit the 0.3 % budget and was changed: an `RV` from node_ivar's miss path (poly AOT +2.1 %); outer variables
+fit the 0.3 % budget and was changed: an `RV` from node_ivar_get's miss path (poly AOT +2.1 %); outer variables
 collected in `resolve()` for every block (startup +1.8 %); any arm added to `analyze_rec` (startup +0.5 %).
 
 ## Differences from CRuby 4.0.2 (known)

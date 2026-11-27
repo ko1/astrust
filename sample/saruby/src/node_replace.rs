@@ -30,20 +30,20 @@ fn REPLACE_node_str(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cstr(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cstr_struct>(n);
+fn REPLACE_node_str_chilled(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_chilled_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_fstr(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_fstr_struct>(n);
+fn REPLACE_node_str_frozen(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_frozen_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_fstr_recv(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_fstr_recv_struct>(n);
+fn REPLACE_node_str_freeze_lit(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_str_freeze_lit_struct>(n);
 
 }
 
@@ -66,8 +66,8 @@ fn REPLACE_node_dsym(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_regex(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_regex_struct>(n);
+fn REPLACE_node_regexp(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_regexp_struct>(n);
 
 }
 
@@ -78,8 +78,8 @@ fn REPLACE_node_dregex(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_biglit(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_biglit_struct>(n);
+fn REPLACE_node_bignum(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_bignum_struct>(n);
 
 }
 
@@ -102,8 +102,8 @@ fn REPLACE_node_hash(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_range(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_range_struct>(n);
+fn REPLACE_node_range_new(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_range_new_struct>(n);
     if u.b == old { u.b = new; }
     if u.e == old { u.e = new; }
 }
@@ -139,14 +139,14 @@ fn REPLACE_node_dvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_ivar(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_ivar_struct>(n);
+fn REPLACE_node_ivar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_ivar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_iasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_iasgn_struct>(n);
+fn REPLACE_node_ivar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_ivar_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 
@@ -169,14 +169,14 @@ fn REPLACE_node_gasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cvar(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cvar_struct>(n);
+fn REPLACE_node_cvar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_cvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cvasgn(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cvasgn_struct>(n);
+fn REPLACE_node_cvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_cvar_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 
@@ -199,14 +199,14 @@ fn REPLACE_node_top_const(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cdecl(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cdecl_struct>(n);
+fn REPLACE_node_const_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_const_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cdecl_path(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cdecl_path_struct>(n);
+fn REPLACE_node_const_set_on(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_const_set_on_struct>(n);
     if u.parent == old { u.parent = new; }
     if u.v == old { u.v = new; }
 }
@@ -224,8 +224,8 @@ fn REPLACE_node_nth_ref(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_back_ref(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_back_ref_struct>(n);
+fn REPLACE_node_backref(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_backref_struct>(n);
 
 }
 
@@ -270,15 +270,15 @@ fn REPLACE_node_if(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_and(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_and_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_or(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_or_struct>(n);
-    if u.a == old { u.a = new; }
-    if u.b == old { u.b = new; }
+    if u.lhs == old { u.lhs = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -630,8 +630,8 @@ fn REPLACE_node_def(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_sdef(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_sdef_struct>(n);
+fn REPLACE_node_singleton_def(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_singleton_def_struct>(n);
     if u.recv == old { u.recv = new; }
 }
 
