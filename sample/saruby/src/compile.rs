@@ -951,12 +951,13 @@ impl<'a> Compiler<'a> {
                 let esc = self.cur().loop_escs != escs;
                 self.cur().loop_depth -= 1;
                 let body = self.btarget(bb, "body", |c| match statements { Some(s) => c.ploc(s), None => c.ploc(n) }, body);
-                let body = if loop_needs_no_poll(cnd, body) { body } else { ALLOC_node_poll(self.line(predicate.loc), body) };
+                let poll = !loop_needs_no_poll(cnd, body);
+                let pl = self.line(predicate.loc);
                 match (n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0, esc) {
-                    (true, false) => ALLOC_node_dowhile(cnd, body, until),
-                    (true, true) => ALLOC_node_dowhile_sp(cnd, body, until),
-                    (false, false) => ALLOC_node_while(cnd, body, until),
-                    (false, true) => ALLOC_node_while_sp(cnd, body, until),
+                    (true, false) => ALLOC_node_dowhile(cnd, body, until, poll, pl),
+                    (true, true) => ALLOC_node_dowhile_sp(cnd, body, until, poll, pl),
+                    (false, false) => ALLOC_node_while(cnd, body, until, poll, pl),
+                    (false, true) => ALLOC_node_while_sp(cnd, body, until, poll, pl),
                 }
             }
             Kind::ForNode { index, collection, statements } => self.for_loop(n, index, collection, statements.as_deref(), line),
@@ -2047,7 +2048,7 @@ impl<'a> Compiler<'a> {
                 let mark = ALLOC_node_lvar_set(found_sl, ALLOC_node_lit(TRUE));
                 let brk = ALLOC_node_loop_break(ALLOC_node_lit(NIL));
                 let body = ALLOC_node_if(all, self.seq(vec![mark, brk]), incr);
-                let lp = ALLOC_node_while(cond, body, false);
+                let lp = ALLOC_node_while(cond, body, false, false, 0);
                 let reset = ALLOC_node_lvar_set(found_sl, ALLOC_node_lit(FALSE));
                 let mut binds = vec![];
                 if let Kind::SplatNode { expression: Some(x) } = &left.kind {

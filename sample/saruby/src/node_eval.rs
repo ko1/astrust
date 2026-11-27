@@ -81,9 +81,8 @@ use crate::symbol::s;
 // Only in code compiled for tracing (vm::TRACE_COMPILE): a statement's line (ev = EV_LINE) or a
 // rescue clause (EV_RESCUE), reported when a hook has that event.
 
-// The check point of a loop that may wait for another thread (compile.rs loop_needs_no_poll: not a loop
-// over locals its body assigns, nor one whose condition calls): CRuby's RUBY_VM_CHECK_INTS at the back
-// edge, here before each body.
+// The check point of a block body without a call site (compile.rs finish_iseq): a builtin iterator's step,
+// CRuby's RUBY_VM_CHECK_INTS at the block's leave, here before the body.  Loops test in their own node.
 
 // Only in code compiled while Coverage is set up: counts a line or a method call (counter `id`).
 
@@ -663,11 +662,13 @@ pub fn EVAL_TEST_node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &Op
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_while<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+pub fn EVAL_node_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
     loop {
         let t = <D_cond as Disp>::test(c, cond, fp)?;
         if t == until { break; }
         loop {
+            // the check point (compile.rs loop_needs_no_poll): CRuby's RUBY_VM_CHECK_INTS at the back edge, at the loop's line
+            if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match <D_body as Disp>::call(c, body, fp) {
                 Ok(_) => break,
                 Err(e) => match c.esc {
@@ -685,8 +686,9 @@ pub fn EVAL_node_while<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_dowhile<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+pub fn EVAL_node_dowhile<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
     loop {
+        if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
         match <D_body as Disp>::call(c, body, fp) {
             Ok(_) => {}
             Err(e) => match c.esc {
@@ -706,7 +708,7 @@ pub fn EVAL_node_dowhile<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
     // node_while for a body with next / break / redo of this loop (compile.rs): they leave the slots the body had
     // staged (a call's arguments, a Hash literal's items).  Its own node: the mark cost other loops' baked code
     let m = c.sp_mark();
@@ -714,6 +716,7 @@ pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, f
         let t = <D_cond as Disp>::test(c, cond, fp)?;
         if t == until { break; }
         loop {
+            if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match <D_body as Disp>::call(c, body, fp) {
                 Ok(_) => break,
                 Err(e) => match c.esc {
@@ -731,9 +734,10 @@ pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, f
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_dowhile_sp<D_cond: Disp, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool) -> RV {
+pub fn EVAL_node_dowhile_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
     let m = c.sp_mark();
     loop {
+        if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
         match <D_body as Disp>::call(c, body, fp) {
             Ok(_) => {}
             Err(e) => match c.esc {

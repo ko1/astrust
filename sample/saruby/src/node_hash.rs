@@ -818,6 +818,7 @@ fn HASH_node_while(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
     h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -837,6 +838,7 @@ fn HASH_node_dowhile(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
     h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -856,6 +858,7 @@ fn HASH_node_while_sp(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
     h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -875,6 +878,7 @@ fn HASH_node_dowhile_sp(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
     h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]

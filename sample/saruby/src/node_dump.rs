@@ -452,6 +452,8 @@ fn DUMP_node_while(out: &mut String, n: NodePtr) {
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
     out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.poll));
+    out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
 
@@ -462,6 +464,8 @@ fn DUMP_node_dowhile(out: &mut String, n: NodePtr) {
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
     out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.poll));
+    out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
 
@@ -472,6 +476,8 @@ fn DUMP_node_while_sp(out: &mut String, n: NodePtr) {
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
     out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.poll));
+    out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
 
@@ -482,6 +488,8 @@ fn DUMP_node_dowhile_sp(out: &mut String, n: NodePtr) {
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
     out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.poll));
+    out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
 
