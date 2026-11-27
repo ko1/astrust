@@ -394,17 +394,25 @@ fn make_ipaddr(c: &mut Ctx, sa: &[u8]) -> RV {
     }
 }
 /// rsock_ipaddr: [family, port, host, numeric host].
-fn ipaddr_ary(c: &mut Ctx, sa: &[u8], norev: bool) -> RV { let v = ipaddr_vec(c, sa, norev)?; Ok(c.ary_new_from(&v)) }
-fn ipaddr_vec(c: &mut Ctx, sa: &[u8], norev: bool) -> Result<Vec<Value>, Esc> {
+/// [family, port, host, numeric host]: the names are looked up first, then each String goes into the parked Array
+/// as it is made.
+fn ipaddr_ary(c: &mut Ctx, sa: &[u8], norev: bool) -> RV {
     let f = afamily(sa);
-    let fam = match int_to_name(&G_AF, f) { Some(n) => usascii(c, &n), None => usascii(c, &format!("unknown:{}", f)) };
     let mut a1 = None;
     if !norev { if let Ok((h, _)) = getnameinfo(c, sa, 0)? { a1 = Some(h); } }
     let (h, p) = match getnameinfo(c, sa, numeric_flags())? { Ok(r) => r, Err((e, eno)) => return Err(resolution_error(c, "getnameinfo", e, eno)) };
-    let a2 = bin(c, &h);
-    let a1 = match a1 { Some(x) => bin(c, &x), None => a2 };
     let port: i64 = String::from_utf8_lossy(&p).parse().unwrap_or(0);
-    Ok(vec![fam, Value::fix(port), a1, a2])
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_capa(4));
+        let fam = match int_to_name(&G_AF, f) { Some(n) => usascii(c, &n), None => usascii(c, &format!("unknown:{}", f)) };
+        c.ary_push(q.get(0), fam);
+        c.ary_push(q.get(0), Value::fix(port));
+        let a1 = bin(c, a1.as_deref().unwrap_or(&h));
+        c.ary_push(q.get(0), a1);
+        let a2 = bin(c, &h);
+        c.ary_push(q.get(0), a2);
+        Ok(q.get(0))
+    })
 }
 /// unixsocket_len: the path length of a sockaddr_un (trailing NULs dropped); negative when too short.
 fn unix_path_len(sa: &[u8]) -> isize {
@@ -503,7 +511,12 @@ fn set_ai(c: &mut Ctx, v: Value, ai: Ai) -> Result<(), Esc> {
 }
 fn addrinfo_new(c: &mut Ctx, ai: Ai) -> RV {
     let k = C_ADDRINFO.get(c);
-    let v = c.alloc(k, Body::Data(Box::new(blank_addr())));
+    // ai's names (Strings only it may hold) parked while the Addrinfo is allocated
+    let (v, ai) = c.park_low(2, |c, q| {
+        q.set(0, ai.canonname); q.set(1, ai.inspectname);
+        let v = c.alloc(k, Body::Data(Box::new(blank_addr())));
+        (v, Ai { canonname: q.get(0), inspectname: q.get(1), ..ai })
+    });
     set_ai(c, v, ai)?;
     Ok(v)
 }
@@ -628,22 +641,29 @@ fn addrinfo_firstonly(c: &mut Ctx, node: Value, service: Value, family: i32, soc
     let res = call_getaddrinfo(c, node, service, Value::fix(family as i64), Value::fix(socktype as i64), Value::fix(protocol as i64), Value::fix(0), false)?;
     let iname = make_inspectname(c, node, service, res.first())?;
     let r = &res[0];
-    let cn = canon(c, r);
-    addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: iname })
+    // the inspect name parked while the canonical name is made
+    c.park(1, |c, q| {
+        q.set(0, iname);
+        let cn = canon(c, r);
+        addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: q.get(0) })
+    })
 }
 fn ai_s_getaddrinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let (a, _kw) = kw_split(c, a);
     check_argc(c, a, 2, 6)?;
     let g = |i: usize| a.get(i).copied().unwrap_or(NIL);
     let res = call_getaddrinfo(c, a[0], a[1], g(2), g(3), g(4), g(5), false)?;
-    let iname = make_inspectname(c, a[0], a[1], res.first())?;
-    let out = c.ary_new();
-    for r in &res {
-        let cn = canon(c, r);
-        let v = addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: iname })?;
-        c.ary_push(out, v);
-    }
-    Ok(out)
+    // parked: 0 the inspect name, 1 the result, 2 the canonical name being stored
+    c.park(3, |c, q| {
+        q.set(0, make_inspectname(c, a[0], a[1], res.first())?);
+        q.set(1, c.ary_new());
+        for r in &res {
+            q.set(2, canon(c, r));
+            let v = addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: q.get(2), inspectname: q.get(0) })?;
+            c.ary_push(q.get(1), v);
+        }
+        Ok(q.get(1))
+    })
 }
 fn ai_s_ip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let v = addrinfo_firstonly(c, a[0], NIL, AF_UNSPEC, 0, 0)?;
@@ -717,7 +737,7 @@ fn ai_getnameinfo(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mut fl = match a.first() { Some(&v) if v != NIL => to_i32(c, v)?, _ => 0 };
     if ai.socktype == SOCK_DGRAM { fl |= k("NI_DGRAM"); }
     match getnameinfo(c, &ai.sa, fl)? {
-        Ok((h, p)) => { let (h, p) = (bin(c, &h), bin(c, &p)); Ok(c.ary_new_from(&[h, p])) }
+        Ok((h, p)) => c.park(1, |c, q| { q.set(0, bin(c, &h)); let p = bin(c, &p); Ok(c.ary_new_from(&[q.get(0), p])) }),
         Err((e, eno)) => Err(resolution_error(c, "getnameinfo", e, eno)),
     }
 }
@@ -1626,11 +1646,15 @@ fn socketpair(c: &mut Ctx, klass: Value, d: Value, t: Value, p: Value, b: Blk) -
     let p = if p == NIL { 0 } else { to_i32(c, p)? };
     let mut sv = [0i32; 2];
     if sys::socketpair(d, t | k("SOCK_CLOEXEC") | k("SOCK_NONBLOCK"), p, &mut sv) < 0 { return Err(sys_fail(c, sys::errno(), "socketpair(2)")); }
-    let s1 = new_sock(c, klass, sv[0])?;
+    // parked: 0 the first socket, then the pair (the block may collect)
+    c.park(1, |c, q| {
+    q.set(0, new_sock(c, klass, sv[0])?);
     let s2 = new_sock(c, klass, sv[1])?;
-    let r = c.ary_new_from(&[s1, s2]);
+    let r = c.ary_new_from(&[q.get(0), s2]);
+    q.set(0, r);
     if blk_given(b) {
         let res = yield_block(c, b, &[r]);
+        let (s1, s2) = (c.ary_get(q.get(0), 0), c.ary_get(q.get(0), 1));
         for s in [s2, s1] {
             if res.is_err() { let (e, v) = (c.esc, c.esc_val); let _ = funcall(c, s, intern(b"close"), &[], std::ptr::null()); c.esc = e; c.esc_val = v; }
             else if let Err(x) = funcall(c, s, intern(b"close"), &[], std::ptr::null()) { let _ = x; let k = c.vm().c_io_error.get(); if !is_kind_of(c, c.esc_val, k) { return Err(Esc); } }
@@ -1638,6 +1662,7 @@ fn socketpair(c: &mut Ctx, klass: Value, d: Value, t: Value, p: Value, b: Blk) -
         return res;
     }
     Ok(r)
+    })
 }
 fn sock_s_socketpair(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     check_argc(c, a, 2, 3)?;
@@ -1751,15 +1776,17 @@ fn sock_s_getaddrinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let fl = if g(5) == NIL { 0 } else { to_i32(c, g(5))? };
     let nr = match if g(6) == NIL { None } else { revlookup_flag(c, g(6))? } { Some(x) => x, None => NOREVLOOKUP.load(Relaxed) };
     let res = getaddrinfo(c, a[0], a[1], (fl, f, st, pr), false, "getaddrinfo")?;
-    let out = c.ary_new();
-    for r in &res {
-        let mut v = ipaddr_vec(c, &r.4, nr)?;
-        if let Some(cn) = &r.5 { let cn = cn.clone(); v[2] = bin(c, &cn); }
-        for x in [r.1, r.2, r.3] { v.push(Value::fix(x as i64)); }
-        let ary = c.ary_new_from(&v);
-        c.ary_push(out, ary);
-    }
-    Ok(out)
+    // parked: 0 the result, 1 the entry being made
+    c.park(2, |c, q| {
+        q.set(0, c.ary_new());
+        for r in &res {
+            q.set(1, ipaddr_ary(c, &r.4, nr)?);
+            if let Some(cn) = &r.5 { let cn = cn.clone(); let s = bin(c, &cn); c.ary_mut(q.get(1))[2] = s; }
+            for x in [r.1, r.2, r.3] { c.ary_push(q.get(1), Value::fix(x as i64)); }
+            c.ary_push(q.get(0), q.get(1));
+        }
+        Ok(q.get(0))
+    })
 }
 fn sock_s_getnameinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
