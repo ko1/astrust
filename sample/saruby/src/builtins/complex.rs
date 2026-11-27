@@ -7,6 +7,7 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
+use crate::args::Rooted;
 use crate::builtins::kernel::*;
 use crate::builtins::rational::*;
 use crate::heap::obj_set_flags;
@@ -14,6 +15,7 @@ use crate::symbol::{intern, s};
 use crate::object::*;
 use crate::value::*;
 use crate::vm::*;
+use crate::{cfa, cfa_pairs};
 
 pub struct RComplex { pub re: Value, pub im: Value }
 impl RData for RComplex {
@@ -65,8 +67,8 @@ fn f_quo(c: &mut Ctx, x: Value, y: Value) -> RV {
     if is_integer(x) || is_rational(c, x) {
         if is_float(y) { let f = to_f64(c, x)?; return Ok(c.float_new(f / float_val(y))); }
         if is_integer(y) || is_rational(c, y) {
-            let xr = if is_integer(x) { rat_raw(c, x, Value::fix(1)) } else { x };
-            return rat_div_v(c, xr, y);
+            // y parked: the Rational for x is allocated first
+            return c.park(1, |c, p| { p.set(0, y); let xr = if is_integer(x) { rat_raw(c, x, Value::fix(1)) } else { x }; rat_div_v(c, xr, p.get(0)) });
         }
     }
     if is_float(x) && (is_integer(y) || is_float(y) || is_rational(c, y)) { let f = to_f64(c, y)?; return Ok(c.float_new(float_val(x) / f)); }
@@ -116,34 +118,51 @@ fn to_f64(c: &mut Ctx, x: Value) -> Result<f64, Esc> { crate::builtins::numeric_
 
 fn real_check(c: &mut Ctx, x: Value) -> RV {
     if is_integer(x) || is_float(x) || is_rational(c, x) { return Ok(x); }
-    if is_complex(c, x) { let (re, im) = cpx_parts(c, x); if f_zero_p(c, im)? { return Ok(re); } }
-    if !k_numeric(c, x) || !f_real_p(c, x)? { return type_err(c, "not a real"); }
-    Ok(x)
+    // x parked: f_zero_p / f_real_p may call Ruby
+    c.park(1, |c, p| {
+        p.set(0, x);
+        if is_complex(c, p.get(0)) { let im = cpx_parts(c, p.get(0)).1; if f_zero_p(c, im)? { return Ok(cpx_parts(c, p.get(0)).0); } }
+        if !k_numeric(c, p.get(0)) || !f_real_p(c, p.get(0))? { return type_err(c, "not a real"); }
+        Ok(p.get(0))
+    })
 }
 fn canonicalize(c: &mut Ctx, re: Value, im: Value) -> RV {
-    match (is_complex(c, re), is_complex(c, im)) {
-        (false, false) => Ok(cpx_raw(c, re, im)),
-        (false, true) => { let (ir, ii) = cpx_parts(c, im); let r = f_sub(c, re, ii)?; let i = f_add(c, Value::fix(0), ir)?; Ok(cpx_raw(c, r, i)) }
-        (true, false) => { let (rr, ri) = cpx_parts(c, re); let i = f_add(c, ri, im)?; Ok(cpx_raw(c, rr, i)) }
-        (true, true) => { let (rr, ri) = cpx_parts(c, re); let (ir, ii) = cpx_parts(c, im); let r = f_sub(c, rr, ii)?; let i = f_add(c, ri, ir)?; Ok(cpx_raw(c, r, i)) }
-    }
+    let (rc, ic) = (is_complex(c, re), is_complex(c, im));
+    if !rc && !ic { return Ok(cpx_raw(c, re, im)); }
+    // 0 re, 1 im, 2 the new real part
+    c.park(3, |c, p| {
+        p.set(0, re); p.set(1, im);
+        match (rc, ic) {
+            (false, true) => { let ii = cpx_parts(c, p.get(1)).1; let r = f_sub(c, p.get(0), ii)?; p.set(2, r); let ir = cpx_parts(c, p.get(1)).0; let i = f_add(c, Value::fix(0), ir)?; Ok(cpx_raw(c, p.get(2), i)) }
+            (true, false) => { let ri = cpx_parts(c, p.get(0)).1; let i = f_add(c, ri, p.get(1))?; let rr = cpx_parts(c, p.get(0)).0; Ok(cpx_raw(c, rr, i)) }
+            _ => {
+                let (rr, ii) = (cpx_parts(c, p.get(0)).0, cpx_parts(c, p.get(1)).1);
+                let r = f_sub(c, rr, ii)?; p.set(2, r);
+                let (ri, ir) = (cpx_parts(c, p.get(0)).1, cpx_parts(c, p.get(1)).0);
+                let i = f_add(c, ri, ir)?;
+                Ok(cpx_raw(c, p.get(2), i))
+            }
+        }
+    })
 }
 
 pub fn polar(c: &mut Ctx, x: Value, y: Value) -> RV {
-    if f_zero_p(c, x)? || f_zero_p(c, y)? { let z = c.float_new(0.0); return Ok(cpx_raw(c, x, z)); }
-    if is_float(y) {
-        let arg = float_val(y);
-        let (re, im);
-        if arg == std::f64::consts::PI { re = f_neg(c, x)?; im = c.float_new(0.0); }
-        else if arg == std::f64::consts::FRAC_PI_2 { re = c.float_new(0.0); im = x; }
-        else if arg == -std::f64::consts::FRAC_PI_2 { re = c.float_new(0.0); im = f_neg(c, x)?; }
-        else if is_float(x) { let a = float_val(x); re = c.float_new(a * arg.cos()); im = c.float_new(a * arg.sin()); }
-        else { let sn = c.float_new(arg.sin()); im = f_mul(c, x, sn)?; let cs = c.float_new(arg.cos()); re = f_mul(c, x, cs)?; }
-        return Ok(cpx_raw(c, re, im));
-    }
-    let a = to_f64(c, y)?;
-    let cs = c.float_new(a.cos()); let re = f_mul(c, x, cs)?; let sn = c.float_new(a.sin()); let im = f_mul(c, x, sn)?;
-    canonicalize(c, re, im)
+    // 0 x, 1 y, 2 the real part, 3 the imaginary part
+    c.park(4, |c, p| {
+        p.set(0, x); p.set(1, y);
+        if f_zero_p(c, p.get(0))? || f_zero_p(c, p.get(1))? { let z = c.float_new(0.0); return Ok(cpx_raw(c, p.get(0), z)); }
+        if is_float(p.get(1)) {
+            let arg = float_val(p.get(1));
+            if arg == std::f64::consts::PI { let re = f_neg(c, p.get(0))?; p.set(2, re); let im = c.float_new(0.0); return Ok(cpx_raw(c, p.get(2), im)); }
+            else if arg == std::f64::consts::FRAC_PI_2 { let re = c.float_new(0.0); p.set(2, re); return Ok(cpx_raw(c, p.get(2), p.get(0))); }
+            else if arg == -std::f64::consts::FRAC_PI_2 { let re = c.float_new(0.0); p.set(2, re); let im = f_neg(c, p.get(0))?; return Ok(cpx_raw(c, p.get(2), im)); }
+            else if is_float(p.get(0)) { let a = float_val(p.get(0)); let re = c.float_new(a * arg.cos()); p.set(2, re); let im = c.float_new(a * arg.sin()); return Ok(cpx_raw(c, p.get(2), im)); }
+            else { let sn = c.float_new(arg.sin()); let im = f_mul(c, p.get(0), sn)?; p.set(3, im); let cs = c.float_new(arg.cos()); let re = f_mul(c, p.get(0), cs)?; return Ok(cpx_raw(c, re, p.get(3))); }
+        }
+        let a = to_f64(c, p.get(1))?;
+        let cs = c.float_new(a.cos()); let re = f_mul(c, p.get(0), cs)?; p.set(2, re); let sn = c.float_new(a.sin()); let im = f_mul(c, p.get(0), sn)?;
+        canonicalize(c, p.get(2), im)
+    })
 }
 /// abs * exp(i * pi * ang)
 pub fn polar_pi(c: &mut Ctx, abs: f64, ang: f64) -> Value {
@@ -153,224 +172,320 @@ pub fn polar_pi(c: &mut Ctx, abs: f64, ang: f64) -> Value {
         let h = fi / 2.0;
         let mut a = abs;
         if ((h - h.trunc()) != fr) ^ pos { a = -a; }
-        let (z, i) = (c.float_new(0.0), c.float_new(a));
-        return cpx_raw(c, z, i);
+        let z = c.float_new(0.0);
+        return c.park_low(1, |c, p| { p.set(0, z); let i = c.float_new(a); cpx_raw(c, p.get(0), i) });
     }
     if fr == 0.0 {
         let h = fi / 2.0;
         return c.float_new(if h - h.trunc() != 0.0 { -abs } else { abs });
     }
     let t = std::f64::consts::PI * ang;
-    let (r, i) = (c.float_new(abs * t.cos()), c.float_new(abs * t.sin()));
-    cpx_raw(c, r, i)
+    let r = c.float_new(abs * t.cos());
+    c.park_low(1, |c, p| { p.set(0, r); let i = c.float_new(abs * t.sin()); cpx_raw(c, p.get(0), i) })
 }
 
 // ---- arithmetic ----------------------------------------------------------------------------
 
 fn coerce(c: &mut Ctx, s: Value, o: Value, op: Sym) -> RV { crate::builtins::numeric_methods::coerce_bin(c, s, o, op, false) }
 
-fn cpx_plus(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0]; let (re, im) = cpx_parts(c, s);
-    if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); let r = f_add(c, re, or)?; let i = f_add(c, im, oi)?; return Ok(cpx_raw(c, r, i)); }
-    if k_numeric(c, o) && f_real_p(c, o)? { let r = f_add(c, re, o)?; return Ok(cpx_raw(c, r, im)); }
-    coerce(c, s, o, s::plus)
+/// plus / minus: `f` on both parts, or on the real part alone for a real operand
+fn cpx_addsub(c: &mut Ctx, s: impl Rooted, o: impl Rooted, f: fn(&mut Ctx, Value, Value) -> RV, op: Sym) -> RV {
+    if is_complex(c, o.v(c)) {
+        return c.park(1, |c, p| {
+            let (re, or) = (cpx_parts(c, s.v(c)).0, cpx_parts(c, o.v(c)).0);
+            let r = f(c, re, or)?; p.set(0, r);
+            let (im, oi) = (cpx_parts(c, s.v(c)).1, cpx_parts(c, o.v(c)).1);
+            let i = f(c, im, oi)?;
+            Ok(cpx_raw(c, p.get(0), i))
+        });
+    }
+    if k_numeric(c, o.v(c)) && f_real_p(c, o.v(c))? {
+        let re = cpx_parts(c, s.v(c)).0;
+        let r = f(c, re, o.v(c))?;
+        return c.park(1, |c, p| { p.set(0, r); let im = cpx_parts(c, s.v(c)).1; Ok(cpx_raw(c, p.get(0), im)) });
+    }
+    coerce(c, s.v(c), o.v(c), op)
 }
-fn cpx_minus(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0]; let (re, im) = cpx_parts(c, s);
-    if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); let r = f_sub(c, re, or)?; let i = f_sub(c, im, oi)?; return Ok(cpx_raw(c, r, i)); }
-    if k_numeric(c, o) && f_real_p(c, o)? { let r = f_sub(c, re, o)?; return Ok(cpx_raw(c, r, im)); }
-    coerce(c, s, o, s::minus)
-}
+cfa!(cpx_plus, |c, a, blk| cpx_addsub(c, a.recv(), a.arg(0), f_add, s::plus));
+cfa!(cpx_minus, |c, a, blk| cpx_addsub(c, a.recv(), a.arg(0), f_sub, s::minus));
 fn safe_mul(c: &mut Ctx, a: Value, b: Value, az: bool, bz: bool) -> RV {
-    let mut a = a; let mut b = b;
-    if !az && bz && is_float(a) { let v = float_val(a); if !v.is_nan() { a = c.float_new(if v.is_sign_negative() { -1.0 } else { 1.0 }); } }
-    if !bz && az && is_float(b) { let v = float_val(b); if !v.is_nan() { b = c.float_new(if v.is_sign_negative() { -1.0 } else { 1.0 }); } }
+    if !az && bz && is_float(a) { let v = float_val(a); if !v.is_nan() { return c.park(1, |c, p| { p.set(0, b); let a2 = c.float_new(if v.is_sign_negative() { -1.0 } else { 1.0 }); f_mul(c, a2, p.get(0)) }); } }
+    if !bz && az && is_float(b) { let v = float_val(b); if !v.is_nan() { return c.park(1, |c, p| { p.set(0, a); let b2 = c.float_new(if v.is_sign_negative() { -1.0 } else { 1.0 }); f_mul(c, p.get(0), b2) }); } }
     f_mul(c, a, b)
 }
 fn comp_mul(c: &mut Ctx, ar: Value, ai: Value, br: Value, bi: Value) -> Result<(Value, Value), Esc> {
-    let (arz, aiz, brz, biz) = (f_zero_p(c, ar)?, f_zero_p(c, ai)?, f_zero_p(c, br)?, f_zero_p(c, bi)?);
-    let x = safe_mul(c, ar, br, arz, brz)?; let y = safe_mul(c, ai, bi, aiz, biz)?;
-    let re = f_sub(c, x, y)?;
-    let x = safe_mul(c, ar, bi, arz, biz)?; let y = safe_mul(c, ai, br, aiz, brz)?;
-    let im = f_add(c, x, y)?;
-    Ok((re, im))
+    // 0 ar, 1 ai, 2 br, 3 bi, 4 the real part, 5 the first product
+    c.park(6, |c, p| {
+        p.set(0, ar); p.set(1, ai); p.set(2, br); p.set(3, bi);
+        let (arz, aiz, brz, biz) = (f_zero_p(c, p.get(0))?, f_zero_p(c, p.get(1))?, f_zero_p(c, p.get(2))?, f_zero_p(c, p.get(3))?);
+        let x = safe_mul(c, p.get(0), p.get(2), arz, brz)?; p.set(5, x); let y = safe_mul(c, p.get(1), p.get(3), aiz, biz)?;
+        let re = f_sub(c, p.get(5), y)?; p.set(4, re);
+        let x = safe_mul(c, p.get(0), p.get(3), arz, biz)?; p.set(5, x); let y = safe_mul(c, p.get(1), p.get(2), aiz, brz)?;
+        let im = f_add(c, p.get(5), y)?;
+        Ok((p.get(4), im))
+    })
 }
-fn cpx_mul_v(c: &mut Ctx, s: Value, o: Value) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); let (r, i) = comp_mul(c, re, im, or, oi)?; return Ok(cpx_raw(c, r, i)); }
+fn cpx_mul_v(c: &mut Ctx, s: impl Rooted, o: impl Rooted) -> RV {
+    if is_complex(c, o.v(c)) {
+        let ((re, im), (or, oi)) = (cpx_parts(c, s.v(c)), cpx_parts(c, o.v(c)));
+        let (r, i) = comp_mul(c, re, im, or, oi)?;
+        return Ok(cpx_raw(c, r, i));
+    }
     // CRuby's binary (gcc) evaluates f_complex_new2's arguments imaginary part first
-    if k_numeric(c, o) && f_real_p(c, o)? { let i = f_mul(c, im, o)?; let r = f_mul(c, re, o)?; return Ok(cpx_raw(c, r, i)); }
-    coerce(c, s, o, s::mul)
+    if k_numeric(c, o.v(c)) && f_real_p(c, o.v(c))? {
+        return c.park(1, |c, p| {
+            let im = cpx_parts(c, s.v(c)).1;
+            let i = f_mul(c, im, o.v(c))?; p.set(0, i);
+            let re = cpx_parts(c, s.v(c)).0;
+            let r = f_mul(c, re, o.v(c))?;
+            Ok(cpx_raw(c, r, p.get(0)))
+        });
+    }
+    coerce(c, s.v(c), o.v(c), s::mul)
 }
-fn cpx_mul(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { cpx_mul_v(c, s, a[0]) }
+cfa!(cpx_mul, |c, a, blk| cpx_mul_v(c, a.recv(), a.arg(0)));
 fn f_gt(c: &mut Ctx, x: Value, y: Value) -> Result<bool, Esc> {
     if x.is_fixnum() && y.is_fixnum() { return Ok(x.as_fix() > y.as_fix()); }
     Ok(funcall(c, x, s::gt, &[y], nul())?.truthy())
 }
-fn divide(c: &mut Ctx, s: Value, o: Value, fdiv: bool) -> RV {
+fn divide(c: &mut Ctx, s: impl Rooted, o: impl Rooted, fdiv: bool) -> RV {
     let func = if fdiv { f_fdiv } else { f_quo };
-    let (ar, ai) = cpx_parts(c, s);
-    if is_complex(c, o) {
-        let (br, bi) = cpx_parts(c, o);
-        let flo = is_float(ar) || is_float(ai) || is_float(br) || is_float(bi);
-        let (x, y);
-        let abr = f_abs(c, br)?; let abi = f_abs(c, bi)?;
-        if f_gt(c, abr, abi)? {
-            let r = func(c, bi, br)?;
-            let rr = f_mul(c, r, r)?; let t = f_add(c, Value::fix(1), rr)?; let n = f_mul(c, br, t)?;
-            let t = f_mul(c, ai, r)?; let t = f_add(c, ar, t)?; x = func(c, t, n)?;
-            let t = f_mul(c, ar, r)?; let t = f_sub(c, ai, t)?; y = func(c, t, n)?;
-        } else {
-            let r = func(c, br, bi)?;
-            let rr = f_mul(c, r, r)?; let t = f_add(c, Value::fix(1), rr)?; let n = f_mul(c, bi, t)?;
-            let t = f_mul(c, ar, r)?; let t = f_add(c, t, ai)?; x = func(c, t, n)?;
-            let t = f_mul(c, ai, r)?; let t = f_sub(c, t, ar)?; y = func(c, t, n)?;
-        }
-        return Ok(if flo { cpx_raw(c, x, y) } else { cpx_raw(c, rat_canon(c, x), rat_canon(c, y)) });
+    if is_complex(c, o.v(c)) {
+        // 0 ar, 1 ai, 2 br, 3 bi, 4 r, 5 n, 6 x, 7 y, 8 |br|
+        return c.park(9, |c, p| {
+            let ((ar, ai), (br, bi)) = (cpx_parts(c, s.v(c)), cpx_parts(c, o.v(c)));
+            let flo = is_float(ar) || is_float(ai) || is_float(br) || is_float(bi);
+            p.set(0, ar); p.set(1, ai); p.set(2, br); p.set(3, bi);
+            let abr = f_abs(c, p.get(2))?; p.set(8, abr);
+            let abi = f_abs(c, p.get(3))?;
+            if f_gt(c, p.get(8), abi)? {
+                let r = func(c, p.get(3), p.get(2))?; p.set(4, r);
+                let rr = f_mul(c, p.get(4), p.get(4))?; let t = f_add(c, Value::fix(1), rr)?; let n = f_mul(c, p.get(2), t)?; p.set(5, n);
+                let t = f_mul(c, p.get(1), p.get(4))?; let t = f_add(c, p.get(0), t)?; let x = func(c, t, p.get(5))?; p.set(6, x);
+                let t = f_mul(c, p.get(0), p.get(4))?; let t = f_sub(c, p.get(1), t)?; let y = func(c, t, p.get(5))?; p.set(7, y);
+            } else {
+                let r = func(c, p.get(2), p.get(3))?; p.set(4, r);
+                let rr = f_mul(c, p.get(4), p.get(4))?; let t = f_add(c, Value::fix(1), rr)?; let n = f_mul(c, p.get(3), t)?; p.set(5, n);
+                let t = f_mul(c, p.get(0), p.get(4))?; let t = f_add(c, t, p.get(1))?; let x = func(c, t, p.get(5))?; p.set(6, x);
+                let t = f_mul(c, p.get(1), p.get(4))?; let t = f_sub(c, t, p.get(0))?; let y = func(c, t, p.get(5))?; p.set(7, y);
+            }
+            let (x, y) = (p.get(6), p.get(7));
+            Ok(if flo { cpx_raw(c, x, y) } else { cpx_raw(c, rat_canon(c, x), rat_canon(c, y)) })
+        });
     }
-    if k_numeric(c, o) && f_real_p(c, o)? {
-        let x = func(c, ar, o)?; let y = func(c, ai, o)?;
-        return Ok(cpx_raw(c, rat_canon(c, x), rat_canon(c, y)));
+    if k_numeric(c, o.v(c)) && f_real_p(c, o.v(c))? {
+        return c.park(1, |c, p| {
+            let ar = cpx_parts(c, s.v(c)).0;
+            let x = func(c, ar, o.v(c))?; p.set(0, x);
+            let ai = cpx_parts(c, s.v(c)).1;
+            let y = func(c, ai, o.v(c))?;
+            Ok(cpx_raw(c, rat_canon(c, p.get(0)), rat_canon(c, y)))
+        });
     }
-    coerce(c, s, o, if fdiv { intern(b"fdiv") } else { intern(b"quo") })
+    coerce(c, s.v(c), o.v(c), if fdiv { intern(b"fdiv") } else { intern(b"quo") })
 }
-fn cpx_div(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { divide(c, s, a[0], false) }
-fn cpx_fdiv(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { divide(c, s, a[0], true) }
-fn cpx_uminus(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); let r = f_neg(c, re)?; let i = f_neg(c, im)?; Ok(cpx_raw(c, r, i)) }
+cfa!(cpx_div, |c, a, blk| divide(c, a.recv(), a.arg(0), false));
+cfa!(cpx_fdiv, |c, a, blk| divide(c, a.recv(), a.arg(0), true));
+cfa!(cpx_uminus, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0;
+    let r = f_neg(c, re)?;
+    c.park(1, |c, p| { p.set(0, r); let im = cpx_parts(c, a.recv().v(c)).1; let i = f_neg(c, im)?; Ok(cpx_raw(c, p.get(0), i)) })
+});
 
 fn num_pow(c: &mut Ctx, x: Value, y: Value) -> RV { funcall(c, x, s::pow, &[y], nul()) }
 fn zero_for(c: &mut Ctx, x: Value) -> Value { if is_float(x) { c.float_new(0.0) } else if is_rational(c, x) { rat_raw(c, Value::fix(0), Value::fix(1)) } else { Value::fix(0) } }
-fn pow_special_angle(c: &mut Ctx, s: Value, o: Value) -> Result<Option<Value>, Esc> {
+fn pow_special_angle(c: &mut Ctx, s: impl Rooted, o: Value) -> Result<Option<Value>, Esc> {
     if !is_integer(o) { return Ok(None); }
-    let (re, im) = cpx_parts(c, s);
-    let mut dir;
-    let mut x;
-    if f_zero_p(c, im)? { x = re; dir = 0; }
-    else if f_zero_p(c, re)? { x = im; dir = 2; }
-    else if f_eqeq(c, re, im)? { x = re; dir = 1; }
-    else { let ni = f_neg(c, im)?; if f_eqeq(c, re, ni)? { x = im; dir = 3; } else { return Ok(None); } }
-    if f_negative_p(c, x)? { x = f_neg(c, x)?; dir += 4; }
-    let zx = if dir % 2 == 0 { num_pow(c, x, o)? } else {
-        let two_x = f_mul(c, Value::fix(2), x)?;
-        let sq = funcall(c, two_x, s::mul, &[x], nul())?;
-        let half = idiv(c, o, Value::fix(2));
-        let mut z = num_pow(c, sq, half)?;
-        if iodd(c, o) { z = funcall(c, z, s::mul, &[x], nul())?; }
-        z
-    };
-    const DIRS: [[i32; 2]; 8] = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-    let dm = imul(c, Value::fix(dir), o); let zd = imod(c, dm, Value::fix(8)).as_fix() as usize;
-    let pick = |c: &mut Ctx, k: i32| -> RV { match k { 0 => Ok(zero_for(c, zx)), 1 => Ok(zx), _ => f_neg(c, zx) } };
-    let zr = pick(c, DIRS[zd][0])?; let zi = pick(c, DIRS[zd][1])?;
-    Ok(Some(cpx_raw(c, zr, zi)))
+    // 0 x, 1 zx, 2 a temporary, 3 -imag, 4 o
+    c.park(5, |c, p| {
+        p.set(4, o);
+        let re_of = |c: &Ctx| cpx_parts(c, s.v(c)).0;
+        let im_of = |c: &Ctx| cpx_parts(c, s.v(c)).1;
+        let mut dir;
+        let im = im_of(c);
+        if f_zero_p(c, im)? { p.set(0, re_of(c)); dir = 0; }
+        else if f_zero_p(c, re_of(c))? { p.set(0, im_of(c)); dir = 2; }
+        else if { let (re, im) = (re_of(c), im_of(c)); f_eqeq(c, re, im)? } { p.set(0, re_of(c)); dir = 1; }
+        else {
+            let im = im_of(c);
+            let ni = f_neg(c, im)?; p.set(3, ni);
+            let re = re_of(c);
+            if f_eqeq(c, re, p.get(3))? { p.set(0, im_of(c)); dir = 3; } else { return Ok(None); }
+        }
+        if f_negative_p(c, p.get(0))? { let nx = f_neg(c, p.get(0))?; p.set(0, nx); dir += 4; }
+        let zx = if dir % 2 == 0 { num_pow(c, p.get(0), p.get(4))? } else {
+            let two_x = f_mul(c, Value::fix(2), p.get(0))?;
+            let sq = funcall(c, two_x, s::mul, &[p.get(0)], nul())?; p.set(2, sq);
+            let half = idiv(c, p.get(4), Value::fix(2));
+            let mut z = num_pow(c, p.get(2), half)?;
+            if iodd(c, p.get(4)) { z = funcall(c, z, s::mul, &[p.get(0)], nul())?; }
+            z
+        };
+        p.set(1, zx);
+        const DIRS: [[i32; 2]; 8] = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+        let dm = imul(c, Value::fix(dir), p.get(4)); let zd = imod(c, dm, Value::fix(8)).as_fix() as usize;
+        let pick = |c: &mut Ctx, k: i32| -> RV { match k { 0 => Ok(zero_for(c, p.get(1))), 1 => Ok(p.get(1)), _ => f_neg(c, p.get(1)) } };
+        let zr = pick(c, DIRS[zd][0])?; p.set(2, zr);
+        let zi = pick(c, DIRS[zd][1])?;
+        Ok(Some(cpx_raw(c, p.get(2), zi)))
+    })
 }
-fn cpx_abs_v(c: &mut Ctx, s: Value) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    if f_zero_p(c, re)? { let a = f_abs(c, im)?; return if is_float(re) && !is_float(im) { let f = to_f64(c, a)?; Ok(c.float_new(f)) } else { Ok(a) }; }
-    if f_zero_p(c, im)? { let a = f_abs(c, re)?; return if !is_float(re) && is_float(im) { let f = to_f64(c, a)?; Ok(c.float_new(f)) } else { Ok(a) }; }
-    let x = to_f64(c, re)?; let y = to_f64(c, im)?;
+fn cpx_abs_v(c: &mut Ctx, s: impl Rooted) -> RV {
+    let re = cpx_parts(c, s.v(c)).0;
+    if f_zero_p(c, re)? {
+        let im = cpx_parts(c, s.v(c)).1;
+        let a = f_abs(c, im)?;
+        let (re, im) = cpx_parts(c, s.v(c));
+        return if is_float(re) && !is_float(im) { let f = to_f64(c, a)?; Ok(c.float_new(f)) } else { Ok(a) };
+    }
+    let im = cpx_parts(c, s.v(c)).1;
+    if f_zero_p(c, im)? {
+        let re = cpx_parts(c, s.v(c)).0;
+        let a = f_abs(c, re)?;
+        let (re, im) = cpx_parts(c, s.v(c));
+        return if !is_float(re) && is_float(im) { let f = to_f64(c, a)?; Ok(c.float_new(f)) } else { Ok(a) };
+    }
+    let re = cpx_parts(c, s.v(c)).0;
+    let x = to_f64(c, re)?;
+    let im = cpx_parts(c, s.v(c)).1;
+    let y = to_f64(c, im)?;
     Ok(c.float_new(x.hypot(y)))
 }
-fn cpx_arg_v(c: &mut Ctx, s: Value) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    let y = to_f64(c, im)?; let x = to_f64(c, re)?;
+fn cpx_arg_v(c: &mut Ctx, s: impl Rooted) -> RV {
+    let im = cpx_parts(c, s.v(c)).1;
+    let y = to_f64(c, im)?;
+    let re = cpx_parts(c, s.v(c)).0;
+    let x = to_f64(c, re)?;
     Ok(c.float_new(y.atan2(x)))
 }
-fn cpx_pow(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut o = a[0];
-    if k_numeric(c, o) && exact_zero(c, o) { return Ok(cpx_raw(c, Value::fix(1), Value::fix(0))); }
-    if is_rational(c, o) && rat_parts(c, o).1 == Value::fix(1) { o = rat_parts(c, o).0; }
-    if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); if exact_zero(c, oi) { o = or; } }
-    if o == Value::fix(1) { let (re, im) = cpx_parts(c, s); return Ok(cpx_raw(c, re, im)); }
-    if let Some(r) = pow_special_angle(c, s, o)? { return Ok(r); }
-    if is_complex(c, o) {
-        let (or, oi) = cpx_parts(c, o);
-        let r = cpx_abs_v(c, s)?; let theta = cpx_arg_v(c, s)?;
-        let f = to_f64(c, r)?; let lr = c.float_new(f.ln());
-        let t1 = f_mul(c, or, lr)?; let t2 = f_mul(c, oi, theta)?; let e = f_sub(c, t1, t2)?;
-        let f = to_f64(c, e)?; let nr = c.float_new(f.exp());
-        let t1 = f_mul(c, theta, or)?; let t2 = f_mul(c, oi, lr)?; let nt = f_add(c, t1, t2)?;
-        return polar(c, nr, nt);
+cfa!(cpx_pow, |c, a, blk| {
+    let slf = a.recv();
+    // the exponent: the Integer of a Rational with denominator 1, the real part of a Complex with an exact zero imaginary part
+    let oe = |c: &Ctx| {
+        let o = a.arg(0).v(c);
+        if is_rational(c, o) && rat_parts(c, o).1 == Value::fix(1) { return rat_parts(c, o).0; }
+        if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); if exact_zero(c, oi) { return or; } }
+        o
+    };
+    if k_numeric(c, a.arg(0).v(c)) && exact_zero(c, a.arg(0).v(c)) { return Ok(cpx_raw(c, Value::fix(1), Value::fix(0))); }
+    if oe(c) == Value::fix(1) { let (re, im) = cpx_parts(c, slf.v(c)); return Ok(cpx_raw(c, re, im)); }
+    let o = oe(c);
+    if let Some(r) = pow_special_angle(c, slf, o)? { return Ok(r); }
+    if is_complex(c, oe(c)) {
+        // 0 or, 1 oi, 2 theta, 3 ln r, 4 exp, 5 a temporary
+        return c.park(6, |c, p| {
+            let (or, oi) = cpx_parts(c, oe(c)); p.set(0, or); p.set(1, oi);
+            let r = cpx_abs_v(c, slf)?; p.set(5, r);
+            let theta = cpx_arg_v(c, slf)?; p.set(2, theta);
+            let f = to_f64(c, p.get(5))?; let lr = c.float_new(f.ln()); p.set(3, lr);
+            let t1 = f_mul(c, p.get(0), p.get(3))?; p.set(5, t1); let t2 = f_mul(c, p.get(1), p.get(2))?; let e = f_sub(c, p.get(5), t2)?;
+            let f = to_f64(c, e)?; let nr = c.float_new(f.exp()); p.set(4, nr);
+            let t1 = f_mul(c, p.get(2), p.get(0))?; p.set(5, t1); let t2 = f_mul(c, p.get(1), p.get(3))?; let nt = f_add(c, p.get(5), t2)?;
+            polar(c, p.get(4), nt)
+        });
     }
-    if o.is_fixnum() {
-        let mut n = o.as_fix();
-        let mut base = s;
-        if n < 0 { base = f_quo(c, Value::fix(1), s)?; n = -n; }
-        let on = Value::fix(n);
-        let (xr0, xi0) = if is_complex(c, base) { cpx_parts(c, base) } else { (base, Value::fix(0)) };
-        let (mut xr, mut xi) = (xr0, xi0);
-        let (mut zr, mut zi) = (xr, xi);
-        if f_zero_p(c, xi)? { zr = num_pow(c, zr, on)?; }
-        else if f_zero_p(c, xr)? {
-            zi = num_pow(c, zi, on)?;
-            if n & 2 != 0 { zi = f_neg(c, zi)?; }
-            if n & 1 == 0 { std::mem::swap(&mut zr, &mut zi); }
-        } else {
-            n -= 1;
-            while n > 0 {
-                while n % 2 == 0 {
-                    let a1 = f_mul(c, xr, xr)?; let a2 = f_mul(c, xi, xi)?; let tmp = f_sub(c, a1, a2)?;
-                    let t = f_mul(c, Value::fix(2), xr)?; xi = f_mul(c, t, xi)?;
-                    xr = tmp; n /= 2;
-                }
-                let (r, i) = comp_mul(c, zr, zi, xr, xi)?; zr = r; zi = i;
+    if oe(c).is_fixnum() {
+        let mut n = oe(c).as_fix();
+        // 0 base, 1 xr, 2 xi, 3 zr, 4 zi, 5 a temporary
+        return c.park(6, |c, p| {
+            p.set(0, slf.v(c));
+            if n < 0 { let b = f_quo(c, Value::fix(1), p.get(0))?; p.set(0, b); n = -n; }
+            let on = Value::fix(n);
+            let (xr0, xi0) = if is_complex(c, p.get(0)) { cpx_parts(c, p.get(0)) } else { (p.get(0), Value::fix(0)) };
+            p.set(1, xr0); p.set(2, xi0); p.set(3, xr0); p.set(4, xi0);
+            if f_zero_p(c, p.get(2))? { let z = num_pow(c, p.get(3), on)?; p.set(3, z); }
+            else if f_zero_p(c, p.get(1))? {
+                let z = num_pow(c, p.get(4), on)?; p.set(4, z);
+                if n & 2 != 0 { let z = f_neg(c, p.get(4))?; p.set(4, z); }
+                if n & 1 == 0 { let (zr, zi) = (p.get(3), p.get(4)); p.set(3, zi); p.set(4, zr); }
+            } else {
                 n -= 1;
+                while n > 0 {
+                    while n % 2 == 0 {
+                        let a1 = f_mul(c, p.get(1), p.get(1))?; p.set(5, a1);
+                        let a2 = f_mul(c, p.get(2), p.get(2))?; let tmp = f_sub(c, p.get(5), a2)?; p.set(5, tmp);
+                        let t = f_mul(c, Value::fix(2), p.get(1))?; let xi = f_mul(c, t, p.get(2))?; p.set(2, xi);
+                        p.set(1, p.get(5)); n /= 2;
+                    }
+                    let (r, i) = comp_mul(c, p.get(3), p.get(4), p.get(1), p.get(2))?; p.set(3, r); p.set(4, i);
+                    n -= 1;
+                }
             }
-        }
-        return Ok(cpx_raw(c, zr, zi));
+            Ok(cpx_raw(c, p.get(3), p.get(4)))
+        });
     }
-    if k_numeric(c, o) && f_real_p(c, o)? {
-        let r = cpx_abs_v(c, s)?; let theta = cpx_arg_v(c, s)?;
-        let nr = num_pow(c, r, o)?; let nt = f_mul(c, theta, o)?;
-        return polar(c, nr, nt);
+    if k_numeric(c, oe(c)) && f_real_p(c, oe(c))? {
+        return c.park(3, |c, p| {
+            let r = cpx_abs_v(c, slf)?; p.set(0, r);
+            let theta = cpx_arg_v(c, slf)?; p.set(1, theta);
+            let nr = num_pow(c, p.get(0), oe(c))?; p.set(2, nr);
+            let nt = f_mul(c, p.get(1), oe(c))?;
+            polar(c, p.get(2), nt)
+        });
     }
-    coerce(c, s, o, s::pow)
-}
+    coerce(c, slf.v(c), oe(c), s::pow)
+});
 
-fn cpx_eq(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0]; let (re, im) = cpx_parts(c, s);
-    if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); return Ok(Value::bool(f_eqeq(c, re, or)? && f_eqeq(c, im, oi)?)); }
-    if k_numeric(c, o) && f_real_p(c, o)? { return Ok(Value::bool(f_eqeq(c, re, o)? && f_zero_p(c, im)?)); }
-    let r = funcall(c, o, s::eq, &[s], nul())?; Ok(Value::bool(r.truthy()))
-}
-fn cpx_cmp(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0]; let (re, im) = cpx_parts(c, s);
-    if !k_numeric(c, o) {
-        if o.is_heap() && respond_to(c, o, s::coerce, true) && !is_string(o) {
-            return match funcall(c, o, s::coerce, &[s], nul()) {
+cfa!(cpx_eq, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if is_complex(c, o.v(c)) {
+        let (re, or) = (cpx_parts(c, slf.v(c)).0, cpx_parts(c, o.v(c)).0);
+        if !f_eqeq(c, re, or)? { return Ok(FALSE); }
+        let (im, oi) = (cpx_parts(c, slf.v(c)).1, cpx_parts(c, o.v(c)).1);
+        return Ok(Value::bool(f_eqeq(c, im, oi)?));
+    }
+    if k_numeric(c, o.v(c)) && f_real_p(c, o.v(c))? {
+        let re = cpx_parts(c, slf.v(c)).0;
+        if !f_eqeq(c, re, o.v(c))? { return Ok(FALSE); }
+        let im = cpx_parts(c, slf.v(c)).1;
+        return Ok(Value::bool(f_zero_p(c, im)?));
+    }
+    let r = funcall(c, o.v(c), s::eq, &[slf.v(c)], nul())?; Ok(Value::bool(r.truthy()))
+});
+cfa!(cpx_cmp, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if !k_numeric(c, o.v(c)) {
+        if o.v(c).is_heap() && respond_to(c, o.v(c), s::coerce, true) && !is_string(o.v(c)) {
+            return match funcall(c, o.v(c), s::coerce, &[slf.v(c)], nul()) {
                 Ok(r) if is_array(r) && c.ary_len(r) == 2 => { let (x, y) = (c.ary(r)[0], c.ary(r)[1]); funcall(c, x, s::cmp, &[y], nul()) }
                 Ok(_) => Ok(NIL), Err(_) => { c.esc = EscKind::None; Ok(NIL) } };
         }
         return Ok(NIL);
     }
+    let im = cpx_parts(c, slf.v(c)).1;
     if !f_zero_p(c, im)? { return Ok(NIL); }
-    if is_complex(c, o) {
-        let (or, oi) = cpx_parts(c, o);
-        if f_zero_p(c, oi)? { return funcall(c, re, s::cmp, &[or], nul()); }
+    if is_complex(c, o.v(c)) {
+        let oi = cpx_parts(c, o.v(c)).1;
+        if f_zero_p(c, oi)? { let (re, or) = (cpx_parts(c, slf.v(c)).0, cpx_parts(c, o.v(c)).0); return funcall(c, re, s::cmp, &[or], nul()); }
         return Ok(NIL);
     }
-    funcall(c, re, s::cmp, &[o], nul())
-}
-fn cpx_coerce(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if is_complex(c, o) { return Ok(c.ary_new_from(&[o, s])); }
-    if k_numeric(c, o) && f_real_p(c, o)? { let x = cpx_raw(c, o, Value::fix(0)); return Ok(c.ary_new_from(&[x, s])); }
-    type_err(c, format!("{} can't be coerced into Complex", class_name_for_err(c, o)))
-}
+    let re = cpx_parts(c, slf.v(c)).0;
+    funcall(c, re, s::cmp, &[o.v(c)], nul())
+});
+cfa!(cpx_coerce, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if is_complex(c, o.v(c)) { return Ok(c.ary_new_from(&[o.v(c), slf.v(c)])); }
+    if k_numeric(c, o.v(c)) && f_real_p(c, o.v(c))? { let x = cpx_raw(c, o.v(c), Value::fix(0)); return Ok(c.ary_new_from(&[x, slf.v(c)])); }
+    type_err(c, format!("{} can't be coerced into Complex", class_name_for_err(c, o.v(c))))
+});
 
 // ---- accessors / predicates -----------------------------------------------------------------
 
-fn cpx_real(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_parts(c, s).0) }
-fn cpx_imag(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_parts(c, s).1) }
-fn cpx_abs(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { cpx_abs_v(c, s) }
-fn cpx_abs2(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s); let x = f_mul(c, re, re)?; let y = f_mul(c, im, im)?; f_add(c, x, y)
-}
-fn cpx_arg(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { cpx_arg_v(c, s) }
-fn cpx_rect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); Ok(c.ary_new_from(&[re, im])) }
-fn cpx_polar_m(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let r = cpx_abs_v(c, s)?; crate::builtins::numeric_methods::pair_after(c, r, move |c| cpx_arg_v(c, s)) }
-fn cpx_conj(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); let i = f_neg(c, im)?; Ok(cpx_raw(c, re, i)) }
-fn cpx_real_p(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(FALSE) }
+cfa!(cpx_real, |c, a, blk| Ok(cpx_parts(c, a.recv().v(c)).0));
+cfa!(cpx_imag, |c, a, blk| Ok(cpx_parts(c, a.recv().v(c)).1));
+cfa!(cpx_abs, |c, a, blk| cpx_abs_v(c, a.recv()));
+cfa!(cpx_abs2, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0; let x = f_mul(c, re, re)?;
+    c.park(1, |c, p| { p.set(0, x); let im = cpx_parts(c, a.recv().v(c)).1; let y = f_mul(c, im, im)?; f_add(c, p.get(0), y) })
+});
+cfa!(cpx_arg, |c, a, blk| cpx_arg_v(c, a.recv()));
+cfa!(cpx_rect, |c, a, blk| { let (re, im) = cpx_parts(c, a.recv().v(c)); Ok(c.ary_new_from(&[re, im])) });
+cfa!(cpx_polar_m, |c, a, blk| { let r = cpx_abs_v(c, a.recv())?; crate::builtins::numeric_methods::pair_after(c, r, move |c| cpx_arg_v(c, a.recv())) });
+cfa!(cpx_conj, |c, a, blk| {
+    let im = cpx_parts(c, a.recv().v(c)).1; let i = f_neg(c, im)?;
+    let re = cpx_parts(c, a.recv().v(c)).0; Ok(cpx_raw(c, re, i))
+});
+cfa!(cpx_real_p, |c, a, blk| Ok(FALSE));
 fn f_finite(c: &mut Ctx, x: Value) -> Result<bool, Esc> {
     if is_integer(x) || is_rational(c, x) { return Ok(true); }
     if is_float(x) { return Ok(float_val(x).is_finite()); }
@@ -381,26 +496,37 @@ fn f_infinite(c: &mut Ctx, x: Value) -> Result<bool, Esc> {
     if is_float(x) { return Ok(float_val(x).is_infinite()); }
     Ok(funcall(c, x, intern(b"infinite?"), &[], nul())?.truthy())
 }
-fn cpx_finite_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); Ok(Value::bool(f_finite(c, re)? && f_finite(c, im)?)) }
-fn cpx_infinite_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (re, im) = cpx_parts(c, s); Ok(if f_infinite(c, re)? || f_infinite(c, im)? { Value::fix(1) } else { NIL }) }
-fn cpx_hash(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    let h = crate::astrust::hash_merge(crate::hash::key_hash(c, re)?, crate::hash::key_hash(c, im)? ^ 0x436f);
+cfa!(cpx_finite_p, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0;
+    if !f_finite(c, re)? { return Ok(FALSE); }
+    let im = cpx_parts(c, a.recv().v(c)).1; Ok(Value::bool(f_finite(c, im)?))
+});
+cfa!(cpx_infinite_p, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0;
+    if f_infinite(c, re)? { return Ok(Value::fix(1)); }
+    let im = cpx_parts(c, a.recv().v(c)).1; Ok(if f_infinite(c, im)? { Value::fix(1) } else { NIL })
+});
+cfa!(cpx_hash, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0; let hr = crate::hash::key_hash(c, re)?;
+    let im = cpx_parts(c, a.recv().v(c)).1;
+    let h = crate::astrust::hash_merge(hr, crate::hash::key_hash(c, im)? ^ 0x436f);
     Ok(Value::fix((h >> 2) as i64))
-}
-fn cpx_eql(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if !is_complex(c, o) { return Ok(FALSE); }
-    let (re, im) = cpx_parts(c, s); let (or, oi) = cpx_parts(c, o);
+});
+cfa!(cpx_eql, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    if !is_complex(c, o.v(c)) { return Ok(FALSE); }
+    let (re, im) = cpx_parts(c, slf.v(c)); let (or, oi) = cpx_parts(c, o.v(c));
     if real_class_of(c, re) != real_class_of(c, or) || real_class_of(c, im) != real_class_of(c, oi) { return Ok(FALSE); }
-    cpx_eq(c, s, a, Blk::NONE)
-}
+    cpx_eq(c, slf.v(c), &a.vals(c), Blk::NONE)
+});
 
-fn format(c: &mut Ctx, s: Value, insp: bool) -> Result<String, Esc> {
-    let (re, im) = cpx_parts(c, s);
+fn format(c: &mut Ctx, s: impl Rooted, insp: bool) -> Result<String, Esc> {
+    let re = cpx_parts(c, s.v(c)).0;
     let mut out = if insp { inspect_str(c, re)? } else { let v = funcall(c, re, s::to_s, &[], nul())?; String::from_utf8_lossy(c.str_bytes(v)).into_owned() };
+    let im = cpx_parts(c, s.v(c)).1;
     let neg = f_signbit(c, im)?;
     out.push(if neg { '-' } else { '+' });
+    let im = cpx_parts(c, s.v(c)).1;
     let ai = f_abs(c, im)?;
     let t = if insp { inspect_str(c, ai)? } else { let v = funcall(c, ai, s::to_s, &[], nul())?; String::from_utf8_lossy(c.str_bytes(v)).into_owned() };
     out.push_str(&t);
@@ -408,72 +534,94 @@ fn format(c: &mut Ctx, s: Value, insp: bool) -> Result<String, Esc> {
     out.push('i');
     Ok(out)
 }
-fn cpx_to_s(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let t = format(c, s, false)?; Ok(c.str_new_enc(t.as_bytes(), if t.is_ascii() { ENC_ASCII } else { ENC_UTF8 })) }
-fn cpx_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let t = format(c, s, true)?; Ok(c.str_new_enc(format!("({})", t).as_bytes(), if t.is_ascii() { ENC_ASCII } else { ENC_UTF8 })) }
+cfa!(cpx_to_s, |c, a, blk| { let t = format(c, a.recv(), false)?; Ok(c.str_new_enc(t.as_bytes(), if t.is_ascii() { ENC_ASCII } else { ENC_UTF8 })) });
+cfa!(cpx_inspect, |c, a, blk| { let t = format(c, a.recv(), true)?; Ok(c.str_new_enc(format!("({})", t).as_bytes(), if t.is_ascii() { ENC_ASCII } else { ENC_UTF8 })) });
 
-fn range_err_conv<T>(c: &mut Ctx, s: Value, into: &str) -> Result<T, Esc> {
+fn range_err_conv<T>(c: &mut Ctx, s: impl Rooted, into: &str) -> Result<T, Esc> {
     let t = format(c, s, false)?;
     err(c, c.vm().c_range_error.get(), format!("can't convert {} into {}", t, into))
 }
 /// k_exact_zero_p: not a Float, and == 0
 fn k_exact_zero(c: &mut Ctx, x: Value) -> Result<bool, Esc> { Ok(!is_float(x) && f_zero_p(c, x)?) }
-fn cpx_to_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    if !k_exact_zero(c, im)? { return range_err_conv(c, s, "Integer"); }
+cfa!(cpx_to_i, |c, a, blk| {
+    let im = cpx_parts(c, a.recv().v(c)).1;
+    if !k_exact_zero(c, im)? { return range_err_conv(c, a.recv(), "Integer"); }
+    let re = cpx_parts(c, a.recv().v(c)).0;
     funcall(c, re, s::to_i, &[], nul())
-}
-fn cpx_to_f(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    if !k_exact_zero(c, im)? { return range_err_conv(c, s, "Float"); }
+});
+cfa!(cpx_to_f, |c, a, blk| {
+    let im = cpx_parts(c, a.recv().v(c)).1;
+    if !k_exact_zero(c, im)? { return range_err_conv(c, a.recv(), "Float"); }
+    let re = cpx_parts(c, a.recv().v(c)).0;
     funcall(c, re, s::to_f, &[], nul())
-}
-fn cpx_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
+});
+cfa!(cpx_to_r, |c, a, blk| {
+    let im = cpx_parts(c, a.recv().v(c)).1;
     if !(is_float(im) && float_val(im) == 0.0) && !k_exact_zero(c, im)? {
         // the imaginary part's #to_r may still be an exact zero
-        let r = if im.is_heap() && respond_to(c, im, intern(b"to_r"), true) { funcall(c, im, intern(b"to_r"), &[], nul())? } else { NIL };
-        if r == NIL || !k_exact_zero(c, r)? { return range_err_conv(c, s, "Rational"); }
+        let im = cpx_parts(c, a.recv().v(c)).1;
+        let r = if im.is_heap() && respond_to(c, im, intern(b"to_r"), true) { let im = cpx_parts(c, a.recv().v(c)).1; funcall(c, im, intern(b"to_r"), &[], nul())? } else { NIL };
+        if r == NIL || !k_exact_zero(c, r)? { return range_err_conv(c, a.recv(), "Rational"); }
     }
+    let re = cpx_parts(c, a.recv().v(c)).0;
     funcall(c, re, intern(b"to_r"), &[], nul())
-}
-fn cpx_rationalize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let (re, im) = cpx_parts(c, s);
-    if !k_exact_zero(c, im)? { return range_err_conv(c, s, "Rational"); }
-    funcall(c, re, intern(b"rationalize"), a, nul())
-}
-fn cpx_to_c(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(s) }
-fn cpx_denominator(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    let a = funcall(c, re, intern(b"denominator"), &[], nul())?;
-    let b = funcall(c, im, intern(b"denominator"), &[], nul())?;
-    funcall(c, a, intern(b"lcm"), &[b], nul())
-}
-fn cpx_numerator(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (re, im) = cpx_parts(c, s);
-    let cd = cpx_denominator(c, s, &[], nul())?;
-    let rn = funcall(c, re, intern(b"numerator"), &[], nul())?; let rd = funcall(c, re, intern(b"denominator"), &[], nul())?;
-    let q = funcall(c, cd, s::div, &[rd], nul())?; let r = f_mul(c, rn, q)?;
-    let inn = funcall(c, im, intern(b"numerator"), &[], nul())?; let id = funcall(c, im, intern(b"denominator"), &[], nul())?;
-    let q = funcall(c, cd, s::div, &[id], nul())?; let i = f_mul(c, inn, q)?;
-    Ok(cpx_raw(c, r, i))
-}
+});
+cfa!(cpx_rationalize, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let im = cpx_parts(c, a.recv().v(c)).1;
+    if !k_exact_zero(c, im)? { return range_err_conv(c, a.recv(), "Rational"); }
+    let re = cpx_parts(c, a.recv().v(c)).0;
+    funcall(c, re, intern(b"rationalize"), &a.vals(c), nul())
+});
+cfa!(cpx_to_c, |c, a, blk| Ok(a.recv().v(c)));
+cfa!(cpx_denominator, |c, a, blk| {
+    let re = cpx_parts(c, a.recv().v(c)).0;
+    let x = funcall(c, re, intern(b"denominator"), &[], nul())?;
+    c.park(1, |c, p| {
+        p.set(0, x);
+        let im = cpx_parts(c, a.recv().v(c)).1;
+        let b = funcall(c, im, intern(b"denominator"), &[], nul())?;
+        funcall(c, p.get(0), intern(b"lcm"), &[b], nul())
+    })
+});
+cfa!(cpx_numerator, |c, a, blk| {
+    // 0 the common denominator, 1 the real part, 2 the imaginary numerator
+    c.park(3, |c, p| {
+        let cd = cpx_denominator(c, a.recv().v(c), &[], nul())?; p.set(0, cd);
+        let re = cpx_parts(c, a.recv().v(c)).0;
+        let rn = funcall(c, re, intern(b"numerator"), &[], nul())?; p.set(1, rn);
+        let re = cpx_parts(c, a.recv().v(c)).0;
+        let rd = funcall(c, re, intern(b"denominator"), &[], nul())?;
+        let q = funcall(c, p.get(0), s::div, &[rd], nul())?; let r = f_mul(c, p.get(1), q)?; p.set(1, r);
+        let im = cpx_parts(c, a.recv().v(c)).1;
+        let inn = funcall(c, im, intern(b"numerator"), &[], nul())?; p.set(2, inn);
+        let im = cpx_parts(c, a.recv().v(c)).1;
+        let id = funcall(c, im, intern(b"denominator"), &[], nul())?;
+        let q = funcall(c, p.get(0), s::div, &[id], nul())?; let i = f_mul(c, p.get(2), q)?;
+        Ok(cpx_raw(c, p.get(1), i))
+    })
+});
 
 // ---- construction ---------------------------------------------------------------------------
 
-fn s_rect(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let re = real_check(c, a[0])?;
-    let im = if a.len() > 1 { real_check(c, a[1])? } else { Value::fix(0) };
-    Ok(cpx_raw(c, re, im))
-}
-fn s_polar(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let abs = real_check(c, a[0])?;
-    let arg = if a.len() > 1 { real_check(c, a[1])? } else { Value::fix(0) };
-    polar(c, abs, arg)
-}
-
+cfa!(s_rect, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let re = real_check(c, a.arg(0).v(c))?;
+    c.park(1, |c, p| {
+        p.set(0, re);
+        let im = if a.len() > 1 { real_check(c, a.arg(1).v(c))? } else { Value::fix(0) };
+        Ok(cpx_raw(c, p.get(0), im))
+    })
+});
+cfa!(s_polar, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let abs = real_check(c, a.arg(0).v(c))?;
+    c.park(1, |c, p| {
+        p.set(0, abs);
+        let arg = if a.len() > 1 { real_check(c, a.arg(1).v(c))? } else { Value::fix(0) };
+        polar(c, p.get(0), arg)
+    })
+});
 fn is_imag_unit(b: u8) -> bool { matches!(b, b'i' | b'I' | b'j' | b'J') }
 /// one real number token at b[i..]: returns value (Integer/Float/Rational) and advances i.
 fn read_real(c: &mut Ctx, b: &[u8], i: &mut usize) -> Result<Option<Value>, Esc> {
@@ -520,98 +668,112 @@ fn parse_complex(c: &mut Ctx, b: &[u8]) -> Result<(Value, bool), Esc> {
     if let Some((sg, k)) = sign_unit(b, i) { return Ok((cpx_raw(c, zero, Value::fix(sg)), fin(k))); }
     let Some(n1) = read_real(c, b, &mut i)? else { return Ok((cpx_raw(c, zero, zero), false)) };
     if i < b.len() && is_imag_unit(b[i]) { i += 1; return Ok((cpx_raw(c, zero, n1), fin(i))); }
-    if i < b.len() && b[i] == b'@' {
-        let mut k = i + 1;
-        let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, n1, zero), false)) };
-        let r = polar(c, n1, n2)?;
-        return Ok((r, fin(k)));
-    }
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        if let Some((sg, k)) = sign_unit(b, i) { return Ok((cpx_raw(c, n1, Value::fix(sg)), fin(k))); }
-        let mut k = i;
-        let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, n1, zero), false)) };
-        if k < b.len() && is_imag_unit(b[k]) { return Ok((cpx_raw(c, n1, n2), fin(k + 1))); }
-        return Ok((cpx_raw(c, n1, zero), false));
-    }
-    Ok((cpx_raw(c, n1, zero), fin(i)))
+    // n1 parked while the second number is read
+    c.park(1, |c, p| {
+        p.set(0, n1);
+        if i < b.len() && b[i] == b'@' {
+            let mut k = i + 1;
+            let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
+            let r = polar(c, p.get(0), n2)?;
+            return Ok((r, fin(k)));
+        }
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            if let Some((sg, k)) = sign_unit(b, i) { return Ok((cpx_raw(c, p.get(0), Value::fix(sg)), fin(k))); }
+            let mut k = i;
+            let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
+            if k < b.len() && is_imag_unit(b[k]) { return Ok((cpx_raw(c, p.get(0), n2), fin(k + 1))); }
+            return Ok((cpx_raw(c, p.get(0), zero), false));
+        }
+        Ok((cpx_raw(c, p.get(0), zero), fin(i)))
+    })
 }
-fn str_to_c(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let e = c.str_enc(s);
+cfa!(str_to_c, |c, a, blk| {
+    let e = c.str_enc(a.recv().v(c));
     if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
-    let b = c.str_bytes(s).to_vec();
+    let b = c.str_bytes(a.recv().v(c)).to_vec();
     Ok(parse_complex(c, &b)?.0)
-}
+});
 fn str_to_c_strict(c: &mut Ctx, v: Value, raise: bool) -> RV {
     let e = c.str_enc(v);
     if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
     let b = c.str_bytes(v).to_vec();
     if b.contains(&0) { if raise { return arg_err(c, "string contains null byte"); } return Ok(NIL); }
-    let (r, ok) = parse_complex(c, &b)?;
-    if !ok { if !raise { return Ok(NIL); } let ins = inspect_str(c, v)?; return arg_err(c, format!("invalid value for convert(): {}", ins)); }
-    Ok(r)
+    // v parked: parsing allocates, and the message names v
+    c.park(1, |c, p| {
+        p.set(0, v);
+        let (r, ok) = parse_complex(c, &b)?;
+        if !ok { if !raise { return Ok(NIL); } let ins = inspect_str(c, p.get(0))?; return arg_err(c, format!("invalid value for convert(): {}", ins)); }
+        Ok(r)
+    })
 }
 fn convert(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) -> RV {
     if a1 == NIL || a2 == Some(NIL) { if !raise { return Ok(NIL); } return type_err(c, "can't convert nil into Complex"); }
-    let mut a1 = a1; let mut a2 = a2;
-    if is_string(a1) { a1 = str_to_c_strict(c, a1, raise)?; if a1 == NIL { return Ok(NIL); } }
-    if let Some(x) = a2 { if is_string(x) { let r = str_to_c_strict(c, x, raise)?; if r == NIL { return Ok(NIL); } a2 = Some(r); } }
-    if is_complex(c, a1) { let (re, im) = cpx_parts(c, a1); if exact_zero(c, im) { a1 = re; } }
-    if let Some(x) = a2 { if is_complex(c, x) { let (re, im) = cpx_parts(c, x); if exact_zero(c, im) { a2 = Some(re); } } }
-    if is_complex(c, a1) && a2.map(|x| exact_zero(c, x)).unwrap_or(true) { return Ok(a1); }
-    match a2 {
-        None => {
-            if k_numeric(c, a1) && !f_real_p(c, a1)? { return Ok(a1); }
-            if !k_numeric(c, a1) {
+    // 0 a1, 1 a2, 2 the real part
+    c.park(3, |c, p| {
+        p.set(0, a1);
+        let has2 = a2.is_some();
+        if let Some(x) = a2 { p.set(1, x); }
+        if is_string(p.get(0)) { let r = str_to_c_strict(c, p.get(0), raise)?; if r == NIL { return Ok(NIL); } p.set(0, r); }
+        if has2 && is_string(p.get(1)) { let r = str_to_c_strict(c, p.get(1), raise)?; if r == NIL { return Ok(NIL); } p.set(1, r); }
+        if is_complex(c, p.get(0)) { let (re, im) = cpx_parts(c, p.get(0)); if exact_zero(c, im) { p.set(0, re); } }
+        if has2 && is_complex(c, p.get(1)) { let (re, im) = cpx_parts(c, p.get(1)); if exact_zero(c, im) { p.set(1, re); } }
+        if is_complex(c, p.get(0)) && (!has2 || exact_zero(c, p.get(1))) { return Ok(p.get(0)); }
+        if !has2 {
+            if k_numeric(c, p.get(0)) && !f_real_p(c, p.get(0))? { return Ok(p.get(0)); }
+            if !k_numeric(c, p.get(0)) {
                 let r: RV = (|| {
-                    if a1.is_heap() && respond_to(c, a1, intern(b"to_c"), true) {
-                        let r = funcall(c, a1, intern(b"to_c"), &[], nul())?;
+                    if p.get(0).is_heap() && respond_to(c, p.get(0), intern(b"to_c"), true) {
+                        let r = funcall(c, p.get(0), intern(b"to_c"), &[], nul())?;
                         if is_complex(c, r) { return Ok(r); }
-                        let cn = class_name_for_err(c, a1);
+                        let cn = class_name_for_err(c, p.get(0));
                         return type_err(c, format!("can't convert {} to Complex ({}#to_c gives {})", cn, cn, class_name_for_err(c, r)));
                     }
-                    type_err(c, format!("can't convert {} into Complex", class_name_for_err(c, a1)))
+                    type_err(c, format!("can't convert {} into Complex", class_name_for_err(c, p.get(0))))
                 })();
                 return match r { Err(e) => { if !raise && c.esc == EscKind::Raise { c.esc = EscKind::None; return Ok(NIL); } Err(e) } ok => ok };
             }
-        }
-        Some(b2) => {
-            if k_numeric(c, a1) && k_numeric(c, b2) && (!f_real_p(c, a1)? || !f_real_p(c, b2)?) {
+        } else {
+            if k_numeric(c, p.get(0)) && k_numeric(c, p.get(1)) && (!f_real_p(c, p.get(0))? || !f_real_p(c, p.get(1))?) {
                 let iu = cpx_raw(c, Value::fix(0), Value::fix(1));
-                let m = funcall(c, b2, s::mul, &[iu], nul())?;
-                return funcall(c, a1, s::plus, &[m], nul());
+                let m = funcall(c, p.get(1), s::mul, &[iu], nul())?;
+                return funcall(c, p.get(0), s::plus, &[m], nul());
             }
         }
-    }
-    if let Some(x) = a2 { if !raise && !is_integer(x) && !is_float(x) && !is_rational(c, x) { return Ok(NIL); } }
-    let re = real_check(c, a1)?;
-    let im = match a2 { Some(x) => real_check(c, x)?, None => Value::fix(0) };
-    canonicalize(c, re, im)
+        if has2 { let x = p.get(1); if !raise && !is_integer(x) && !is_float(x) && !is_rational(c, x) { return Ok(NIL); } }
+        let re = real_check(c, p.get(0))?; p.set(2, re);
+        let im = if has2 { real_check(c, p.get(1))? } else { Value::fix(0) };
+        canonicalize(c, p.get(2), im)
+    })
 }
-fn k_complex(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (n, raise) = kw_exception(c, a)?;
-    let a = &a[..n];
-    check_argc(c, a, 1, 2)?;
-    convert(c, a[0], a.get(1).copied(), raise)
-}
+cfa!(k_complex, |c, a, blk| {
+    let (n, raise) = kw_exception(c, &a.vals(c))?;
+    let a = a.first_n(n);
+    a.check_argc(c, 1, 2)?;
+    convert(c, a.arg(0).v(c), a.get(1).map(|x| x.v(c)), raise)
+});
 
 // ---- Numeric side ---------------------------------------------------------------------------
 
-fn num_to_c(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_raw(c, s, Value::fix(0))) }
-fn num_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_raw(c, Value::fix(0), s)) }
-fn num_polar(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = funcall(c, s, intern(b"abs"), &[], nul())?;
-    crate::builtins::numeric_methods::pair_after(c, a, move |c| funcall(c, s, intern(b"arg"), &[], nul()))
-}
-fn num_abs2(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { funcall(c, s, s::mul, &[s], nul()) }
-fn flo_arg(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let f = float_val(s);
-    if f.is_nan() { return Ok(s); }
+cfa!(num_to_c, |c, a, blk| Ok(cpx_raw(c, a.recv().v(c), Value::fix(0))));
+cfa!(num_i, |c, a, blk| Ok(cpx_raw(c, Value::fix(0), a.recv().v(c))));
+cfa!(num_polar, |c, a, blk| {
+    let x = funcall(c, a.recv().v(c), intern(b"abs"), &[], nul())?;
+    crate::builtins::numeric_methods::pair_after(c, x, move |c| funcall(c, a.recv().v(c), intern(b"arg"), &[], nul()))
+});
+cfa!(num_abs2, |c, a, blk| funcall(c, a.recv().v(c), s::mul, &[a.recv().v(c)], nul()));
+cfa!(flo_arg, |c, a, blk| {
+    let f = float_val(a.recv().v(c));
+    if f.is_nan() { return Ok(a.recv().v(c)); }
     Ok(if f.is_sign_negative() { c.float_new(std::f64::consts::PI) } else { Value::fix(0) })
-}
-fn nil_to_c(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cpx_raw(c, Value::fix(0), Value::fix(0))) }
+});
+cfa!(nil_to_c, |c, a, blk| Ok(cpx_raw(c, Value::fix(0), Value::fix(0))));
 
 /// Boot: defines Complex (returned) and the conversions on the other classes.
 pub fn init(c: &mut Ctx) -> Value {
+    cfa_pairs!(cpx_plus, cpx_minus, cpx_mul, cpx_div, cpx_fdiv, cpx_uminus, cpx_pow, cpx_eq, cpx_cmp, cpx_coerce, cpx_real, cpx_imag, cpx_abs,
+        cpx_abs2, cpx_arg, cpx_rect, cpx_polar_m, cpx_conj, cpx_real_p, cpx_finite_p, cpx_infinite_p, cpx_hash, cpx_eql, cpx_to_s, cpx_inspect,
+        cpx_to_i, cpx_to_f, cpx_to_r, cpx_rationalize, cpx_to_c, cpx_denominator, cpx_numerator, s_rect, s_polar, str_to_c, k_complex, num_to_c,
+        num_i, num_polar, num_abs2, flo_arg, nil_to_c);
     let vmr = c.vm();
     let k = define_class(c, "Complex", vmr.c_numeric.get());
     class_set_alloc(c, k, AllocKind::None);
