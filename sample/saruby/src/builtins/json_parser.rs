@@ -724,19 +724,22 @@ impl<'a> M<'a> {
 
     // -- containers
     fn decode_array(&mut self, c: &mut Ctx, count: usize) -> Value {
-        let n = c.ary_len(self.stack());
-        let a = c.ary_new_capa(count);
+        // the stack read once in the default build (a second read cost decode_array 72 bytes of code)
         let stack = self.stack();
+        let n = c.ary_len(stack);
+        let a = c.ary_new_capa(count);
+        let stack = if crate::gc::PRECISE { self.stack() } else { stack };
         { let (d, o) = c.ary_mut_and(a); d.extend_from_slice(&o.ary(stack).unwrap()[n - count..]); }
         c.ary_mut(stack).truncate(n - count);
         if self.cfg.freeze { obj_set_flags(a, FL_FROZEN); }
         a
     }
     fn decode_object(&mut self, c: &mut Ctx, count: usize, at: usize) -> PR<Value> {
-        let n = c.ary_len(self.stack());
+        if crate::gc::PRECISE { return self.decode_object_kept(c, count, at); }
+        let stack = self.stack();
+        let n = c.ary_len(stack);
         let base = n - count;
         let h = c.hash_new_capa(count / 2);
-        let stack = self.stack();
         let mut i = 0;
         while i < count {
             let (k, v) = (c.ary_get(stack, base + i), c.ary_get(stack, base + i + 1));
@@ -744,8 +747,29 @@ impl<'a> M<'a> {
             i += 2;
         }
         let h = if c.hash_len(h) < count / 2 && self.cfg.dup != Dup::Ignore { self.dup_key(c, h, base, count, at)? } else { h };
-        let stack = self.stack();
         c.ary_mut(stack).truncate(base);
+        if self.cfg.freeze { obj_set_flags(h, FL_FROZEN); }
+        Ok(h)
+    }
+    /// decode_object under feature precise: the new Hash parked while hash_set may allocate (a key's copy, #hash).
+    #[cold]
+    #[inline(never)]
+    fn decode_object_kept(&mut self, c: &mut Ctx, count: usize, at: usize) -> PR<Value> {
+        let n = c.ary_len(self.stack());
+        let base = n - count;
+        let h = c.park_low(1, |c, q| -> PR<Value> {
+            q.set(0, c.hash_new_capa(count / 2));
+            let mut i = 0;
+            while i < count {
+                let stack = self.stack();
+                let (k, v) = (c.ary_get(stack, base + i), c.ary_get(stack, base + i + 1));
+                hash_set(c, q.get(0), k, v)?;
+                i += 2;
+            }
+            Ok(q.get(0))
+        })?;
+        let h = if c.hash_len(h) < count / 2 && self.cfg.dup != Dup::Ignore { self.dup_key(c, h, base, count, at)? } else { h };
+        c.ary_mut(self.stack()).truncate(base);
         if self.cfg.freeze { obj_set_flags(h, FL_FROZEN); }
         Ok(h)
     }
