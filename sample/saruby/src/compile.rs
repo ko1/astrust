@@ -2571,30 +2571,30 @@ impl<'a> Compiler<'a> {
     }
 }
 
-/// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
-/// (By the names in its dump: a nested body prints as an operand, a symbol literal only makes it stricter.)
-/// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
-fn has_lit_cache(body: NodePtr) -> bool {
-    let mut d = String::new();
-    dump_node(&mut d, body);
-    d.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .any(|w| matches!(w, "node_fstr" | "node_fstr_recv" | "node_regex" | "node_dregex" | "node_biglit" | "node_range_lit"))
+/// Is every node of the tree (through node operands, not nested bodies) of a kind `ok` accepts?
+fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
+    if n.is_null() { return true; }
+    let k = node_kind(n);
+    if !ok(k.name) { return false; }
+    let mut r = true;
+    (k.children)(n, false, &mut |c| if r && !all_kinds(*c, ok) { r = false; });
+    r
 }
 
+/// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
+fn has_lit_cache(body: NodePtr) -> bool {
+    !all_kinds(body, &|w| !matches!(w, "node_fstr" | "node_fstr_recv" | "node_regex" | "node_dregex" | "node_biglit" | "node_range_lit"))
+}
+
+/// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
 fn leaf_body(body: NodePtr) -> bool {
-    let mut d = String::new();
-    dump_node(&mut d, body);
-    d.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).filter(|w| w.starts_with("node_"))
-        .all(|w| matches!(w, "node_self" | "node_lit" | "node_lvar" | "node_ivar" | "node_block" | "node_if" | "node_and" | "node_or"))
+    all_kinds(body, &|w| matches!(w, "node_self" | "node_lit" | "node_lvar" | "node_ivar" | "node_block" | "node_if" | "node_and" | "node_or"))
 }
 
 /// No call site in the body (operators call only on their slow path).
 fn nocall_body(body: NodePtr) -> bool {
-    let mut d = String::new();
-    dump_node(&mut d, body);
-    d.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')).filter(|w| w.starts_with("node_"))
-        .all(|w| w.starts_with("node_opt_") || matches!(w, "node_self" | "node_lit" | "node_lvar"
-            | "node_lasgn" | "node_ivar" | "node_iasgn" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
+    all_kinds(body, &|w| w.starts_with("node_opt_") || matches!(w, "node_self" | "node_lit" | "node_lvar"
+        | "node_lasgn" | "node_ivar" | "node_iasgn" | "node_block" | "node_line" | "node_if" | "node_and" | "node_or"))
 }
 
 /// A loop whose condition reads only variables, literals, constants and operators, one of the variables
