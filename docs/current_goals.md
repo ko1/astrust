@@ -30,5 +30,6 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 - 比べる相手は koruby_precise だけ（同日「比べるのは koruby_precise だけでいいよ。オリジナル koruby は捨てました」）。
 - 方針: saruby の node.def を koruby_precise の node.def に寄せる。寄せないノードは、理由（Rust の都合か、全体の設計か）を 1 つずつ書いて残す。対応表と方針の一覧は `~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/`（artifact あり）。
 - どちらに揃えるか（user 2026-11-27「saruby と koruby どっちで揃えるかは、どちらでもいいけど AI 同士で協議してもらって、決まらなければ私にきいてもらいたい。」）: saruby の lead と koruby の session（`astro/koruby`）で行ごとに協議して決める。1 往復で決まらない行だけ、両方の言い分を付けて user に聞く。名前は合意するまでどちらも変えない。
+- 決め方（user の言葉を koruby の lead が中継、2026-11-27「お互いのいいところを検討して、あわせて最高の node 定義を作ろう」）: 行ごとに、どちらの形が良いかで決める（理由を付け、測れるものは測る）。合意したものは `~/ruby/src/trials/2026-11-27-saruby-koruby-nodes/agreements.md` に書く。
 - 最初の 1 件: リテラルを `node_lit` にまとめる（user 同日「リテラルは node_lit であわせていいんじゃないかな」）。
 - moving GC（いまの最優先）と並べて進める。ノードの変更は hot path なので、1 件ずつ sp4 で測る。
