@@ -6,6 +6,7 @@
 # spec_klass_refill_1124.rb: a refill kept spec_klass; the refilled entry re-entered the site (baked callee over another entry).
 # class_reuse_cache_1124.rb: a dead singleton / module's slot reused by a new class; no cache keyed by its address may hit.
 # class_reuse_stress_1125.rb: the same under GC.stress (a class's inspect was Kernel's), and via send / public_send / when.
+# inline_iter_env_gc_1128.rb: a baked inline iterator wrote its block frame above sp; a collection reset self / env.
 K=$(realpath "${1:-$(dirname "$0")/../saruby}"); N=${2:-5}; D=$(cd "$(dirname "$0")/aot" && pwd)
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 cp "$D"/*.rb "$w"/; cd "$w" || exit 1
