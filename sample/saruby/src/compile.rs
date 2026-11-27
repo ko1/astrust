@@ -521,6 +521,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn finish_iseq(&mut self, body: NodePtr, mut params: Params, kind: IseqKind, label: String, line: u32, name: Sym) -> &'static Iseq {
+        // a builtin iterator's step (times, each, a `for` body ...): a block without a call site of its own
+        // is a check point, as a loop body (CRuby checks at the block's leave)
+        let body = if kind == IseqKind::Block && !always_calls(body) { ALLOC_node_poll(line, body) } else { body };
         let mut sc = self.scopes.pop().unwrap();
         // traced code is run by invoke_iseq / run_block_iseq, which report its call events
         let lead_only_entry = !self.trace;
