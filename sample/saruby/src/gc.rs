@@ -257,6 +257,15 @@ pub fn wb(holder: Value) {
     let _ = holder;
 }
 
+/// `wb` for a holder known to be a heap object.
+#[inline(always)]
+pub fn wb_obj(holder: NonNull<RObj>) {
+    #[cfg(feature = "gc-copy-gen")]
+    if Heap::barrier_wanted(holder) { wb_slow(holder) }
+    #[cfg(not(feature = "gc-copy-gen"))]
+    let _ = holder;
+}
+
 // Inside a collection (the finalizer queue) the heap is borrowed by the collector: sweep_weak applies the barrier.
 #[cfg(feature = "gc-copy-gen")]
 static IN_GC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -424,9 +424,11 @@ impl Ctx {
     /// H6: `env` is an Env.
     #[inline(always)]
     pub unsafe fn env_set_unchecked(&mut self, env: Value, i: u32, x: Value) {
-        crate::gc::wb(env);
         // SAFETY: H1, H2 (an exclusive borrow of the context), H6
-        match unsafe { &mut (*env.ptr()).body } { Body::Env(v, _) => v.set(i as usize, x), _ => unsafe { std::hint::unreachable_unchecked() } }
+        let o = unsafe { &mut *env.ptr() };
+        // an Env is a heap object (H6): no is_heap test before the barrier's
+        crate::gc::wb_obj(std::ptr::NonNull::from(&*o));
+        match &mut o.body { Body::Env(v, _) => v.set(i as usize, x), _ => unsafe { std::hint::unreachable_unchecked() } }
     }
 }
 
