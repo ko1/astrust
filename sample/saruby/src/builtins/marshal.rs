@@ -482,15 +482,17 @@ fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 // ---- load -------------------------------------------------------------------------------------
 
 // `data`: the source String's bytes, copied once (hooks run while reading may change the String)
-struct Loader { src: Value, data: Vec<u8>, io: bool, pos: usize, syms: Vec<Sym>, objs: Value, partial: Option<Value>, proc_: Value, freeze: bool }
+// src / objs / partial (nil: none) / proc_ live in slots the caller parked: read each time (a moving collector updates them)
+struct Loader<'s> { src: &'s Slot, data: Vec<u8>, io: bool, pos: usize, syms: Vec<Sym>, objs: &'s Slot, partial: &'s Slot, proc_: &'s Slot, freeze: bool }
 const TOO_SHORT: &str = "marshal data too short";
 
 fn ps(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 
-impl Loader {
+impl Loader<'_> {
+    fn partial(&self) -> Option<Value> { let p = self.partial.get(); if p == NIL { None } else { Some(p) } }
     fn byte(&mut self, c: &mut Ctx) -> Result<u8, Esc> {
         if self.io {
-            let v = funcall(c, self.src, intern(b"getbyte"), &[], std::ptr::null())?;
+            let v = funcall(c, self.src.get(), intern(b"getbyte"), &[], std::ptr::null())?;
             if v == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
             return Ok(num_to_long(c, v)? as u8);
         }
@@ -499,7 +501,7 @@ impl Loader {
     fn bytes(&mut self, c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> {
         if n == 0 { return Ok(vec![]); }
         if self.io {
-            let v = funcall(c, self.src, intern(b"read"), &[Value::fix(n as i64)], std::ptr::null())?;
+            let v = funcall(c, self.src.get(), intern(b"read"), &[Value::fix(n as i64)], std::ptr::null())?;
             if v == NIL { return arg_err(c, TOO_SHORT); }
             let v = expect_str(c, v)?;
             if c.str_bytes(v).len() != n { return arg_err(c, TOO_SHORT); }
@@ -529,19 +531,19 @@ impl Loader {
     fn rbytes(&mut self, c: &mut Ctx) -> Result<Vec<u8>, Esc> { let n = self.long(c)?; if n < 0 { return arg_err(c, "negative length"); } self.bytes(c, n as usize) }
     fn r_string(&mut self, c: &mut Ctx) -> RV { let b = self.rbytes(c)?; Ok(c.str_from_vec_enc(b, ENC_BINARY)) }
     fn entry0(&mut self, c: &mut Ctx, v: Value, idx: usize) -> Value {
-        if idx == c.ary_len(self.objs) { c.ary_push(self.objs, v); } else { c.ary_mut(self.objs)[idx] = v; }
-        if let Some(p) = self.partial { c.ary_push(p, v); }
+        if idx == c.ary_len(self.objs.get()) { c.ary_push(self.objs.get(), v); } else { c.ary_mut(self.objs.get())[idx] = v; }
+        if let Some(p) = self.partial() { c.ary_push(p, v); }
         v
     }
-    fn entry(&mut self, c: &mut Ctx, v: Value) -> Value { let i = c.ary_len(self.objs); self.entry0(c, v, i) }
-    fn prepare(&mut self, c: &mut Ctx) -> usize { c.ary_push(self.objs, UNDEF); c.ary_len(self.objs) - 1 }
+    fn entry(&mut self, c: &mut Ctx, v: Value) -> Value { let i = c.ary_len(self.objs.get()); self.entry0(c, v, i) }
+    fn prepare(&mut self, c: &mut Ctx) -> usize { c.ary_push(self.objs.get(), UNDEF); c.ary_len(self.objs.get()) - 1 }
     fn post_proc(&mut self, c: &mut Ctx, v: Value) -> RV {
-        if self.proc_ != NIL { return funcall(c, self.proc_, intern(b"call"), &[v], std::ptr::null()); }
+        if self.proc_.get() != NIL { return funcall(c, self.proc_.get(), intern(b"call"), &[v], std::ptr::null()); }
         Ok(v)
     }
     fn leave(&mut self, c: &mut Ctx, v: Value, partial: bool) -> RV {
         if partial { return Ok(v); }
-        if let Some(p) = self.partial { if let Some(i) = c.ary(p).iter().rposition(|&x| x == v) { c.ary_mut(p).remove(i); } }
+        if let Some(p) = self.partial() { if let Some(i) = c.ary(p).iter().rposition(|&x| x == v) { c.ary_mut(p).remove(i); } }
         let mut v = v;
         if self.freeze && v.is_heap() && !is_class_or_module(v) {
             if is_string(v) { v = interned_str(c, v); } else { obj_set_flags(v, FL_FROZEN); }
@@ -642,10 +644,10 @@ impl Loader {
         let v = match t {
             b'@' => {
                 let id = self.long(c)?;
-                let Some(&v) = usize::try_from(id).ok().and_then(|i| c.ary(self.objs).get(i)) else { return arg_err(c, "dump format error (unlinked)") };
+                let Some(&v) = usize::try_from(id).ok().and_then(|i| c.ary(self.objs.get()).get(i)) else { return arg_err(c, "dump format error (unlinked)") };
                 if v == UNDEF { return arg_err(c, "dump format error (bad link)"); }
                 let mut v = v;
-                if self.partial.is_some_and(|p| !c.ary(p).contains(&v)) {
+                if self.partial().is_some_and(|p| !c.ary(p).contains(&v)) {
                     if self.freeze && is_string(v) { v = interned_str(c, v); }
                     v = self.post_proc(c, v)?;
                 }
@@ -944,7 +946,7 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     q.set(1, pos[0]); q.set(3, pos.get(1).copied().unwrap_or(NIL));
     let objs = c.ary_new();
     q.set(0, objs);
-    let mut l = Loader { src: pos[0], data: vec![], io: false, pos: 0, syms: vec![], objs, partial: None, proc_: pos.get(1).copied().unwrap_or(NIL), freeze: false };
+    let mut l = Loader { src: q.slot(1), data: vec![], io: false, pos: 0, syms: vec![], objs: q.slot(0), partial: q.slot(2), proc_: q.slot(3), freeze: false };
     if let Some(h) = opts {
         let mut bad = vec![];
         each_pair(c, h, |_c, k, _| { if k != sym_value("freeze") { bad.push(k); } Ok(()) })?;
@@ -955,13 +957,13 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
         if let Some(v) = hash_get_opt(c, h, sym_value("freeze"))? { l.freeze = v.truthy(); }
     }
-    if !is_string(l.src) {
-        if respond_to(c, l.src, intern(b"to_str"), true) { l.src = expect_str(c, l.src)?; q.set(1, l.src); }
-        else if respond_to(c, l.src, intern(b"getbyte"), false) && respond_to(c, l.src, intern(b"read"), false) { l.io = true; if respond_to(c, l.src, intern(b"binmode"), true) { funcall(c, l.src, intern(b"binmode"), &[], std::ptr::null())?; } }
+    if !is_string(l.src.get()) {
+        if respond_to(c, l.src.get(), intern(b"to_str"), true) { let v = expect_str(c, l.src.get())?; l.src.set(v); }
+        else if respond_to(c, l.src.get(), intern(b"getbyte"), false) && respond_to(c, l.src.get(), intern(b"read"), false) { l.io = true; if respond_to(c, l.src.get(), intern(b"binmode"), true) { funcall(c, l.src.get(), intern(b"binmode"), &[], std::ptr::null())?; } }
         else { return io_needed(c); }
     }
-    if l.proc_ != NIL || l.freeze { let p = c.ary_new(); l.partial = Some(p); q.set(2, p); }
-    if !l.io { l.data = c.str_bytes(l.src).to_vec(); }
+    if l.proc_.get() != NIL || l.freeze { let p = c.ary_new(); l.partial.set(p); }
+    if !l.io { l.data = c.str_bytes(l.src.get()).to_vec(); }
     let major = l.byte(c)?;
     let minor = l.byte(c)?;
     if major != 4 || minor > 8 {
@@ -1054,7 +1056,9 @@ fn time_load(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
         let gmt = (p >> 30) & 1 != 0;
         let mut year = if year_iv != NIL { year_iv } else { Value::fix(((p >> 14) & 0xffff) as i64 + 1900) };
         if b.len() > 8 {
-            let mut l = Loader { src: NIL, data: b[8..].to_vec(), io: false, pos: 0, syms: vec![], objs: NIL, partial: None, proc_: NIL, freeze: false };
+            // only reads bytes: the slots stay nil
+            let nils = [Slot::new(NIL), Slot::new(NIL), Slot::new(NIL), Slot::new(NIL)];
+            let mut l = Loader { src: &nils[0], data: b[8..].to_vec(), io: false, pos: 0, syms: vec![], objs: &nils[1], partial: &nils[2], proc_: &nils[3], freeze: false };
             let ys = l.long(c)?;
             if ys < 0 || ys as usize > l.data.len() - l.pos { return type_err(c, "marshaled time format differ"); }
             let mut ext: i64 = 0;
