@@ -713,6 +713,8 @@ impl<'s> Park<'s> {
     #[inline(always)] pub fn set(&self, i: usize, v: Value) { self.st[i].set(v) }
     /// Slot i, for a helper that re-reads it (idiom B).
     #[inline(always)] pub fn slot(&self, i: usize) -> &crate::slots::Slot { &self.st[i] }
+    /// The first n slots (the park's own), as a run of roots.
+    #[inline(always)] pub fn slots(&self, n: usize) -> &[crate::slots::Slot] { &self.st[0..n] }
 }
 
 /// Feature `precise`: generated node code keeps no Value only in a Rust local (docs/gc_moving.md 12.7).

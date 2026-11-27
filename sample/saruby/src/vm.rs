@@ -287,6 +287,9 @@ pub struct CallCache {
     pub klass: Cell<u64>, pub serial: Cell<u64>, pub me: Cell<usize>, pub fast: Cell<usize>, pub fast_hash: Cell<u64>,
     pub fast_argc: Cell<u32>, pub poly_next: Cell<u32>, pub poly: OnceCell<Box<[CallCache; POLY_WAYS]>>,
     pub cfunc: Cell<Option<CFunc>>, pub arity: Cell<i32>, pub bi: Cell<u32>, pub spec_klass: Cell<u64>,
+    // a converted builtin's slots entry (docs/gc_moving_1c.md 12); cfunc is then None
+    #[cfg(any(feature = "precise", feature = "slot_args"))]
+    pub cfunc_s: Cell<Option<crate::args::CFuncS>>,
 }
 /// An operator site's call cache, made when the site first calls a method: most sites stay on
 /// their Integer / Float / Array paths, and a node holding one word keeps the tree dense.
@@ -2209,6 +2212,17 @@ fn cc_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: 
         c.set_sp(base, 0);
         return Some(r);
     }
+    #[cfg(any(feature = "precise", feature = "slot_args"))]
+    if let (Some(f), true) = (cc.cfunc_s.get(), flags & CF_KW == 0 && (cc.arity.get() < 0 || cc.arity.get() == argc as i32)) {
+        let pf = c.frame;
+        let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+        c.frame = &mut fr;
+        // the staged slots themselves: no copy
+        let r = f(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
+        c.frame = pf;
+        c.set_sp(base, 0);
+        return Some(r);
+    }
     None
 }
 
@@ -2232,7 +2246,8 @@ pub fn site_kind(cc: &CallCache, argc: usize, flags: u32) -> u32 {
     let k = if cc.fast_argc.get() as usize == argc { SITE_ENTRY }
         else if cc.fast.get() != 0 { match cc.fast.get() & 3 { 1 if argc == 0 => SITE_ATTR_R, 2 if argc == 1 => SITE_ATTR_W,
             0 if cc.fast_argc.get() == u32::MAX => SITE_NEW, _ => return SITE_OTHER } }
-        else if cc.cfunc.get().is_some() { if cc.bi.get() >= BI_SEND && argc >= 1 { SITE_SEND } else { SITE_CFUNC } } else { return SITE_OTHER };
+        else if cc.cfunc.get().is_some() { if cc.bi.get() >= BI_SEND && argc >= 1 { SITE_SEND } else { SITE_CFUNC } }
+        else { #[cfg(any(feature = "precise", feature = "slot_args"))] if cc.cfunc_s.get().is_some() { return SITE_CFUNC | if imm { SITE_IMM } else { 0 }; } return SITE_OTHER };
     k | if imm { SITE_IMM } else { 0 }
 }
 
@@ -2322,6 +2337,17 @@ pub fn site_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32,
             c.frame = pf;
             c.set_sp(base, 0);
             return Some(r);
+        } else {
+            #[cfg(any(feature = "precise", feature = "slot_args"))]
+            if let (0, Some(f), true) = (cc.fast.get(), cc.cfunc_s.get(), cc.arity.get() < 0 || cc.arity.get() == argc as i32) {
+                let pf = c.frame;
+                let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+                c.frame = &mut fr;
+                let r = f(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
+                c.frame = pf;
+                c.set_sp(base, 0);
+                return Some(r);
+            }
         }
     }
     None
@@ -2559,6 +2585,7 @@ pub fn invoke_iseq_kw(c: &mut Ctx, me: *const MethodEntry, is: &'static Iseq, re
 #[inline(never)]
 fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const MethodEntry, serial: u64, flags: u32) {
     cc.klass.set(klass.raw()); cc.serial.set(serial); cc.me.set(me as usize); cc.fast.set(0); cc.fast_argc.set(u32::MAX); cc.fast_hash.set(0); cc.cfunc.set(None); cc.bi.set(0);
+    #[cfg(any(feature = "precise", feature = "slot_args"))] cc.cfunc_s.set(None);
     // a callee this fill runs may re-enter the site before call_spec_out sets it again
     cc.spec_klass.set(0);
     // calls traced: the entry never hits (baked fast paths trust what a hit implies, e.g. a NewInfo),
@@ -2595,6 +2622,8 @@ fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const Me
             let (f, arity) = if me == c.vm().ids.kernel_hash.get() && klass == c.vm().c_integer.get() { (crate::builtins::numeric_methods::int_hash as CFunc, 0) }
                 else { crate::builtins::enum_native::direct_body(c, me, klass).unwrap_or((f, arity)) };
             cc.cfunc.set(Some(f)); cc.arity.set(arity); cc.bi.set(crate::inline_builtin::cache_key(c, me, klass));
+            #[cfg(any(feature = "precise", feature = "slot_args"))]
+            if let Some(g) = crate::args::slot_entry(f) { cc.cfunc.set(None); cc.cfunc_s.set(Some(g)); }
         }
         MKind::AttrReader(name) | MKind::AttrWriter(name) => {
             let cd = c.class(klass);

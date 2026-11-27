@@ -55,6 +55,14 @@ files.each do |f|
       bad << "#{rel}:#{i}: raw block (#{$&})" if code =~ /\*const Block|\bvm_blk\b|\bBlkArg\b|\.ptr\(\)|as \*const _|\b(without_provenance|with_exposed_provenance|with_addr|map_addr)\b/
     end
   end
+  # a file with converted builtins (cfa!, docs/gc_moving_1c.md 8): a root's raw read may not be bound to a `let`
+  # (bind `r.read(c)`, which the borrow checker follows)
+  if src =~ /^\s*cfa!\(/
+    raw.each_line.with_index(1) do |l, i|
+      code = l.sub(%r{//.*}, '')
+      bad << "#{rel}:#{i}: raw read of a root bound to a let" if code =~ /\blet\s+(?:mut\s+)?[\w(), ]+(?::[^=]+)?=[^;=]*\.v\(c?\)\s*;/
+    end
+  end
   statics = src.scan(/\bstatic\s+mut\s+\w+\s*:/).size
   rows << [rel, c, uns, converted ? true : (body_only ? :body : false), raw.include?('#![forbid(unsafe_code)]'), helpers, statics]
 end

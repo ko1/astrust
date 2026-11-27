@@ -2,6 +2,8 @@
 // Heap access goes through the context (heap.rs, docs/safe_heap.md): a payload borrow cannot
 // be held across a call that takes `c`, so loops over `slf` re-read its length every step.
 #![forbid(unsafe_code)]
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::builtins::numeric_methods::{num_to_int32, num_to_long};
@@ -465,20 +467,21 @@ cfn!(a_rindex, |c, slf, a, blk| {
     }
     Ok(NIL)
 });
-cfn!(a_include, |c, slf, a, blk| {
-    let t = a[0];
+cfa!(a_include, a_include_s, |c, a, blk| {
+    let (slf, t) = (a.recv(), a.arg(0));
     let mut i = 0;
     // a fixnum element answers Integer#== without a call (a different fixnum: false)
-    let fix = t.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_EQ);
+    let fix = t.v(c).is_fixnum() && !crate::rt::redef(crate::rt::R_INT_EQ);
     // a String needle: String elements of another length are unequal without String#==
-    let sfix = is_string(t) && !crate::rt::redef(crate::rt::R_STR_EQ);
-    while let Some(&x) = c.ary(slf).get(i) {
-        if x == t { return Ok(TRUE); }
+    let sfix = is_string(t.v(c)) && !crate::rt::redef(crate::rt::R_STR_EQ);
+    while let Some(&x) = c.ary(slf.v(c)).get(i) {
+        let t = t.read(c);
+        if x == t.v() { return Ok(TRUE); }
         if sfix && is_string(x) && obj_klass(x) == c.vm().c_string.get() {
-            if c.str_len(x) == c.str_len(t) && c.str_eq(x, t) { return Ok(TRUE); }
+            if c.str_len(x) == c.str_len(t.v()) && c.str_eq(x, t.v()) { return Ok(TRUE); }
             i += 1; continue;
         }
-        if !(fix && x.is_fixnum()) && rb_eq(c, x, t)? { return Ok(TRUE); }
+        if !(fix && x.is_fixnum()) && rb_eq(c, x, t.v())? { return Ok(TRUE); }
         i += 1;
     }
     Ok(FALSE)
@@ -702,15 +705,15 @@ cfn!(a_to_h, |c, slf, a, blk| {
     Ok(q.get(0))
     })
 });
-pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
-    if c.ary_len(slf) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
-    if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new_enc(b"[...]", ENC_ASCII)); }
+pub fn ary_inspect(c: &mut Ctx, slf: impl Rooted) -> RV {
+    if c.ary_len(slf.v(c)) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
+    if !rec_enter(c, slf.v(c), s::inspect)? { return Ok(c.str_new_enc(b"[...]", ENC_ASCII)); }
     // the result parked: each element's inspect may collect
     let r = c.park(1, |c, p| {
         p.set(0, c.str_new_enc(b"[", ENC_BINARY));
         let mut i = 0;
-        while i < c.ary_len(slf) {
-            let s2 = inspect_value(c, c.ary_get(slf, i))?;
+        while i < c.ary_len(slf.v(c)) {
+            let s2 = inspect_value(c, c.ary_get(slf.v(c), i))?;
             let out = p.get(0);
             if i > 0 { c.rstring_mut(out).b.extend_from_slice(b", "); }
             else { let e = c.str_enc(s2); c.rstring_mut(out).set_enc(e); }
@@ -720,35 +723,45 @@ pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
         c.rstring_mut(p.get(0)).b.extend_from_slice(b"]");
         Ok(p.get(0))
     });
-    rec_leave(c, slf, s::inspect);
+    rec_leave(c, slf.v(c), s::inspect);
     r
 }
-cfn!(a_inspect, |c, slf, a, blk| ary_inspect(c, slf));
-cfn!(a_eq, |c, slf, a, blk| {
-    let o = a[0];
-    if slf == o { return Ok(TRUE); }
-    if !is_array(o) { if crate::builtins::kernel::rb_respond_to(c, o, s::to_ary)? { let r = funcall(c, o, s::eq, &[slf], std::ptr::null())?; return Ok(Value::bool(r.truthy())); } return Ok(FALSE); }
-    if c.ary_len(slf) != c.ary_len(o) { return Ok(FALSE); }
-    if !rec_enter(c, slf, s::eq)? { return Ok(TRUE); }
+cfa!(a_inspect, a_inspect_s, |c, a, blk| ary_inspect(c, a.recv()));
+cfa!(a_eq, a_eq_s, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    {
+        // Locals: good until the first call that takes the context mutably
+        let (s, o) = (slf.read(c), o.read(c));
+        if s.v() == o.v() { return Ok(TRUE); }
+        if is_array(o.v()) && c.ary_len(s.v()) != c.ary_len(o.v()) { return Ok(FALSE); }
+    }
+    if !is_array(o.v(c)) {
+        if crate::builtins::kernel::rb_respond_to(c, o.v(c), s::to_ary)? { let r = funcall(c, o.v(c), s::eq, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
+        return Ok(FALSE);
+    }
+    if !rec_enter(c, slf.v(c), s::eq)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf).min(c.ary_len(o)) { if !rb_eq(c, c.ary_get(slf, i), c.ary_get(o, i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf) == c.ary_len(o))
+        while i < c.ary_len(slf.v(c)).min(c.ary_len(o.v(c))) { if !rb_eq(c, c.ary_get(slf.v(c), i), c.ary_get(o.v(c), i))? { return Ok(false); } i += 1; }
+        Ok(c.ary_len(slf.v(c)) == c.ary_len(o.v(c)))
     })();
-    rec_leave(c, slf, s::eq);
+    rec_leave(c, slf.v(c), s::eq);
     Ok(Value::bool(r?))
 });
-cfn!(a_eql, |c, slf, a, blk| {
-    let o = a[0];
-    if slf == o { return Ok(TRUE); }
-    if !is_array(o) || c.ary_len(slf) != c.ary_len(o) { return Ok(FALSE); }
-    if !rec_enter(c, slf, s::eql_p)? { return Ok(TRUE); }
+cfa!(a_eql, a_eql_s, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    {
+        let (s, o) = (slf.read(c), o.read(c));
+        if s.v() == o.v() { return Ok(TRUE); }
+        if !is_array(o.v()) || c.ary_len(s.v()) != c.ary_len(o.v()) { return Ok(FALSE); }
+    }
+    if !rec_enter(c, slf.v(c), s::eql_p)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf).min(c.ary_len(o)) { if !rb_eql(c, c.ary_get(slf, i), c.ary_get(o, i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf) == c.ary_len(o))
+        while i < c.ary_len(slf.v(c)).min(c.ary_len(o.v(c))) { if !rb_eql(c, c.ary_get(slf.v(c), i), c.ary_get(o.v(c), i))? { return Ok(false); } i += 1; }
+        Ok(c.ary_len(slf.v(c)) == c.ary_len(o.v(c)))
     })();
-    rec_leave(c, slf, s::eql_p);
+    rec_leave(c, slf.v(c), s::eql_p);
     Ok(Value::bool(r?))
 });
 cfn!(a_hash, |c, slf, a, blk| { let h = ary_hash(c, slf)?; Ok(Value::fix((h >> 2) as i64)) });
@@ -1778,4 +1791,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
+    cfa_pairs!(a_inspect / a_inspect_s, a_eq / a_eq_s, a_eql / a_eql_s, a_include / a_include_s);
 }

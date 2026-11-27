@@ -31,6 +31,9 @@ gc_check = []
 # no Value kept only in a Rust local by generated node code: an @child evaluated before another one is kept in a
 # value-stack slot (docs/gc_moving.md 12.7).  For collectors without a machine-stack scan.  make FEATURES=precise
 precise = []
+# converted builtins (cfa!, docs/gc_moving_1c.md) take their staged slots instead of by-value copies, and call
+# caches call their slots entry.  Implied by `precise` in the code (cfg any).  make FEATURES=slot_args
+slot_args = []
 
 [[bin]]
 name = "saruby"

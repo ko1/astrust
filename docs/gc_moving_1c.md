@@ -87,7 +87,7 @@ cfa!(a_include, |c, a, blk| {              // a: Args<'_>
 | `Args<'s>` | self ref + `korb_slice` | receiver and positional arguments of the activation; `Copy`; made by the call glue only |
 | `Arg<'s>` | `korb_ref` | one staged slot: `a.recv()`, `a.arg(i)`, `a.get(i) -> Option<Arg>`, `a.len()`; `Copy` |
 | `Rooted` (trait) | `korb_ref` | any cell the collector keeps current: `Arg`, a park slot or `Vm` field (`&Cell<Value>`), `Fixed` |
-| `Local<'c>` | — (5.3) | a value read from a root **now**: `r.get(c)`; holds a shared borrow of the context |
+| `Local<'c>` | — (5.3) | a value read from a root **now**: `r.read(c)`; holds a shared borrow of the context |
 | `Fixed` | "immediate / immortal" (v2 4.2) | a `Value` that cannot move: immediate, class, non-moving literal; checked in `gc_check` builds |
 
 * `self`: `a.recv()`.  Positional: `a.arg(i)`, optional `a.get(i)`, count `a.len()`.
@@ -95,7 +95,7 @@ cfa!(a_include, |c, a, blk| {              // a: Args<'_>
   Option<Arg>`; `a.pos(c)` is `a` without it (today's `kw_split`).
 * The block is `Blk` as today: a `Block` is visited through the frame chain and its fields are Cells (parent
   12.4), so it is already a root read at use.
-* Reading: `r.get(c) -> Local<'c>` to bind; `r.v(c) -> Value` in argument position
+* Reading: `r.read(c) -> Local<'c>` to bind; `r.v(c) -> Value` in argument position
   (`c.ary_push(a.recv().v(c), x)`, `f(c, a.arg(0).v(c))`: two-phase borrows, both compile).
 * Writing an argument slot is not offered (koruby's `KORB_REF_SET`): a builtin's result goes to a park slot.
 * The result is an `RV`, read from its root in the `return` expression (koruby 3.4, path 1).
@@ -154,7 +154,7 @@ Cannot:
    With `sp` in `Ctx` a push must be undone, and Rust has no guard that both borrows `c` to restore `sp` on
    drop and lets the body use `c`; so the form is a closure scope (`park`, `rooted`) or an explicit pair
    (`Held::new` / `release`) on hot paths.  Same slots, same LIFO order; the park check (parent 12.3) asserts it.
-3. **`get` returns `Local<'c>`** (section 4).  An addition, not a difference in convention; `.v(c)` is
+3. **`read` returns `Local<'c>`** (section 4).  An addition, not a difference in convention; `.v(c)` is
    `KORB_REF_GET`.
 4. **Slots are `Cell<Value>` and `Args` is two references, not a pointer and a count.**  Safe Rust: bounds are
    checked once at the call (as `with_args` does today), `head[0]` needs none.
@@ -226,7 +226,7 @@ holding `v`.
 | which calls are GC points | over-approximation | every `&mut Ctx` call |
 
 `let x = r.v(c);` compiles (section 4, "cannot").  The design makes it the odd spelling — the natural binding
-`let x = r.get(c);` is checked — and catches the odd spelling with a syntactic lint instead of a flow analysis.
+`let x = r.read(c);` is checked — and catches the odd spelling with a syntactic lint instead of a flow analysis.
 
 No `unsafe` is added: `Args`, `Arg`, `Local`, `Rooted` are safe code (`stack.rs` stays `forbid(unsafe_code)`).
 `heap_audit.rb` total: unchanged (measured value in the README).
