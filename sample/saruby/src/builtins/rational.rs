@@ -293,24 +293,28 @@ fn rat_pow(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         let bits = (c.to_big(n).bit_length().max(c.to_big(d).bit_length()) as u64).saturating_mul(ea);
         if bits > 1u64 << 34 { return arg_err(c, "exponent is too large"); }
         let (b0, b1) = if e > 0 { (n, d) } else { (d, n) };
-        let (mut rn, mut rd) = (ipow(c, b0, ea), ipow(c, b1, ea));
-        if isneg(c, rd) { rn = ineg(c, rn); rd = ineg(c, rd); }
-        return Ok(rat_raw(c, rn, rd));
+        // the numerator parked while the denominator (and their negations) are made
+        return Ok(c.park_low(2, |c, p| {
+            p.set(0, ipow(c, b0, ea));
+            p.set(1, ipow(c, b1, ea));
+            if isneg(c, p.get(1)) { p.set(0, ineg(c, p.get(0))); p.set(1, ineg(c, p.get(1))); }
+            rat_raw(c, p.get(0), p.get(1))
+        }));
     }
     if is_float(o) || is_rational(c, o) {
-        let f = c.float_new(rat_to_f(c, s));
-        let y = if is_rational(c, o) { c.float_new(rat_to_f(c, o)) } else { o };
-        return funcall(c, f, s::pow, &[y], std::ptr::null());
+        // the first Float parked while the second is made (a Float may be a heap object)
+        return c.park(1, |c, p| {
+            p.set(0, c.float_new(rat_to_f(c, s)));
+            let y = if is_rational(c, o) { c.float_new(rat_to_f(c, o)) } else { o };
+            funcall(c, p.get(0), s::pow, &[y], std::ptr::null())
+        });
     }
     coerce_bin(c, s, o, s::pow, false)
 }
 
 pub fn rat_cmp_v(c: &mut Ctx, s: Value, o: Value) -> RV {
-    let (n, d) = rat_parts(c, s);
-    if let Some((on, od)) = exact_parts(c, o) {
-        let ord = if d == od { icmp(c, n, on) } else { let x = imul(c, n, od); let y = imul(c, on, d); icmp(c, x, y) };
-        return Ok(Value::fix(ord as i64));
-    }
+    // ex_cmp: i128 for Fixnum parts, else the first product parked while the second is made
+    if exact_parts(c, o).is_some() { return Ok(Value::fix(ex_cmp(c, s, o) as i64)); }
     if is_float(o) {
         let (x, y) = (rat_to_f(c, s), float_val(o));
         return Ok(match x.partial_cmp(&y) { Some(ord) => Value::fix(ord as i64), None => NIL });
