@@ -306,7 +306,7 @@ cfa!(proc_source_location, |c, a, _b| {
 });
 cfa!(proc_binding, |c, a, _b| {
     if !matches!(c.proc_data(a.recv().v(c)).blk.kind, BlockKind::Iseq(_) | BlockKind::Method) { return arg_err(c, "Can't create Binding from C level Proc"); }
-    crate::builtins::binding::binding_of_proc(c, a.recv().v(c))
+    crate::builtins::binding::binding_of_proc_r(c, a.recv())
 });
 // Proc#ruby2_keywords: flags the block's iseq (shared by dups), as rb_proc_ruby2_keywords.
 cfa!(proc_ruby2kw, |c, a, _b| {
