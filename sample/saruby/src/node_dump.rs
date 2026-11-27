@@ -308,9 +308,9 @@ fn DUMP_node_top_const(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cdecl(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cdecl_struct>(n);
-    out.push_str("(node_cdecl");
+fn DUMP_node_const_set(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_const_set_struct>(n);
+    out.push_str("(node_const_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
@@ -318,9 +318,9 @@ fn DUMP_node_cdecl(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_cdecl_path(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_cdecl_path_struct>(n);
-    out.push_str("(node_cdecl_path");
+fn DUMP_node_const_set_on(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_const_set_on_struct>(n);
+    out.push_str("(node_const_set_on");
     out.push(' '); dump_node(out, u.parent);
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); dump_node(out, u.v);
@@ -345,9 +345,9 @@ fn DUMP_node_nth_ref(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_back_ref(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_back_ref_struct>(n);
-    out.push_str("(node_back_ref");
+fn DUMP_node_backref(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_backref_struct>(n);
+    out.push_str("(node_backref");
     out.push(' '); out.push_str(&format!("{:?}", u.kind));
     out.push(')');
 }
@@ -1014,9 +1014,9 @@ fn DUMP_node_def(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_sdef(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_sdef_struct>(n);
-    out.push_str("(node_sdef");
+fn DUMP_node_singleton_def(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_singleton_def_struct>(n);
+    out.push_str("(node_singleton_def");
     out.push(' '); dump_node(out, u.recv);
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.mid));
     out.push(' '); out.push_str("<body>");

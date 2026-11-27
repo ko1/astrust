@@ -528,7 +528,7 @@ pub fn EVAL_node_top_const<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr,
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cdecl<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
     srb_cdecl(c, NIL, name, v)
 }
@@ -536,7 +536,7 @@ pub fn EVAL_node_cdecl<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp:
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cdecl_path<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set_on<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, v: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
     srb_cdecl_path(c, parent, name, v)
 }
@@ -558,7 +558,7 @@ pub fn EVAL_node_nth_ref(c: &mut Ctx, n: NodePtr, fp: Fp, nth: u32) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_back_ref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32) -> RV {
+pub fn EVAL_node_backref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32) -> RV {
     srb_back_ref(c, kind)
 }
 
@@ -1609,7 +1609,7 @@ pub fn EVAL_node_def(c: &mut Ctx, n: NodePtr, fp: Fp, mid: Sym, body: IseqRef) -
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_sdef(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, mid: Sym, body: IseqRef) -> RV {
+pub fn EVAL_node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv: Value, mid: Sym, body: IseqRef) -> RV {
     srb_sdef(c, recv, mid, body)
 }
 

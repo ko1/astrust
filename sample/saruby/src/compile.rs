@@ -862,21 +862,21 @@ impl<'a> Compiler<'a> {
                 ALLOC_node_and(ALLOC_node_cvar_get(nm), ALLOC_node_cvar_set(nm, v))
             }
             Kind::ConstantReadNode { name } => ALLOC_node_const(self.cst(*name), line),
-            Kind::ConstantWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cdecl(self.cst(*name), v, line) }
+            Kind::ConstantWriteNode { name, value } => { let v = self.c(value); ALLOC_node_const_set(self.cst(*name), v, line) }
             Kind::ConstantOrWriteNode { name, value } => {
                 // defined?(C) && C || (C = v): a nil constant is overwritten
                 let nm = self.cst(*name); let v = self.c(value);
                 let d = ALLOC_node_defined(DEF_CONST, nm, ALLOC_node_lit(NIL));
-                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_const(nm, line), ALLOC_node_lit(NIL)), ALLOC_node_cdecl(nm, v, line))
+                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_const(nm, line), ALLOC_node_lit(NIL)), ALLOC_node_const_set(nm, v, line))
             }
             Kind::ConstantAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_const(nm, line), ALLOC_node_cdecl(nm, v, line))
+                ALLOC_node_and(ALLOC_node_const(nm, line), ALLOC_node_const_set(nm, v, line))
             }
             Kind::ConstantOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name); let v = self.c(value);
                 let e = self.binop(ALLOC_node_const(nm, line), self.cst(*binary_operator), v, line);
-                ALLOC_node_cdecl(nm, e, line)
+                ALLOC_node_const_set(nm, e, line)
             }
             Kind::ConstantPathNode { parent, name } => {
                 let nm = self.cst(name.unwrap_or(0));
@@ -914,7 +914,7 @@ impl<'a> Compiler<'a> {
             Kind::BackReferenceReadNode { name } => {
                 let nm = &self.pr.constants[*name as usize];
                 let k = match nm.as_slice() { b"$&" => 0, b"$`" => 1, b"$'" => 2, b"$+" => 3, _ => 0 };
-                ALLOC_node_back_ref(k)
+                ALLOC_node_backref(k)
             }
             // prism gives 0 for a number too large to be a group
             Kind::NumberedReferenceReadNode { number } => if *number == 0 { ALLOC_node_lit(NIL) } else { ALLOC_node_nth_ref(*number) },
@@ -1118,7 +1118,7 @@ impl<'a> Compiler<'a> {
                 let nm = self.cst(*name);
                 let is = self.compile_def(n, nm, parameters.as_deref(), body.as_deref(), locals, line);
                 let d = match receiver {
-                    Some(r) => { let rv = self.c(r); ALLOC_node_sdef(rv, nm, is) }
+                    Some(r) => { let rv = self.c(r); ALLOC_node_singleton_def(rv, nm, is) }
                     None => ALLOC_node_def(nm, is),
                 };
                 ALLOC_node_line(line, d)
@@ -1358,18 +1358,18 @@ impl<'a> Compiler<'a> {
                 let sl = self.hidden_slot();
                 let pv = self.c(p);
                 let rd = ALLOC_node_const_path(ALLOC_node_lvar_get(sl), nm, line);
-                ((Some(ALLOC_node_lvar_set(sl, pv)), Some(sl), nm), rd, Box::new(move |v| ALLOC_node_cdecl_path(ALLOC_node_lvar_get(sl), nm, v, line)))
+                ((Some(ALLOC_node_lvar_set(sl, pv)), Some(sl), nm), rd, Box::new(move |v| ALLOC_node_const_set_on(ALLOC_node_lvar_get(sl), nm, v, line)))
             }
             _ => {
                 let nm = match &t.kind { Kind::ConstantPathNode { name, .. } => self.cst(name.unwrap_or(0)), _ => Sym(0) };
                 let rd = self.cpath_read(t, line);
-                ((None, None, nm), rd, Box::new(move |v| ALLOC_node_cdecl_path(ALLOC_node_lit(UNDEF), nm, v, line)))
+                ((None, None, nm), rd, Box::new(move |v| ALLOC_node_const_set_on(ALLOC_node_lit(UNDEF), nm, v, line)))
             }
         }
     }
     fn cpath_write(&mut self, target: &PNode, v: NodePtr, line: u32) -> NodePtr {
         let (p, nm) = self.cpath_parts(target);
-        ALLOC_node_cdecl_path(p, nm, v, line)
+        ALLOC_node_const_set_on(p, nm, v, line)
     }
 
     // ---- calls ---------------------------------------------------------------------------
@@ -1757,10 +1757,10 @@ impl<'a> Compiler<'a> {
             Kind::InstanceVariableTargetNode { name } => ALLOC_node_ivar_set(self.cst(*name), v),
             Kind::GlobalVariableTargetNode { name } => ALLOC_node_gasgn(self.cst(*name), v),
             Kind::ClassVariableTargetNode { name } => ALLOC_node_cvar_set(self.cst(*name), v),
-            Kind::ConstantTargetNode { name } => ALLOC_node_cdecl(self.cst(*name), v, line),
+            Kind::ConstantTargetNode { name } => ALLOC_node_const_set(self.cst(*name), v, line),
             Kind::ConstantPathTargetNode { parent: Some(p), name } => {
                 let pv = self.hoisted(p, &mut pre);
-                ALLOC_node_cdecl_path(pv, self.cst(name.unwrap_or(0)), v, line)
+                ALLOC_node_const_set_on(pv, self.cst(name.unwrap_or(0)), v, line)
             }
             Kind::ConstantPathTargetNode { .. } => self.cpath_write(t, v, line),
             Kind::CallTargetNode { receiver, name } => {

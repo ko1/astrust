@@ -345,14 +345,14 @@ node_top_const(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, line@hole: u32)
 }
 
 NODE_DEF
-node_cdecl(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, line@hole: u32)
+node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl(c, NIL, name, v)
 }
 
 NODE_DEF
-node_cdecl_path(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, v@child: Value, line@hole: u32)
+node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, v@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl_path(c, parent, name, v)
@@ -371,7 +371,7 @@ node_nth_ref(c: &mut Ctx, n: NodePtr, fp: Fp, nth: u32)
 }
 
 NODE_DEF
-node_back_ref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32)
+node_backref(c: &mut Ctx, n: NodePtr, fp: Fp, kind: u32)
 {
     srb_back_ref(c, kind)
 }
@@ -1384,7 +1384,7 @@ node_def(c: &mut Ctx, n: NodePtr, fp: Fp, mid: Sym, body: IseqRef)
 }
 
 NODE_DEF
-node_sdef(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, mid: Sym, body: IseqRef)
+node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, mid: Sym, body: IseqRef)
 {
     srb_sdef(c, recv, mid, body)
 }

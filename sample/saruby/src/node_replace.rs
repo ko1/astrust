@@ -199,14 +199,14 @@ fn REPLACE_node_top_const(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cdecl(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cdecl_struct>(n);
+fn REPLACE_node_const_set(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_const_set_struct>(n);
     if u.v == old { u.v = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_cdecl_path(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_cdecl_path_struct>(n);
+fn REPLACE_node_const_set_on(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_const_set_on_struct>(n);
     if u.parent == old { u.parent = new; }
     if u.v == old { u.v = new; }
 }
@@ -224,8 +224,8 @@ fn REPLACE_node_nth_ref(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_back_ref(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_back_ref_struct>(n);
+fn REPLACE_node_backref(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_backref_struct>(n);
 
 }
 
@@ -630,8 +630,8 @@ fn REPLACE_node_def(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_sdef(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_sdef_struct>(n);
+fn REPLACE_node_singleton_def(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_singleton_def_struct>(n);
     if u.recv == old { u.recv = new; }
 }
 

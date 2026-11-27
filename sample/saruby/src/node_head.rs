@@ -516,14 +516,14 @@ pub struct node_top_const_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_cdecl_struct {
+pub struct node_const_set_struct {
     pub name: Sym,
     pub v: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_cdecl_path_struct {
+pub struct node_const_set_on_struct {
     pub parent: NodePtr,
     pub name: Sym,
     pub v: NodePtr,
@@ -543,7 +543,7 @@ pub struct node_nth_ref_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_back_ref_struct {
+pub struct node_backref_struct {
     pub kind: u32,
 }
 
@@ -1030,7 +1030,7 @@ pub struct node_def_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_sdef_struct {
+pub struct node_singleton_def_struct {
     pub recv: NodePtr,
     pub mid: Sym,
     pub body: IseqRef,
@@ -1280,13 +1280,13 @@ pub fn ALLOC_node_top_const(name: Sym, line: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_cdecl(name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_cdecl, node_cdecl_struct { name, v }, |h| { h.line = line; })
+pub fn ALLOC_node_const_set(name: Sym, v: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_const_set, node_const_set_struct { name, v }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_cdecl_path(parent: NodePtr, name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_cdecl_path, node_cdecl_path_struct { parent, name, v }, |h| { h.line = line; })
+pub fn ALLOC_node_const_set_on(parent: NodePtr, name: Sym, v: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_const_set_on, node_const_set_on_struct { parent, name, v }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1300,8 +1300,8 @@ pub fn ALLOC_node_nth_ref(nth: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_back_ref(kind: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_back_ref, node_back_ref_struct { kind }, |_| { })
+pub fn ALLOC_node_backref(kind: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_backref, node_backref_struct { kind }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1605,8 +1605,8 @@ pub fn ALLOC_node_def(mid: Sym, body: IseqRef) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_sdef(recv: NodePtr, mid: Sym, body: IseqRef) -> NodePtr {
-    node_allocate_with(&KIND_node_sdef, node_sdef_struct { recv, mid, body }, |_| { })
+pub fn ALLOC_node_singleton_def(recv: NodePtr, mid: Sym, body: IseqRef) -> NodePtr {
+    node_allocate_with(&KIND_node_singleton_def, node_singleton_def_struct { recv, mid, body }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1859,14 +1859,14 @@ fn CHILDREN_node_top_const(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_cdecl(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_cdecl_struct>(n);
+fn CHILDREN_node_const_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_const_set_struct>(n);
     f(&mut u.v);
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_cdecl_path(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_cdecl_path_struct>(n);
+fn CHILDREN_node_const_set_on(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_const_set_on_struct>(n);
     f(&mut u.parent);
     f(&mut u.v);
 }
@@ -1884,8 +1884,8 @@ fn CHILDREN_node_nth_ref(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr))
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_back_ref(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_back_ref_struct>(n);
+fn CHILDREN_node_backref(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_backref_struct>(n);
 
 }
 
@@ -2290,8 +2290,8 @@ fn CHILDREN_node_def(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_sdef(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_sdef_struct>(n);
+fn CHILDREN_node_singleton_def(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_singleton_def_struct>(n);
     f(&mut u.recv);
 }
 
@@ -2887,36 +2887,36 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_top_const_struct>>() % 8 =
 impl NodeStruct for node_top_const_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_top_const } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_cdecl: NodeKind = NodeKind {
-    name: "node_cdecl",
-    default_dispatcher: DISPATCH_node_cdecl,
-    hash_func: HASH_node_cdecl,
-    profile: PROF_node_cdecl,
-    specializer: SPECIALIZE_node_cdecl,
-    dumper: DUMP_node_cdecl,
-    replacer: REPLACE_node_cdecl,
+pub static KIND_node_const_set: NodeKind = NodeKind {
+    name: "node_const_set",
+    default_dispatcher: DISPATCH_node_const_set,
+    hash_func: HASH_node_const_set,
+    profile: PROF_node_const_set,
+    specializer: SPECIALIZE_node_const_set,
+    dumper: DUMP_node_const_set,
+    replacer: REPLACE_node_const_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_cdecl_struct>>(),
-    children: CHILDREN_node_cdecl,
+    size: std::mem::size_of::<NodeOf<node_const_set_struct>>(),
+    children: CHILDREN_node_const_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_cdecl_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_cdecl_struct>>() <= 8);
-impl NodeStruct for node_cdecl_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_cdecl } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_const_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_set_struct>>() <= 8);
+impl NodeStruct for node_const_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const_set } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_cdecl_path: NodeKind = NodeKind {
-    name: "node_cdecl_path",
-    default_dispatcher: DISPATCH_node_cdecl_path,
-    hash_func: HASH_node_cdecl_path,
-    profile: PROF_node_cdecl_path,
-    specializer: SPECIALIZE_node_cdecl_path,
-    dumper: DUMP_node_cdecl_path,
-    replacer: REPLACE_node_cdecl_path,
+pub static KIND_node_const_set_on: NodeKind = NodeKind {
+    name: "node_const_set_on",
+    default_dispatcher: DISPATCH_node_const_set_on,
+    hash_func: HASH_node_const_set_on,
+    profile: PROF_node_const_set_on,
+    specializer: SPECIALIZE_node_const_set_on,
+    dumper: DUMP_node_const_set_on,
+    replacer: REPLACE_node_const_set_on,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_cdecl_path_struct>>(),
-    children: CHILDREN_node_cdecl_path,
+    size: std::mem::size_of::<NodeOf<node_const_set_on_struct>>(),
+    children: CHILDREN_node_const_set_on,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_cdecl_path_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_cdecl_path_struct>>() <= 8);
-impl NodeStruct for node_cdecl_path_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_cdecl_path } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_const_set_on_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_set_on_struct>>() <= 8);
+impl NodeStruct for node_const_set_on_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const_set_on } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_errinfo: NodeKind = NodeKind {
@@ -2951,20 +2951,20 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_nth_ref_struct>>() % 8 == 
 impl NodeStruct for node_nth_ref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_nth_ref } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_back_ref: NodeKind = NodeKind {
-    name: "node_back_ref",
-    default_dispatcher: DISPATCH_node_back_ref,
-    hash_func: HASH_node_back_ref,
-    profile: PROF_node_back_ref,
-    specializer: SPECIALIZE_node_back_ref,
-    dumper: DUMP_node_back_ref,
-    replacer: REPLACE_node_back_ref,
+pub static KIND_node_backref: NodeKind = NodeKind {
+    name: "node_backref",
+    default_dispatcher: DISPATCH_node_backref,
+    hash_func: HASH_node_backref,
+    profile: PROF_node_backref,
+    specializer: SPECIALIZE_node_backref,
+    dumper: DUMP_node_backref,
+    replacer: REPLACE_node_backref,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_back_ref_struct>>(),
-    children: CHILDREN_node_back_ref,
+    size: std::mem::size_of::<NodeOf<node_backref_struct>>(),
+    children: CHILDREN_node_backref,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_back_ref_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_back_ref_struct>>() <= 8);
-impl NodeStruct for node_back_ref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_back_ref } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_backref_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_backref_struct>>() <= 8);
+impl NodeStruct for node_backref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_backref } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_block: NodeKind = NodeKind {
@@ -3927,20 +3927,20 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_def_struct>>() % 8 == 0 &&
 impl NodeStruct for node_def_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_def } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_sdef: NodeKind = NodeKind {
-    name: "node_sdef",
-    default_dispatcher: DISPATCH_node_sdef,
-    hash_func: HASH_node_sdef,
-    profile: PROF_node_sdef,
-    specializer: SPECIALIZE_node_sdef,
-    dumper: DUMP_node_sdef,
-    replacer: REPLACE_node_sdef,
+pub static KIND_node_singleton_def: NodeKind = NodeKind {
+    name: "node_singleton_def",
+    default_dispatcher: DISPATCH_node_singleton_def,
+    hash_func: HASH_node_singleton_def,
+    profile: PROF_node_singleton_def,
+    specializer: SPECIALIZE_node_singleton_def,
+    dumper: DUMP_node_singleton_def,
+    replacer: REPLACE_node_singleton_def,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_sdef_struct>>(),
-    children: CHILDREN_node_sdef,
+    size: std::mem::size_of::<NodeOf<node_singleton_def_struct>>(),
+    children: CHILDREN_node_singleton_def,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_sdef_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_sdef_struct>>() <= 8);
-impl NodeStruct for node_sdef_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_sdef } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_singleton_def_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_singleton_def_struct>>() <= 8);
+impl NodeStruct for node_singleton_def_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_singleton_def } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_class: NodeKind = NodeKind {

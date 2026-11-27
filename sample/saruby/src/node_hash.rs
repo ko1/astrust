@@ -557,35 +557,35 @@ fn PROF_node_top_const(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_cdecl(n: NodePtr) -> u64 {
-    let u = node_u::<node_cdecl_struct>(n);
-    let mut h = hash_str("node_cdecl");
+fn HASH_node_const_set(n: NodePtr) -> u64 {
+    let u = node_u::<node_const_set_struct>(n);
+    let mut h = hash_str("node_const_set");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
     h = hash_merge(h, hash_node(u.v));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_cdecl(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_cdecl_struct>(n);
-    let mut h = hash_str("node_cdecl");
+fn PROF_node_const_set(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_const_set_struct>(n);
+    let mut h = hash_str("node_const_set");
     h = hash_merge(h, profile_node(pc, u.v));
     h
 }
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_cdecl_path(n: NodePtr) -> u64 {
-    let u = node_u::<node_cdecl_path_struct>(n);
-    let mut h = hash_str("node_cdecl_path");
+fn HASH_node_const_set_on(n: NodePtr) -> u64 {
+    let u = node_u::<node_const_set_on_struct>(n);
+    let mut h = hash_str("node_const_set_on");
     h = hash_merge(h, hash_node(u.parent));
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
     h = hash_merge(h, hash_node(u.v));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_cdecl_path(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_cdecl_path_struct>(n);
-    let mut h = hash_str("node_cdecl_path");
+fn PROF_node_const_set_on(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_const_set_on_struct>(n);
+    let mut h = hash_str("node_const_set_on");
     h = hash_merge(h, profile_node(pc, u.parent));
     h = hash_merge(h, profile_node(pc, u.v));
     h
@@ -625,16 +625,16 @@ fn PROF_node_nth_ref(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_back_ref(n: NodePtr) -> u64 {
-    let u = node_u::<node_back_ref_struct>(n);
-    let mut h = hash_str("node_back_ref");
+fn HASH_node_backref(n: NodePtr) -> u64 {
+    let u = node_u::<node_backref_struct>(n);
+    let mut h = hash_str("node_backref");
     h = hash_merge(h, hash_u64(u.kind as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_back_ref(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_back_ref_struct>(n);
-    let mut h = hash_str("node_back_ref");
+fn PROF_node_backref(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_backref_struct>(n);
+    let mut h = hash_str("node_backref");
 
     h
 }
@@ -1747,18 +1747,18 @@ fn PROF_node_def(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_sdef(n: NodePtr) -> u64 {
-    let u = node_u::<node_sdef_struct>(n);
-    let mut h = hash_str("node_sdef");
+fn HASH_node_singleton_def(n: NodePtr) -> u64 {
+    let u = node_u::<node_singleton_def_struct>(n);
+    let mut h = hash_str("node_singleton_def");
     h = hash_merge(h, hash_node(u.recv));
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.mid)));
     h = hash_merge(h, crate::compile::iseq_hash(u.body));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_sdef(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_sdef_struct>(n);
-    let mut h = hash_str("node_sdef");
+fn PROF_node_singleton_def(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_singleton_def_struct>(n);
+    let mut h = hash_str("node_singleton_def");
     h = hash_merge(h, profile_node(pc, u.recv));
     h
 }
