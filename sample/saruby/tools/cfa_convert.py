@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""cfa_convert.py FILE [--only NAME,...] [--dry]: the mechanical first pass of docs/gc_moving_1c_recipe.md step 2.
+"""cfa_convert.py FILE [--only=NAME,...] [--plain-fn] [--dry]: the mechanical first pass of docs/gc_moving_1c_recipe.md step 2.
+
+--plain-fn: also entries written as `fn name(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { .. }` (any
+parameter names; `pub` / `pub(crate)` or private).  They become `cfa!(name, |c, a, blk| { .. });`, which is `pub`.
+Only functions with exactly that signature are touched, so check that each one really is a method entry (a helper
+with the same signature is converted too: harmless, it keeps its by-value entry).
 
 Rewrites the `cfn!(name, |c, slf, a, blk| body)` entries of a builtin file to `cfa!(name, |c, a, blk| body)`:
 every use of the receiver becomes a read of its slot (`a.recv().v(c)`), every `a[i]` a read of the argument's slot,
@@ -41,7 +46,15 @@ def find_close(s, i):
     raise ValueError('unbalanced')
 
 def convert_body(body, c, slf, a, blk):
-    """the converted body, or (None, reason)"""
+    """the converted body, or (None, reason).  String literals are masked first: nothing inside one is rewritten."""
+    lits = []
+    def mask(m): lits.append(m.group(0)); return "\x00%d\x00" % (len(lits) - 1)
+    masked = re.sub(r'"(?:\\.|[^"\\])*"', mask, body)
+    b, why = convert_code(masked, c, slf, a, blk)
+    if b is None: return None, why
+    return re.sub(r"\x00(\d+)\x00", lambda m: lits[int(m.group(1))], b), None
+
+def convert_code(body, c, slf, a, blk):
     b = body
     # the two yield closures that rebind the argument name
     b = re.sub(r"\|%s, %s\| yield1\(%s, %s, %s\[0\]\)" % (c, a, c, blk, a), "|%s, yv| yield1(%s, %s, yv[0])" % (c, c, blk), b)
@@ -92,6 +105,22 @@ def main():
         if body is None: manual.append((name, why)); continue
         out.append(s[pos:m.start()]); out.append("cfa!(%s%s, |%s, %s, %s| %s" % (attrs, name, c, a, blk, body)); pos = end; done.append(name)
     out.append(s[pos:]); s2 = ''.join(out)
+    if '--plain-fn' in sys.argv:
+        s, out, pos = s2, [], 0
+        for m in re.finditer(r"^(?:pub(?:\(crate\))? )?fn (\w+)\((\w+): &mut Ctx, (\w+): Value, (\w+): &\[Value\], (\w+): Blk(?:<'_>)?\) -> RV \{", s, re.M):
+            if m.start() < pos: continue
+            name, c, slf, a, blk = m.groups()
+            end = find_close(s, m.end() - 1)
+            if only and name not in only: continue
+            body = s[m.end():end]
+            # an unused context parameter (`_c`) cannot be used for the reads: only bodies that need none
+            if c.startswith('_') and re.search(r"\b(%s|%s)\b" % (slf, a), body): manual.append((name, 'the context parameter is `%s` but the body uses the receiver / arguments' % c)); continue
+            nb, why = convert_body(body, c, slf, a, blk)
+            if nb is None: manual.append((name, why)); continue
+            # doc comments directly above would document a macro invocation (a warning): plain comments
+            head = re.sub(r"((?:^[ \t]*///[^\n]*\n)+)\Z", lambda d: d.group(1).replace("///", "//"), s[pos:m.start()], flags=re.M)
+            out.append(head); out.append("cfa!(%s, |%s, %s, %s| {%s});" % (name, c, a, blk, nb)); pos = end + 1; done.append(name)
+        out.append(s[pos:]); s2 = ''.join(out)
     pm = re.search(r"cfa_pairs!\(([^)]*)\)", s2)
     if pm and done:
         have = [x for x in re.split(r"[\s,]+", pm.group(1)) if x]

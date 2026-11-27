@@ -38,8 +38,10 @@ still has a by-value entry of the old type.
 **Start with the script**: `python3 tools/cfa_convert.py src/builtins/FILE.rs` (in `sample/saruby`; `--dry` to look
 first, `--only=name,name` for some entries).  It does this section's rewrite for every `cfn!(name, |c, slf, a, blk|
 ..)` entry it can do without understanding the body, adds the names to the file's `cfa_pairs!`, and lists the
-entries it left alone as `MANUAL` with the reason; those you convert by hand as below.  Entries written as plain
-`fn name(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV` are not touched by it: by hand.  After the script:
+entries it left alone as `MANUAL` with the reason; those you convert by hand as below.  With `--plain-fn` it also
+converts entries written as plain `fn name(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { .. }` (any
+parameter names) into `cfa!(name, |c, a, blk| { .. });` — check that each such function really is a method entry.
+String literals are never rewritten.  After the script:
 compile, fix what the compiler says (step 3), then steps 4 – 6.  The script makes every use of the receiver and of an
 argument a fresh read, which is correct but not tuned; it does nothing about values made inside the body (step 5).
 
@@ -75,7 +77,9 @@ cfa!(a_foo, |c, a, blk| {                            // a: Args; there is no `sl
 | passing all arguments on at once: `funcall(c, x, mid, a, blk)`, `enum_for(c, slf, sym, a, ..)` | `&a.vals(c)` in the argument position (a `&[Value]`; the callee stages or only inspects them).  Never bind it or keep it across a call |
 | `check_argc(c, a, 0, 1)?` | `a.check_argc(c, 0, 1)?` |
 | `blk` | unchanged |
-| `kw_arg(c, a)` / `kw_split(c, a)` | on `&a.vals(c)`; take the Hash's **position** (`a.len() - 1`) and use `a.arg(pos)` from then on |
+| `kw_arg(c, a)` | `a.kw(c)` → `Option<Arg>`: the keyword Hash's slot (read it with `.v(c)` at each use) |
+| `let (pos, kw) = kw_split(c, a);` | `let (pos, kw) = a.kw_split(c);` → `(Args, Option<Arg>)`: `pos` is the positional part (`pos.arg(i)`, `pos.len()`), `kw` the Hash's slot.  The Hash stays rooted; do not copy it out |
+| `puts_bytes(c, a)` | `puts_args(c, a)` (kernel.rs) |
 
 Inside a payload borrow the context cannot be read (`let v = c.ary_mut(x.v(c)); v.push(y.v(c))` and
 `let d = rt_mut(c, t); d.f = x.v(c);` are borrow errors): use `y.raw()` there — no GC point can run while a payload

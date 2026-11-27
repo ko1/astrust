@@ -133,7 +133,7 @@ pub fn enter_base(c: &mut Ctx, _fp: Fp, n: u32) -> Result<(), Esc> {
 /// st[at..] = vals.
 #[inline(always)]
 pub fn put(st: Stk, at: usize, vals: &[Value]) {
-    for (s, v) in st[at..at + vals.len()].iter().zip(vals) { s.set(*v); }
+    for (s, v) in st[at..at + vals.len()].iter().zip(vals) { crate::gc::live(*v, "stack::put (staging values)"); s.set(*v); }
 }
 
 /// st[from..to] = nil.  A plain loop: the range is short, often empty.

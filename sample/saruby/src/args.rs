@@ -75,6 +75,16 @@ impl<'s> Args<'s> {
         if n <= 8 { let mut a = [NIL; 8]; for (d, s) in a.iter_mut().zip(self.rest) { *d = s.get(); } ArgVals { inl: a, n, heap: Vec::new() } }
         else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(std::cell::Cell::get).collect() } }
     }
+    /// The positional arguments and the keyword Hash's slot, when this call was given keywords (vm::kw_split on
+    /// slots): the Hash stays rooted in its slot.
+    #[inline] pub fn kw_split(self, c: &Ctx) -> (Args<'s>, Option<Arg<'s>>) {
+        match self.rest.last() {
+            Some(l) if crate::vm::kw_given(c) && crate::heap::is_hash(l.get()) => (self.first_n(self.rest.len() - 1), Some(Arg(l))),
+            _ => (self, None),
+        }
+    }
+    /// The keyword Hash's slot, if this call was given keywords (vm::kw_arg on slots).
+    #[inline] pub fn kw(self, c: &Ctx) -> Option<Arg<'s>> { self.kw_split(c).1 }
     /// check_argc on the number of arguments.
     #[inline] pub fn check_argc(self, c: &mut Ctx, min: usize, max: usize) -> Result<(), crate::vm::Esc> {
         if self.rest.len() < min || self.rest.len() > max { return crate::vm::argc_err(c, self.rest.len(), min as i32, max as i32); }
@@ -135,7 +145,7 @@ macro_rules! cfa { ($(#[$m:meta])* $name:ident, |$c:ident, $a:ident, $b:ident| $
     #[allow(non_snake_case)]
     pub mod $name {
         #[allow(unused_imports)] use super::*;
-        $(#[$m])* #[allow(unused_variables)]
+        $(#[$m])* #[allow(unused_variables, unused_braces)]
         pub fn slots($c: &mut Ctx, recv: &$crate::slots::Slot, rest: &[$crate::slots::Slot], $b: Blk) -> RV {
             let $a = $crate::args::Args::of_slots(recv, rest);
             $body

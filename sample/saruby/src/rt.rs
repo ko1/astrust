@@ -350,10 +350,11 @@ pub fn srb_biglit(c: &mut Ctx, digits: Str, lc: &LitCache) -> Value {
     v
 }
 
-pub fn srb_splat_into(c: &mut Ctx, a: Value, v: Value) -> Result<(), Esc> {
+/// `a`: the slot of the Array being built (read after #to_a, which may collect).
+pub fn srb_splat_into(c: &mut Ctx, a: &crate::slots::Slot, v: Value) -> Result<(), Esc> {
     let arr = splat_to_array(c, v)?;
     let n = c.ary(arr).len();
-    for i in 0..n { let x = c.ary(arr)[i]; c.ary_push(a, x); }
+    for i in 0..n { let x = c.ary(arr)[i]; c.ary_push(a.get(), x); }
     Ok(())
 }
 

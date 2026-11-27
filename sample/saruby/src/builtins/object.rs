@@ -59,25 +59,26 @@ fn k_public_send(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     }
     funcall_flags(c, slf, mid, &a[1..], b, CF_PUBLIC_SEND | if kw { CF_KW } else { 0 })
 }
-fn bo_instance_eval(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+cfa!(bo_instance_eval, |c, a, b| {
     if b.is_null() {
         if a.is_empty() || a.len() > 3 { return argc_err(c, a.len(), 1, 3); }
-        let src = expect_str(c, a[0])?;
-        let (file, line) = crate::builtins::binding::eval_file_line(c, a.get(1).copied(), a.get(2).copied())?;
-        let bytes = c.str_bytes(src).to_vec();
-        let enc = c.str_enc(src);
-        return crate::builtins::binding::eval_with_self(c, slf, &bytes, enc, file, line);
+        let src = expect_str(c, a.arg(0).v(c))?;
+        // copied before eval_file_line allocates (src may be a #to_str result)
+        let (bytes, enc) = (c.str_bytes(src).to_vec(), c.str_enc(src));
+        let (f, l) = (a.get(1).map(|x| x.v(c)), a.get(2).map(|x| x.v(c)));
+        let (file, line) = crate::builtins::binding::eval_file_line(c, f, l)?;
+        return crate::builtins::binding::eval_with_self(c, a.recv().v(c), &bytes, enc, file, line);
     }
     if !a.is_empty() { return argc_err(c, a.len(), 0, 0); }
-    let dc = crate::rt::eval_definee(c, slf);
-    yield_with_self(c, b, &[slf], slf, dc)
-}
-fn bo_instance_exec(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+    let dc = crate::rt::eval_definee(c, a.recv().v(c));
+    yield_with_self(c, b, &[a.recv().v(c)], a.recv().v(c), dc)
+});
+cfa!(bo_instance_exec, |c, a, b| {
     if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given (yield)"); }
-    let dc = crate::rt::eval_definee(c, slf);
+    let dc = crate::rt::eval_definee(c, a.recv().v(c));
     let kw = kw_given(c);
-    yield_with_self_kw(c, b, a, slf, dc, kw)
-}
+    yield_with_self_kw(c, b, &a.vals(c), a.recv().v(c), dc, kw)
+});
 pub(crate) fn bo_method_missing(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if a.is_empty() { return arg_err(c, "no method name given"); }
     if !a[0].is_sym() { return arg_err(c, format!("method name must be a Symbol but {} is given", class_name_for_err(c, a[0]))); }
@@ -376,18 +377,19 @@ fn k_init_dup(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     funcall(c, slf, s::initialize_copy, &[a[0]], std::ptr::null())?;
     Ok(slf)
 }
-fn k_extend(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(k_extend, |c, a, _b| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    for &m in a.iter().rev() {
-        if !is_class_or_module(m) || !c.class(m).is_module {
-            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m)));
+    for i in (0..a.len()).rev() {
+        let m = a.arg(i);
+        if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module {
+            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c))));
         }
-        if c.class(m).refined { return type_err(c, "Cannot extend object with refinement"); }
-        funcall(c, m, intern(b"extend_object"), &[slf], std::ptr::null())?;
-        funcall(c, m, s::extended, &[slf], std::ptr::null())?;
+        if c.class(m.v(c)).refined { return type_err(c, "Cannot extend object with refinement"); }
+        funcall(c, m.v(c), intern(b"extend_object"), &[a.recv().v(c)], std::ptr::null())?;
+        funcall(c, m.v(c), s::extended, &[a.recv().v(c)], std::ptr::null())?;
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 fn m_extend_object(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if !c.class(slf).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, slf))); }
     if c.class(slf).refined { return arg_err(c, "refinement module is not allowed"); }
@@ -504,24 +506,24 @@ fn k_public_method(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mid = to_sym_arg(c, a[0])?;
     crate::builtins::proc::method_object(c, slf, mid, true)
 }
-fn k_singleton_method(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mid = to_sym_arg(c, a[0])?;
-    if slf.is_heap() {
-        let k = obj_klass(slf);
+cfa!(k_singleton_method, |c, a, _b| {
+    let mid = to_sym_arg(c, a.arg(0).v(c))?;
+    if a.recv().v(c).is_heap() {
+        let k = obj_klass(a.recv().v(c));
         if c.class(k).is_singleton {
             let found = ancestors(c, k).iter().copied().take_while(|&m| c.class(m).is_singleton || c.class(m).is_module)
                 .find_map(|m| c.class(m).mtbl.get(&mid).copied()).is_some_and(|me| !matches!(me_kind(c, me), Some(MKind::Undef)));
-            if found { return crate::builtins::proc::method_object(c, slf, mid, false); }
+            if found { return crate::builtins::proc::method_object(c, a.recv().v(c), mid, false); }
         }
     }
-    let ins = inspect_str(c, slf)?;
-    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined singleton method '{}' for {}", sym_str(mid), ins), Value::sym(mid), slf)?;
+    let ins = inspect_str(c, a.recv().v(c))?;
+    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined singleton method '{}' for {}", sym_str(mid), ins), Value::sym(mid), a.recv().v(c))?;
     Err(raise_exc(c, e))
-}
-fn k_define_singleton_method(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let k = singleton_class(c, slf);
-    m_define_method(c, k, a, b)
-}
+});
+cfa!(k_define_singleton_method, |c, a, b| {
+    let k = singleton_class(c, a.recv().v(c));
+    m_define_method(c, k, &a.vals(c), b)
+});
 fn k_enum_for(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let mid = if a.is_empty() { s::each } else { to_sym_arg(c, a[0])? };
     let size_fn = if b.is_null() { NIL } else { block_to_proc(c, b)? };
@@ -671,24 +673,24 @@ fn cur_default_visi(c: &Ctx) -> u8 {
     let Some(p) = c.caller_frame() else { return VISI_PUBLIC };
     if p.kind == FK_CLASS { if p.visi == VISI_MODFUNC { VISI_PRIVATE } else { p.visi } } else { VISI_PUBLIC }
 }
-fn m_attr_reader(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let names = attr_names(c, a)?;
+cfa!(m_attr_reader, |c, a, _b| {
+    let names = attr_names(c, &a.vals(c))?;
     let out = c.ary_new();
-    for n in names { def_attr(c, slf, n, true, false)?; c.ary_push(out, Value::sym(n)); }
+    for n in names { def_attr(c, a.recv().v(c), n, true, false)?; c.ary_push(out, Value::sym(n)); }
     Ok(out)
-}
-fn m_attr_writer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let names = attr_names(c, a)?;
+});
+cfa!(m_attr_writer, |c, a, _b| {
+    let names = attr_names(c, &a.vals(c))?;
     let out = c.ary_new();
-    for n in names { def_attr(c, slf, n, false, true)?; c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
+    for n in names { def_attr(c, a.recv().v(c), n, false, true)?; c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
     Ok(out)
-}
-fn m_attr_accessor(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let names = attr_names(c, a)?;
+});
+cfa!(m_attr_accessor, |c, a, _b| {
+    let names = attr_names(c, &a.vals(c))?;
     let out = c.ary_new();
-    for n in names { def_attr(c, slf, n, true, true)?; c.ary_push(out, Value::sym(n)); c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
+    for n in names { def_attr(c, a.recv().v(c), n, true, true)?; c.ary_push(out, Value::sym(n)); c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
     Ok(out)
-}
+});
 fn m_attr(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if a.len() == 2 && (a[1] == TRUE || a[1] == FALSE) {
         // rb_category_warning(DEPRECATED): verbose and Warning[:deprecated]
@@ -1033,11 +1035,11 @@ fn m_class_eval(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if !a.is_empty() { return argc_err(c, a.len(), 0, 0); }
     yield_with_self(c, b, &[slf], slf, slf)
 }
-fn m_class_exec(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+cfa!(m_class_exec, |c, a, b| {
     if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given (yield)"); }
     let kw = kw_given(c);
-    yield_with_self_kw(c, b, a, slf, slf, kw)
-}
+    yield_with_self_kw(c, b, &a.vals(c), a.recv().v(c), a.recv().v(c), kw)
+});
 /// rb_is_const_name: an uppercase letter, then identifier characters.
 pub fn is_const_name(b: &[u8]) -> bool {
     let t = String::from_utf8_lossy(b);
@@ -1725,7 +1727,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
-    cfa_pairs!(c_new);
+    cfa_pairs!(c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);

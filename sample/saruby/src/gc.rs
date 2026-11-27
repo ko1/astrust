@@ -598,6 +598,26 @@ pub fn visit_slots<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, live: &[crate::sl
     }
 }
 
+/// gc_check under GC=copy: `v`, about to be written somewhere the collector scans, must be an object of the heap
+/// as it is now.  A pre-GC copy is caught here, at its writer, with a Rust backtrace, instead of at the next
+/// collection's stale-reference abort (docs/gc_moving_1c.md: finding the writer).  Nothing in other builds.
+#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+#[inline]
+pub fn live(v: Value, what: &'static str) {
+    if !v.is_heap() || v == poison_klass() || COLLECTING.get() { return; }
+    if heap(&mut Scope).backend().is_stale(v.ptr()) { not_live(v, what); }
+}
+#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+#[cold]
+#[inline(never)]
+fn not_live(v: Value, what: &'static str) -> ! {
+    eprintln!("saruby gc_check: a stale Value {:#x} is written: {what}\n{}", v.raw(), std::backtrace::Backtrace::force_capture());
+    std::process::abort()
+}
+#[cfg(not(all(feature = "gc-copy", feature = "gc_check")))]
+#[inline(always)]
+pub fn live(_v: Value, _what: &'static str) {}
+
 /// gc_check: what the collector is visiting, for its stale-reference abort (docs/gc_moving_1c.md: finding the writer
 /// of a stale copy).  `at` is a store per visited slot / object; the frame table is built per visited context.
 #[cfg(feature = "gc_check")]
@@ -769,7 +789,7 @@ pub fn parks_forget(stack: usize) { PARKS.with_borrow_mut(|p| p.retain(|e| e.0 !
 pub struct Park<'s> { st: crate::stack::Stk, _brand: std::marker::PhantomData<fn(&'s ()) -> &'s ()> }
 impl<'s> Park<'s> {
     #[inline(always)] pub fn get(&self, i: usize) -> Value { self.st[i].get() }
-    #[inline(always)] pub fn set(&self, i: usize, v: Value) { self.st[i].set(v) }
+    #[inline(always)] pub fn set(&self, i: usize, v: Value) { live(v, "a park slot"); self.st[i].set(v) }
     /// Slot i, for a helper that re-reads it (idiom B).
     #[inline(always)] pub fn slot(&self, i: usize) -> &crate::slots::Slot { &self.st[i] }
     /// The first n slots (the park's own), as a run of roots.
