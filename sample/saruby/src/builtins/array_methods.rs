@@ -474,7 +474,7 @@ cfn!(a_rindex, |c, slf, a, blk| {
     }
     Ok(NIL)
 });
-cfa!(a_include, a_include_s, |c, a, blk| {
+cfa!(a_include, |c, a, blk| {
     let (slf, t) = (a.recv(), a.arg(0));
     let mut i = 0;
     // a fixnum element answers Integer#== without a call (a different fixnum: false)
@@ -738,8 +738,8 @@ pub fn ary_inspect(c: &mut Ctx, slf: impl Rooted) -> RV {
     rec_leave(c, slf.v(c), s::inspect);
     r
 }
-cfa!(a_inspect, a_inspect_s, |c, a, blk| ary_inspect(c, a.recv()));
-cfa!(a_eq, a_eq_s, |c, a, blk| {
+cfa!(a_inspect, |c, a, blk| ary_inspect(c, a.recv()));
+cfa!(a_eq, |c, a, blk| {
     let (slf, o) = (a.recv(), a.arg(0));
     {
         // Locals: good until the first call that takes the context mutably
@@ -769,7 +769,7 @@ cfa!(a_eq, a_eq_s, |c, a, blk| {
     rec_leave(c, slf.v(c), s::eq);
     Ok(Value::bool(r?))
 });
-cfa!(a_eql, a_eql_s, |c, a, blk| {
+cfa!(a_eql, |c, a, blk| {
     let (slf, o) = (a.recv(), a.arg(0));
     {
         let (s, o) = (slf.read(c), o.read(c));
@@ -1826,5 +1826,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
-    cfa_pairs!(a_inspect / a_inspect_s, a_eq / a_eq_s, a_eql / a_eql_s, a_include / a_include_s);
+    cfa_pairs!(a_inspect, a_eq, a_eql, a_include);
 }

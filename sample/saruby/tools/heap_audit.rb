@@ -58,6 +58,9 @@ files.each do |f|
   # a file with converted builtins (cfa!, docs/gc_moving_1c.md 8): a root's raw read may not be bound to a `let`
   # (bind `r.read(c)`, which the borrow checker follows)
   if src =~ /^\s*cfa!\(/
+    # every converted builtin is listed in a cfa_pairs! of its file (else call caches use its slower by-value entry)
+    paired = src.scan(/cfa_pairs!\(([^)]*)\)/m).flatten.join(',').split(/[\s,]+/)
+    (src.scan(/^\s*cfa!\((?:#\[[^\]]*\]\s*)*(\w+)\s*,/).flatten - paired).each { bad << "#{rel}: cfa!(#{_1}) is not in a cfa_pairs!" }
     raw.each_line.with_index(1) do |l, i|
       code = l.sub(%r{//.*}, '')
       bad << "#{rel}:#{i}: raw read of a root bound to a let" if code =~ /\blet\s+(?:mut\s+)?[\w(), ]+(?::[^=]+)?=[^;=]*\.v\(c?\)\s*;/

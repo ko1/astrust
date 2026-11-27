@@ -63,8 +63,8 @@ kind.  It does not by itself mean threading the cursor: 5.1.
 pub type CFuncS = for<'s> fn(&mut Ctx, Args<'s>, Blk<'s>) -> RV;   // koruby: (CTX *c, slots, korb_ref self, korb_slice argv)
 ```
 
-`Args<'s>` is the staged call as it stands on the value stack: `head: &'s [Slot; 2]` (`[self, env]`) and
-`rest: &'s [Slot]` (the positional arguments).  In machine terms the entry takes `(c, head, rest.ptr, rest.len,
+`Args<'s>` is the staged call as it stands on the value stack: `recv: &'s Slot` (`base[0]`) and
+`rest: &'s [Slot]` (`base[2..2 + argc]`).  In machine terms the entry takes `(c, recv, rest.ptr, rest.len,
 blk)`: five registers, as today's `(c, recv, a.ptr, a.len, blk)`.  The call path builds it from `base` with the
 one bounds check `with_args` already makes, and **copies nothing**.
 
@@ -165,17 +165,18 @@ Cannot:
    cache uses, and a by-value entry `fn(c, Value, &[Value], Blk)` that stages its arguments and calls the same
    body, for callers not yet converted (direct Rust calls, the generic `invoke_cfunc` path).  koruby had no
    migration (v2 was a rewrite; v1 was dropped).  saruby cannot drop 92k lines that pass t/hand.
-6. **A fallback representation, only if the measurements force it** (section 6): `Arg` compiled as the plain
-   `Value` in the default build (no slot read), slots under `precise`.  The source is identical; it is one
-   `cfg`.  Not recommended; it exists so that the conversion does not wait on the decision.
+6. **No by-value representation.**  The first prototype commits had one (`Arg` compiled as the plain `Value`
+   without feature `slot_args`; the default build's machine code was then master's).  It was removed when the user
+   ruled out anything that leaves the default build on the machine-stack scan (2026-11-28): slots in every build.
+   It is recorded as a measured alternative in the trial README and the ideas ledger, not offered.
 
 ## 6. One discipline, or a default build that keeps the scan?
 
-Today's split has three parts with very different costs:
+The split has parts with different costs:
 
 | part | cost of having it in the default build | today |
 |---|---|---|
-| builtin / helper ABI on slots (this phase) | expected about zero: the argument copy goes (2 or 6 words per call), a load is paid per receiver / argument read.  **Measured by the prototype** (README) | by-value copies everywhere |
+| builtin / helper ABI on slots (this phase) | measured on the prototype: section 11.  Per call of a converted method +8 to +34 instructions when its body is written with care, more when written naively; other paths: section 11 | by-value copies everywhere |
 | hand-written values in slots (`park`; `Held`, `result_slot`, `kept` on hot loops) | `park` is in every build already; the hot-loop forms measured 0.2 – 0.6 % on single benchmarks (parent 12.7) | hot ones under `precise` |
 | @child values of generated code in slots (`child_keep!`) | estimated about 10 of 84 instructions per call of baked fib (parent 12.7; **not measured**) | under `precise` only |
 | the machine-stack scan itself | GC time | default: on |
@@ -185,20 +186,24 @@ measured on a collector that cannot see a stale copy, so the number was a lower 
 appeared only when the scan was switched off under `copy`.  Code that is exercised only in a special build rots
 between sweeps.
 
-Recommendation:
+**Direction (user, 2026-11-28, after the first measurement):** 「よろしく。遅くなるのはある程度はしょうがないと思って
+います」 — koruby's way, one discipline, slots in every build; some slowdown is accepted, and the measured table
+(section 11) is what "some" is judged by.
 
-* **Hand-written Rust — builtins, helpers, rt.rs / vm.rs: one discipline in every build** (koruby's form,
-  slots, no by-value representation), provided the prototype's sp4 rows show no benchmark above the 0.3 %
-  budget of the parent.  This is where the bugs are (all 37 sampled crashes), it is the code agents write
-  every day, and the cost is a load.
-* **Generated code's @child slots: the user's decision**, with a measurement first.  It is the only part with a
-  known, large hot-path cost, and it is generated, so "exercised only in one build" matters less: the generator
-  is the single place to get right.  If `copy` / `copy_gen` is to become the default build, the default pays
-  this by definition and the split disappears.
-* **The scan in the default build**: keep it until the copy sweep (13.2) is at zero — as a net, not as the
-  design — then switch `AMBIGUOUS_ROOTS` off for marksweep too, unless the @child cost was judged too high for
-  the default build; in that case the default build is the only place a scan remains, covering generated code
-  only.
+What follows from it, and what stays open:
+
+* **Hand-written Rust — builtins, helpers, rt.rs / vm.rs: slots in every build.**  Where the bugs are (all 37
+  sampled crashes) and what agents write every day.  A converted body is written as koruby's v2_design 4.4 says:
+  read the roots once per stretch without a GC point and do the GC-free inner work on values (section 11 shows
+  the difference between doing that and not).
+* **No build keeps by-value copies of converted builtins**: `Args` is the staged slots in every build (the
+  `slot_args` feature of the measured commits is gone).
+* **Generated code's @child slots: still the user's decision**, with a measurement first.  It is the only part
+  with a known large hot-path cost, and it is generated: the generator is the single place to get right.  If
+  `copy` / `copy_gen` is to become the default build the default pays it by definition.
+* **The machine-stack scan is not part of the result** (user, 2026-11-28: 「mostly copying はダメ」).  It exists
+  only as a net while the conversion runs, and goes when the headline number (13.2) reaches the whole list: then
+  `Saruby::AMBIGUOUS_ROOTS = false`, the pin pass and `with_current_stack` are deleted, in every build.
 
 ## 7. What a builtin may hold in a Rust local
 
@@ -253,37 +258,75 @@ its `Arg` / park slot; one that is not wraps the call in `gc::rooted`.  The iter
 bakes (`a_map_loop` …) take `impl Rooted`; the baked site passes the slot its receiver is staged in.  Those are
 hot: stronger model, sp4 numbers.
 
-## 11. Cost
+## 11. Cost (measured on the prototype)
 
-Recommended form (slots in every build), per call of a converted builtin from a call site:
+sp4, instructions:u, minimum of 5 interleaved rounds (spread of the rounds at most 0.017 % on any row below; a
+same-source control built in another directory differs by at most 0.006 % in any batch).  Tables, method and
+every round: the trial README.  Measured at commit c657a83, where a feature (`slot_args`) still chose between the
+by-value representation ("by value") and the slots form ("slots"); the branch now has only the slots form.
 
-* removed: `with_args`'s copy (argc 1 – 2: two loads and two stores; 3 – 6: six and six) and its closure;
-* added: one load per read of the receiver or an argument (the first read replaces the load the caller did to
-  pass `recv`); a read repeated after a call is a load where it was a callee-saved register;
-* the call path: the cache hit tests `cc.cfunc` as today; converted builtins are held in a second cell tested
-  after it (one more test for them until the migration ends and the two become one again).  `CallCache` grows by
-  a word meanwhile.
-* callers through the by-value entry (direct Rust calls, the generic `invoke_cfunc`): today's copy plus
-  `1 + argc` stores and the `sp` bump, until they are converted.
+**Converted methods** (micro benchmarks; each row is one benchmark; Δ % against master d9691e9):
 
-Numbers: the trial README — per-function disassembly of the default build against master (`gn_textcmp.rb`) and
-sp4 instruction counts per benchmark for master, the fallback representation (expected: identical code outside
-the converted functions) and the slots form.  Nothing here is claimed before those rows exist.
+| benchmark (calls of the method) | mode | master: insns of the whole benchmark per call | by value | slots | slots − by value, insns per call | where it goes |
+|---|---|---:|---:|---:|---:|---|
+| Array#== (4.5 M) | plain | 811.0 | −8.18 % | −4.15 % | +32.6 | body: each root is loaded and its tag checked again after a stretch; glue at the operator site |
+| Array#== | AOT | 672.6 | −9.86 % | −5.01 % | +32.6 | same |
+| Array#eql? (3 M) | plain | 985.0 | −12.59 % | −10.76 % | +18.0 | body |
+| Array#eql? | AOT | 756.4 | −16.39 % | −13.02 % | +25.5 | body |
+| Array#include? (6 M) | plain | 455.2 | −4.28 % | −2.58 % | +7.8 | body |
+| Array#include? | AOT | 268.4 | −7.26 % | −3.35 % | +10.5 | body |
+| Array#inspect, 3 elements, and a nested pair (1.2 M) | plain | 2089.3 | −0.05 % | +1.37 % | +29.7 | body: one stretch per element (each element's inspect allocates); one call in three comes from Rust through the by-value entry (next row) |
+| Array#inspect | AOT | 1892.7 | −0.05 % | +1.73 % | +33.7 | same |
+| Array#inspect called from Hash#inspect (0.45 M) | plain | 2426.7 | −0.04 % | +2.06 % | +51.0 | the by-value entry stages its arguments again (`1 + argc` stores, the `sp` bump and restore): migration only |
+| same | AOT | 2313.6 | −0.04 % | +2.19 % | +51.7 | same |
 
-`precise` builds: the same, plus what they already pay.
+* The "by value" gains are not the ABI: the conversion rewrote the element loops in koruby's "outer ref, inner
+  value" form (`eq_quick` / `eql_quick`: what `rb_eq` / `rb_eql` answer without a call, taking `&Ctx`), which no
+  longer calls `rb_eq` per element.  The ABI's own cost is the "slots − by value" column.
+* Split of that column by function, from callgrind on a local build (other code generation than sp4's, one call
+  site, 8 Integer elements, `--plain`; README): the body +14 (==), +10 (eql?), +2 (include?), +13 (inspect, 3
+  elements) instructions per call; the glue +7 at an operator site (`srb_binop`), −2 at a method call site
+  (the argument copy is gone).
+* Written **naively** (every use reads the slot: commit a5295e6) the slots form cost +24 (==), +36 / +42 (eql?),
+  +25 / +31 (include?) instructions per call against master (+3.0 / +3.6 %, +3.7 / +5.6 %, +5.4 / +11.5 % of
+  these benchmarks): about 7 per element.  koruby's own Array#include? reads `KORB_REF_GET(self)` and the needle's
+  slot at each iteration (`builtins/array.c` `korb_m_ary_include`), so it is the naive form, in every build.
+* Steady state (every builtin converted, by-value entries gone): the body's part stays; the glue and the +51 of
+  the by-value entry go; the argument copy (`with_args`) goes.  Not measured (it needs every builtin converted).
+
+**Everything else** (the 21 standard benchmarks, plain and AOT, 42 rows): with the by-value representation all 42
+are within ±0.002 % of master, and the machine code outside the slice's own functions is identical
+(`gn_textcmp.rb`: of 8918 functions `a_eq`, `a_eql`, `a_include`, `a_inspect` + `ary_inspect`, `rb_eq`, `rb_eql`
+differ, and one padding artifact).  With slots, 37 rows are within ±0.01 %; the other five: binary_trees AOT
++0.50 %, array_access plain −0.17 %, closures plain −0.09 %, iterators plain +0.06 %, gen_gc plain −0.04 %.
+None of them calls a converted method: the glue (section 12) adds a block to `cc_fast`, which is inlined into the
+call nodes and into baked code, and their register allocation / layout moves (not traced to the instruction).
+Two other forms of the glue were measured and dropped: a second cache cell and arm (fib / tak / method_call plain
++0.34 – 0.36 %, mapreduce AOT +1.84 %, str AOT −1.52 %, iterators AOT −7.60 %: the baked code came out
+differently, with the same number of specialized-code hits) and a fully out-of-line arm (all 42 rows within
+±0.02 %, but 64 instructions per converted call).  The glue disappears with the by-value entries.
+
+`GC=copy` builds: the same pattern row by row (README).  `precise` builds additionally pay what they already do.
 
 ## 12. Old and new builtins together
 
 * Registration and `MethodEntry` are untouched: a converted builtin is registered by its by-value entry, like
-  any other.  The file's `init` lists the pairs (`cfa_pairs!`: by-value entry → slots entry); `fill_cc` looks the pair up when it
-  fills a call cache (cold) and stores the slots entry in `CallCache.cfunc_s`.
-* An unconverted builtin never has a pair: its path is today's code.
-* Anything else that calls a builtin keeps working through the by-value entry, in every build.
+  any other (`cfa!(name, name_s, |c, a, blk| ..)` defines both; the file's `init` lists the pairs with
+  `cfa_pairs!`).  `fill_cc` looks the by-value entry up when it fills a call cache (cold) and, if it is a converted
+  builtin with no inline body keyed in `CallCache.bi`, stores `BI_SLOTS` and the slots entry's index there.
+* `cc_fast` already tested `cc.bi >= BI_SEND` in its cfunc arm (for `send`); `BI_SLOTS` is above it, so an
+  unconverted builtin takes the same test as before and nothing else.  In that branch the slots entry is called on
+  the staged slots themselves.  A baked site holding one is a `SITE_SEND` site (the same test).  `CallCache` keeps
+  its layout.
+* Anything else that calls a builtin (direct Rust calls, `invoke_cfunc`, `Method#call`) goes through the by-value
+  entry, which stages its inputs and calls the slots entry: correct for every caller, +51 instructions.
 * A converted **helper** changes its signature; the compiler lists its callers (section 10).
+* Limits of the prototype's glue: a converted builtin that also has an inline body (`inline_builtin.rs` TABLE) is
+  not given a slots index (its `bi` is the body's key); 4096 slots entries at most.
 
 So each unit is a self-contained merge and the tree is green at each one in all builds.  When the last builtin
-is converted: `MKind::Cfunc` holds `CFuncS`, the by-value entries, `with_args`, the pair table and `cfunc_s` are
-deleted (one commit; no body changes, because no body names the representation).
+is converted: `MKind::Cfunc` holds `CFuncS`, `invoke_cfunc` passes the slots it staged, and the by-value entries,
+`with_args`, the pair table and `BI_SLOTS` are deleted (no body changes: no body names the representation).
 
 ## 13. Conversion plan
 
@@ -298,8 +341,16 @@ deleted (one commit; no body changes, because no body names the representation).
 | `Vec<Value>` read after a GC point | 26 rows, 13 true | `vec_after_gc` baseline |
 
 About 2200 sites to fix, and 2236 entries to change in form (about 1380 of them read nothing after a GC point:
-form only).  The tools miss some (call resolution is 68 %); the sweep finds those.  The estimate in agent-hours
-is in the README ("Size estimate"), from the prototype's measured rate, not guessed here.
+form only).  The tools miss some (call resolution is 68 %); the sweep finds those.
+
+Agent time: **not measured**.  The prototype converted 4 entries and 3 helpers, and its time went into the ABI,
+the glue and five measurement rounds, so it gives no rate.  What it does show: a hot body needs the two-level
+form and an sp4 check (the naive form of these four cost 3 – 11 %), so the hot files are not mechanical work.
+Assumption to be replaced by the first real unit's rate: 15 – 25 entries per agent-hour for cold files (form
+change, compiler-led re-reads, sweep), 4 – 8 for hot ones (about 300 entries: array, hash, string, numeric,
+range, the iterator loops), helpers and `let` roots on top → roughly 150 – 250 agent-hours.  That is at or over
+"two weeks of one agent", so the plan is staged: the first goal is 13.3 items 1 – 3 (the helpers and files that
+are in most crashes), judged by the headline number, before the long tail.
 
 ### 13.2 The gate and the headline number
 
@@ -320,23 +371,51 @@ Per unit: all builds without warnings; t/hand of the default build equal to mast
 added to `clean_files.txt` (sp3, about 15 minutes); for hot files (array, hash, string, numeric, kernel, rt.rs,
 vm.rs) sp4 instruction counts per benchmark.
 
-### 13.3 Order
+### 13.3 Order: what must go first, and what can run in parallel
 
-By crash frequency in the sampled copy sweep (37 crashes classified; the full sweep's table replaces this when
-it is finished), then by rows:
+Work list from the gdb backtraces of the 257 files that still crash among the first 300 t/hand files on the
+prototype (`tools/moving_worklist.rb`; counts are t/hand files; the full list's table replaces this when the
+previous agent's backtraces of all crashes are in).  The owner is the first frame that is not an accessor.
 
-1. `kernel.rs` require / load (`require_feature`, rule E: in the way of every test that requires) and the
-   helpers `vm.rs exc_bt`, `ivar_set_raw`'s callers, `regexp.rs match_new` (5 of 37).
-2. `array_methods.rs` (88 rows; `ary_inspect` 7 of 37; the iterator loops) — the prototype slice first.
-3. `rt.rs` call helpers (`srb_call_x`, `srb_callx_arg`: a splat Array held across argument evaluation) and node
-   bodies that use children after a GC point (parent 12.7: their `Keep` slots are `Rooted`s).
-4. `string_methods.rs` (108), `hash_methods.rs` + `hash.rs` (55), `object.rs` (69), `numeric_methods.rs` (54),
-   `enum_native.rs` / `enumerator.rs` / `lazy.rs` (93).
-5. `io.rs`, `stringio.rs`, `thread.rs`, `socket.rs`, `zlib.rs`, the rest by rows.
-6. The removal of the by-value entries (section 12).
+| t/hand files | source file | owner functions (files) |
+|---:|---|---|
+| 65 | builtins/kernel.rs | `require_feature` 45, `inspect_value` 19, `stderr_write` 1 |
+| 54 | builtins/array_methods.rs | `a_each_loop` 16, `a_map_loop` 14, `ary_join_value` 7, `a_initialize` 7, `a_minus` 2, `a_values_at` 2, six others 1 each |
+| 32 | vm.rs | `singleton_class` 16, `exc_bt` 10, `raise_frozen_body` 4, `lazy_target` 1, `debug_report` 1 |
+| 22 | builtins/object.rs | `finish_dup` 18, `m_refine` 2, `m_attr_accessor` 1, `obj_dup` 1 |
+| 10 | rt.rs | `srb_callx_arg` 6, `srb_call_x` 3, `srb_eq` 1 |
+| 9 | regexp.rs | `match_new` 9 |
+| 9 | builtins/hash_methods.rs | `h_aset_at` 4, `hash_inspect` 3, `h_initialize` 2 |
+| 6 | builtins/proc.rs | `proc_location` 5, `proc_compose_right` 1 |
+| 5 | builtins/string_methods.rs | `subst` 3, `s_upcase_b` 1, `chomp_impl` 1 |
+| 4 each | hash.rs; builtins/enum_native.rs (`int_range`) | |
+| 3 or fewer | enumerator.rs, range_methods.rs, transcode.rs, array.rs, numeric_methods.rs, binding.rs, string.rs, fiber.rs, node_eval.rs | |
+| 24 | no saruby owner frame (fault outside saruby, or gdb timed out) | |
 
-Unit: one file, or about 60 entries of a large one.  Unrelated files in parallel; `rt.rs` / `vm.rs` / `node.def`
-one agent at a time.
+A crash hides the ones behind it: each file shows only its first.  The table says where to start, not how much
+there is; 13.1's counts say that.
+
+**First batch — one agent, before the fleet** (everything else runs into these, and they are shared by many
+files, so two agents must not edit them at once):
+
+1. `kernel.rs`: `require_feature` (rule E: `loaded_features` read once), `inspect_value`, `rec_enter` / `rec_leave`.
+2. `vm.rs`: `singleton_class`, `exc_bt`, `raise_frozen_body`; `regexp.rs match_new`; `object.rs finish_dup` /
+   `obj_dup`.
+3. `rt.rs`: `srb_callx_arg`, `srb_call_x`, `srb_eq` (call helpers: stronger model, sp4).
+4. The Array iterator loops (`a_each_loop`, `a_map_loop`, `a_select_loop`, …) with `inline_iter.rs` (hot: sp4).
+
+**Then in parallel, one agent per file** — builtin files do not call each other's entries except through the
+by-value entry, which keeps working, so any two files below can be converted at the same time:
+array_methods.rs (rest), hash_methods.rs + hash.rs, string_methods.rs, object.rs (rest), proc.rs, enum_native.rs,
+enumerator.rs + lazy.rs, range_methods.rs, numeric_methods.rs, structs.rs, exception.rs, io.rs, stringio.rs,
+file.rs, thread.rs, socket.rs, zlib.rs, json*.rs, marshal.rs, time.rs, the rest by 13.1's rows.  A helper in
+another file that needs a root: wrap the call in `args::rooted` and report it (recipe, step 4); the owner of that
+file converts the helper.  Shared files `vm.rs`, `rt.rs`, `kernel.rs`, `heap.rs`, `string.rs`, `array.rs`,
+`hash.rs`: one agent at a time.
+
+Last: the removal of the by-value entries (section 12).
+
+Unit: one file, or about 60 entries of a large one.
 
 ### 13.4 Who can do what
 
@@ -365,9 +444,10 @@ one agent at a time.
 
 For the user:
 
-1. **One discipline for hand-written Rust in every build** (section 6): agreed, if the prototype's sp4 rows are
-   within budget?  If a benchmark is over, is a small cost acceptable for the single discipline (the user's
-   order puts ASTro principles above performance), or should the fallback representation (5.6) be used?
+1. **One discipline for hand-written Rust in every build** — answered 2026-11-28: 「よろしく。遅くなるのはある程度は
+   しょうがないと思っています」 (koruby's way; some slowdown accepted), and 「mostly copying はダメだよ」 (no result
+   that keeps the stack scan or pinning).  Carried out: slots in every build, no by-value representation.
+   Section 11's table is what the slowdown is.
 2. **@child slots in the default build** (section 6): measure it now as its own item, so that the "default build
    keeps the scan" question can be closed with a number?  Related: is `copy` / `copy_gen` meant to become the
    default build?
