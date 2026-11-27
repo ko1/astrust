@@ -749,6 +749,11 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
     }
     let k = obj_klass(v);
     if c.class(k).is_singleton && c.class(k).attached == v { return k; }
+    // v in a slot: making the classes below may collect and v may move (classes do not)
+    c.park_low(1, |c, p| { p.set(0, v); singleton_class_new(c, p, k) })
+}
+fn singleton_class_new(c: &mut Ctx, p: crate::gc::Park<'_>, k: Value) -> Value {
+    let v = p.get(0);
     let vm = vm();
     let is_class = is_class_or_module(v) && !c.class(v).is_module;
     // make_metaclass: the superclass's metaclass (Class for a root); an object's: its class
@@ -761,9 +766,10 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
     // metaclass is referred to by nothing until v's klass is set
     let mk = if is_class {
         if k == v { NIL } else { singleton_class(c, k) }
-    } else { let r = real_class_of(c, v); singleton_class(c, r) };
+    } else { let r = real_class_of(c, p.get(0)); singleton_class(c, r) };
     let a = c.class(superclass).alloc;
     let meta = alloc_class(c, vm.c_class.get(), superclass, false, a);
+    let v = p.get(0);   // no GC point from here on
     c.class_mut(meta).is_singleton = true;
     c.class_mut(meta).attached = v;
     let mk = if is_class && k == v { meta } else { mk };
@@ -1875,13 +1881,15 @@ pub fn exc_bt(c: &mut Ctx, e: Value) -> Value {
     let Some(raw) = c.data::<RawBt>(v) else { return v };
     let lines = format_frames_n(c, &raw.frames, raw.skip, usize::MAX, false).unwrap_or_default();
     // both Arrays parked while the lines' Strings are made
-    c.park_low(2, |c, p| {
+    // slots 2, 3: the exception and its raw backtrace (the allocations below may move them)
+    c.park_low(4, |c, p| {
+        p.set(2, e); p.set(3, v);
         p.set(0, c.ary_new_capa(lines.len()));
         p.set(1, c.ary_new_capa(lines.len()));
         for l in &lines { let s = c.str_new(l.to_string().as_bytes()); c.ary_push(p.get(0), s); c.ary_push(p.get(1), nid_value(l.nid)); }
-        ivar_set_raw(c, e, s::bt, p.get(0));
-        ivar_set_raw(c, e, intern(b"__bt_nids"), p.get(1));
-        crate::builtins::exception::keep_raw_bt(c, e, v);
+        ivar_set_raw(c, p.get(2), s::bt, p.get(0));
+        ivar_set_raw(c, p.get(2), intern(b"__bt_nids"), p.get(1));
+        crate::builtins::exception::keep_raw_bt(c, p.get(2), p.get(3));
         p.get(0)
     })
 }
@@ -2216,7 +2224,19 @@ fn cc_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: 
         }
     }
     if let (Some(f), true) = (cc.cfunc.get(), flags & CF_KW == 0 && (cc.arity.get() < 0 || cc.arity.get() == argc as i32)) {
-        if cc.bi.get() >= BI_SEND { if let Some(r) = send_fast(c, recv, base, argc, blk) { return Some(r); } }
+        if cc.bi.get() >= BI_SEND {
+            // a converted builtin: its slots entry on the staged slots themselves, no copy (docs/gc_moving_1c.md 12)
+            if let Some(g) = slots_entry(cc) {
+                let pf = c.frame;
+                let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+                c.frame = &mut fr;
+                let r = g(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
+                c.frame = pf;
+                c.set_sp(base, 0);
+                return Some(r);
+            }
+            if let Some(r) = send_fast(c, recv, base, argc, blk) { return Some(r); }
+        }
         #[cfg(feature = "nodeprof")] crate::nodeprof::hit(if blk.is_null() { "site: cfunc" } else { "site: cfunc +blk" });
         let pf = c.frame;
         let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
@@ -2249,7 +2269,11 @@ pub fn site_kind(cc: &CallCache, argc: usize, flags: u32) -> u32 {
     let k = if cc.fast_argc.get() as usize == argc { SITE_ENTRY }
         else if cc.fast.get() != 0 { match cc.fast.get() & 3 { 1 if argc == 0 => SITE_ATTR_R, 2 if argc == 1 => SITE_ATTR_W,
             0 if cc.fast_argc.get() == u32::MAX => SITE_NEW, _ => return SITE_OTHER } }
-        else if cc.cfunc.get().is_some() { if cc.bi.get() >= BI_SEND && argc >= 1 { SITE_SEND } else { SITE_CFUNC } } else { return SITE_OTHER };
+        else if cc.cfunc.get().is_some() {
+            // a slots entry is reached through the arm of send (slots_entry), whatever its argc
+            let special = cc.bi.get() >= BI_SEND && (argc >= 1 || cc.bi.get() & crate::inline_builtin::BI_SLOTS != 0);
+            if special { SITE_SEND } else { SITE_CFUNC }
+        } else { return SITE_OTHER };
     k | if imm { SITE_IMM } else { 0 }
 }
 
@@ -2314,7 +2338,19 @@ pub fn site_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32,
                 return Some(match r { Ok(_) => Ok(base[0].get()), Err(e) => Err(e) });
             }
         }
-        SITE_SEND => if cc.bi.get() >= BI_SEND { return send_fast(c, recv, base, argc, blk); }
+        SITE_SEND => if cc.bi.get() >= BI_SEND {
+            if let Some(g) = slots_entry(cc) {
+                if cc.fast.get() != 0 || !(cc.arity.get() < 0 || cc.arity.get() == argc as i32) { return None; }
+                let pf = c.frame;
+                let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+                c.frame = &mut fr;
+                let r = g(c, &base[0], &base[2..2 + argc as usize], vm_blk(blk));
+                c.frame = pf;
+                c.set_sp(base, 0);
+                return Some(r);
+            }
+            return send_fast(c, recv, base, argc, blk);
+        }
         SITE_ATTR_R => if cc.fast.get() & 3 == 1 {
             if let Some(ivs) = if recv.is_heap() { c.obj_ivars(recv) } else { None } {
                 let v = ivs.get(cc.fast.get() >> 2).unwrap_or(UNDEF);
@@ -2348,6 +2384,13 @@ use crate::inline_builtin::BI_SEND;
 
 /// `recv.send(:name, args...)` at a site whose cache holds the builtin send (cc.bi): the call of
 /// `name` itself on the staged frame, the name taken out; no frame for send.  None: the builtin.
+/// The slots entry a cache holds for a converted builtin (CallCache.bi: BI_SLOTS and the entry's index).
+#[inline(always)]
+fn slots_entry(cc: &CallCache) -> Option<crate::args::CFuncS> {
+    let bi = cc.bi.get();
+    if bi & crate::inline_builtin::BI_SLOTS == 0 { return None; }
+    crate::args::slot_fn(bi >> 12)
+}
 #[inline(never)]
 pub fn send_fast(c: &mut Ctx, recv: Value, base: Stk, argc: u32, blk: *const Block) -> Option<RV> {
     if argc == 0 { return None; }
@@ -2612,6 +2655,8 @@ fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const Me
             let (f, arity) = if me == c.vm().ids.kernel_hash.get() && klass == c.vm().c_integer.get() { (crate::builtins::numeric_methods::int_hash as CFunc, 0) }
                 else { crate::builtins::enum_native::direct_body(c, me, klass).unwrap_or((f, arity)) };
             cc.cfunc.set(Some(f)); cc.arity.set(arity); cc.bi.set(crate::inline_builtin::cache_key(c, me, klass));
+            // a converted builtin (docs/gc_moving_1c.md 12): its slots entry's index, where no inline body is keyed
+            if cc.bi.get() == 0 { if let Some(i) = crate::args::slot_index(f) { cc.bi.set(crate::inline_builtin::BI_SLOTS | i << 12); } }
         }
         MKind::AttrReader(name) | MKind::AttrWriter(name) => {
             let cd = c.class(klass);

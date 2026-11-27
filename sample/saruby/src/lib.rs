@@ -26,6 +26,7 @@ pub mod kalloc;
 #[cfg(feature = "nodeprof")]
 pub mod nodeprof;
 pub mod slots;
+pub mod args;
 pub mod addrtab;
 #[cfg(not(feature = "raw_stack"))]
 pub mod stack;

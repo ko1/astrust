@@ -2,6 +2,8 @@
 // Heap access goes through the context (heap.rs, docs/safe_heap.md): a payload borrow cannot
 // be held across a call that takes `c`, so loops over `slf` re-read its length every step.
 #![forbid(unsafe_code)]
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::builtins::numeric_methods::{num_to_int32, num_to_long};
@@ -41,15 +43,22 @@ fn enum_unsized<F: FnOnce(&mut Ctx) -> RV>(c: &mut Ctx, slf: Value, mid: &str, a
 
 /// Ruby equality (==) with rb_equal's fast paths (identity, then the unredefined builtins).
 pub fn rb_eq(c: &mut Ctx, a: Value, b: Value) -> Result<bool, Esc> {
-    use crate::rt::*;
-    if a == b { return Ok(!(a.is_flonum() && a.flonum_val().is_nan())); }
-    if a.is_fixnum() {
-        if (b.is_fixnum() || b.is_sym() || b == NIL || b == TRUE || b == FALSE) && !redef(R_INT_EQ) { return Ok(false); }
-    } else if a.is_sym() || a == NIL || a == TRUE || a == FALSE {
-        if !redef(R_IMM_EQ) { return Ok(false); }
-    } else if is_string(a) && is_string(b) && obj_klass(a) == c.vm().c_string.get() && !redef(R_STR_EQ) { return Ok(c.str_eq(a, b)); }
+    if let Some(r) = eq_quick(c, a, b) { return Ok(r); }
     let r = funcall(c, a, s::eq, &[b], std::ptr::null())?;
     Ok(r.truthy())
+}
+/// rb_eq's answers that need no call (None: #== must be called).  `&Ctx`: it cannot reach a GC point, so a loop
+/// over elements may keep its roots' values in locals across it (docs/gc_moving_1c.md 3.2).
+#[inline(always)]
+pub fn eq_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
+    use crate::rt::*;
+    if a == b { return Some(!(a.is_flonum() && a.flonum_val().is_nan())); }
+    if a.is_fixnum() {
+        if (b.is_fixnum() || b.is_sym() || b == NIL || b == TRUE || b == FALSE) && !redef(R_INT_EQ) { return Some(false); }
+    } else if a.is_sym() || a == NIL || a == TRUE || a == FALSE {
+        if !redef(R_IMM_EQ) { return Some(false); }
+    } else if is_string(a) && is_string(b) && obj_klass(a) == c.vm().c_string.get() && !redef(R_STR_EQ) { return Some(c.str_eq(a, b)); }
+    None
 }
 
 /// <=> returning an Ordering (raises ArgumentError when incomparable): CRuby's OPTIMIZED_CMP.
@@ -206,30 +215,30 @@ pub fn ary_store(c: &mut Ctx, slf: Value, i: i64, val: Value) -> RV {
     Ok(val)
 }
 
-cfn!(a_s_new, |c, slf, a, blk| crate::builtins::object::c_new(c, slf, a, blk));
-cfn!(a_initialize, |c, slf, a, blk| {
-    check_argc(c, a, 0, 2)?;
-    let v = c.ary_modify(slf)?; v.clear();
+cfa!(a_s_new, |c, a, blk| crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), blk));
+cfa!(a_initialize, |c, a, blk| {
+    a.check_argc(c, 0, 2)?;
+    let v = c.ary_modify(a.recv().v(c))?; v.clear();
     if a.is_empty() {
         if !blk.is_null() && c.vm().verbose.get() == TRUE { gvar_warn(c, "given block not used", false)?; }
-        return Ok(slf);
+        return Ok(a.recv().v(c));
     }
-    if a.len() == 1 && is_array(a[0]) { let src = c.ary(a[0]).to_vec(); *c.ary_mut(slf) = src.into(); return Ok(slf); }
-    if a.len() == 1 && !a[0].is_fixnum() { if let Some(arr) = check_array(c, a[0])? { let src = c.ary(arr).to_vec(); *c.ary_mut(slf) = src.into(); return Ok(slf); } }
-    let n = num_to_long(c, a[0])?;
+    if a.len() == 1 && is_array(a.arg(0).v(c)) { let src = c.ary(a.arg(0).v(c)).to_vec(); *c.ary_mut(a.recv().v(c)) = src.into(); return Ok(a.recv().v(c)); }
+    if a.len() == 1 && !a.arg(0).v(c).is_fixnum() { if let Some(arr) = check_array(c, a.arg(0).v(c))? { let src = c.ary(arr).to_vec(); *c.ary_mut(a.recv().v(c)) = src.into(); return Ok(a.recv().v(c)); } }
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size"); }
     if n > 1 << 32 { return arg_err(c, "array size too big"); }
     if !blk.is_null() {
         if a.len() == 2 { gvar_warn(c, "block supersedes default value argument", false)?; }
-        for i in 0..n { let x = yield1(c, blk, Value::fix(i))?; c.ary_push(slf, x); }
+        for i in 0..n { let x = yield1(c, blk, Value::fix(i))?; c.ary_push(a.recv().v(c), x); }
     } else {
-        let fillv = if a.len() > 1 { a[1] } else { NIL };
-        *c.ary_mut(slf) = vec![fillv; n as usize].into();
+        let fillv = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
+        *c.ary_mut(a.recv().v(c)) = vec![fillv; n as usize].into();
     }
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
-cfn!(a_s_aref, |c, slf, a, blk| { let v = c.ary_new_from(a); obj_set_klass(v, slf); Ok(v) });
-cfn!(a_aref, |c, slf, a, blk| ary_aref(c, slf, a));
+cfa!(a_s_aref, |c, a, blk| { let v = c.ary_new_from(&a.vals(c)); obj_set_klass(v, a.recv().v(c)); Ok(v) });
+cfa!(a_aref, |c, a, blk| ary_aref(c, a.recv().v(c), &a.vals(c)));
 cfn!(a_aset, |c, slf, a, blk| {
     check_argc(c, a, 2, 3)?;
     c.ary_modify(slf)?;
@@ -263,71 +272,71 @@ cfn!(a_aset, |c, slf, a, blk| {
     v.splice(st..e, repl);
     Ok(val)
 });
-cfn!(a_at, |c, slf, a, blk| { let i = num_to_long(c, a[0])?; Ok(norm_index(i, c.ary_len(slf)).and_then(|i| c.ary(slf).get(i).copied()).unwrap_or(NIL)) });
-cfn!(a_fetch, |c, slf, a, blk| {
-    check_argc(c, a, 1, 2)?;
+cfa!(a_at, |c, a, blk| { let i = num_to_long(c, a.arg(0).v(c))?; Ok(norm_index(i, c.ary_len(a.recv().v(c))).and_then(|i| c.ary(a.recv().v(c)).get(i).copied()).unwrap_or(NIL)) });
+cfa!(a_fetch, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
     if !blk.is_null() && a.len() == 2 { gvar_warn(c, "block supersedes default value argument", false)?; }
-    let i = num_to_long(c, a[0])?;
-    match norm_index(i, c.ary_len(slf)).and_then(|i| c.ary(slf).get(i).copied()) {
+    let i = num_to_long(c, a.arg(0).v(c))?;
+    match norm_index(i, c.ary_len(a.recv().v(c))).and_then(|i| c.ary(a.recv().v(c)).get(i).copied()) {
         Some(v) => Ok(v),
         None => {
-            if !blk.is_null() { return yield1(c, blk, a[0]); }
-            if a.len() > 1 { return Ok(a[1]); }
-            let n = c.ary_len(slf) as i64;
+            if !blk.is_null() { return yield1(c, blk, a.arg(0).v(c)); }
+            if a.len() > 1 { return Ok(a.arg(1).v(c)); }
+            let n = c.ary_len(a.recv().v(c)) as i64;
             err(c, c.vm().c_index_error.get(), format!("index {} outside of array bounds: {}...{}", i, -n, n))
         }
     }
 });
-cfn!(#[inline] a_first, |c, slf, a, blk| {
-    if a.is_empty() { return Ok(c.ary_get(slf, 0)); }
-    check_argc(c, a, 0, 1)?;
-    let n = num_to_long(c, a[0])?;
+cfa!(#[inline] a_first, |c, a, blk| {
+    if a.is_empty() { return Ok(c.ary_get(a.recv().v(c), 0)); }
+    a.check_argc(c, 0, 1)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size"); }
-    Ok(c.ary_from_vec(c.ary(slf).iter().take(n as usize).copied().collect()))
+    Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().take(n as usize).copied().collect()))
 });
-cfn!(#[inline] a_last, |c, slf, a, blk| {
-    let l = c.ary_len(slf);
-    if a.is_empty() { return Ok(if l == 0 { NIL } else { c.ary_get(slf, l - 1) }); }
-    check_argc(c, a, 0, 1)?;
-    let n = num_to_long(c, a[0])?;
+cfa!(#[inline] a_last, |c, a, blk| {
+    let l = c.ary_len(a.recv().v(c));
+    if a.is_empty() { return Ok(if l == 0 { NIL } else { c.ary_get(a.recv().v(c), l - 1) }); }
+    a.check_argc(c, 0, 1)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size"); }
     let n = (n as usize).min(l);
-    Ok(c.ary_from_vec(c.ary(slf)[l - n..].to_vec()))
+    Ok(c.ary_from_vec(c.ary(a.recv().v(c))[l - n..].to_vec()))
 });
 // the growth out of line: a baked site runs this cfunc itself (inline_builtin.rs)
-cfn!(#[inline] a_push, |c, slf, a, blk| { let v = c.ary_modify(slf)?; if a.len() == 1 { if !v.try_push(a[0]) { push_grow(v, a[0]); } } else { v.extend_from_slice(a); } Ok(slf) });
+cfa!(#[inline] a_push, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; if a.len() == 1 { if !v.try_push(a.arg(0).raw()) { push_grow(v, a.arg(0).raw()); } } else { for s in a.slots() { v.push(s.get()); } } Ok(a.recv().v(c)) });
 #[inline(never)]
 fn push_grow(v: &mut crate::avec::AVec, x: Value) { v.push(x) }
-cfn!(#[cfg_attr(feature = "gc-copy-gen", inline(always))] #[cfg_attr(not(feature = "gc-copy-gen"), inline)] a_ltlt, |c, slf, a, blk| {
+cfa!(#[cfg_attr(feature = "gc-copy-gen", inline(always))] #[cfg_attr(not(feature = "gc-copy-gen"), inline)] a_ltlt, |c, a, blk| {
     // copy_gen: the frozen test without ary_modify's borrow, so one write barrier (ary_push's), not two
     #[cfg(feature = "gc-copy-gen")]
-    if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }
+    if obj_flags(a.recv().v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, a.recv().v(c))); }
     #[cfg(not(feature = "gc-copy-gen"))]
-    c.ary_modify(slf)?;
-    c.ary_push(slf, a[0]);
-    Ok(slf)
+    c.ary_modify(a.recv().v(c))?;
+    c.ary_push(a.recv().v(c), a.arg(0).v(c));
+    Ok(a.recv().v(c))
 });
-cfn!(a_pop, |c, slf, a, blk| {
-    let v = c.ary_modify(slf)?;
+cfa!(a_pop, |c, a, blk| {
+    let v = c.ary_modify(a.recv().v(c))?;
     if a.is_empty() { return Ok(v.pop().unwrap_or(NIL)); }
-    check_argc(c, a, 0, 1)?;
-    let n = num_to_long(c, a[0])?;
+    a.check_argc(c, 0, 1)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size"); }
-    let v = c.ary_mut(slf); let k = (n as usize).min(v.len());
+    let v = c.ary_mut(a.recv().v(c)); let k = (n as usize).min(v.len());
     let tail = v.split_off(v.len() - k);
     Ok(c.ary_from_vec(tail))
 });
-cfn!(a_shift, |c, slf, a, blk| {
-    let v = c.ary_modify(slf)?;
+cfa!(a_shift, |c, a, blk| {
+    let v = c.ary_modify(a.recv().v(c))?;
     if a.is_empty() { return Ok(if v.is_empty() { NIL } else { v.remove(0) }); }
-    check_argc(c, a, 0, 1)?;
-    let n = num_to_long(c, a[0])?;
+    a.check_argc(c, 0, 1)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size"); }
-    let v = c.ary_mut(slf); let k = (n as usize).min(v.len());
+    let v = c.ary_mut(a.recv().v(c)); let k = (n as usize).min(v.len());
     let head: Vec<Value> = v.drain(..k).collect();
     Ok(c.ary_from_vec(head))
 });
-cfn!(a_unshift, |c, slf, a, blk| { let v = c.ary_modify(slf)?; v.splice(0..0, a.iter().copied()); Ok(slf) });
+cfa!(a_unshift, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; v.splice(0..0, a.slots().iter().map(std::cell::Cell::get)); Ok(a.recv().v(c)) });
 cfn!(a_insert, |c, slf, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     c.ary_modify(slf)?;
@@ -345,36 +354,37 @@ cfn!(a_insert, |c, slf, a, blk| {
     v.splice(pos..pos, a[1..].iter().copied());
     Ok(slf)
 });
-cfn!(#[inline] a_length, |c, slf, a, blk| Ok(Value::fix(c.ary_len(slf) as i64)));
-cfn!(#[inline] a_empty, |c, slf, a, blk| Ok(Value::bool(c.ary_len(slf) == 0)));
+cfa!(#[inline] a_length, |c, a, blk| Ok(Value::fix(c.ary_len(a.recv().v(c)) as i64)));
+cfa!(#[inline] a_empty, |c, a, blk| Ok(Value::bool(c.ary_len(a.recv().v(c)) == 0)));
 // The loops of Array's iterators, yielding through `y`: the builtin's block, or at a baked site the block's
 // entry compiled in (inline_iter.rs).  The Array is read again at every step (the block may change it).
 /// Array#each
 #[inline(always)]
-pub fn a_each_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+pub fn a_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { y(c, &[x])?; i += 1; }
-    Ok(slf)
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { y(c, &[x])?; i += 1; }
+    Ok(slf.v(c))
 }
 /// Array#map; the result is kept in `st` (a slot of the caller's: the block may collect)
 #[inline(always)]
-pub fn a_map_loop(c: &mut Ctx, slf: Value, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
-    let out = c.ary_new_capa(c.ary_len(slf));
+pub fn a_map_loop(c: &mut Ctx, slf: impl Rooted, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+    let out = c.ary_new_capa(c.ary_len(slf.v(c)));
     st.set(out);
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let r = y(c, &[x])?; c.ary_push(crate::gc::kept(st, out), r); i += 1; }
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { let r = y(c, &[x])?; c.ary_push(crate::gc::kept(st, out), r); i += 1; }
     Ok(crate::gc::kept(st, out))
 }
 /// Array#select (keep: true) / #reject (false); the result is kept in `st`
 #[inline(always)]
-pub fn a_select_loop(c: &mut Ctx, slf: Value, keep: bool, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+pub fn a_select_loop(c: &mut Ctx, slf: impl Rooted, keep: bool, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
     let out = c.ary_new();
     st.set(out);
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
+    while let Some(&x) = c.ary(slf.v(c)).get(i) {
+        // reject keeps x: in a slot of the step's frame?  no: read it again by index after the block (it may have moved)
         if y(c, &[x])?.truthy() == keep {
             // as CRuby: select reads the element again after the block (rb_ary_elt), nil if it is gone
-            let v = if keep { c.ary(slf).get(i).copied().unwrap_or(NIL) } else { x };
+            let v = c.ary(slf.v(c)).get(i).copied().unwrap_or(if keep { NIL } else { x });
             c.ary_push(crate::gc::kept(st, out), v);
         }
         i += 1;
@@ -383,35 +393,35 @@ pub fn a_select_loop(c: &mut Ctx, slf: Value, keep: bool, st: &Slot, y: &mut imp
 }
 /// Array#each_with_index
 #[inline(always)]
-pub fn a_each_wi_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
+pub fn a_each_wi_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { y(c, &[x, Value::fix(i as i64)])?; i += 1; }
-    Ok(slf)
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { y(c, &[x, Value::fix(i as i64)])?; i += 1; }
+    Ok(slf.v(c))
 }
 /// Array#inject with a block and at most an initial value (None: more arguments)
 #[inline(always)]
-pub fn a_inject_loop(c: &mut Ctx, slf: Value, a: &[Value], y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     if a.len() > 1 { return None; }
-    let (mut acc, mut i) = match a.first() { Some(&v) => (v, 0), None => match c.ary(slf).first() { Some(&x) => (x, 1), None => return Some(Ok(NIL)) } };
-    while let Some(&x) = c.ary(slf).get(i) { acc = match y(c, &[acc, x]) { Ok(v) => v, Err(e) => return Some(Err(e)) }; i += 1; }
+    let (mut acc, mut i) = match a.first() { Some(&v) => (v, 0), None => match c.ary(slf.v(c)).first() { Some(&x) => (x, 1), None => return Some(Ok(NIL)) } };
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { acc = match y(c, &[acc, x]) { Ok(v) => v, Err(e) => return Some(Err(e)) }; i += 1; }
     Some(Ok(acc))
 }
-cfn!(a_each, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf, s::each, a); }
-    a_each_loop(c, slf, &mut |c, a| yield1(c, blk, a[0]))
+cfa!(a_each, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), s::each, &a.vals(c)); }
+    a_each_loop(c, a.recv(), &mut |c, v| yield1(c, blk, v[0]))
 });
-cfn!(a_each_index, |c, slf, a, blk| enum_or(c, slf, "each_index", a, blk, |c| { let mut i = 0; while i < c.ary_len(slf) { yield1(c, blk, Value::fix(i as i64))?; i += 1; } Ok(slf) }));
-cfn!(a_each_with_index, |c, slf, a, blk| enum_or(c, slf, "each_with_index", a, blk, |c| a_each_wi_loop(c, slf, &mut |c, a| yield_block(c, blk, a))));
-cfn!(a_reverse_each, |c, slf, a, blk| enum_or(c, slf, "reverse_each", a, blk, |c| { let mut i = c.ary_len(slf); while i > 0 { i -= 1; if i >= c.ary_len(slf) { i = c.ary_len(slf); continue; } let x = c.ary_get(slf, i); yield1(c, blk, x)?; } Ok(slf) }));
-cfn!(a_map, |c, slf, a, blk| enum_or(c, slf, "map", a, blk, |c| crate::gc::result_slot(c, |c, st| a_map_loop(c, slf, st, &mut |c, a| yield1(c, blk, a[0])))));
-cfn!(a_map_b, |c, slf, a, blk| enum_or(c, slf, "map!", a, blk, |c| {
-    c.ary_modify(slf)?;
+cfa!(a_each_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_index", &a.vals(c), blk, |c| { let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, Value::fix(i as i64))?; i += 1; } Ok(a.recv().v(c)) }));
+cfa!(a_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| a_each_wi_loop(c, a.recv(), &mut |c, v| yield_block(c, blk, v))));
+cfa!(a_reverse_each, |c, a, blk| enum_or(c, a.recv().v(c), "reverse_each", &a.vals(c), blk, |c| { let mut i = c.ary_len(a.recv().v(c)); while i > 0 { i -= 1; if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; } let x = c.ary_get(a.recv().v(c), i); yield1(c, blk, x)?; } Ok(a.recv().v(c)) }));
+cfa!(a_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_map_loop(c, a.recv(), st, &mut |c, v| yield1(c, blk, v[0])))));
+cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c| {
+    c.ary_modify(a.recv().v(c))?;
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; c.ary_modify(slf)?; if i < c.ary_len(slf) { c.ary_mut(slf)[i] = y; } i += 1; }
-    Ok(slf)
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; c.ary_modify(a.recv().v(c))?; if i < c.ary_len(a.recv().v(c)) { c.ary_mut(a.recv().v(c))[i] = y; } i += 1; }
+    Ok(a.recv().v(c))
 }));
-cfn!(a_select, |c, slf, a, blk| enum_or(c, slf, "select", a, blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, slf, true, st, &mut |c, a| yield1(c, blk, a[0])))));
-cfn!(a_reject, |c, slf, a, blk| enum_or(c, slf, "reject", a, blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, slf, false, st, &mut |c, a| yield1(c, blk, a[0])))));
+cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| yield1(c, blk, v[0])))));
+cfa!(a_reject, |c, a, blk| enum_or(c, a.recv().v(c), "reject", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), false, st, &mut |c, v| yield1(c, blk, v[0])))));
 // Precise (docs/gc_moving.md 2.2): park p0 = self; q0 = the kept elements (an Array, not a Vec), q1 = the one tested.
 fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Result<bool, Esc> {
     c.ary_modify(slf)?;
@@ -435,57 +445,61 @@ fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Resu
         r.map(|_| changed)
     }))
 }
-cfn!(a_select_b, |c, slf, a, blk| enum_or(c, slf, "select!", a, blk, |c| { let ch = filter_in_place(c, slf, blk, true)?; Ok(if ch { slf } else { NIL }) }));
-cfn!(a_keep_if, |c, slf, a, blk| enum_or(c, slf, "keep_if", a, blk, |c| { filter_in_place(c, slf, blk, true)?; Ok(slf) }));
-cfn!(a_reject_b, |c, slf, a, blk| enum_or(c, slf, "reject!", a, blk, |c| { let ch = filter_in_place(c, slf, blk, false)?; Ok(if ch { slf } else { NIL }) }));
-cfn!(a_delete_if, |c, slf, a, blk| enum_or(c, slf, "delete_if", a, blk, |c| { filter_in_place(c, slf, blk, false)?; Ok(slf) }));
-cfn!(a_index, |c, slf, a, blk| {
-    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"index"), a, NIL); }
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
+cfa!(a_select_b, |c, a, blk| enum_or(c, a.recv().v(c), "select!", &a.vals(c), blk, |c| { let ch = filter_in_place(c, a.recv().v(c), blk, true)?; Ok(if ch { a.recv().v(c) } else { NIL }) }));
+cfa!(a_keep_if, |c, a, blk| enum_or(c, a.recv().v(c), "keep_if", &a.vals(c), blk, |c| { filter_in_place(c, a.recv().v(c), blk, true)?; Ok(a.recv().v(c)) }));
+cfa!(a_reject_b, |c, a, blk| enum_or(c, a.recv().v(c), "reject!", &a.vals(c), blk, |c| { let ch = filter_in_place(c, a.recv().v(c), blk, false)?; Ok(if ch { a.recv().v(c) } else { NIL }) }));
+cfa!(a_delete_if, |c, a, blk| enum_or(c, a.recv().v(c), "delete_if", &a.vals(c), blk, |c| { filter_in_place(c, a.recv().v(c), blk, false)?; Ok(a.recv().v(c)) }));
+cfa!(a_index, |c, a, blk| {
+    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"index"), &a.vals(c), NIL); }
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
-        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a[0])? };
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
+        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a.arg(0).v(c))? };
         if hit { return Ok(Value::fix(i as i64)); }
         i += 1;
     }
     Ok(NIL)
 });
-cfn!(a_rindex, |c, slf, a, blk| {
-    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"rindex"), a, NIL); }
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
-    let mut i = c.ary_len(slf);
+cfa!(a_rindex, |c, a, blk| {
+    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rindex"), &a.vals(c), NIL); }
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
+    let mut i = c.ary_len(a.recv().v(c));
     while i > 0 {
         i -= 1;
-        if i >= c.ary_len(slf) { continue; }
-        let x = c.ary_get(slf, i);
-        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a[0])? };
+        if i >= c.ary_len(a.recv().v(c)) { continue; }
+        let x = c.ary_get(a.recv().v(c), i);
+        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a.arg(0).v(c))? };
         if hit { return Ok(Value::fix(i as i64)); }
     }
     Ok(NIL)
 });
-cfn!(a_include, |c, slf, a, blk| {
-    let t = a[0];
+cfa!(a_include, |c, a, blk| {
+    let (slf, t) = (a.recv(), a.arg(0));
     let mut i = 0;
     // a fixnum element answers Integer#== without a call (a different fixnum: false)
-    let fix = t.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_EQ);
+    let fix = t.v(c).is_fixnum() && !crate::rt::redef(crate::rt::R_INT_EQ);
     // a String needle: String elements of another length are unequal without String#==
-    let sfix = is_string(t) && !crate::rt::redef(crate::rt::R_STR_EQ);
-    while let Some(&x) = c.ary(slf).get(i) {
-        if x == t { return Ok(TRUE); }
-        if sfix && is_string(x) && obj_klass(x) == c.vm().c_string.get() {
-            if c.str_len(x) == c.str_len(t) && c.str_eq(x, t) { return Ok(TRUE); }
-            i += 1; continue;
-        }
-        if !(fix && x.is_fixnum()) && rb_eq(c, x, t)? { return Ok(TRUE); }
+    let sfix = is_string(t.v(c)) && !crate::rt::redef(crate::rt::R_STR_EQ);
+    loop {
+        // one read of the roots per stretch without a GC point: the scan below calls nothing
+        let (s, t) = (slf.read(c), t.read(c));
+        let x = loop {
+            let Some(&x) = c.ary(s.v()).get(i) else { return Ok(FALSE) };
+            if x == t.v() { return Ok(TRUE); }
+            if sfix && is_string(x) && obj_klass(x) == c.vm().c_string.get() {
+                if c.str_len(x) == c.str_len(t.v()) && c.str_eq(x, t.v()) { return Ok(TRUE); }
+            } else if !(fix && x.is_fixnum()) { break x; }
+            i += 1;
+        };
+        if rb_eq(c, x, t.v())? { return Ok(TRUE); }
         i += 1;
     }
-    Ok(FALSE)
 });
 // rb_ary_delete: the kept elements are compacted inside the receiver (a Vec of them was no root).
 // Precise: p = self and the item; q0 = the last deleted element, q1 = the element being compared.
-cfn!(a_delete, |c, slf, a, blk| c.precise_cfunc(slf, &a[..1], |c, p| c.park(2, |c, q| {
+cfa!(a_delete, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.first_n(1).vals(c), |c, p| c.park(2, |c, q| {
     q.set(0, UNDEF);
     let (mut i1, mut i2) = (0, 0);
     while let Some(&e) = c.ary(p.get(0)).get(i1) {
@@ -499,13 +513,13 @@ cfn!(a_delete, |c, slf, a, blk| c.precise_cfunc(slf, &a[..1], |c, p| c.park(2, |
     c.ary_modify(p.get(0))?.truncate(i2);
     Ok(q.get(0))
 })));
-cfn!(a_delete_at, |c, slf, a, blk| {
-    let i = num_to_long(c, a[0])?;
-    let v = c.ary_modify(slf)?;
+cfa!(a_delete_at, |c, a, blk| {
+    let i = num_to_long(c, a.arg(0).v(c))?;
+    let v = c.ary_modify(a.recv().v(c))?;
     match norm_index(i, v.len()) { Some(i) if i < v.len() => Ok(v.remove(i)), _ => Ok(NIL) }
 });
-cfn!(a_compact, |c, slf, a, blk| Ok(c.ary_from_vec(c.ary(slf).iter().copied().filter(|x| *x != NIL).collect())));
-cfn!(a_compact_b, |c, slf, a, blk| { let v = c.ary_modify(slf)?; let n = v.len(); v.retain(|x| *x != NIL); Ok(if v.len() == n { NIL } else { slf }) });
+cfa!(a_compact, |c, a, blk| Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().copied().filter(|x| *x != NIL).collect())));
+cfa!(a_compact_b, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; let n = v.len(); v.retain(|x| *x != NIL); Ok(if v.len() == n { NIL } else { a.recv().v(c) }) });
 /// q0: the path, a Ruby Array [self, ..., the Array being flattened] (the recursion check compares identities,
 /// which a move keeps); q1: the result; q2: the element across #to_ary.  A fresh #to_ary result is on the path.
 fn flatten_into(c: &mut Ctx, depth: i64, q: &crate::gc::Park<'_>) -> Result<bool, Esc> {
@@ -545,14 +559,14 @@ fn flatten_run(c: &mut Ctx, slf: Value, depth: i64, bang: bool) -> RV {
         Ok(if ch { s } else { NIL })
     })
 }
-cfn!(a_flatten, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
-    let depth = if a.is_empty() || a[0] == NIL { -1 } else { num_to_int32(c, a[0])? };
-    flatten_run(c, slf, depth as i64, false)
+cfa!(a_flatten, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    let depth = if a.is_empty() || a.arg(0).v(c) == NIL { -1 } else { num_to_int32(c, a.arg(0).v(c))? };
+    flatten_run(c, a.recv().v(c), depth as i64, false)
 });
-cfn!(a_flatten_b, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
-    c.ary_modify(slf)?;
-    let depth = if a.is_empty() || a[0] == NIL { -1 } else { num_to_int32(c, a[0])? };
-    flatten_run(c, slf, depth as i64, true)
+cfa!(a_flatten_b, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    c.ary_modify(a.recv().v(c))?;
+    let depth = if a.is_empty() || a.arg(0).v(c) == NIL { -1 } else { num_to_int32(c, a.arg(0).v(c))? };
+    flatten_run(c, a.recv().v(c), depth as i64, true)
 });
 // Precise: park p0 = self; q0 = the seen Hash, q1 = the result Array, q2 = the element.
 fn uniq_ary(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
@@ -571,36 +585,36 @@ fn uniq_ary(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         Ok(q.get(1))
     }))
 }
-cfn!(a_uniq, |c, slf, a, blk| uniq_ary(c, slf, blk));
-cfn!(a_uniq_b, |c, slf, a, blk| { c.ary_modify(slf)?; let r = uniq_ary(c, slf, blk)?; let v = c.ary(r).to_vec(); let ch = v.len() != c.ary_len(slf); *c.ary_mut(slf) = v.into(); Ok(if ch { slf } else { NIL }) });
+cfa!(a_uniq, |c, a, blk| uniq_ary(c, a.recv().v(c), blk));
+cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a.recv().v(c), blk)?; let v = c.ary(r).to_vec(); let ch = v.len() != c.ary_len(a.recv().v(c)); *c.ary_mut(a.recv().v(c)) = v.into(); Ok(if ch { a.recv().v(c) } else { NIL }) });
 // sort_values roots the values while comparators run; `v` is written back after the last GC point
-cfn!(a_sort, |c, slf, a, blk| { let mut v = c.ary(slf).to_vec(); sort_array(c, &mut v, blk)?; Ok(c.ary_from_vec(v)) });
-cfn!(a_sort_b, |c, slf, a, blk| c.precise_cfunc(slf, &[], |c, p| {
+cfa!(a_sort, |c, a, blk| { let mut v = c.ary(a.recv().v(c)).to_vec(); sort_array(c, &mut v, blk)?; Ok(c.ary_from_vec(v)) });
+cfa!(a_sort_b, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| {
     c.ary_modify(p.get(0))?;
     let mut v = c.ary(p.get(0)).to_vec();
     sort_array(c, &mut v, blk)?;
     *c.ary_modify(p.get(0))? = v.into();
     Ok(p.get(0))
 }));
-cfn!(a_sort_by_b, |c, slf, a, blk| enum_or(c, slf, "sort_by!", a, blk, |c| {
-    c.ary_modify(slf)?;
-    let r = funcall(c, slf, s::sort_by, &[], blk)?;
-    *c.ary_mut(slf) = c.ary(r).to_vec().into();
-    Ok(slf)
+cfa!(a_sort_by_b, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by!", &a.vals(c), blk, |c| {
+    c.ary_modify(a.recv().v(c))?;
+    let r = funcall(c, a.recv().v(c), s::sort_by, &[], blk)?;
+    *c.ary_mut(a.recv().v(c)) = c.ary(r).to_vec().into();
+    Ok(a.recv().v(c))
 }));
-cfn!(a_reverse, |c, slf, a, blk| { let mut v = c.ary(slf).to_vec(); v.reverse(); Ok(c.ary_from_vec(v)) });
-cfn!(a_reverse_b, |c, slf, a, blk| { c.ary_modify(slf)?.reverse(); Ok(slf) });
-cfn!(a_rotate, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
-    let k = if a.is_empty() { 1 } else { num_to_long(c, a[0])? };
-    let mut v = c.ary(slf).to_vec();
+cfa!(a_reverse, |c, a, blk| { let mut v = c.ary(a.recv().v(c)).to_vec(); v.reverse(); Ok(c.ary_from_vec(v)) });
+cfa!(a_reverse_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?.reverse(); Ok(a.recv().v(c)) });
+cfa!(a_rotate, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    let k = if a.is_empty() { 1 } else { num_to_long(c, a.arg(0).v(c))? };
+    let mut v = c.ary(a.recv().v(c)).to_vec();
     if !v.is_empty() { let n = v.len() as i64; let r = ((k % n) + n) % n; v.rotate_left(r as usize); }
     Ok(c.ary_from_vec(v))
 });
-cfn!(a_rotate_b, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
-    let k = if a.is_empty() { 1 } else { num_to_long(c, a[0])? };
-    let v = c.ary_modify(slf)?;
+cfa!(a_rotate_b, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    let k = if a.is_empty() { 1 } else { num_to_long(c, a.arg(0).v(c))? };
+    let v = c.ary_modify(a.recv().v(c))?;
     if !v.is_empty() { let n = v.len() as i64; let r = ((k % n) + n) % n; v.rotate_left(r as usize); }
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
 /// rb_check_string_type: a String, the result of #to_str, or None (to_str gave nil / is not there).
 fn check_string_type(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
@@ -673,24 +687,24 @@ pub fn ary_join_value(c: &mut Ctx, ary: Value, sep: Value) -> RV {
         Ok(p.get(0))
     })
 }
-cfn!(a_join, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    let sep = if a.is_empty() || a[0] == NIL {
+cfa!(a_join, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let sep = if a.is_empty() || a.arg(0).v(c) == NIL {
         let s2 = gvar_get(c, intern(b"$,"))?;
         if s2 != NIL { warn_deprecated(c, "$, is set to non-nil value")?; }
         s2
-    } else { a[0] };
-    ary_join_value(c, slf, sep)
+    } else { a.arg(0).v(c) };
+    ary_join_value(c, a.recv().v(c), sep)
 });
-cfn!(a_to_a, |c, slf, a, blk| if obj_klass(slf) == c.vm().c_array.get() { Ok(slf) } else { Ok(c.ary_from_vec(c.ary(slf).to_vec())) });
-cfn!(a_to_ary, |c, slf, a, blk| Ok(slf));
-cfn!(a_entries, |c, slf, a, blk| Ok(c.ary_from_vec(c.ary(slf).to_vec())));
-cfn!(a_to_h, |c, slf, a, blk| {
+cfa!(a_to_a, |c, a, blk| if obj_klass(a.recv().v(c)) == c.vm().c_array.get() { Ok(a.recv().v(c)) } else { Ok(c.ary_from_vec(c.ary(a.recv().v(c)).to_vec())) });
+cfa!(a_to_ary, |c, a, blk| Ok(a.recv().v(c)));
+cfa!(a_entries, |c, a, blk| Ok(c.ary_from_vec(c.ary(a.recv().v(c)).to_vec())));
+cfa!(a_to_h, |c, a, blk| {
     // the result and the current pair parked (the block's result is held by nothing else)
     c.park(2, |c, q| {
     q.set(0, c.hash_new());
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
         let pair = if blk.is_null() { x } else { yield1(c, blk, x)? };
         q.set(1, pair);
         let p = match check_array(c, pair)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, q.get(1)), i)) };
@@ -702,15 +716,17 @@ cfn!(a_to_h, |c, slf, a, blk| {
     Ok(q.get(0))
     })
 });
-pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
-    if c.ary_len(slf) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
-    if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new_enc(b"[...]", ENC_ASCII)); }
+pub fn ary_inspect(c: &mut Ctx, slf: impl Rooted) -> RV {
+    if c.ary_len(slf.v(c)) == 0 { return Ok(c.str_new_enc(b"[]", ENC_ASCII)); }
+    if !rec_enter(c, slf.v(c), s::inspect)? { return Ok(c.str_new_enc(b"[...]", ENC_ASCII)); }
     // the result parked: each element's inspect may collect
     let r = c.park(1, |c, p| {
         p.set(0, c.str_new_enc(b"[", ENC_BINARY));
         let mut i = 0;
-        while i < c.ary_len(slf) {
-            let s2 = inspect_value(c, c.ary_get(slf, i))?;
+        loop {
+            let s = slf.read(c);
+            if i >= c.ary_len(s.v()) { break; }
+            let s2 = inspect_value(c, c.ary_get(s.v(), i))?;
             let out = p.get(0);
             if i > 0 { c.rstring_mut(out).b.extend_from_slice(b", "); }
             else { let e = c.str_enc(s2); c.rstring_mut(out).set_enc(e); }
@@ -720,38 +736,65 @@ pub fn ary_inspect(c: &mut Ctx, slf: Value) -> RV {
         c.rstring_mut(p.get(0)).b.extend_from_slice(b"]");
         Ok(p.get(0))
     });
-    rec_leave(c, slf, s::inspect);
+    rec_leave(c, slf.v(c), s::inspect);
     r
 }
-cfn!(a_inspect, |c, slf, a, blk| ary_inspect(c, slf));
-cfn!(a_eq, |c, slf, a, blk| {
-    let o = a[0];
-    if slf == o { return Ok(TRUE); }
-    if !is_array(o) { if crate::builtins::kernel::rb_respond_to(c, o, s::to_ary)? { let r = funcall(c, o, s::eq, &[slf], std::ptr::null())?; return Ok(Value::bool(r.truthy())); } return Ok(FALSE); }
-    if c.ary_len(slf) != c.ary_len(o) { return Ok(FALSE); }
-    if !rec_enter(c, slf, s::eq)? { return Ok(TRUE); }
+cfa!(a_inspect, |c, a, blk| ary_inspect(c, a.recv()));
+cfa!(a_eq, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    {
+        // Locals: good until the first call that takes the context mutably
+        let (s, o) = (slf.read(c), o.read(c));
+        if s.v() == o.v() { return Ok(TRUE); }
+        if is_array(o.v()) && c.ary_len(s.v()) != c.ary_len(o.v()) { return Ok(FALSE); }
+    }
+    if !is_array(o.v(c)) {
+        if crate::builtins::kernel::rb_respond_to(c, o.v(c), s::to_ary)? { let r = funcall(c, o.v(c), s::eq, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
+        return Ok(FALSE);
+    }
+    if !rec_enter(c, slf.v(c), s::eq)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf).min(c.ary_len(o)) { if !rb_eq(c, c.ary_get(slf, i), c.ary_get(o, i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf) == c.ary_len(o))
+        loop {
+            // one read of the roots per stretch without a GC point: eq_quick cannot collect
+            let (s, o) = (slf.read(c), o.read(c));
+            let (x, y) = loop {
+                if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+                let (x, y) = (c.ary_get(s.v(), i), c.ary_get(o.v(), i));
+                match eq_quick(c, x, y) { Some(true) => i += 1, Some(false) => return Ok(false), None => break (x, y) }
+            };
+            if !funcall(c, x, s::eq, &[y], std::ptr::null())?.truthy() { return Ok(false); }
+            i += 1;
+        }
     })();
-    rec_leave(c, slf, s::eq);
+    rec_leave(c, slf.v(c), s::eq);
     Ok(Value::bool(r?))
 });
-cfn!(a_eql, |c, slf, a, blk| {
-    let o = a[0];
-    if slf == o { return Ok(TRUE); }
-    if !is_array(o) || c.ary_len(slf) != c.ary_len(o) { return Ok(FALSE); }
-    if !rec_enter(c, slf, s::eql_p)? { return Ok(TRUE); }
+cfa!(a_eql, |c, a, blk| {
+    let (slf, o) = (a.recv(), a.arg(0));
+    {
+        let (s, o) = (slf.read(c), o.read(c));
+        if s.v() == o.v() { return Ok(TRUE); }
+        if !is_array(o.v()) || c.ary_len(s.v()) != c.ary_len(o.v()) { return Ok(FALSE); }
+    }
+    if !rec_enter(c, slf.v(c), s::eql_p)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf).min(c.ary_len(o)) { if !rb_eql(c, c.ary_get(slf, i), c.ary_get(o, i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf) == c.ary_len(o))
+        loop {
+            let (s, o) = (slf.read(c), o.read(c));
+            let (x, y) = loop {
+                if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+                let (x, y) = (c.ary_get(s.v(), i), c.ary_get(o.v(), i));
+                match eql_quick(c, x, y) { Some(true) => i += 1, Some(false) => return Ok(false), None => break (x, y) }
+            };
+            if !funcall(c, x, s::eql_p, &[y], std::ptr::null())?.truthy() { return Ok(false); }
+            i += 1;
+        }
     })();
-    rec_leave(c, slf, s::eql_p);
+    rec_leave(c, slf.v(c), s::eql_p);
     Ok(Value::bool(r?))
 });
-cfn!(a_hash, |c, slf, a, blk| { let h = ary_hash(c, slf)?; Ok(Value::fix((h >> 2) as i64)) });
+cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix((h >> 2) as i64)) });
 cfn!(a_cmp, |c, slf, a, blk| {
     let o = if is_array(a[0]) { a[0] } else if a[0].is_heap() { match check_array(c, a[0])? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
     if slf == o { return Ok(Value::fix(0)); }
@@ -772,20 +815,26 @@ cfn!(a_cmp, |c, slf, a, blk| {
     }
     Ok(Value::fix((c.ary_len(slf) as i64 - c.ary_len(o) as i64).signum()))
 });
-cfn!(a_plus, |c, slf, a, blk| { let o = expect_array(c, a[0])?; let mut v = c.ary(slf).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
+cfa!(a_plus, |c, a, blk| { let o = expect_array(c, a.arg(0).v(c))?; let mut v = c.ary(a.recv().v(c)).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
 /// rb_eql: identity, opt_equality_specialized (unless == is redefined), then #eql?.
 pub fn rb_eql(c: &mut Ctx, a: Value, b: Value) -> Result<bool, Esc> {
+    if let Some(r) = eql_quick(c, a, b) { return Ok(r); }
+    Ok(funcall(c, a, s::eql_p, &[b], std::ptr::null())?.truthy())
+}
+/// rb_eql's answers that need no call (None: #eql? must be called).  `&Ctx`: no GC point.
+#[inline(always)]
+pub fn eql_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
     use crate::rt::{redef, R_INT_EQ, R_FLO_EQ, R_IMM_EQ, R_STR_EQ};
-    if a == b { return Ok(true); }
-    if a.is_fixnum() && b.is_fixnum() && !redef(R_INT_EQ) { return Ok(false); }
-    if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { return Ok(false); }
-    if a.is_sym() && b.is_sym() && !redef(R_IMM_EQ) { return Ok(false); }
+    if a == b { return Some(true); }
+    if a.is_fixnum() && b.is_fixnum() && !redef(R_INT_EQ) { return Some(false); }
+    if a.is_flonum() && b.is_flonum() && !redef(R_FLO_EQ) { return Some(false); }
+    if a.is_sym() && b.is_sym() && !redef(R_IMM_EQ) { return Some(false); }
     if a.is_heap() {
         let k = obj_klass(a);
-        if k == c.vm().c_float.get() && is_float(b) && !redef(R_FLO_EQ) { return Ok(float_val(a) == float_val(b)); }
-        if k == c.vm().c_string.get() && is_string(b) && !redef(R_STR_EQ) { return Ok(c.str_eq(a, b)); }
+        if k == c.vm().c_float.get() && is_float(b) && !redef(R_FLO_EQ) { return Some(float_val(a) == float_val(b)); }
+        if k == c.vm().c_string.get() && is_string(b) && !redef(R_STR_EQ) { return Some(c.str_eq(a, b)); }
     }
-    Ok(funcall(c, a, s::eql_p, &[b], std::ptr::null())?.truthy())
+    None
 }
 /// rb_ary_includes_by_eql
 fn includes_by_eql(c: &mut Ctx, ary: Value, x: Value) -> Result<bool, Esc> {
@@ -805,26 +854,26 @@ fn ary_set_hash(c: &mut Ctx, o: Value) -> RV {
     })
 }
 // Array#- / #& / #intersect?: the converted argument, the result and the Hash parked (#to_ary, #hash and #eql? run)
-cfn!(a_minus, |c, slf, a, blk| c.park(3, |c, q| {
-    let o = expect_array(c, a[0])?;
+cfa!(a_minus, |c, a, blk| c.park(3, |c, q| {
+    let o = expect_array(c, a.arg(0).v(c))?;
     q.set(0, o);
-    if c.ary_len(o) == 0 { return Ok(c.ary_from_vec(c.ary(slf).to_vec())); }
+    if c.ary_len(o) == 0 { return Ok(c.ary_from_vec(c.ary(a.recv().v(c)).to_vec())); }
     let out = c.ary_new();
     q.set(1, out);
-    if c.ary_len(slf) <= SMALL_ARRAY_LEN || c.ary_len(o) <= SMALL_ARRAY_LEN {
+    if c.ary_len(a.recv().v(c)) <= SMALL_ARRAY_LEN || c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
-        while let Some(&x) = c.ary(slf).get(i) { if !includes_by_eql(c, o, x)? { c.ary_push(out, x); } i += 1; }
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !includes_by_eql(c, o, x)? { c.ary_push(out, x); } i += 1; }
         return Ok(out);
     }
     let h = ary_set_hash(c, o)?;
     q.set(2, h);
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { if hash_lookup(c, h, x)?.is_none() { c.ary_push(out, x); } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if hash_lookup(c, h, x)?.is_none() { c.ary_push(out, x); } i += 1; }
     Ok(out)
 }));
 // rb_ary_difference_multi
 // Precise: p = self and the arguments, each replaced by its Array or its Hash; q0 = the result, q1 = the element.
-cfn!(a_difference, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(2, |c, q| {
+cfa!(a_difference, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(2, |c, q| {
     let len = c.ary_len(p.get(0));
     let mut hashed = Vec::with_capacity(a.len());
     for j in 1..=a.len() {
@@ -848,25 +897,25 @@ cfn!(a_difference, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(2, |c,
     }
     Ok(q.get(0))
 })));
-cfn!(a_mul, |c, slf, a, blk| {
-    if is_string(a[0]) { return a_join(c, slf, a, blk); }
-    if a[0].is_heap() && !a[0].is_fixnum() { if let Some(sv) = check_string_type(c, a[0])? { return ary_join_value(c, slf, sv); } }
-    let n = num_to_long(c, a[0])?;
+cfa!(a_mul, |c, a, blk| {
+    if is_string(a.arg(0).v(c)) { return a_join(c, a.recv().v(c), &a.vals(c), blk); }
+    if a.arg(0).v(c).is_heap() && !a.arg(0).v(c).is_fixnum() { if let Some(sv) = check_string_type(c, a.arg(0).v(c))? { return ary_join_value(c, a.recv().v(c), sv); } }
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative argument"); }
-    let l = c.ary_len(slf) as i64;
+    let l = c.ary_len(a.recv().v(c)) as i64;
     if l > 0 { match l.checked_mul(n) { Some(t) => alloc_check(c, t)?, None => return arg_err(c, "argument too big") } }
-    let v = c.ary(slf);
+    let v = c.ary(a.recv().v(c));
     Ok(c.ary_from_vec(v.iter().copied().cycle().take(v.len() * n as usize).collect()))
 });
-cfn!(a_and, |c, slf, a, blk| c.park(3, |c, q| {
-    let o = expect_array(c, a[0])?;
+cfa!(a_and, |c, a, blk| c.park(3, |c, q| {
+    let o = expect_array(c, a.arg(0).v(c))?;
     q.set(0, o);
     let out = c.ary_new();
     q.set(1, out);
-    if c.ary_len(slf) == 0 || c.ary_len(o) == 0 { return Ok(out); }
-    if c.ary_len(slf) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
+    if c.ary_len(a.recv().v(c)) == 0 || c.ary_len(o) == 0 { return Ok(out); }
+    if c.ary_len(a.recv().v(c)) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
-        while let Some(&x) = c.ary(slf).get(i) {
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
             i += 1;
             if !includes_by_eql(c, o, x)? || includes_by_eql(c, out, x)? { continue; }
             c.ary_push(out, x);
@@ -876,21 +925,21 @@ cfn!(a_and, |c, slf, a, blk| c.park(3, |c, q| {
     let h = ary_set_hash(c, o)?;
     q.set(2, h);
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { i += 1; if hash_delete(c, h, x)?.is_some() { c.ary_push(out, x); } }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { i += 1; if hash_delete(c, h, x)?.is_some() { c.ary_push(out, x); } }
     Ok(out)
 }));
 // the running result parked across each a_and
-cfn!(a_intersection, |c, slf, a, blk| c.park(1, |c, q| { q.set(0, c.ary_from_vec(c.ary(slf).to_vec())); for &x in a { let r = a_and(c, q.get(0), &[x], blk)?; q.set(0, r); } Ok(q.get(0)) }));
-cfn!(a_intersect_p, |c, slf, a, blk| c.park(2, |c, q| {
-    let o = expect_array(c, a[0])?;
+cfa!(a_intersection, |c, a, blk| c.park(1, |c, q| { q.set(0, c.ary_from_vec(c.ary(a.recv().v(c)).to_vec())); for i in 0..a.len() { let r = a_and(c, q.get(0), &[a.arg(i).v(c)], blk)?; q.set(0, r); } Ok(q.get(0)) }));
+cfa!(a_intersect_p, |c, a, blk| c.park(2, |c, q| {
+    let o = expect_array(c, a.arg(0).v(c))?;
     q.set(0, o);
-    if c.ary_len(slf) == 0 || c.ary_len(o) == 0 { return Ok(FALSE); }
-    if c.ary_len(slf) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
+    if c.ary_len(a.recv().v(c)) == 0 || c.ary_len(o) == 0 { return Ok(FALSE); }
+    if c.ary_len(a.recv().v(c)) <= SMALL_ARRAY_LEN && c.ary_len(o) <= SMALL_ARRAY_LEN {
         let mut i = 0;
-        while let Some(&x) = c.ary(slf).get(i) { i += 1; if includes_by_eql(c, o, x)? { return Ok(TRUE); } }
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) { i += 1; if includes_by_eql(c, o, x)? { return Ok(TRUE); } }
         return Ok(FALSE);
     }
-    let (short, long) = if c.ary_len(slf) > c.ary_len(o) { (o, slf) } else { (slf, o) };
+    let (short, long) = if c.ary_len(a.recv().v(c)) > c.ary_len(o) { (o, a.recv().v(c)) } else { (a.recv().v(c), o) };
     let h = ary_set_hash(c, short)?;
     q.set(1, h);
     let mut i = 0;
@@ -903,9 +952,9 @@ fn union_scan(c: &mut Ctx, out: Value, ary: Value) -> Result<(), Esc> {
     while let Some(&x) = c.ary(ary).get(i) { i += 1; if !includes_by_eql(c, out, x)? { c.ary_push(out, x); } }
     Ok(())
 }
-cfn!(a_or, |c, slf, a, blk| a_union(c, slf, &a[..1], blk));
+cfa!(a_or, |c, a, blk| a_union(c, a.recv().v(c), &a.first_n(1).vals(c), blk));
 // Precise: p = self and the arguments, each replaced by its Array; q0 = the result.
-cfn!(a_union, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(1, |c, q| {
+cfa!(a_union, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(1, |c, q| {
     let mut sum = c.ary_len(p.get(0));
     for j in 1..=a.len() { let o = crate::gc::conservative(c, |c| expect_array(c, p.get(j)))?; p.set(j, o); sum += c.ary_len(o); }
     if sum <= SMALL_ARRAY_LEN {
@@ -922,9 +971,9 @@ cfn!(a_union, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(1, |c, q| {
 })));
 // Precise: p = self and the arguments.  Two or more are converted into a hidden Array first
 // (rb_ary_concat_multi): a #to_ary result is referenced only by it while the next one runs.
-cfn!(a_concat, |c, slf, a, blk| {
-    c.ary_modify(slf)?;
-    c.precise_cfunc(slf, a, |c, p| match a.len() {
+cfa!(a_concat, |c, a, blk| {
+    c.ary_modify(a.recv().v(c))?;
+    c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| match a.len() {
         0 => Ok(p.get(0)),
         1 => { let o = crate::gc::conservative(c, |c| expect_array(c, p.get(1)))?; c.ary_concat(p.get(0), o); Ok(p.get(0)) }
         n => c.park(1, |c, q| {
@@ -936,22 +985,22 @@ cfn!(a_concat, |c, slf, a, blk| {
         }),
     })
 });
-cfn!(a_clear, |c, slf, a, blk| { c.ary_modify(slf)?.clear(); Ok(slf) });
-cfn!(a_replace, |c, slf, a, blk| {
-    let o = expect_array(c, a[0])?;
-    c.ary_modify(slf)?;
-    let (dst, others) = c.ary_mut_and(slf);
+cfa!(a_clear, |c, a, blk| { c.ary_modify(a.recv().v(c))?.clear(); Ok(a.recv().v(c)) });
+cfa!(a_replace, |c, a, blk| {
+    let o = expect_array(c, a.arg(0).v(c))?;
+    c.ary_modify(a.recv().v(c))?;
+    let (dst, others) = c.ary_mut_and(a.recv().v(c));
     if let Some(src) = others.ary(o) { dst.clear(); dst.extend_from_slice(src); }
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
-cfn!(a_fill, |c, slf, a, blk| {
-    c.ary_modify(slf)?;
-    let (val, rest) = if blk.is_null() { check_argc(c, a, 1, 3)?; (a[0], &a[1..]) } else { check_argc(c, a, 0, 2)?; (NIL, a) };
-    let n = c.ary_len(slf) as i64;
+cfa!(a_fill, |c, a, blk| {
+    c.ary_modify(a.recv().v(c))?;
+    let (val, rest) = if blk.is_null() { a.check_argc(c, 1, 3)?; (a.arg(0).v(c), &a.from(1).vals(c)) } else { a.check_argc(c, 0, 2)?; (NIL, &a.vals(c)) };
+    let n = c.ary_len(a.recv().v(c)) as i64;
     let range = if rest.len() == 1 && is_range(rest[0]) { Some(crate::range::range_beg_len(c, rest[0], n, 1)?) } else { None };
     let (st, l) = match range {
         Some(Some((s2, l))) => (s2, l),
-        Some(None) => return Ok(slf),
+        Some(None) => return Ok(a.recv().v(c)),
         None if rest.is_empty() => (0, n),
         None => {
             let s2 = if rest[0] == NIL { 0 } else { num_to_long(c, rest[0])? };
@@ -960,37 +1009,37 @@ cfn!(a_fill, |c, slf, a, blk| {
             (s2, l)
         }
     };
-    if l < 0 { return Ok(slf); }
+    if l < 0 { return Ok(a.recv().v(c)); }
     if st >= ARY_MAX || l > ARY_MAX - st { return arg_err(c, "argument too big"); }
     let e = st + l;
-    if e > n { alloc_check(c, e)?; c.ary_mut(slf).resize(e as usize, NIL); }
+    if e > n { alloc_check(c, e)?; c.ary_mut(a.recv().v(c)).resize(e as usize, NIL); }
     for i in st..e {
         let v = if blk.is_null() { val } else { yield1(c, blk, Value::fix(i))? };
-        let arr = c.ary_mut(slf);
+        let arr = c.ary_mut(a.recv().v(c));
         if i as usize >= arr.len() { arr.resize(i as usize + 1, NIL); }
         arr[i as usize] = v;
     }
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
-cfn!(a_slice_b, |c, slf, a, blk| { check_argc(c, a, 1, 2)?;
-    c.ary_modify(slf)?;
-    let n = c.ary_len(slf);
+cfa!(a_slice_b, |c, a, blk| { a.check_argc(c, 1, 2)?;
+    c.ary_modify(a.recv().v(c))?;
+    let n = c.ary_len(a.recv().v(c));
     if a.len() == 2 {
-        let st = num_to_long(c, a[0])?; let l = num_to_long(c, a[1])?; let n = c.ary_len(slf);
+        let st = num_to_long(c, a.arg(0).v(c))?; let l = num_to_long(c, a.arg(1).v(c))?; let n = c.ary_len(a.recv().v(c));
         let st = if st < 0 { st + n as i64 } else { st };
         if st < 0 || st as usize > n || l < 0 { return Ok(NIL); }
         let e = (st as usize + l as usize).min(n);
-        let removed: Vec<Value> = c.ary_mut(slf).drain(st as usize..e).collect();
+        let removed: Vec<Value> = c.ary_mut(a.recv().v(c)).drain(st as usize..e).collect();
         return Ok(c.ary_from_vec(removed));
     }
-    if is_range(a[0]) {
-        return match crate::range::range_beg_len(c, a[0], n as i64, 0)? {
-            Some((st, l)) => { let n = c.ary_len(slf) as i64; if st > n { return Ok(NIL); } let e = (st + l).min(n) as usize; let removed: Vec<Value> = c.ary_mut(slf).drain(st as usize..e).collect(); Ok(c.ary_from_vec(removed)) }
+    if is_range(a.arg(0).v(c)) {
+        return match crate::range::range_beg_len(c, a.arg(0).v(c), n as i64, 0)? {
+            Some((st, l)) => { let n = c.ary_len(a.recv().v(c)) as i64; if st > n { return Ok(NIL); } let e = (st + l).min(n) as usize; let removed: Vec<Value> = c.ary_mut(a.recv().v(c)).drain(st as usize..e).collect(); Ok(c.ary_from_vec(removed)) }
             None => Ok(NIL),
         };
     }
-    let i = num_to_long(c, a[0])?;
-    match norm_index(i, n) { Some(i) if i < n => Ok(c.ary_mut(slf).remove(i)), _ => Ok(NIL) }
+    let i = num_to_long(c, a.arg(0).v(c))?;
+    match norm_index(i, n) { Some(i) if i < n => Ok(c.ary_mut(a.recv().v(c)).remove(i)), _ => Ok(NIL) }
 });
 pub fn minmax_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, want_max: bool) -> RV {
     let cmpf = |c: &mut Ctx, x: Value, y: Value| -> Result<std::cmp::Ordering, Esc> {
@@ -1139,8 +1188,8 @@ impl<'a, 'p> Nmin<'a, 'p> {
         Ok(c.ary_from_vec(out))
     }
 }
-cfn!(a_min, |c, slf, a, blk| minmax_impl(c, slf, a, blk, false));
-cfn!(a_max, |c, slf, a, blk| minmax_impl(c, slf, a, blk, true));
+cfa!(a_min, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, false));
+cfa!(a_max, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, true));
 cfn!(a_sum, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
     let mut acc = if a.is_empty() { Value::fix(0) } else { a[0] };
     let mut fsum: Option<(f64, f64)> = None; // Kahan-Babuska for floats
@@ -1181,23 +1230,23 @@ cfn!(a_sum, |c, slf, a, blk| { check_argc(c, a, 0, 1)?;
     if let Some((s2, comp)) = fsum { return Ok(c.float_new(if s2.is_finite() { s2 + comp } else { s2 })); }
     Ok(acc)
 });
-cfn!(a_count, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
-    if a.is_empty() && blk.is_null() { return Ok(Value::fix(c.ary_len(slf) as i64)); }
+cfa!(a_count, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
+    if a.is_empty() && blk.is_null() { return Ok(Value::fix(c.ary_len(a.recv().v(c)) as i64)); }
     let mut n = 0; let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let hit = if !a.is_empty() { rb_eq(c, x, a[0])? } else { yield1(c, blk, x)?.truthy() }; if hit { n += 1; } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let hit = if !a.is_empty() { rb_eq(c, x, a.arg(0).v(c))? } else { yield1(c, blk, x)?.truthy() }; if hit { n += 1; } i += 1; }
     Ok(Value::fix(n))
 });
-cfn!(a_take, |c, slf, a, blk| { let n = num_to_long(c, a[0])?; if n < 0 { return arg_err(c, "attempt to take negative size"); } Ok(c.ary_from_vec(c.ary(slf).iter().take(n as usize).copied().collect())) });
-cfn!(a_drop, |c, slf, a, blk| { let n = num_to_long(c, a[0])?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(slf).iter().skip(n as usize).copied().collect())) });
-cfn!(a_take_while, |c, slf, a, blk| enum_unsized(c, slf, "take_while", a, blk, |c| { let out = c.ary_new(); let mut i = 0; while let Some(&x) = c.ary(slf).get(i) { if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(out, x); i += 1; } Ok(out) }));
-cfn!(a_drop_while, |c, slf, a, blk| enum_unsized(c, slf, "drop_while", a, blk, |c| { let mut i = 0; while let Some(&x) = c.ary(slf).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(slf)[i.min(c.ary_len(slf))..].to_vec())) }));
+cfa!(a_take, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to take negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().take(n as usize).copied().collect())) });
+cfa!(a_drop, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().skip(n as usize).copied().collect())) });
+cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| { let out = c.ary_new(); let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(out, x); i += 1; } Ok(out) }));
+cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
 // Precise: p = self and the arguments, each replaced by its converted Array (a fresh #to_ary or
 // take_items result is referenced by nothing else); q0 = the result.
-cfn!(a_zip, |c, slf, a, blk| {
-    if c.ary_len(slf) == 0 { return Ok(if blk.is_null() { c.ary_new() } else { NIL }); }
-    c.precise_cfunc(slf, a, |c, p| c.park(1, |c, q| {
+cfa!(a_zip, |c, a, blk| {
+    if c.ary_len(a.recv().v(c)) == 0 { return Ok(if blk.is_null() { c.ary_new() } else { NIL }); }
+    c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(1, |c, q| {
         let m = a.len();
         for j in 1..=m {
             let n = c.ary_len(p.get(0));
@@ -1221,7 +1270,7 @@ cfn!(a_zip, |c, slf, a, blk| {
 });
 // Precise: p = self and the arguments; q0 = the lists (copies when a block runs, as rb_ary_product's
 // shared copies), q1 = the result.  Rows are made one at a time by an index odometer, last list fastest.
-cfn!(a_product, |c, slf, a, blk| c.precise_cfunc(slf, a, |c, p| c.park(2, |c, q| {
+cfa!(a_product, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(2, |c, q| {
     let n = 1 + a.len();
     for i in 1..n { let l = crate::gc::conservative(c, |c| expect_array(c, p.get(i)))?; p.set(i, l); }
     let mut total: i64 = 1;
@@ -1344,12 +1393,12 @@ fn emit_gen(c: &mut Ctx, slf: Value, g: Gen, a: &[Value], blk: Blk, mid: &str) -
     }
     Ok(slf)
 }
-cfn!(a_combination, |c, slf, a, blk| emit_gen(c, slf, Gen::Comb, a, blk, "combination"));
-cfn!(a_permutation, |c, slf, a, blk| emit_gen(c, slf, Gen::Perm, a, blk, "permutation"));
-cfn!(a_repeated_combination, |c, slf, a, blk| emit_gen(c, slf, Gen::RComb, a, blk, "repeated_combination"));
-cfn!(a_repeated_permutation, |c, slf, a, blk| emit_gen(c, slf, Gen::RPerm, a, blk, "repeated_permutation"));
+cfa!(a_combination, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::Comb, &a.vals(c), blk, "combination"));
+cfa!(a_permutation, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::Perm, &a.vals(c), blk, "permutation"));
+cfa!(a_repeated_combination, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::RComb, &a.vals(c), blk, "repeated_combination"));
+cfa!(a_repeated_permutation, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::RPerm, &a.vals(c), blk, "repeated_permutation"));
 // Precise: p0 self; q0 the rows (#to_ary results may be new Arrays: a Vec of them was no root), q1 the result
-cfn!(a_transpose, |c, slf, a, blk| c.precise_cfunc(slf, &[], |c, p| c.park(2, |c, q| {
+cfa!(a_transpose, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| c.park(2, |c, q| {
     let n = c.ary_len(p.get(0));
     if n == 0 { return Ok(c.ary_new()); }
     let rows = c.ary_new_capa(n);
@@ -1363,8 +1412,8 @@ cfn!(a_transpose, |c, slf, a, blk| c.precise_cfunc(slf, &[], |c, p| c.park(2, |c
     for j in 0..w { let col: Vec<Value> = (0..n).map(|i| c.ary_get(row(c, i), j)).collect(); let col = c.ary_from_vec(col); c.ary_push(q.get(1), col); }
     Ok(q.get(1))
 })));
-cfn!(a_assoc, |c, slf, a, blk| { let mut i = 0; while let Some(&x) = c.ary(slf).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 0 && rb_eq(c, c.ary_get(x, 0), a[0])? { return Ok(x); } } i += 1; } Ok(NIL) });
-cfn!(a_rassoc, |c, slf, a, blk| { let mut i = 0; while let Some(&x) = c.ary(slf).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 1 && rb_eq(c, c.ary_get(x, 1), a[0])? { return Ok(x); } } i += 1; } Ok(NIL) });
+cfa!(a_assoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 0 && rb_eq(c, c.ary_get(x, 0), a.arg(0).v(c))? { return Ok(x); } } i += 1; } Ok(NIL) });
+cfa!(a_rassoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 1 && rb_eq(c, c.ary_get(x, 1), a.arg(0).v(c))? { return Ok(x); } } i += 1; } Ok(NIL) });
 cfn!(a_values_at, |c, slf, a, blk| {
     let out = c.ary_new();
     for &x in a {
@@ -1385,14 +1434,14 @@ cfn!(a_values_at, |c, slf, a, blk| {
     }
     Ok(out)
 });
-cfn!(a_dig, |c, slf, a, blk| {
+cfa!(a_dig, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let v = ary_aref(c, slf, &a[..1])?;
+    let v = ary_aref(c, a.recv().v(c), &a.first_n(1).vals(c))?;
     if a.len() == 1 || v == NIL { return Ok(v); }
     if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", class_name_for_err(c, v))); }
-    funcall(c, v, intern(b"dig"), &a[1..], std::ptr::null())
+    funcall(c, v, intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
 });
-cfn!(a_first_n_compat, |c, slf, a, blk| Ok(NIL));
+cfa!(a_first_n_compat, |c, a, blk| Ok(NIL));
 // CRuby's ary_sample: same random draws, so a seeded generator picks the same elements
 cfn!(a_sample, |c, slf, a, blk| {
     let kw = kw_arg(c, a);
@@ -1508,18 +1557,18 @@ cfn!(a_shuffle, |c, slf, a, blk| {
     Ok(out)
 });
 // in place as CRuby's: a #rand that changes the Array's length is an error
-cfn!(a_shuffle_b, |c, slf, a, blk| {
-    let gen = random_kw(c, a)?;
-    c.ary_modify(slf)?;
-    let len = c.ary_len(slf);
+cfa!(a_shuffle_b, |c, a, blk| {
+    let gen = random_kw(c, &a.vals(c))?;
+    c.ary_modify(a.recv().v(c))?;
+    let len = c.ary_len(a.recv().v(c));
     let mut i = len;
     while i > 1 {
         let j = crate::builtins::random::ulong_limited(c, gen, i as u64 - 1)? as usize;
-        if c.ary_len(slf) != len { return err(c, c.vm().c_runtime_error.get(), "modified during shuffle"); }
+        if c.ary_len(a.recv().v(c)) != len { return err(c, c.vm().c_runtime_error.get(), "modified during shuffle"); }
         i -= 1;
-        c.ary_mut(slf).swap(i, j);
+        c.ary_mut(a.recv().v(c)).swap(i, j);
     }
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
 /// rb_ary_cycle_size.
 pub fn ary_cycle_size(c: &mut Ctx, ary: Value, args: Value) -> RV {
@@ -1540,12 +1589,12 @@ cfn!(a_cycle, |c, slf, a, blk| {
     while n < 0 || k < n { if c.ary_len(slf) == 0 { break; } let mut i = 0; while i < c.ary_len(slf) { yield1(c, blk, c.ary_get(slf, i))?; i += 1; } k += 1; }
     Ok(NIL)
 }) });
-cfn!(a_bsearch, |c, slf, a, blk| enum_unsized(c, slf, "bsearch", a, blk, |c| {
-    let (mut lo, mut hi) = (0usize, c.ary_len(slf));
+cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c), blk, |c| {
+    let (mut lo, mut hi) = (0usize, c.ary_len(a.recv().v(c)));
     let mut found = NIL;
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let x = c.ary_get(slf, mid);
+        let x = c.ary_get(a.recv().v(c), mid);
         let r = yield1(c, blk, x)?;
         if r == TRUE { found = x; hi = mid; }
         else if r == FALSE || r == NIL { lo = mid + 1; }
@@ -1557,55 +1606,60 @@ cfn!(a_bsearch, |c, slf, a, blk| enum_unsized(c, slf, "bsearch", a, blk, |c| {
     }
     Ok(found)
 }));
-cfn!(a_pack, |c, slf, a, blk| crate::builtins::pack::pack(c, slf, a));
-cfn!(a_frozen_dup, |c, slf, a, blk| Ok(slf));
+cfa!(a_pack, |c, a, blk| crate::builtins::pack::pack(c, a.recv().v(c), &a.vals(c)));
+cfa!(a_frozen_dup, |c, a, blk| Ok(a.recv().v(c)));
 // the result parked across the block
-cfn!(a_flat_map, |c, slf, a, blk| enum_or(c, slf, "flat_map", a, blk, |c| c.park(1, |c, q| {
+cfa!(a_flat_map, |c, a, blk| enum_or(c, a.recv().v(c), "flat_map", &a.vals(c), blk, |c| c.park(1, |c, q| {
     q.set(0, c.ary_new()); let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), y); } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), y); } i += 1; }
     Ok(q.get(0))
 })));
-cfn!(a_any, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
+cfa!(a_any, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
-        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a[0], x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
+        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a.arg(0).v(c), x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
         if t { return Ok(TRUE); }
         i += 1;
     }
     Ok(FALSE)
 });
-cfn!(a_all, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
+cfa!(a_all, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
     let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
-        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a[0], x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
+        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a.arg(0).v(c), x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
         if !t { return Ok(FALSE); }
         i += 1;
     }
     Ok(TRUE)
 });
-cfn!(a_none, |c, slf, a, blk| { let r = a_any(c, slf, a, blk)?; Ok(Value::bool(r == FALSE)) });
+cfa!(a_none, |c, a, blk| { let r = a_any(c, a.recv().v(c), &a.vals(c), blk)?; Ok(Value::bool(r == FALSE)) });
 // rb_ary_one_p: false as soon as a second element matches
-cfn!(a_one, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    warn_unused_block(c, a, blk)?;
+cfa!(a_one, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    warn_unused_block(c, &a.vals(c), blk)?;
     let (mut n, mut i) = (0, 0);
-    while let Some(&x) = c.ary(slf).get(i) {
-        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a[0], x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
+        let t = if !a.is_empty() { crate::rt::srb_eqq(c, a.arg(0).v(c), x, &mut CallCache::default())? } else if blk.is_null() { x.truthy() } else { yield1(c, blk, x)?.truthy() };
         if t { n += 1; if n > 1 { return Ok(FALSE); } }
         i += 1;
     }
     Ok(Value::bool(n == 1))
 });
-cfn!(a_find, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"find"), a, NIL); }
-    check_argc(c, a, 0, 1)?;
-    let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) { if yield1(c, blk, x)?.truthy() { return Ok(x); } i += 1; }
-    match a.first() { Some(&f) if f != NIL => funcall(c, f, s::call, &[], std::ptr::null()), _ => Ok(NIL) }
+cfa!(a_find, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"find"), &a.vals(c), NIL); }
+    a.check_argc(c, 0, 1)?;
+    // the element in a slot while the block runs (it is the result)
+    let found = c.park(1, |c, p| {
+        let mut i = 0;
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) { p.set(0, x); if yield1(c, blk, x)?.truthy() { return Ok(Some(p.get(0))); } i += 1; }
+        Ok(None)
+    })?;
+    if let Some(x) = found { return Ok(x); }
+    match a.get(0) { Some(f) if f.v(c) != NIL => funcall(c, f.v(c), s::call, &[], std::ptr::null()), _ => Ok(NIL) }
 });
 /// limit_by_enum_size / enum_size_over_p's rb_check_funcall(ary, :size), made only when it is not the builtin.
 fn ary_size_call(c: &mut Ctx, slf: Value) -> Result<Option<Value>, Esc> {
@@ -1614,18 +1668,18 @@ fn ary_size_call(c: &mut Ctx, slf: Value) -> Result<Option<Value>, Esc> {
     Ok(Some(funcall(c, slf, s::size, &[], std::ptr::null())?))
 }
 // each_slice / each_cons: the size is checked before an Enumerator is made (enum_each_slice)
-cfn!(a_each_slice, |c, slf, a, blk| {
-    let n = num_to_long(c, a[0])?;
+cfa!(a_each_slice, |c, a, blk| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, "invalid slice size"); }
-    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_slice"), &[nv], NIL); }
-    ary_size_call(c, slf)?;
+    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_slice"), &[nv], NIL); }
+    ary_size_call(c, a.recv().v(c))?;
     let mut i = 0;
-    while i < c.ary_len(slf) { let e = i.saturating_add(n as usize).min(c.ary_len(slf)); let sl = c.ary_from_vec(c.ary(slf)[i..e].to_vec()); yield1(c, blk, sl)?; i = e; }
-    Ok(slf)
+    while i < c.ary_len(a.recv().v(c)) { let e = i.saturating_add(n as usize).min(c.ary_len(a.recv().v(c))); let sl = c.ary_from_vec(c.ary(a.recv().v(c))[i..e].to_vec()); yield1(c, blk, sl)?; i = e; }
+    Ok(a.recv().v(c))
 });
 cfn!(a_inject, |c, slf, a, blk| {
     if blk.is_null() { check_argc(c, a, 1, 2)?; } else { check_argc(c, a, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { gvar_warn(c, "given block not used", false)?; } }
-    if !blk.is_null() { if let Some(r) = a_inject_loop(c, slf, a, &mut |c, a| yield_block(c, blk, a)) { return r; } }
+    if !blk.is_null() { if let Some(r) = crate::args::rooted(c, slf, |c, r| Ok(a_inject_loop(c, r, a, &mut |c, a| yield_block(c, blk, a))))? { return r; } }
     let (mut acc, mut i, op) = match (a.len(), blk.is_null()) {
         (0, _) => { if c.ary_len(slf) == 0 { return Ok(NIL); } (c.ary_get(slf, 0), 1, None) }
         (1, false) => (a[0], 0, None),
@@ -1641,7 +1695,7 @@ cfn!(a_inject, |c, slf, a, blk| {
     }
     Ok(acc)
 });
-cfn!(a_sort_by, |c, slf, a, blk| enum_or(c, slf, "sort_by", a, blk, |c| sort_by_body(c, slf, blk)));
+cfa!(a_sort_by, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by", &a.vals(c), blk, |c| sort_by_body(c, a.recv().v(c), blk)));
 /// The elements of slf ordered by the block's keys (sort_by_cmp: OPTIMIZED_CMP on the keys).
 pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     // park: 0 slf, 1 keys, 2 the elements as they were after the last key was computed
@@ -1659,26 +1713,26 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         Ok(c.ary_from_vec(out))
     })
 }
-cfn!(a_each_cons, |c, slf, a, blk| {
-    let n = num_to_long(c, a[0])?;
+cfa!(a_each_cons, |c, a, blk| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, "invalid size"); }
-    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_cons"), &[nv], NIL); }
+    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_cons"), &[nv], NIL); }
     let n = n as usize;
-    if let Some(sz) = ary_size_call(c, slf)? { if sz.is_fixnum() && n as u64 > sz.as_fix() as u64 { return Ok(slf); } }
+    if let Some(sz) = ary_size_call(c, a.recv().v(c))? { if sz.is_fixnum() && n as u64 > sz.as_fix() as u64 { return Ok(a.recv().v(c)); } }
     let mut i: usize = 0;
-    while i.saturating_add(n) <= c.ary_len(slf) { let sl = c.ary_from_vec(c.ary(slf)[i..i + n].to_vec()); yield1(c, blk, sl)?; i += 1; }
-    Ok(slf)
+    while i.saturating_add(n) <= c.ary_len(a.recv().v(c)) { let sl = c.ary_from_vec(c.ary(a.recv().v(c))[i..i + n].to_vec()); yield1(c, blk, sl)?; i += 1; }
+    Ok(a.recv().v(c))
 });
-cfn!(a_filter_map, |c, slf, a, blk| enum_or(c, slf, "filter_map", a, blk, |c| { let out = c.ary_new(); crate::gc::result_slot(c, |c, os| { os.set(out); let mut i = 0; while let Some(&x) = c.ary(slf).get(i) { let y = yield1(c, blk, x)?; if y.truthy() { c.ary_push(crate::gc::kept(os, out), y); } i += 1; } Ok(crate::gc::kept(os, out)) }) }));
+cfa!(a_filter_map, |c, a, blk| enum_or(c, a.recv().v(c), "filter_map", &a.vals(c), blk, |c| { let out = c.ary_new(); crate::gc::result_slot(c, |c, os| { os.set(out); let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; if y.truthy() { c.ary_push(crate::gc::kept(os, out), y); } i += 1; } Ok(crate::gc::kept(os, out)) }) }));
 // Without a block rb_ary_minmax is [min, max]; with one, CRuby's pairwise minmax (enum.c minmax_ii).
-cfn!(a_minmax, |c, slf, a, blk| {
+cfa!(a_minmax, |c, a, blk| {
     if blk.is_null() {
         // rb_assoc_new(rb_ary_min(..), rb_ary_max(..)): CRuby's build runs the max first
-        let mx = minmax_impl(c, slf, &[], blk, true)?;
-        let mn = minmax_impl(c, slf, &[], blk, false)?;
+        let mx = minmax_impl(c, a.recv().v(c), &[], blk, true)?;
+        let mn = minmax_impl(c, a.recv().v(c), &[], blk, false)?;
         return Ok(c.ary_new_from(&[mn, mx]));
     }
-    minmax_pairs(c, slf, blk)
+    minmax_pairs(c, a.recv().v(c), blk)
 });
 /// Enumerable#minmax (enum.c minmax_i / minmax_ii) over the elements of slf: taken in pairs.
 pub fn minmax_pairs(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
@@ -1709,30 +1763,35 @@ pub fn minmax_pairs(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     if mn == UNDEF { return Ok(c.ary_new_from(&[NIL, NIL])); }
     Ok(c.ary_new_from(&[mn, mx]))
 }
-cfn!(a_fetch_values, |c, slf, a, blk| {
-    let out = c.ary_new_capa(a.len());
-    for &x in a { let v = a_fetch(c, slf, &[x], blk)?; c.ary_push(out, v); }
-    Ok(out)
-});
-cfn!(a_rfind, |c, slf, a, blk| {
-    check_argc(c, a, 0, 1)?;
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"rfind"), a, NIL); }
-    let mut i = c.ary_len(slf);
-    while i > 0 {
-        i -= 1;
-        if i >= c.ary_len(slf) { i = c.ary_len(slf); continue; }
-        let x = c.ary_get(slf, i);
-        if yield1(c, blk, x)?.truthy() { return Ok(x); }
-    }
-    if let Some(&ifnone) = a.first() { if ifnone != NIL { return funcall(c, ifnone, s::call, &[], std::ptr::null()); } }
+cfa!(a_fetch_values, |c, a, blk| c.park(1, |c, p| {
+    p.set(0, c.ary_new_capa(a.len()));
+    for i in 0..a.len() { let v = a_fetch(c, a.recv().v(c), &[a.arg(i).v(c)], blk)?; c.ary_push(p.get(0), v); }
+    Ok(p.get(0))
+}));
+cfa!(a_rfind, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rfind"), &a.vals(c), NIL); }
+    let found = c.park(1, |c, p| {
+        let mut i = c.ary_len(a.recv().v(c));
+        while i > 0 {
+            i -= 1;
+            if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; }
+            let x = c.ary_get(a.recv().v(c), i);
+            p.set(0, x);
+            if yield1(c, blk, x)?.truthy() { return Ok(Some(p.get(0))); }
+        }
+        Ok(None)
+    })?;
+    if let Some(x) = found { return Ok(x); }
+    if let Some(ifnone) = a.get(0) { if ifnone.v(c) != NIL { return funcall(c, ifnone.v(c), s::call, &[], std::ptr::null()); } }
     Ok(NIL)
 });
-cfn!(a_bsearch_index, |c, slf, a, blk| enum_unsized(c, slf, "bsearch_index", a, blk, |c| {
-    let (mut lo, mut hi) = (0usize, c.ary_len(slf));
+cfa!(a_bsearch_index, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch_index", &a.vals(c), blk, |c| {
+    let (mut lo, mut hi) = (0usize, c.ary_len(a.recv().v(c)));
     let mut found = NIL;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let x = c.ary_get(slf, mid);
+        let x = c.ary_get(a.recv().v(c), mid);
         let r = yield1(c, blk, x)?;
         if r == TRUE { found = Value::fix(mid as i64); hi = mid; }
         else if r == FALSE || r == NIL { lo = mid + 1; }
@@ -1744,8 +1803,8 @@ cfn!(a_bsearch_index, |c, slf, a, blk| enum_unsized(c, slf, "bsearch_index", a, 
     }
     Ok(found)
 }));
-cfn!(a_freeze, |c, slf, a, blk| { obj_set_flags(slf, FL_FROZEN); Ok(slf) });
-cfn!(a_s_try_convert, |c, slf, a, blk| Ok(check_array(c, a[0])?.unwrap_or(NIL)));
+cfa!(a_freeze, |c, a, blk| { obj_set_flags(a.recv().v(c), FL_FROZEN); Ok(a.recv().v(c)) });
+cfa!(a_s_try_convert, |c, a, blk| Ok(check_array(c, a.arg(0).v(c))?.unwrap_or(NIL)));
 
 pub fn init(c: &mut Ctx, k: Value) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
@@ -1778,4 +1837,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
+    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind);
 }

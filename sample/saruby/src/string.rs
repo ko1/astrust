@@ -167,9 +167,9 @@ impl Ctx {
     /// A copy with the class of `v`.
     pub fn str_dup(&mut self, v: Value) -> Value {
         let r = self.rstring(v);
-        let (b, enc) = (r.b.to_vec(), r.enc());
+        let (b, enc, k) = (r.b.to_vec(), r.enc(), obj_klass(v));   // the class before the allocation: v may move
         let n = self.str_from_vec_enc(b, enc);
-        obj_set_klass(n, obj_klass(v));
+        obj_set_klass(n, k);
         n
     }
     pub fn str_concat_values(&mut self, parts: &[Value]) -> Value {
