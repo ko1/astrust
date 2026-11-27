@@ -394,14 +394,20 @@ fn make_ipaddr(c: &mut Ctx, sa: &[u8]) -> RV {
     }
 }
 /// rsock_ipaddr: [family, port, host, numeric host].
-/// [family, port, host, numeric host]: the names are looked up first, then each String goes into the result (a slot,
-/// parked only under feature precise) as it is made.
+/// [family, port, host, numeric host]: the names are looked up first; under feature precise each String goes into the
+/// parked result as it is made (the default build's machine-stack scan roots the locals: its code as it was).
 fn ipaddr_ary(c: &mut Ctx, sa: &[u8], norev: bool) -> RV {
     let f = afamily(sa);
     let mut a1 = None;
     if !norev { if let Ok((h, _)) = getnameinfo(c, sa, 0)? { a1 = Some(h); } }
     let (h, p) = match getnameinfo(c, sa, numeric_flags())? { Ok(r) => r, Err((e, eno)) => return Err(resolution_error(c, "getnameinfo", e, eno)) };
     let port: i64 = String::from_utf8_lossy(&p).parse().unwrap_or(0);
+    if !crate::gc::PRECISE {
+        let fam = match int_to_name(&G_AF, f) { Some(n) => usascii(c, &n), None => usascii(c, &format!("unknown:{}", f)) };
+        let a2 = bin(c, &h);
+        let a1 = match a1 { Some(x) => bin(c, &x), None => a2 };
+        return Ok(c.ary_new_from(&[fam, Value::fix(port), a1, a2]));
+    }
     crate::gc::result_slot(c, |c, q| {
         let out = c.ary_new_capa(4);
         q.set(out);
@@ -512,7 +518,8 @@ fn set_ai(c: &mut Ctx, v: Value, ai: Ai) -> Result<(), Esc> {
 }
 fn addrinfo_new(c: &mut Ctx, ai: Ai) -> RV {
     let k = C_ADDRINFO.get(c);
-    // ai's names (Strings only it may hold) in slots while the Addrinfo is allocated (parks only under feature precise)
+    // feature precise: ai's names (Strings only it may hold) parked while the Addrinfo is allocated
+    if !crate::gc::PRECISE { let v = c.alloc(k, Body::Data(Box::new(blank_addr()))); set_ai(c, v, ai)?; return Ok(v); }
     let (cn, iname) = (ai.canonname, ai.inspectname);
     crate::gc::result_slot(c, |c, q0| crate::gc::result_slot(c, |c, q1| {
         q0.set(cn); q1.set(iname);
@@ -642,7 +649,8 @@ fn addrinfo_firstonly(c: &mut Ctx, node: Value, service: Value, family: i32, soc
     let res = call_getaddrinfo(c, node, service, Value::fix(family as i64), Value::fix(socktype as i64), Value::fix(protocol as i64), Value::fix(0), false)?;
     let iname = make_inspectname(c, node, service, res.first())?;
     let r = &res[0];
-    // the inspect name in a slot while the canonical name is made (a park only under feature precise)
+    if !crate::gc::PRECISE { let cn = canon(c, r); return addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: iname }); }
+    // feature precise: the inspect name in a slot while the canonical name is made
     crate::gc::result_slot(c, |c, q| {
         q.set(iname);
         let cn = canon(c, r);
@@ -738,6 +746,7 @@ fn ai_getnameinfo(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mut fl = match a.first() { Some(&v) if v != NIL => to_i32(c, v)?, _ => 0 };
     if ai.socktype == SOCK_DGRAM { fl |= k("NI_DGRAM"); }
     match getnameinfo(c, &ai.sa, fl)? {
+        Ok((h, p)) if !crate::gc::PRECISE => { let (h, p) = (bin(c, &h), bin(c, &p)); Ok(c.ary_new_from(&[h, p])) }
         Ok((h, p)) => crate::gc::result_slot(c, |c, q| { let h = bin(c, &h); q.set(h); let p = bin(c, &p); Ok(c.ary_new_from(&[crate::gc::kept(q, h), p])) }),
         Err((e, eno)) => Err(resolution_error(c, "getnameinfo", e, eno)),
     }
