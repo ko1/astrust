@@ -705,7 +705,7 @@ cfn!(int_coerce, |c, s, a| {
     if is_integer(a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
     let x = rb_float(c, a[0])?;
     let x = c.float_new(x);
-    pair_after(c, x, |c| Ok(c.float_new(c.num_to_f64(s).unwrap())))
+    Ok(pair_after_v(c, x, |c| c.float_new(c.num_to_f64(s).unwrap())))
 });
 cfn!(int_gcdlcm, |c, s, a| {
     if !is_integer(a[0]) { return type_err(c, "not an integer"); }
@@ -807,7 +807,7 @@ fn flo_divmod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (q, m) = flodivmod(c, x, y)?;
     check_finite(c, q)?;
     let q = f64_to_int(c, q);
-    pair_after(c, q, |c| Ok(c.float_new(m)))
+    Ok(pair_after_v(c, q, |c| c.float_new(m)))
 }
 /// CRuby's flodivmod
 fn flodivmod(c: &mut Ctx, x: f64, y: f64) -> Result<(f64, f64), Esc> {
@@ -1079,7 +1079,7 @@ cfn!(num_coerce, |c, s, a| {
     if real_class_of(c, s) == real_class_of(c, a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
     let x = rb_float(c, a[0])?; let y = rb_float(c, s)?;
     let x = c.float_new(x);
-    pair_after(c, x, |c| Ok(c.float_new(y)))
+    Ok(pair_after_v(c, x, |c| c.float_new(y)))
 });
 cfn!(num_floor, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_floor(c, f, a, Blk::NONE) });
 cfn!(num_ceil, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_ceil(c, f, a, Blk::NONE) });
@@ -1106,6 +1106,13 @@ pub fn pair_after(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> RV) -> RV {
     if crate::gc::PRECISE { return c.park(1, |c, q| { q.set(0, a); let b = b(c)?; Ok(c.ary_new_from(&[q.get(0), b])) }); }
     let b = b(c)?;
     Ok(c.ary_new_from(&[a, b]))
+}
+/// pair_after for a second value that cannot fail (the Result's test changed Float#divmod's code: num_divmod +0.1 %).
+#[inline(always)]
+pub fn pair_after_v(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> Value) -> Value {
+    if crate::gc::PRECISE { return c.park_low(1, |c, q| { q.set(0, a); let b = b(c); c.ary_new_from(&[q.get(0), b]) }); }
+    let b = b(c);
+    c.ary_new_from(&[a, b])
 }
 fn cmp_zero(c: &mut Ctx, v: Value, op: Sym) -> Result<bool, Esc> {
     if !respond_to(c, v, op, true) { return coerce_fail(c, v, Value::fix(0), true); }
