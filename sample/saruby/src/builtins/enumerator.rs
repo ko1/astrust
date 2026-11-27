@@ -156,10 +156,13 @@ pub fn enum_each_with_r(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
             arith_each_calls(c, b, en_, st, excl, blk)?;
             return Ok(e.v(c));
         }
-        // the Range parked while the block's Proc is made
-        return c.park(1, |c, p| {
-            p.set(0, c.range_new(b, en_, excl));
-            let bp = block_to_proc(c, blk)?;
+        // the block's Proc first: a caller's stack Block on no frame yet (collect_all) is not visited, so it is
+        // copied before anything else can collect; then the Range, parked
+        let bp = block_to_proc(c, blk)?;
+        return c.park(2, |c, p| {
+            p.set(1, bp);
+            let (b, en_, _, _) = arith_of(c, e); p.set(0, c.range_new(b, en_, excl));
+            let bp = p.get(1);
             let fwd = Block::cfunc(c, |c, d, args, _b, _o| { let bb = c.proc_data(d).blk.clone(); invoke_block_full(c, &bb, args, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), false) }, bp);
             let en = renum(c, e.v(c));
             let (b, en_, st, _) = en.arith.unwrap();
