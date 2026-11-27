@@ -123,10 +123,14 @@ pub fn main_thread(c: &Ctx) -> Value { MAIN.get(c) }
 pub fn active(_c: &Ctx) -> bool { COOP.load(Relaxed) != 0 }
 static COOP: AtomicUsize = AtomicUsize::new(0);
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
-fn new_thread(c: &mut Ctx, klass: Value) -> Value {
-    let l = c.hash_new();
-    let t = c.hash_new();
-    c.alloc_with(klass, move || Body::Data(Box::new(RThread::blank(l, t))))
+// the locals Hash parked while the thread-variable Hash is made (a body is a root only during its own alloc)
+fn new_thread(c: &mut Ctx, klass: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        let t = c.hash_new();
+        let l = p.get(0);
+        Ok(c.alloc_with(klass, move || Body::Data(Box::new(RThread::blank(l, t)))))
+    })
 }
 fn list_remove(c: &mut Ctx, t: Value) {
     let q = std::mem::replace(&mut th_mut(c, t).pending, NIL);
@@ -186,8 +190,8 @@ fn finish_thread(c: &mut Ctx, t: Value) -> Result<(), Esc> {
     let r = th_mut(c, t);
     r.dead = true;
     list_remove(c, t);
-    release_locks(c, t)?;
-    wake_all_on(c, t, 0)?;
+    // the result, out of the fiber, parked while locks are released and waiters woken
+    let v = c.park(1, |c, p| { p.set(0, v); release_locks(c, t)?; wake_all_on(c, t, 0)?; Ok(p.get(0)) })?;
     if FORKED.load(Relaxed) && t == MAIN.get(c) { forked_main_exit(c, is_err, v); }
     if !is_err { th_mut(c, t).value = v; return Ok(()); }
     if is_kind_of(c, v, C_KILL.get(c)) { return Ok(()); }
@@ -213,32 +217,40 @@ fn forked_main_exit(c: &mut Ctx, is_err: bool, v: Value) -> ! {
 fn run_pass(c: &mut Ctx) -> Result<bool, Esc> {
     let v: Vec<Value> = c.ary(LIST.get(c)).iter().copied().filter(|&t| th(c, t).runnable(c)).collect();
     if v.is_empty() { return Ok(false); }
-    let snap = c.ary_from_vec(v);   // a thread killed during the pass leaves LIST: this keeps it alive
-    let main = MAIN.get(c);
-    let mut i = 0;
-    while let Some(&t) = c.ary(snap).get(i) {
-        i += 1;
-        if th(c, t).dead { continue; }   // runnable at the snapshot, and an op does not un-complete
-        let r = th_mut(c, t);
-        r.started = true;
-        if r.fiber == NIL {
-            let st = std::mem::replace(&mut r.start, NIL);
-            let (p, args, storage) = (c.ary_get(st, 0), c.ary_get(st, 1), c.ary_get(st, 2));
-            let f = crate::fiber::new_thread_fiber(c, p, args, storage);
+    // a thread killed during the pass leaves LIST: the parked snapshot keeps it alive; a thread's start Array
+    // parked while its fiber is made; t re-read from the snapshot after each switch
+    c.park(2, |c, q| {
+        q.set(0, c.ary_from_vec(v));
+        let mut i = 0;
+        while let Some(&t) = c.ary(q.get(0)).get(i) {
+            i += 1;
+            if th(c, t).dead { continue; }   // runnable at the snapshot, and an op does not un-complete
             let r = th_mut(c, t);
-            r.fiber = f; r.inner = f;
+            r.started = true;
+            if r.fiber == NIL {
+                q.set(1, std::mem::replace(&mut r.start, NIL));
+                let st = q.get(1);
+                let (p, args, storage) = (c.ary_get(st, 0), c.ary_get(st, 1), c.ary_get(st, 2));
+                let f = crate::fiber::new_thread_fiber(c, p, args, storage);
+                let t = c.ary_get(q.get(0), i - 1);
+                let r = th_mut(c, t);
+                r.fiber = f; r.inner = f;
+                q.set(1, NIL);
+            }
+            let t = c.ary_get(q.get(0), i - 1);
+            let r = th(c, t);
+            let (f, inner) = (r.fiber, r.inner);
+            CURRENT.set(c, t);
+            slice_start();
+            let r = crate::fiber::thread_switch_in(c, f, inner);
+            CURRENT.set(c, MAIN.get(c));
+            r?;
+            let t = c.ary_get(q.get(0), i - 1);
+            let f = th(c, t).fiber;
+            if crate::fiber::is_done(c, f) { finish_thread(c, t)?; } else { let o = crate::fiber::last_switched_out(c); th_mut(c, t).inner = o; }
         }
-        let r = th(c, t);
-        let (f, inner) = (r.fiber, r.inner);
-        CURRENT.set(c, t);
-        slice_start();
-        let r = crate::fiber::thread_switch_in(c, f, inner);
-        CURRENT.set(c, main);
-        r?;
-        let f = th(c, t).fiber;
-        if crate::fiber::is_done(c, f) { finish_thread(c, t)?; } else { let o = crate::fiber::last_switched_out(c); th_mut(c, t).inner = o; }
-    }
-    Ok(true)
+        Ok(true)
+    })
 }
 /// Duration of a Ruby time interval (huge / NaN values mean "practically forever").
 fn secs(f: f64) -> Duration { Duration::from_secs_f64(if f.is_finite() { f.clamp(0.0, 1e9) } else { 1e9 }) }
@@ -823,25 +835,28 @@ fn inspect_thread(c: &Ctx, t: Value, status: &str) -> String {
     format!("#<{}:0x{:016x}{}{} {}>", class_path(c, real_class_of(c, t)), t.raw(), name, loc, status)
 }
 /// Thread.new: allocate, then #initialize (a subclass's must call super with the block).
+// the new Thread parked until it is returned (thread_setup puts it in LIST)
 fn th_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let t = new_thread(c, slf);
-    let me = lookup_method(c, slf, crate::symbol::s::initialize);
-    if me as usize == TH_INIT.load(Relaxed) { thread_setup_checked(c, t, a, b)?; } else {
-        let kw = kw_arg(c, a).is_some();
-        funcall_kw(c, t, crate::symbol::s::initialize, a, b, kw)?;
-    }
-    if !th(c, t).inited {
-        let k = class_path(c, slf);
-        return err(c, c.vm().c_thread_error.get(), format!("uninitialized thread - check '{}#initialize'", k));
-    }
-    Ok(t)
+    let t = new_thread(c, slf)?;
+    c.park(1, |c, p| {
+        p.set(0, t);
+        let me = lookup_method(c, slf, crate::symbol::s::initialize);
+        if me as usize == TH_INIT.load(Relaxed) { thread_setup_checked(c, p.get(0), a, b)?; } else {
+            let kw = kw_arg(c, a).is_some();
+            funcall_kw(c, p.get(0), crate::symbol::s::initialize, a, b, kw)?;
+        }
+        if !th(c, p.get(0)).inited {
+            let k = class_path(c, slf);
+            return err(c, c.vm().c_thread_error.get(), format!("uninitialized thread - check '{}#initialize'", k));
+        }
+        Ok(p.get(0))
+    })
 }
 /// Thread.start / Thread.fork: no #initialize.
 fn th_s_start(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if b.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
-    let t = new_thread(c, slf);
-    thread_setup(c, t, a, b)?;
-    Ok(t)
+    let t = new_thread(c, slf)?;
+    c.park(1, |c, p| { p.set(0, t); thread_setup(c, p.get(0), a, b)?; Ok(p.get(0)) })
 }
 /// Thread#initialize's entry (Thread.new skips the call when a class keeps it)
 static TH_INIT: AtomicUsize = AtomicUsize::new(0);
@@ -854,14 +869,17 @@ fn thread_setup_checked(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<()
     }
     thread_setup(c, t, a, b)
 }
+// t is rooted by the caller; the start Array's parts parked while the next one is made
 fn thread_setup(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
     let (pri, ractor, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
     if group != NIL && is_frozen(group) { return err(c, c.vm().c_thread_error.get(), "can't start a new thread (frozen ThreadGroup)"); }
-    let p = block_to_proc(c, b)?;
-    let args = crate::fiber::start_args(c, a);
-    // the new thread gets a copy of the creating fiber's storage (rb_fiber_inherit_storage)
-    let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
-    let start = c.ary_new_from(&[p, args, storage]);
+    let (p, start) = c.park(2, |c, q| {
+        q.set(0, block_to_proc(c, b)?);
+        q.set(1, crate::fiber::start_args(c, a));
+        // the new thread gets a copy of the creating fiber's storage (rb_fiber_inherit_storage)
+        let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
+        Ok((q.get(0), c.ary_new_from(&[q.get(0), q.get(1), storage])))
+    })?;
     // rb_thread_to_s shows the block's location
     let loc = crate::builtins::proc::proc_location(c, p).map(|(f, l)| format!("{}:{}", f, l)).unwrap_or_default();
     let r = th_mut(c, t);
@@ -874,11 +892,15 @@ fn thread_setup(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
     Ok(())
 }
 /// The main thread of a new Ractor: runs `p` (ractor.rs), no location in its inspect (as CRuby).
+// t, p and the args Array parked while the next part is made (ractor is held by the caller)
 pub fn spawn_ractor_thread(c: &mut Ctx, p: Value, ractor: Value) -> RV {
-    let t = new_thread(c, c.vm().c_thread.get());
-    let args = c.ary_new();
-    let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
-    let start = c.ary_new_from(&[p, args, storage]);
+    let (t, start) = c.park(3, |c, q| {
+        q.set(1, p);
+        q.set(0, new_thread(c, c.vm().c_thread.get())?);
+        q.set(2, c.ary_new());
+        let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
+        Ok((q.get(0), c.ary_new_from(&[q.get(1), q.get(2), storage])))
+    })?;
     let r = th_mut(c, t);
     r.start = start; r.ractor = ractor; r.inited = true;
     let l = LIST.get(c);
