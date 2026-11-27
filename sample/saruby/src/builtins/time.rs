@@ -124,10 +124,10 @@ fn find_timezone(c: &mut Ctx, t: Value, zone: Value) -> RV {
 fn cache_local(c: &mut Ctx, t: Value) {
     let r = rt(c, t);
     if r.mode != LOCAL || r.off != NIL { return; }
-    let (o, d, z) = local_info(secs_floor(c, r.w));
-    // t parked while the zone name is made (Time.local's t is new)
+    // t parked while the seconds of a Rational w and the zone name are made (Time.local's t is new)
     c.park_low(1, |c, p| {
         p.set(0, t);
+        let (o, d, z) = local_info(secs_floor(c, r.w));
         let zs = c.str_new_enc(z.as_bytes(), crate::object::ENC_ASCII);
         let r = rt_mut(c, p.get(0)); r.off = Value::fix(o); r.dst = d; r.zone = zs;
     })
@@ -329,12 +329,15 @@ fn time_arg(c: &mut Ctx, argv: &[Value]) -> Result<Args, Esc> {
     } else if v[5] != NIL {
         let (s2, sub) = obj2subsec(c, v[5])?; a.sec = s2; a.sub = sub;
     }
-    validate(c, &a)?;
+    // a subsecond of Bignum parts parked while ex_cmp allocates (the caller's next use allocates nothing first)
+    if small_exact(c, a.sub) { validate(c, &a)?; } else { c.park(1, |c, p| { p.set(0, a.sub); validate(c, &a) })?; }
     Ok(a)
 }
 /// off is rooted by the caller; a Rational subsecond is parked while the seconds are made
 fn args_to_w(c: &mut Ctx, a: &Args, off: Option<Value>) -> Value {
-    if a.sub.is_fixnum() { args_to_w_p(c, a, off, a.sub, None) } else { c.park_low(1, |c, p| { p.set(0, a.sub); args_to_w_p(c, a, off, a.sub, Some(p.slot(0))) }) }
+    // the seconds allocate only for a huge year or a Rational offset
+    let fix_secs = timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec).unsigned_abs() < 1 << 60 && off.is_none_or(|o| o.is_fixnum());
+    if a.sub.is_fixnum() || fix_secs { args_to_w_p(c, a, off, a.sub, None) } else { c.park_low(1, |c, p| { p.set(0, a.sub); args_to_w_p(c, a, off, a.sub, Some(p.slot(0))) }) }
 }
 fn args_to_w_p(c: &mut Ctx, a: &Args, off: Option<Value>, sub: Value, ps: Option<&crate::slots::Slot>) -> Value {
     let l = timegm_fields(a.year, a.mon, a.mday, a.hour, a.min, a.sec);
@@ -357,32 +360,36 @@ fn utc_offset_arg(c: &mut Ctx, v: Value) -> Result<Option<Off>, Esc> {
     if is_string(v) || (v.is_heap() && !is_kind_of(c, v, c.vm().c_numeric.get()) && respond_to(c, v, s::to_str, true)) {
         let sv = if is_string(v) { v } else { funcall(c, v, s::to_str, &[], std::ptr::null())? };
         let b = c.str_bytes(sv).to_vec();
-        let d2 = |i: usize| -> Option<i64> { if i + 1 < b.len() && b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() { Some(((b[i] - b'0') * 10 + (b[i + 1] - b'0')) as i64) } else { None } };
-        let (mut min, mut sec) = (None, None);
-        match b.len() {
-            1 => {
-                let ch = b[0];
-                if ch == b'Z' { return Ok(Some(Off::Utc)); }
-                let n = if (b'A'..=b'I').contains(&ch) { (ch - b'A' + 1) as i64 } else if (b'K'..=b'M').contains(&ch) { (ch - b'A') as i64 } else if (b'N'..=b'Y').contains(&ch) { b'M' as i64 - ch as i64 } else { return Ok(None) };
-                return Ok(Some(Off::Fixed(Value::fix(n * 3600))));
-            }
-            3 => { if b.eq_ignore_ascii_case(b"UTC") { return Ok(Some(Off::Utc)); } }
-            7 => { sec = Some(5); min = Some(3); }
-            5 => { min = Some(3); }
-            9 => { if b[6] != b':' || b[3] != b':' { return Ok(None); } sec = Some(7); min = Some(4); }
-            6 => { if b[3] != b':' { return Ok(None); } min = Some(4); }
-            _ => return Ok(None),
-        }
-        let mut n = 0;
-        if let Some(si) = sec { match d2(si) { Some(x) if b[si] <= b'5' => n += x, _ => return Ok(None) } }
-        if let Some(mi) = min { match d2(mi) { Some(x) if b[mi] <= b'5' => n += x * 60, _ => return Ok(None) } }
-        if b[0] != b'+' && b[0] != b'-' { return Ok(None); }
-        match d2(1) { Some(x) => n += x * 3600, None => return Ok(None) }
-        if b[0] == b'-' { if n == 0 { return Ok(Some(Off::Utc)); } n = -n; }
-        return Ok(Some(Off::Fixed(Value::fix(n))));
+        return Ok(utc_offset_bytes(&b));
     }
     if v == NIL { return Ok(None); }
     Ok(Some(Off::Fixed(num_exact(c, v)?)))
+}
+/// utc_offset_arg of a String's bytes (a Fixed offset is a Fixnum)
+fn utc_offset_bytes(b: &[u8]) -> Option<Off> {
+    let d2 = |i: usize| -> Option<i64> { if i + 1 < b.len() && b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() { Some(((b[i] - b'0') * 10 + (b[i + 1] - b'0')) as i64) } else { None } };
+    let (mut min, mut sec) = (None, None);
+    match b.len() {
+        1 => {
+            let ch = b[0];
+            if ch == b'Z' { return Some(Off::Utc); }
+            let n = if (b'A'..=b'I').contains(&ch) { (ch - b'A' + 1) as i64 } else if (b'K'..=b'M').contains(&ch) { (ch - b'A') as i64 } else if (b'N'..=b'Y').contains(&ch) { b'M' as i64 - ch as i64 } else { return None };
+            return Some(Off::Fixed(Value::fix(n * 3600)));
+        }
+        3 => { if b.eq_ignore_ascii_case(b"UTC") { return Some(Off::Utc); } }
+        7 => { sec = Some(5); min = Some(3); }
+        5 => { min = Some(3); }
+        9 => { if b[6] != b':' || b[3] != b':' { return None; } sec = Some(7); min = Some(4); }
+        6 => { if b[3] != b':' { return None; } min = Some(4); }
+        _ => return None,
+    }
+    let mut n = 0;
+    if let Some(si) = sec { match d2(si) { Some(x) if b[si] <= b'5' => n += x, _ => return None } }
+    if let Some(mi) = min { match d2(mi) { Some(x) if b[mi] <= b'5' => n += x * 60, _ => return None } }
+    if b[0] != b'+' && b[0] != b'-' { return None; }
+    match d2(1) { Some(x) => n += x * 3600, None => return None }
+    if b[0] == b'-' { if n == 0 { return Some(Off::Utc); } n = -n; }
+    Some(Off::Fixed(Value::fix(n)))
 }
 fn invalid_utc_offset<T>(c: &mut Ctx, v: Value) -> Result<T, Esc> {
     let s2 = if is_string(v) { inspect_str(c, v)? } else { inspect_str(c, v)? };
@@ -439,6 +446,12 @@ fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 3)?;
     let t = if a.len() >= 2 {
         let scale = get_scale(c, a.get(2).copied().unwrap_or(sym_value("microsecond")))?;
+        let fw = match (a[0].is_fixnum(), a[1].is_fixnum()) {
+            (true, true) => { let sw = a[1].as_fix() as i128 * NS as i128; if sw % scale as i128 == 0 { Some(a[0].as_fix() as i128 * NS as i128 + sw / scale as i128) } else { None } }
+            _ => None,
+        };
+        // Fixnum parts: the only allocation is w's (a Bignum past 2116) and the Time
+        if let Some(w) = fw { let w = c.int_from_i128(w); new_time(c, slf, w, LOCAL, NIL) } else {
         // slots: x sub xw (num_exact makes a Rational of a Float)
         c.park(3, |c, p| {
             p.set(0, num_exact(c, a[0])?); p.set(1, num_exact(c, a[1])?);
@@ -447,6 +460,7 @@ fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             let w = ex_add(c, p.get(2), sw);
             Ok(new_time(c, slf, w, LOCAL, NIL))
         })?
+        }
     } else if is_time(c, a[0]) {
         let w = rt(c, a[0]).w; copy_time(c, slf, a[0], w)?
     } else {
@@ -456,9 +470,36 @@ fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     match kw { Some(h) => in_zone(c, t, h), None => Ok(t) }
 }
 
-// slots: sub zone off l (an offset or a zone object's result may be new; the zone's methods are Ruby calls)
-fn init_vtm(c: &mut Ctx, slf: Value, a: Args, zone: Value) -> RV {
-    c.park(4, |c, p| { p.set(0, a.sub); p.set(1, zone); init_vtm_p(c, slf, a, p) })
+/// a Fixnum, or a Rational of Fixnums: ex_cmp on it allocates nothing
+fn small_exact(c: &Ctx, v: Value) -> bool { v.is_fixnum() || (is_rational(c, v) && { let (n, d) = rat_parts(c, v); n.is_fixnum() && d.is_fixnum() }) }
+fn init_vtm(c: &mut Ctx, slf: Value, mut a: Args, zone: Value) -> RV {
+    // no zone object, a Fixnum offset and a small subsecond: nothing new crosses a GC point but the subsecond, which
+    // args_to_w parks
+    a.isdst = None;
+    let quick = if !small_exact(c, a.sub) { None }
+        else if zone == NIL { Some(None) }
+        else if zone == sym_value("dst") { a.isdst = Some(true); Some(None) }
+        else if zone == sym_value("std") { a.isdst = Some(false); Some(None) }
+        else if is_string(zone) { utc_offset_bytes(c.str_bytes(zone)).map(Some) }
+        else { None };
+    match quick {
+        Some(off) => init_vtm_done(c, slf, a, off),
+        // slots: sub zone off l (an offset or a zone object's result may be new; the zone's methods are Ruby calls)
+        None => c.park(4, |c, p| { p.set(0, a.sub); p.set(1, zone); init_vtm_p(c, slf, a, p) }),
+    }
+}
+/// the fields a (validated here) at offset off (rooted by the caller) into slf
+fn init_vtm_done(c: &mut Ctx, slf: Value, a: Args, off: Option<Off>) -> RV {
+    validate(c, &a)?;
+    let (mode, o) = match off {
+        Some(Off::Utc) => (UTC, Some(Value::fix(0))),
+        Some(Off::Fixed(o)) => { validate_off(c, o)?; (FIXED, Some(o)) }
+        None => (LOCAL, None),
+    };
+    let w = args_to_w(c, &a, o);
+    let t = rt_mut(c, slf); t.w = w; t.mode = mode; t.off = if mode == FIXED { o.unwrap_or(NIL) } else { NIL };
+    cache_local(c, slf);
+    Ok(slf)
 }
 fn init_vtm_p(c: &mut Ctx, slf: Value, mut a: Args, p: crate::gc::Park<'_>) -> RV {
     a.isdst = None;
@@ -498,19 +539,10 @@ fn init_vtm_p(c: &mut Ctx, slf: Value, mut a: Args, p: crate::gc::Park<'_>) -> R
         }
     }
     a.sub = p.get(0);
-    validate(c, &a)?;
-    if off { validate_off(c, p.get(2))?; }
-    let (mode, o) = if utc { (UTC, Some(Value::fix(0))) } else if off { (FIXED, Some(p.get(2))) } else { (LOCAL, None) };
-    let w = args_to_w(c, &a, o);
-    let o = if mode == FIXED { p.get(2) } else { NIL };
-    let t = rt_mut(c, slf); t.w = w; t.mode = mode; t.off = o;
-    cache_local(c, slf);
-    Ok(slf)
+    init_vtm_done(c, slf, a, if utc { Some(Off::Utc) } else if off { Some(Off::Fixed(p.get(2))) } else { None })
 }
 fn parse_err<T>(c: &mut Ctx, s2: Value) -> Result<T, Esc> { let ins = inspect_str(c, s2)?; arg_err(c, format!("can't parse: {}", ins)) }
-// the subsecond (and its power of ten) in ps while the zone name is made
-fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>) -> RV { c.park(1, |c, p| init_parse_p(c, slf, sv, zone, prec, p.slot(0))) }
-fn init_parse_p(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>, ps: &crate::slots::Slot) -> RV {
+fn init_parse(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<usize>) -> RV {
     if !crate::builtins::encoding::ascii_compat(c.str_enc(sv)) { return arg_err(c, "time string should have ASCII compatible encoding"); }
     let b = c.str_bytes(sv).to_vec();
     let sp = |x: u8| matches!(x, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
@@ -561,9 +593,10 @@ fn init_parse_p(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<us
                 while i < b.len() && b[i].is_ascii_digit() && prec.map(|p| n < p).unwrap_or(true) { i += 1; n += 1; }
                 if n == 0 { let e = (i + 1).min(b.len()); return arg_err(c, format!("subsecond expected after dot: {}", String::from_utf8_lossy(&b[tp..e]))); }
                 let digits = String::from_utf8_lossy(&b[st..i]).into_owned();
-                ps.set(ipow(c, Value::fix(10), n as u64));
                 let v = c.big_to_value(BigInt::parse(&digits, 10).unwrap());
-                sub = ex_div(c, v, ps.get()); ps.set(sub);
+                // a Bignum v parked while 10**n is made
+                sub = if v.is_fixnum() && n <= 18 { let p = ipow(c, Value::fix(10), n as u64); ex_div(c, v, p) }
+                    else { c.park_low(1, |c, s| { s.set(0, v); let p = ipow(c, Value::fix(10), n as u64); ex_div(c, s.get(0), p) }) };
                 while i < b.len() && b[i].is_ascii_digit() { i += 1; }
             }
             break;
@@ -572,11 +605,12 @@ fn init_parse_p(c: &mut Ctx, slf: Value, sv: Value, zone: Value, prec: Option<us
         let zs = i; while i < b.len() && !sp(b[i]) { i += 1; }
         let ze = i; while i < b.len() && sp(b[i]) { i += 1; }
         if i < b.len() { return arg_err(c, format!("can't parse at: {}", String::from_utf8_lossy(&b[i..]))); }
-        let mut zone = zone;
-        if ze > zs { zone = c.str_new(&b[zs..ze]); }
-        else if hour == -1 { return arg_err(c, "no time information"); }
-        let a = Args { year, mon: if mon < 0 { 1 } else { mon }, mday: if mday < 0 { 1 } else { mday }, hour: hour.max(0), min: min.max(0), sec: sec.max(0), sub: if sub == NIL { Value::fix(0) } else { ps.get() }, isdst: None };
-        return init_vtm(c, slf, a, zone);
+        if ze == zs && hour == -1 { return arg_err(c, "no time information"); }
+        let a = Args { year, mon: if mon < 0 { 1 } else { mon }, mday: if mday < 0 { 1 } else { mday }, hour: hour.max(0), min: min.max(0), sec: sec.max(0), sub: if sub == NIL { Value::fix(0) } else { sub }, isdst: None };
+        if ze == zs { return init_vtm(c, slf, a, zone); }
+        // an offset in the string is read from its bytes; a zone name needs a String, the subsecond parked meanwhile
+        if small_exact(c, a.sub) { if let Some(off) = utc_offset_bytes(&b[zs..ze]) { return init_vtm_done(c, slf, a, Some(off)); } }
+        return c.park(1, |c, p| { p.set(0, a.sub); let z = c.str_new(&b[zs..ze]); let a = Args { sub: p.get(0), ..a }; init_vtm(c, slf, a, z) });
     }
     let a = Args { year, mon: 1, mday: 1, hour: 0, min: 0, sec: 0, sub: Value::fix(0), isdst: None };
     init_vtm(c, slf, a, zone)
