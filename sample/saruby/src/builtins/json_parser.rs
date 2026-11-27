@@ -17,6 +17,7 @@ use crate::heap::{obj_set_flags, Global};
 use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::array::*;
+use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -179,7 +180,9 @@ struct St {
     v2: bool,
 }
 
-struct M<'a> { src: &'a [u8], st: &'a mut St, cfg: &'a Config }
+/// `rs` / `rc` hold st.stack / st.cache while the parser runs (parks under feature precise; the default build's
+/// machine-stack scan roots them): St lives in a Rust local or is taken out of its ResumableParser meanwhile.
+struct M<'a> { src: &'a [u8], st: &'a mut St, cfg: &'a Config, rs: &'a Slot, rc: &'a Slot }
 
 static SCAN: [bool; 256] = {
     let mut t = [false; 256];
@@ -248,10 +251,13 @@ fn position(src: &[u8], at: usize, v2: bool) -> (i64, i64) {
 }
 
 fn new_exc(c: &mut Ctx, klass: Value, msg: &[u8]) -> Value {
-    let e = new_object(c, klass);
-    let m = c.str_new(msg);
-    ivar_set_raw(c, e, s::mesg, m);
-    e
+    // the exception parked while its message is made (error paths only)
+    c.park_low(1, |c, q| {
+        q.set(0, new_object(c, klass));
+        let m = c.str_new(msg);
+        ivar_set_raw(c, q.get(0), s::mesg, m);
+        q.get(0)
+    })
 }
 
 impl<'a> M<'a> {
@@ -263,7 +269,7 @@ impl<'a> M<'a> {
     fn json_path(&self, c: &mut Ctx, dup_key: Value) -> Value {
         let path = c.ary_new();
         let head = self.st.frames.len();
-        let vlen = c.ary_len(self.st.stack);
+        let vlen = c.ary_len(self.stack());
         for d in 1..head {
             let f = self.st.frames[d];
             let inner = d == head - 1;
@@ -275,10 +281,10 @@ impl<'a> M<'a> {
             } else if inner && dup_key != UNDEF {
                 c.ary_push(path, dup_key);
             } else if count & 1 == 1 {
-                let k = c.ary_get(self.st.stack, child - 1);
+                let k = c.ary_get(self.stack(), child - 1);
                 c.ary_push(path, k);
             } else if f.ph == Ph::ObjectComma && count >= 2 {
-                let k = c.ary_get(self.st.stack, child - 2);
+                let k = c.ary_get(self.stack(), child - 2);
                 c.ary_push(path, k);
             } else { break; }
         }
@@ -291,8 +297,8 @@ impl<'a> M<'a> {
             let e = new_exc(c, k, &msg);
             ivar_set_raw(c, e, intern(b"@line"), Value::fix(0));
             ivar_set_raw(c, e, intern(b"@column"), Value::fix(0));
-            let p = self.json_path(c, dup_key);
-            ivar_set_raw(c, e, intern(b"@json_path"), p);
+            // the exception parked while its path is made
+            let e = c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dup_key); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) });
             return PE::Rb(raise_exc(c, e));
         }
         let (line, col) = position(self.src, at, self.st.v2);
@@ -300,7 +306,7 @@ impl<'a> M<'a> {
         let e = new_exc(c, k, &msg);
         ivar_set_raw(c, e, intern(b"@line"), Value::fix(line));
         ivar_set_raw(c, e, intern(b"@column"), Value::fix(col));
-        if !self.st.v2 { let p = self.json_path(c, dup_key); ivar_set_raw(c, e, intern(b"@json_path"), p); }
+        let e = if self.st.v2 { e } else { c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dup_key); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) }) };
         PE::Rb(raise_exc(c, e))
     }
     /// raise_parse_error_at(fmt, at, eos)
@@ -315,7 +321,7 @@ impl<'a> M<'a> {
 
     fn push(&mut self, c: &mut Ctx, v: Value) -> PR<()> {
         let v = if self.cfg.on_load != NIL { call_proc(c, self.cfg.on_load, &[v], std::ptr::null())? } else { v };
-        c.ary_push(self.st.stack, v);
+        c.ary_push(self.stack(), v);
         Ok(())
     }
 
@@ -411,7 +417,7 @@ impl<'a> M<'a> {
         let len = b - a;
         if is_name && self.st.in_array > 0 && !symbolize && len > 0 && len <= CACHE_MAX_LEN && self.src[a].is_ascii_alphabetic() {
             let key = &self.src[a..b];
-            let root = self.st.cache;
+            let root = self.cache();
             let n = if root == NIL { 0 } else { c.ary_len(root) };
             let (mut lo, mut hi) = (0usize, n);
             while lo < hi {
@@ -428,7 +434,7 @@ impl<'a> M<'a> {
             let v = self.build_string(c, &src[a..b], true, false);
             if n < CACHE_CAPA {
                 // v goes into the Array by the allocation that makes it (no GC point between v and its root)
-                if self.st.cache == NIL { self.st.cache = c.ary_new_from(&[v]); } else { c.ary_mut(self.st.cache).insert(lo, v); }
+                if self.cache() == NIL { let n = c.ary_new_from(&[v]); self.st.cache = n; self.rc.set(n); } else { c.ary_mut(self.cache()).insert(lo, v); }
             }
             return v;
         }
@@ -698,62 +704,72 @@ impl<'a> M<'a> {
 
     // -- containers
     fn decode_array(&mut self, c: &mut Ctx, count: usize) -> Value {
-        let stack = self.st.stack;
-        let n = c.ary_len(stack);
+        let n = c.ary_len(self.stack());
         let a = c.ary_new_capa(count);
+        let stack = self.stack();
         { let (d, o) = c.ary_mut_and(a); d.extend_from_slice(&o.ary(stack).unwrap()[n - count..]); }
         c.ary_mut(stack).truncate(n - count);
         if self.cfg.freeze { obj_set_flags(a, FL_FROZEN); }
         a
     }
     fn decode_object(&mut self, c: &mut Ctx, count: usize, at: usize) -> PR<Value> {
-        let stack = self.st.stack;
-        let n = c.ary_len(stack);
+        let n = c.ary_len(self.stack());
         let base = n - count;
         let h = c.hash_new_capa(count / 2);
+        let stack = self.stack();
         let mut i = 0;
         while i < count {
             let (k, v) = (c.ary_get(stack, base + i), c.ary_get(stack, base + i + 1));
             hash_set(c, h, k, v)?;
             i += 2;
         }
-        if c.hash_len(h) < count / 2 && self.cfg.dup != Dup::Ignore {
-            let seen = c.hash_new();
-            let mut dup = NIL;
-            let mut i = 0;
-            while i < count {
-                let k = c.ary_get(stack, base + i);
-                let before = c.hash_len(seen);
-                hash_set(c, seen, k, TRUE)?;
-                if c.hash_len(seen) == before { dup = if k.is_sym() { c.str_new(crate::symbol::sym_bytes(k.as_sym())) } else { k }; break; }
-                i += 2;
-            }
-            let ins = inspect_value(c, dup)?;
-            let insb = c.str_bytes(ins).to_vec();
-            if self.cfg.dup == Dup::Deprecated {
-                let mut m = b"detected duplicate key ".to_vec();
-                m.extend_from_slice(&insb);
-                m.extend_from_slice(b" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`");
-                let (line, col) = position(self.src, at, true);
-                m.extend_from_slice(format!(" at line {} column {}", line, col).as_bytes());
-                let w = c.str_new(&m);
-                funcall(c, M_JSON.get(c), intern(b"deprecation_warning"), &[w], std::ptr::null())?;
-            } else {
-                let mut m = b"duplicate key ".to_vec();
-                m.extend_from_slice(&insb);
-                if self.st.v2 {
-                    // the 2.x message is used as a format: a "%s" in it takes the fragment
-                    let f = fragment(self.src, at, true);
-                    let s = String::from_utf8_lossy(&m).into_owned();
-                    m = fmt_msg(&s.replace("%%", "\u{0}"), &f).iter().map(|&b| if b == 0 { b'%' } else { b }).collect();
-                }
-                self.st.cur = at;
-                return Err(self.error_msg(c, m, at, if self.st.v2 { UNDEF } else { dup }));
-            }
-        }
+        let h = if c.hash_len(h) < count / 2 && self.cfg.dup != Dup::Ignore { self.dup_key(c, h, base, count, at)? } else { h };
+        let stack = self.stack();
         c.ary_mut(stack).truncate(base);
         if self.cfg.freeze { obj_set_flags(h, FL_FROZEN); }
         Ok(h)
+    }
+    /// The duplicate-key report of decode_object (a warning or the error): `h` parked with the objects it makes.
+    #[cold]
+    #[inline(never)]
+    fn dup_key(&mut self, c: &mut Ctx, h: Value, base: usize, count: usize, at: usize) -> PR<Value> {
+        // parked: 0 the Hash, 1 the keys seen, 2 the duplicate key
+        c.park_low(3, |c, q| { q.set(0, h); self.dup_key_in(c, &q, base, count, at).map(|()| q.get(0)) })
+    }
+    fn dup_key_in(&mut self, c: &mut Ctx, q: &crate::gc::Park<'_>, base: usize, count: usize, at: usize) -> PR<()> {
+        q.set(1, c.hash_new());
+        let mut dup = NIL;
+        let mut i = 0;
+        while i < count {
+            let k = c.ary_get(self.stack(), base + i);
+            let before = c.hash_len(q.get(1));
+            hash_set(c, q.get(1), k, TRUE)?;
+            if c.hash_len(q.get(1)) == before { dup = if k.is_sym() { c.str_new(crate::symbol::sym_bytes(k.as_sym())) } else { k }; break; }
+            i += 2;
+        }
+        q.set(2, dup);
+        let ins = inspect_value(c, dup)?;
+        let insb = c.str_bytes(ins).to_vec();
+        if self.cfg.dup == Dup::Deprecated {
+            let mut m = b"detected duplicate key ".to_vec();
+            m.extend_from_slice(&insb);
+            m.extend_from_slice(b" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`");
+            let (line, col) = position(self.src, at, true);
+            m.extend_from_slice(format!(" at line {} column {}", line, col).as_bytes());
+            let w = c.str_new(&m);
+            funcall(c, M_JSON.get(c), intern(b"deprecation_warning"), &[w], std::ptr::null())?;
+            return Ok(());
+        }
+        let mut m = b"duplicate key ".to_vec();
+        m.extend_from_slice(&insb);
+        if self.st.v2 {
+            // the 2.x message is used as a format: a "%s" in it takes the fragment
+            let f = fragment(self.src, at, true);
+            let s = String::from_utf8_lossy(&m).into_owned();
+            m = fmt_msg(&s.replace("%%", "\u{0}"), &f).iter().map(|&b| if b == 0 { b'%' } else { b }).collect();
+        }
+        self.st.cur = at;
+        Err(self.error_msg(c, m, at, if self.st.v2 { UNDEF } else { q.get(2) }))
     }
     fn nest(&mut self, c: &mut Ctx) -> PR<()> {
         self.st.nesting += 1;
@@ -763,7 +779,10 @@ impl<'a> M<'a> {
         }
         Ok(())
     }
-    fn vlen(&self, c: &Ctx) -> usize { c.ary_len(self.st.stack) }
+    fn vlen(&self, c: &Ctx) -> usize { c.ary_len(self.stack()) }
+    /// st.stack / st.cache: read back from their slots where objects move (gc::kept).
+    #[inline(always)] fn stack(&self) -> Value { crate::gc::kept(self.rs, self.st.stack) }
+    #[inline(always)] fn cache(&self) -> Value { crate::gc::kept(self.rc, self.st.cache) }
 
     /// json_parse_any: run from the top frame's phase; true once the document is complete.
     fn run(&mut self, c: &mut Ctx) -> PR<bool> {
@@ -974,10 +993,12 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
     let bytes = c.str_bytes(s).to_vec();
     let mut st = new_state(c, false);
     st.frames.push(Frame { t: FT::Root, ph: Ph::Value, vhead: 0, start: 0 });
-    let mut m = M { src: &bytes, st: &mut st, cfg };
+    crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
+    rs.set(st.stack);
+    let mut m = M { src: &bytes, st: &mut st, cfg, rs, rc };
     let r = match m.run(c) {
         Ok(true) => {
-            let v = c.ary_get(m.st.stack, 0);
+            let v = c.ary_get(m.stack(), 0);
             match m.ws(c) {
                 Ok(()) if !m.eos() => Err(m.syntax(c, "unexpected token at end of stream %s")),
                 Ok(()) => Ok(v),
@@ -988,6 +1009,7 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
         Err(e) => Err(e),
     };
     match r { Ok(v) => Ok(v), Err(PE::Rb(e)) => Err(e), Err(PE::Eos) => Ok(NIL) }
+    }))
 }
 
 fn config_of(c: &Ctx, v: Value) -> Option<Config> { c.data::<PConfig>(v).map(|p| p.cfg) }
@@ -1078,7 +1100,14 @@ fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         c.ary_mut(stack).truncate(n.saturating_sub(1));
     }
     let initial = st.cur;
-    let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg }; m.run(c) };
+    // st (its stack / cache) is out of the ResumableParser while it runs: slots meanwhile, written back after
+    let r = crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
+        rs.set(st.stack); rc.set(st.cache);
+        let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg, rs, rc }; m.run(c) };
+        st.stack = crate::gc::kept(rs, st.stack); st.cache = crate::gc::kept(rc, st.cache);
+        Ok(r)
+    }));
+    let r = match r { Ok(r) => r, Err(e) => { let p = rp(c, slf); p.buf = buf; p.st = Some(st); p.in_use = false; return Err(e); } };
     let (complete, err) = match r { Ok(b) => (b, None), Err(PE::Eos) => (false, None), Err(PE::Rb(e)) => (true, Some(e)) };
     let parsed = st.cur.saturating_sub(initial);
     let incomplete = if complete { 0 } else { buf.len() - st.cur.min(buf.len()) };
@@ -1141,9 +1170,12 @@ fn partial_value(c: &mut Ctx, slf: Value) -> RV {
     let mut st = St { cur: 0, stack: copy, frames, nesting: 0, in_array: 1, cache: NIL, resumable: true, v2: false };
     let top = *st.frames.last().unwrap();
     if top.t == FT::Object && (top.ph == Ph::Value || top.ph == Ph::ObjectColon) { c.ary_push(copy, NIL); }
-    let mut m = M { src: &buf, st: &mut st, cfg: &cfg };
+    crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
+    rs.set(copy);
+    let mut m = M { src: &buf, st: &mut st, cfg: &cfg, rs, rc };
     loop {
         let f = *m.st.frames.last().unwrap();
+        let copy = m.stack();
         let count = c.ary_len(copy) - f.vhead;
         match f.t {
             FT::Root => return Ok(c.ary_get(copy, c.ary_len(copy) - 1)),
@@ -1155,6 +1187,7 @@ fn partial_value(c: &mut Ctx, slf: Value) -> RV {
             }
         }
     }
+    }))
 }
 fn rp_rest(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let r = rp(c, slf);
