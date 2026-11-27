@@ -120,6 +120,23 @@ converted first, by one agent.
   by index, or park it.
 * **`Vec<Value>` / `&[Value]` kept across a GC point** (`a.to_vec()` then a loop that calls Ruby): iterate by index
   over the rooted source, or keep the values in a parked Ruby Array.  (`docs/gc_moving.md` 2.4.)
+* **A pre-GC copy stored into an object or a slot** (the collector then finds a dead address in something it
+  scans: the crash shows in a `visit` function or `visit_ctx`, far from the cause).
+  ```rust
+  let e = RData { src: slf, args: a.to_vec() };      // copies taken here
+  let buf = c.str_new(..);                           // GC point
+  c.alloc_data(klass, e)                             // stale copies stored: wrong
+  ```
+  Build the payload **after** the last GC point, from fresh reads (`src: slf.v(c)`), or allocate first and fill
+  the fields through the accessor afterwards.  The same for `base[i].set(v)` / `p.set(i, v)` with a `v` read
+  before a GC point, and for `ivar_set_raw(c, obj, id, v)` / `hash_aset(c, h, k, v)` where `obj` / `h` / `v` were
+  read before one: read them again in the argument list.
+* **Node-side helpers** (`rt.rs` `srb_*`, hand-written EVAL bodies in `node.def`): their `Value` parameters are
+  node children.  Under feature `precise` each child is kept in a staged slot (`child_keep!`), but the helper gets
+  a copy.  A helper that reads a child after a GC point takes the slot (`&Slot`) instead and the EVAL body passes
+  the child's `Keep` slot; a child that the helper forwards at once (to `funcall`, a staged call) may stay a value.
+  These are on the hot path: stronger model, sp4 numbers, `node.def` changes regenerate `src/node_*.rs`
+  (`ruby saruby_gen.rb --input=node.def --output-dir=src`) and both are committed.
 * **Loops:** read the roots once per stretch that has no GC point, not at every use, and do GC-free inner work on
   values.  A function that takes `&Ctx` (not `&mut`) cannot collect, so `Local`s live across it.  Example: `a_eq`
   with `eq_quick`.  This matters only for hot methods; correctness first.
