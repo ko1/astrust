@@ -957,9 +957,15 @@ fn subst(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, global: bool, bang: boo
     let hash_rep = if a.len() == 2 && is_hash(a[1]) { Some(a[1]) } else { None };
     let str_rep = if a.len() == 2 && hash_rep.is_none() { Some(expect_str(c, a[1])?) } else { None };
     if a.len() == 1 && blk.is_null() { return arg_err(c, "wrong number of arguments (given 1, expected 2)"); }
+    // parked: the replacement and pattern (#to_str's), the Regexp, the shared source copy and the MatchData; the
+    // block or the hash's #[] can replace $~, after which nothing else holds them
+    c.park(5, |c, q| {
+    q.set(4, str_rep.unwrap_or(NIL));
     let pat = get_pat(c, pat)?;
+    q.set(0, pat);
     let lit = if is_string(pat) { Some(c.str_bytes(pat).to_vec()) } else { None };
     let mut re = if lit.is_none() { regexp::to_regexp(c, pat)? } else { NIL };
+    q.set(1, re);
     if lit.is_some() { compat(c, slf, pat)?; } else { check_valid(c, slf)?; }
     let md = if lit.is_none() { regexp::prepare_valid(c, re, slf)? } else { crate::regex_engine::Enc::UTF8 };
     let src = match early { Some(v) => v, None => c.str_bytes(slf).to_vec() };
@@ -982,9 +988,10 @@ fn subst(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, global: bool, bang: boo
         };
         let (ms, me) = g[0].unwrap();
         if global { buf_cat(c, &mut out, &mut oe, &mut o7, &src[last..ms], enc)?; } else { out.extend_from_slice(&src[last..ms]); }
-        if re == NIL { re = regexp::to_regexp(c, pat)?; }
-        if srcv == NIL { srcv = c.str_new_like(slf, src.clone()); obj_set_flags(srcv, FL_FROZEN); }
-        let mval = regexp::match_new(c, re, srcv, g.clone());
+        if re == NIL { re = regexp::to_regexp(c, q.get(0))?; q.set(1, re); }
+        if srcv == NIL { srcv = c.str_new_like(slf, src.clone()); obj_set_flags(srcv, FL_FROZEN); q.set(2, srcv); }
+        let mval = regexp::match_new(c, q.get(1), q.get(2), g.clone());
+        q.set(3, mval);
         crate::builtins::svar::set_last_match(c, mval);
         if let Some(h) = hash_rep {
             let key = c.str_new_like(slf, src[ms..me].to_vec());
@@ -1006,7 +1013,7 @@ fn subst(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, global: bool, bang: boo
             let v = yield1(c, blk, mstr)?;
             if bang && c.str_bytes(slf) != &src[..] { return err(c, c.vm().c_runtime_error.get(), "string modified"); }
             if watch { str_mod_check(c, slf, src.len())?; }
-            crate::builtins::svar::set_last_match(c, mval);
+            crate::builtins::svar::set_last_match(c, q.get(3));
             let sv = crate::rt::srb_tostr(c, v)?;
             if global { let (b, e) = (c.str_bytes(sv).to_vec(), c.str_enc(sv)); buf_cat(c, &mut out, &mut oe, &mut o7, &b, e)?; }
             else { renc = join_enc(c, renc, src_ascii, sv)?; out.extend_from_slice(c.str_bytes(sv)); }
@@ -1025,6 +1032,7 @@ fn subst(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, global: bool, bang: boo
     if !changed { crate::builtins::svar::set_last_match(c, NIL); return Ok(None); }
     if last < src.len() { if global { buf_cat(c, &mut out, &mut oe, &mut o7, &src[last..], enc)?; } else { out.extend_from_slice(&src[last..]); } }
     Ok(Some((out, if global { oe } else { renc })))
+    })
 }
 /// rb_enc_cr_str_buf_cat: append `b` (encoding `e`) to `out` (encoding `*oe`; `*o7`: ASCII only so far,
 /// None until an append of another encoding needs it).
