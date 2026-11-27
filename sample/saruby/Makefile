@@ -1,8 +1,10 @@
 # saruby (ASTrust): node.def -> src/node_*.rs (astrustgen) -> cargo (libsaruby.so + saruby)
 GEN = src/node_head.rs src/node_eval.rs src/node_dispatch.rs src/node_hash.rs src/node_specialize.rs src/node_dump.rs src/node_replace.rs
 PROFILE ?= release
-# GC backend (../../runtime/gc, ../../docs/gc.md): marksweep | bitmap | copy
+# GC backend (../../runtime/gc, ../../docs/gc.md): marksweep | bitmap | copy | copy_gen
 GC ?= marksweep
+# the cargo feature: gc-marksweep, gc-copy-gen, ...
+GCFEAT = gc-$(subst _,-,$(GC))
 SHELL = /bin/bash
 
 # COVERAGE=branch adds llvm branch regions (unstable -Zcoverage-options=branch, enabled by RUSTC_BOOTSTRAP); own dirs
@@ -36,13 +38,13 @@ FEATURES ?=
 FORCE:
 
 saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) target/.gc-$(GC) .features
-	cargo build --$(PROFILE) --features "gc-$(GC) $(FEATURES)"
+	cargo build --$(PROFILE) --features "$(GCFEAT) $(FEATURES)"
 	cp target/$(PROFILE)/saruby target/$(PROFILE)/libsaruby.so .
 
 # make COVERAGE=1: source-coverage build (tools/coverage.sh).  Own target dir and output dir, so
 # ./saruby and target/ are never touched.  RUSTFLAGS replaces .cargo/config.toml's, so repeat it.
 $(COVDIR)/saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) .features
-	CARGO_TARGET_DIR=$(COVTARGET) RUSTFLAGS="-C prefer-dynamic -C target-cpu=native $(COVFLAGS)" cargo build --$(PROFILE) --features "gc-$(GC) $(FEATURES)"
+	CARGO_TARGET_DIR=$(COVTARGET) RUSTFLAGS="-C prefer-dynamic -C target-cpu=native $(COVFLAGS)" cargo build --$(PROFILE) --features "$(GCFEAT) $(FEATURES)"
 	mkdir -p $(COVDIR) && cp $(COVTARGET)/$(PROFILE)/saruby $(COVTARGET)/$(PROFILE)/libsaruby.so $(COVDIR)/
 
 # remade when GC= changes, so the binary is rebuilt with the other backend

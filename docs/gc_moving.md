@@ -16,7 +16,8 @@ or a moving backend".  This document says how each item is resolved, in what ord
 Contents: 1 the end state · 2 the rooting discipline · 3 making each kind of root precise ·
 4 the heap: moving space and non-moving space · 5 address-as-identity · 6 backend `copy` ·
 7 backend `copy_gen` and the write barrier · 8 the blocker list, item by item · 9 migration order,
-cost, validation · 10 fallback: mostly-copying · 11 phase 1 slice (what is implemented now).
+cost, validation · 10 fallback: mostly-copying · 11 phase 1 slice (what is implemented now) · 12 phase 1e ·
+13 `copy` as implemented · 14 `copy_gen` as implemented, the barrier contract and the plan for saruby's stores.
 
 ## 1. The end state
 
@@ -298,6 +299,8 @@ Moving payloads into the GC heap (a variable-size allocation API, `docs/gc.md` "
 removes it and is out of scope.
 
 ## 7. Backend `copy_gen` and the write barrier
+
+(The sketch of 2026-11-25.  The backend as implemented, its policy and the barrier plan: section 14.)
 
 `runtime/gc/copy_gen.rs`.  ASTro's §2.5 shape on pages: a nursery (two semi-spaces of 16 MiB of
 pages), a tenured space (copying, major collections only), `PROMOTE_AGE = 3` (an age in the header,
@@ -625,7 +628,7 @@ die; its holes serve only fixed allocations.
 | | ASTro `gc_copy.c` | `copy.rs` |
 |---|---|---|
 | trigger | bytes since GC + external bytes > threshold, tested at each allocation | the same sum, tested when a page fills (every 64 KiB) and when `account_external` passes the threshold |
-| threshold | max(`GC_THRESHOLD_MIN` 16 MiB, 2 x live bytes) | the same constants; live bytes = live slots x slot size |
+| threshold | max(`GC_THRESHOLD_MIN`, 2 x live bytes); `GC_THRESHOLD_MIN` is 16 MiB in the source (`#ifndef`), 4 MiB as koruby_precise is built (its Makefile) | the same, with the built value: 4 MiB (user 2026-11-27: follow what koruby actually builds with; 16 MiB until then); live bytes = live slots x slot size |
 | `ASTRO_GC_THRESHOLD_MIN` | bytes | the same |
 | `ASTRO_GC_STRESS[=N]` | a collection every N-th allocation (1 if absent or not a number) | the same, through `Gc::set_stress` (`SARUBY_GC_STRESS` wins when both are set) |
 | `ASTRO_GC_PURGE` | retired semispace PROT_NONE, round robin over the 64 GiB arena | released pages PROT_NONE; reused only after every never-used page of the arena |
@@ -637,3 +640,189 @@ die; its holes serve only fixed allocations.
 Deliberate differences: no large-object space (nothing is large); "live bytes" does not include payloads (saruby
 reports only increases of external memory, not what is live), so with payload-heavy heaps the threshold is lower
 than koruby's for the same program; the trigger's 64 KiB granularity.
+
+
+## 14. Phase 3: backend `copy_gen`
+
+2026-11-27 (GN-1).  `runtime/gc/copy_gen.rs`; `make GC=copy_gen` in sample/saruby (`FEATURES=gc_check` gives the checking
+variant).  Tests with the toy language: `runtime/gc_test` (19 of its 43).  Trial record: the README's "Phase 3 (copy_gen)".
+This unit is the backend, the barrier contract and the plan for saruby's stores; **no store in saruby goes through the
+barrier yet** (14.5 says what makes the build correct meanwhile).  Section 7 was the sketch; where they differ, this is
+what is implemented.
+
+### 14.1 Heap
+
+The page arena and the non-moving space of `copy` (13.1), now in `runtime/gc/arena.rs` and shared by both backends.
+The state byte of a page says: free, young, old (moving), non-moving, and during a collection "being evacuated" or
+"pinned by this minor".
+
+* **Young space**: pages filled by allocation (the same bump fast path as `copy`: one compare, the store, one add) and by
+  the survivors of a minor that are below the promotion age.  Its size (`young_bytes`) is a number of pages, not a
+  reserved region: there is no second semispace kept around, to-space pages come from the pool.
+* **Old space**: pages filled by promotion and by majors (a second bump range).  Moving, but only in a major.
+* **Non-moving space**: as in `copy` (`alloc_fixed`, `pin`, pages designated by ambiguous roots).  It is **old**: an
+  object allocated there is old at birth and starts in the remembered set (its initializing stores may refer to young
+  objects); a minor neither marks nor sweeps it.
+* **Header** (the one `GcHeader` word, 32 bits; nothing was added to the object): `copy`'s five bits (forwarded, two
+  alternating mark bits, free, quarantined) plus OLD, DIRTY ("in the remembered set"), a mark bit for pages pinned by a
+  minor, and 2 bits of age.  The generation is also what the page says, but the barrier reads only the header.
+* **Remembered set**: a vector of DIRTY old objects, capped at 2^17 entries as koruby's; past the cap an overflow flag
+  makes the next minor walk the old space for DIRTY headers.
+
+### 14.2 Minor collection
+
+1. The young pages become the evacuated space.  With `VERIFY_WB`: first walk the old objects that are not DIRTY and abort
+   on an edge into the young space (a store that skipped the barrier).
+2. Pin pass (ambiguous roots only, as 13.2): a young page an ambiguous word points into is pinned.  Words owned by
+   objects (`scan_ambiguous`: suspended fibers' machine stacks) are asked of the young objects **and of every old
+   object**, because an old fiber's stack changes without a barrier; the words of old owners are kept as roots.
+   This walk of the whole heap happens only while `owns_ambiguous()` (a fiber holds a stack), and goes with precise roots.
+3. Roots, the pending object, then the remembered set: each entry is scanned; if after its scan it still refers to the
+   young space it stays (DIRTY), else it leaves the set.  With `remember_all` (14.5) every old object is scanned instead.
+4. A young object reached is copied: age < promotion age → young space, age + 1; else → old space, OLD set
+   (`GcLang::moved` for both kinds of copy, before the copy is scanned).  Cheney over the young copies; the promoted copies
+   are scanned too, and one that still refers to the young space is set DIRTY and remembered (koruby's "GC-internal
+   barrier": promotion can create old → young edges no store made).
+5. A pinned young page: its reached objects become old **in place** (and are remembered if they refer to young objects),
+   the others are finalized in this same minor, and the page joins the non-moving space.  No garbage is retained by the
+   pin, as in `copy`.
+6. `sweep_weak` (a minor judges only young objects: an old referent is alive), the dead of the evacuated pages are
+   finalized, the pages released (PURGE: PROT_NONE).
+7. Policy (14.4): adaptive promotion age, resize of the young space.
+
+**Objects the barrier cannot cover** call `RootVisitor::keep_remembered()` from their `scan_edges`: a weak table (its weak
+slots are not visited, so "still refers to young" cannot be seen) and, on the saruby side later, anything written
+without the barrier by nature (a fiber's stacks).  Such an object is in the remembered set whenever it is old, across
+majors too, so every minor scans it and `sweep_weak` sees it.  Without this an old WeakMap, or saruby's finalizer table,
+would keep the address of a young object a minor freed.
+
+### 14.3 Major collection
+
+`copy`'s collection (13.2) with the young and old pages together as the evacuated space: everything reached is copied to
+fresh old pages, the non-moving space is marked and swept (a marked object loses DIRTY), pinning as in `copy`.  Afterwards
+the young space is empty and the remembered set holds only the `keep_remembered` objects.  `GC.start` is a major;
+`GC.start(full_mark: false)` (`Gc::collect_minor`) a minor.
+
+### 14.4 Policy, next to koruby's
+
+Values read from `~/ruby/astro/runtime/precise_gc/gc_copy_gen.c`, `gc.h` and `sample/koruby_precise/Makefile` at ASTro
+91d4f0dc1.  Rule (user 2026-11-27): our defaults are what koruby is **built** with, not its source defaults.
+
+| | koruby source | koruby as built (Makefile) | ours | why different |
+|---|---|---|---|---|
+| promotion age `PROMOTE_AGE` | 3 (promoted at the 4th survival) | same | 3 | |
+| adaptive age | judged when a minor found the young ≥ half full; kept/used implies survival rate s > 0.6 → age − 1 (min 0); s < 0.4 → back to 3; off under stress | same | same formulas; not switched off under stress, but a stress minor never finds the young half full | the backend does not know about stress (it is `Control`'s) |
+| young size | `ARO_GC_YOUNG_MB` 16 MiB | `GC_YOUNG_MB ?= 8` → 8 MiB | 8 MiB | built value |
+| `ARO_GC_YOUNG_INIT_MB` | initial young size | | same | |
+| young resize | double while kept > young/4 (`ARO_GC_YOUNG_GROW`); halve after 8 minors in a row (`_SHRINK_N`) that kept < young/16 (`_SHRINK`), never below the initial size; `ARO_GC_YOUNG_FIXED` | same | same | |
+| `ARO_GC_YOUNG_LOG` | one line per collection on stderr | | same line format | |
+| major threshold | `MAJOR_THRESHOLD_MIN` 16 MiB (a plain `#define`), × `MAJOR_THRESHOLD_FACTOR` 2 of live bytes after a major | 16 MiB: the Makefile's `-DGC_THRESHOLD_MIN=4 MiB` is not read by gc_copy_gen.c | 16 MiB × 2 | |
+| `ASTRO_GC_THRESHOLD_MIN` | not read by gc_copy_gen.c (gc_copy.c only) | | sets the major threshold's minimum | ours only: one knob for both copying backends |
+| minor or major | at a full young: major if promoted-since-major > threshold, or external bytes > threshold, or tenured cannot hold the young; else minor; never both | same | same, without the "cannot hold" case (pages, not a fixed region); a minor that leaves the young full (fixed size) is followed by a major | |
+| `ARO_GC_MAJOR_EVERY=n` | every n-th collection is a major | | same | |
+| trigger test | at every allocation | | when a page fills (64 KiB) and when `account_external` passes the threshold | as `copy` (13.5) |
+| external memory | live external bytes > major threshold → a major | | bytes reported **since the last major** > threshold → a major | saruby reports only increases (`malloc_increase`) |
+| pretenuring | objects > young/2 go to tenured | | none | every object is one 56-byte slot |
+| remembered set | 2^17 entries, then a heap walk | same | same | |
+| write barrier | inline: holder OLD and not DIRTY → out-of-line remember; the value is not looked at | same | same test (`barrier` ignores its value) | |
+| `ARO_GC_VERIFY_WB` | abort on a clean tenured edge into young, before each minor | | same; always on in the CHECK variant when the language declares barriers | |
+| pinned space | objects born young, aged, old at `PROMOTE_AGE` | | non-moving objects are old at birth (remembered) | simpler; classes and literals are long-lived |
+| `ASTRO_GC_STRESS` / `ASTRO_GC_PURGE` | common code | | as `copy` (13.5) | |
+| `ARO_GC_REMEMBER_ALL` | — | | every old object is a root of each minor (14.5) | ours: the oracle for the barrier work |
+
+Same decision applied to `copy` in this unit: `THRESHOLD_MIN` 16 MiB → 4 MiB (13.5).  Stress: `SARUBY_GC_STRESS=n` asks
+for a collection at every n-th allocation and the backend chooses as above, so it runs minors until the promoted bytes
+pass the threshold; `ARO_GC_MAJOR_EVERY=k` mixes majors in (200 allocations under stress: 201 minors; with k = 4, 151
+minors and 50 majors).  Under stress with the machine stack still scanned, an object that a stack word designates at
+its first minor is made old in place (14.2 step 5), and the promotion age is reached after 4 allocations: nearly
+everything turns old and then waits for a major.  So a stress run without `ARO_GC_MAJOR_EVERY` tests minors and
+promotion but frees little (finalizers of such objects run only at the next major), and with the stand-in each minor
+scans an old space that keeps growing; the stress gate runs both forms.
+
+### 14.5 The barrier contract, and the stand-in
+
+Framework (`runtime/gc/mod.rs`):
+
+* `GcBackend::GENERATIONAL` (false by default), `collect_minor`, `major_due`; `Control::collect_minor` / `collect_due`.
+* `Gc::store(holder, slot, v)`, `Gc::barrier(holder, v)`, `Gc::barrier_holder(holder)` (they existed, empty): under
+  `copy_gen` all three are "if `holder` is OLD and not DIRTY: set DIRTY, push it".  Holder-centric, as koruby's: the
+  barrier may run **before or after** the store, any number of stores later, as long as no collection comes in between.
+* `GcLang::WRITE_BARRIERS` (false by default): the language promises that every store of a reference into a heap object,
+  or into memory that object's `scan_edges` visits, is covered by one of the three calls or by `keep_remembered`.
+* The default build pays nothing: the barrier of the other backends is an empty inline function, and the additions are
+  defaulted trait items (the per-function disassembly of the default `libsaruby.so` is compared in the trial README).
+
+**Stand-in** (`WRITE_BARRIERS = false`, saruby today; also `ARO_GC_REMEMBER_ALL`): the remembered set is not trusted and
+each minor scans **every old object** (old pages and the non-moving space) as a root.  Correct without any barrier, and
+the oracle for the barrier work: with the barriers in, "precise remembered set" must give what "everything old is a
+root" gives (the toy tests do this comparison with random stores; saruby will with t/hand).  Cost: a minor is
+O(young survivors + all old objects scanned), not O(young survivors + remembered); old objects are not copied or
+finalized, so it is still cheaper than a `copy` collection of the same heap, but it grows with the heap.  Dead old
+objects are scanned too until a major frees them, so they keep their young referents alive that long.
+
+### 14.6 The saruby side: where references are stored into heap objects
+
+Counts on master 72c5e06, `sample/saruby/src` without the generated files (`bin/gn_store_sites.rb` in the trial;
+textual matches, each a site to look at).  The important fact: since safe_heap.md, **every `&mut` to a payload is made
+by a dozen functions of `heap.rs`** (`body_mut` and the `payload!` macro); the builtins are `forbid(unsafe_code)` and
+cannot make one otherwise.
+
+| kind | how the store is written today | sites | typed API (plan) | hot path cost |
+|---|---|---|---|---|
+| Array elements | `c.ary_mut(v)` / `ary_mut_and` → `&mut AVec` (push, set, splice, sort, ...) | 122 in 19 files; `ary_push` is the hot one | barrier in the accessor (below) | `Array#<<`: + a header load, a 2-bit test, a not-taken branch |
+| Hash entries, default, default_proc | `c.hash_mut(v)` → `&mut RHash` | 28 in 8 files (hash.rs 11) | accessor | `Hash#[]=`: the same, once per call |
+| Object ivars | `c.ivars_mut` / `obj_ivars_mut` → `&mut IvBuf` (6 + 2 in node.def), behind `ivar_set*` (205 calls) | 8 | accessor | ivar set (node_ivar_set's cached path): the same |
+| generic ivars | `vm.gen_ivars` side table, visited by the owner's `scan_edges` | 2 in vm.rs | `gc::barrier_holder(owner)` in `ivar_set_raw` | cold |
+| Env slots (captured locals) | `env_set` / `env_set_unchecked` (node.def's local store into an env; `make_env`) | 6 + 1 | accessor | **the hottest**: a captured-variable store pays the test; a frame's own locals are value-stack slots (roots), no barrier |
+| ClassData tables | `c.class_mut(v)` | 53 in 10 files | accessor | cold; classes are old at birth, so they are remembered often and re-scanned (constants, method tables) |
+| Proc / Block | `proc_data_mut` (13); Block's Values are `Cell`s (5 fields), set through `&` | 13 + cells | accessor; cells → `Member` | cold |
+| Method objects, Range | built at allocation, never written (`method_obj_mut`: 0 sites; Range: constructions only) | 0 | none | |
+| RData payloads | `c.data_mut::<T>()` → `&mut T` (62 sites, 37 `impl RData`); grep finds no `Cell<Value>` / `RefCell` of Values in a payload (`ClassData.ancestors` is a `RefCell` of classes: old to old) | 62 | accessor | cold |
+| whole body | `body_mut_of` (5: Ractor move, objspace) | 5 | accessor | cold |
+| `MethodEntry.body`, `Cref` (3 cells): leaked boxes visited from classes / frames | `Cell::set` through `&` | 4 fields | `Member`, or visit them as roots (`vm.crefs` is one already) | cold |
+| fiber / thread stacks, a context's frames | written as plain memory | — | `keep_remembered()` in the fiber's `visit` | none; the fiber is scanned at every minor |
+| `Vm` tables (36 `Cell<Value>`, 12 `RefCell`), statics, thread_locals | roots | — | none (roots are scanned at every minor) | none |
+| stores through `unsafe` (rt.rs 46, vm.rs 73, node.def 15, heap.rs 38 `unsafe` in all; few are stores) | `(*p).body`, unchecked env / ivar forms | to audit | routed through the accessor's barrier, or an explicit `gc::barrier_holder` with a comment | as the kind |
+| allocation | the body passed to `alloc` | — | none: a new object is young; one from `alloc_fixed` is born remembered | none |
+
+**Making an unbarriered store a compile error.**  Two mechanisms, matching the two ways a store can be written:
+
+1. *Through `&mut`.*  The only makers of `&mut Payload` are `heap.rs`'s accessors, which take the holder.  The barrier
+   goes **into them**: `fn ary_mut(&mut self, v) -> &mut AVec { wb(v); ... }`.  This is sound because the barrier is
+   holder-centric (14.5) and a payload borrow borrows the context, so no GC point — hence no collection — can sit
+   between the barrier and the stores made through that borrow.  Nothing outside heap.rs can skip it: there is no other
+   way to the `&mut` in safe code.  The accessors of payloads without references (`rstring_mut`, `big_mut`) get none.
+2. *Through `&` (interior mutability).*  A `Cell<Value>` inside something a heap object owns can be set with no holder
+   in sight.  Those fields become `Member` (`#[repr(transparent)] struct Member(Cell<Value>)`): `get()` is free, and the
+   only setter is `set(&self, w: Wb<'_>, v)`, where a `Wb` is made only by `c.wb(holder)` — which runs the barrier — and
+   borrows `c`, so it cannot be kept across a GC point.  A Block on the Rust stack (not in a Proc) takes `Wb::root()`.
+   This is ASTro's `ARO_GC_WB_AUDIT` (const fields) in Rust form, and it is the todo's "`Member` 型": a forgotten barrier
+   is a type error, not a test failure.
+
+What the compiler cannot see is covered at run time: `unsafe` stores (the audit above), and a barrier on the **wrong
+holder**.  Both are caught by `VERIFY_WB` (every minor, in the gc_check build, under `SARUBY_GC_STRESS`), which can run
+**while the stand-in is still on** — the barriers are checked before anything relies on them — and by the oracle
+comparison of 14.5.
+
+**Cost.**  The barrier is `load header; and; cmp; jne` on the holder (the header shares a cache line with `klass` /
+`flags`, which every one of these paths has just read).  An accessor-level barrier over-approximates: it also runs for
+borrows that store no reference (`pop`, `clear`, a store of an immediate) and remembers an old holder that then gets
+nothing young (dropped at the next minor after one scan).  Where a measurement says it matters, a second accessor
+without the barrier is added for the provably reference-free operations (`ary_shrink`), and a store into an object
+allocated since the last GC point needs none (it is young; a `Fresh<'_>` handle borrowing `c` can say so in the type).
+Per benchmark numbers come with unit B1; the closure-heavy and array-push benches are the ones to watch.
+
+**Order of conversion** (each a reviewable unit with its own gate):
+
+| unit | change | gate |
+|---|---|---|
+| B0 (this unit) | backend, stand-in, `VERIFY_WB` | toy tests; t/hand under `GC=copy_gen` = default build |
+| B1 | barrier in heap.rs's accessors (Array, Hash, ivars, Env, Class, Proc, Data, whole body) + `gen_ivars`; feature `gc-copy-gen` only | default build's code unchanged; `VERIFY_WB` + stress over t/hand lists what is left; sp4 per benchmark `GC=copy_gen` before / after |
+| B2 | `Member` for Block, MethodEntry.body, Cref; fibers / threads `keep_remembered` | the same; `Cell<Value>` no longer appears in a heap-owned struct (a heap_audit column) |
+| B3 | audit of `unsafe` stores in rt.rs / vm.rs / node.def / heap.rs (baked code included: AOT vs `--plain` under `VERIFY_WB`) | `VERIFY_WB` + stress clean on all t/hand |
+| B4 | `Saruby::WRITE_BARRIERS = true`: the precise remembered set is used | t/hand equal with and without `ARO_GC_REMEMBER_ALL`; stress + PURGE; sp4: minor time per benchmark vs the stand-in |
+| B5 | hot-path trims where B1's numbers ask for them (barrier-free accessors, `Fresh`) | per benchmark, sp4 |
+
+Open points for later units: an old fiber's machine stack still forces the heap walk of 14.2 step 2 until roots are
+precise; classes are old at birth and written often during boot (each write re-remembers them — cheap, but they are
+scanned at the next minor); `koruby`'s young pinned space (ageing non-moving objects) was not copied.

@@ -17,7 +17,9 @@ pub mod pages;
 pub mod stack;
 pub mod mark_sweep;
 pub mod mark_bitmap;
+pub mod arena;
 pub mod copy;
+pub mod copy_gen;
 
 /// One word in every object, owned by the backend (mark / free bits today,
 /// forwarding state for a moving backend).  Only `new()` makes one, so an object
@@ -48,6 +50,9 @@ pub unsafe trait GcLang: Sized {
     /// `visit_roots` calls `RootVisitor::visit_ambiguous`.  A backend that cannot pin
     /// refuses such a binding at compile time.
     const AMBIGUOUS_ROOTS: bool;
+    /// Every store of a reference into a heap object (or what it owns) goes through `Gc::store` or is followed by
+    /// `Gc::barrier` / `Gc::barrier_holder`.  `false`: a generational backend takes every old object for a root.
+    const WRITE_BARRIERS: bool = false;
 
     /// "Is this word a heap reference": the object it designates, `None` for an immediate.
     fn as_object(r: Self::Ref) -> Option<NonNull<Self::Obj>>;
@@ -117,6 +122,10 @@ pub trait RootVisitor<L: GcLang>: EdgeVisitor<L> {
     /// machine stack.  What they designate stays alive and is never moved; the words
     /// themselves are never rewritten.
     fn visit_ambiguous(&mut self, words: &[usize]);
+    /// The object being scanned has references the write barrier does not cover (weak slots it does not visit,
+    /// memory written without the barrier such as a stack): a generational backend scans it at every minor.
+    #[inline(always)]
+    fn keep_remembered(&mut self) {}
 }
 
 /// A heap layout and collection algorithm for the objects of `L`.
@@ -126,6 +135,8 @@ pub trait GcBackend<L: GcLang>: Sized {
     const MOVING: bool;
     /// `RootVisitor::visit_ambiguous` is honoured (referents are pinned).
     const AMBIGUOUS_ROOTS: bool;
+    /// Has generations: `collect_minor` is a real minor collection and `barrier` / `barrier_holder` do something.
+    const GENERATIONAL: bool = false;
 
     fn new() -> Self;
     /// Put `obj` in the heap.  A collection, if one is due, goes through `ctl.collect`
@@ -139,6 +150,10 @@ pub trait GcBackend<L: GcLang>: Sized {
     /// One full collection (called through `Control::collect` only).  `pending` is an
     /// object being allocated and not in the heap yet: its slots are roots.
     fn collect(&mut self, lang: &mut L, pending: Option<&mut L::Obj>);
+    /// One minor collection (through `Control::collect_minor` only).
+    fn collect_minor(&mut self, lang: &mut L, pending: Option<&mut L::Obj>) { self.collect(lang, pending) }
+    /// Should the collection now due be a full one (a generational backend's policy)?
+    fn major_due(&mut self) -> bool { true }
     /// Write barrier: `holder` now refers to `v`.
     #[inline(always)]
     fn barrier(&mut self, _holder: NonNull<L::Obj>, _v: L::Ref) {}
@@ -171,7 +186,7 @@ pub struct Control {
     stress_count: usize,
     disabled: bool,
     collections: usize,
-    minors: usize,             // minor collections that found nothing young (collect_minor)
+    minors: usize,             // minor collections (without generations: those that found nothing young)
     allocated_at_gc: u64,      // HeapStats::allocated when the last collection ended
     time: Duration,
     /// GC::Profiler: one record per collection while Some
@@ -199,6 +214,25 @@ impl Control {
         let t = t0.elapsed();
         self.time += t;
         if let Some(r) = &mut self.profile { r.push(GcRecord { at: t0, time: t, stats: b.stats() }); }
+    }
+
+    /// Run one minor collection of a generational `b` and account for it.
+    pub fn collect_minor<L: GcLang, B: GcBackend<L>>(&mut self, b: &mut B, lang: &mut L, pending: Option<&mut L::Obj>) {
+        let t0 = Instant::now();
+        b.collect_minor(lang, pending);
+        lang.collected();
+        self.collections += 1;
+        self.minors += 1;
+        self.allocated_at_gc = b.stats().allocated;
+        let t = t0.elapsed();
+        self.time += t;
+        if let Some(r) = &mut self.profile { r.push(GcRecord { at: t0, time: t, stats: b.stats() }); }
+    }
+
+    /// The collection an allocation asks for: the backend says whether it is a minor or a full one.
+    #[inline(always)]
+    pub fn collect_due<L: GcLang, B: GcBackend<L>>(&mut self, b: &mut B, lang: &mut L, pending: Option<&mut L::Obj>) {
+        if B::GENERATIONAL && !b.major_due() { self.collect_minor(b, lang, pending) } else { self.collect(b, lang, pending) }
     }
 }
 
@@ -257,7 +291,7 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
             self.ctl.stress_count += 1;
             if self.ctl.stress_count >= self.ctl.stress {
                 self.ctl.stress_count = 0;
-                self.ctl.collect(&mut self.backend, lang, Some(&mut obj));
+                self.ctl.collect_due(&mut self.backend, lang, Some(&mut obj));
             }
         }
         obj
@@ -266,9 +300,10 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     /// Collect now, GC.disable or not.
     pub fn collect(&mut self, lang: &mut L) { self.ctl.collect(&mut self.backend, lang, None) }
 
-    /// A minor collection (young = allocated since the last collection).  No backend has
-    /// generations, so it is a full one, except when nothing is young: then there is nothing to free.
+    /// A minor collection (young = allocated since the last collection).  Without generations
+    /// it is a full one, except when nothing is young: then there is nothing to free.
     pub fn collect_minor(&mut self, lang: &mut L) {
+        if B::GENERATIONAL { return self.ctl.collect_minor(&mut self.backend, lang, None); }
         if self.backend.stats().allocated == self.ctl.allocated_at_gc {
             self.ctl.collections += 1;
             self.ctl.minors += 1;
@@ -286,13 +321,16 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     pub fn set_disabled(&mut self, d: bool) -> bool { std::mem::replace(&mut self.ctl.disabled, d) }
 
     /// Store a reference into a slot of `holder`, with the backend's write barrier.
-    /// Mandatory for every such store once a generational or incremental backend is used;
-    /// today's backends have an empty barrier.
+    /// Mandatory for every such store under a generational backend whose language declares
+    /// `GcLang::WRITE_BARRIERS`; the other backends have an empty barrier.
     #[inline(always)]
     pub fn store(&mut self, holder: NonNull<L::Obj>, slot: &mut L::Ref, v: L::Ref) {
         *slot = v;
         self.backend.barrier(holder, v);
     }
+    /// The barrier alone, for a slot of `holder` already written with `v`.
+    #[inline(always)]
+    pub fn barrier(&mut self, holder: NonNull<L::Obj>, v: L::Ref) { self.backend.barrier(holder, v) }
     /// The barrier alone, for slots of `holder` already written (a bulk copy, a side table).
     #[inline(always)]
     pub fn barrier_holder(&mut self, holder: NonNull<L::Obj>) { self.backend.barrier_holder(holder) }
