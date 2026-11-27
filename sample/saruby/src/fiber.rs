@@ -235,6 +235,8 @@ pub(crate) fn fiber_main(c: &mut Ctx, args: Value, exc: bool) -> ! {
     };
     c.esc = EscKind::None;
     c.frame = std::ptr::null_mut();
+    // feature precise: this fiber again from its root (the `f` above may have moved while the fiber ran)
+    let f = if crate::gc::PRECISE { CUR.get(c) } else { f };
     let root = THREAD_ROOT.get(c);
     let d = fdm(c, f);
     d.done = true;
@@ -374,7 +376,11 @@ pub fn thread_switch_in(c: &mut Ctx, root: Value, inner: Value) -> Result<(), Es
     SCHED.set(c, cur);
     THREAD_ROOT.set(c, root);
     let args = if fd(c, inner).started { NIL } else { std::mem::replace(&mut fdm(c, inner).xfer, NIL) };
-    let r = switch_to(c, cur, inner, args, false);
+    // the outer scheduler / root in slots across the switch (feature precise: a moving collection updates them;
+    // elsewhere the machine-stack scan sees the locals)
+    let (r, sched, troot) = if crate::gc::PRECISE {
+        c.park_low(2, |c, q| { q.set(0, sched); q.set(1, troot); let r = switch_to(c, cur, inner, args, false); (r, q.get(0), q.get(1)) })
+    } else { (switch_to(c, cur, inner, args, false), sched, troot) };
     SCHED.set(c, sched);
     THREAD_ROOT.set(c, troot);
     r.map(|_| ())
@@ -489,6 +495,7 @@ fn f_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 fn enum_feed(c: &mut Ctx, e: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
     let v = c.ary_new_from(args);
     fiber_yield(c, v)?;
+    let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
     let en = c.data_mut::<REnum>(e).expect("an Enumerator");
     let f = std::mem::replace(&mut en.feed, UNDEF);
     Ok(if f == UNDEF { NIL } else { f })
@@ -500,8 +507,22 @@ fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
     let k = c.vm().c_stop_iteration.get();
     let ex = make_exception_rb(c, k, "iteration reached an end");
     ivar_set_raw(c, ex, crate::symbol::intern(b"result"), r);
+    let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
     c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
     Ok(UNDEF)
+}
+/// Feature precise: the Enumerator `e` of the running #next fiber read again from that fiber's Proc (a root): a
+/// Rust local holding it is not updated by a moving collection while the fiber is switched out (the default build's
+/// machine-stack scan pins it; three downcasts per #next cost enum_next 5.6 %).  `e` itself when the block was
+/// called on another fiber.
+#[cold]
+#[inline(never)]
+fn cur_enum(c: &Ctx, e: Value) -> Value {
+    let f = CUR.get(c);
+    let p = fd(c, f).proc_;
+    if !p.is_heap() || !matches!(c.body_of(p), Body::Proc(_)) { return e; }
+    let x = c.proc_data(p).blk.data.get();
+    if c.data::<REnum>(x).is_some_and(|en| en.fiber == f) { x } else { e }
 }
 
 use crate::builtins::enumerator::REnum;

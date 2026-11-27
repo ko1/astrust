@@ -265,6 +265,8 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     check_interrupt(c, me)?;
     let id = blop::submit(c, op, deadline, deadlockable);
     let r = park(c, me, id);
+    // feature precise: this thread again from its root (`me` may have moved while it was switched out)
+    let me = if crate::gc::PRECISE { cur(c) } else { me };
     let out = blop::take(c, id);
     // a notify_one this thread got but will not act on goes to the next waiter
     if r.is_err() || th(c, me).interrupted(c) { if let (Some(Op::Wake(k)), Ok(_)) = &out { pass_on(c, *k); } }
@@ -272,12 +274,16 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     check_interrupt(c, me)?;
     Ok(out)
 }
+/// Feature precise: `me` (the current thread) is read again from CURRENT after every switch (a moving collection may
+/// have moved it; the default build's machine-stack scan pins it).
 fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
     if !is_main(c) {
+        let mut me = me;
         while !blop::is_done(c, id) && !th(c, me).interrupted(c) {
             let r = th_mut(c, me);
             r.blop = Some(id); r.waiting = true;
             crate::fiber::thread_switch_out(c);
+            if crate::gc::PRECISE { me = cur(c); }
             let r = th_mut(c, me);
             r.blop = None; r.waiting = false;
         }
@@ -285,6 +291,7 @@ fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
     }
     th_mut(c, me).waiting = true;
     let r = schedule(c, me, id);
+    let me = if crate::gc::PRECISE { cur(c) } else { me };
     th_mut(c, me).waiting = false;
     r
 }
@@ -292,6 +299,7 @@ fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
 /// engine's pump (the only place the interpreter sleeps) when nobody can run.
 fn schedule(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
     loop {
+        let me = if crate::gc::PRECISE { cur(c) } else { me };
         run_unblocks(c)?;
         if blop::is_done(c, id) || th(c, me).interrupted(c) { return Ok(()); }
         if crate::builtins::process::signals_pending() {
@@ -543,6 +551,7 @@ pub fn poll(c: &mut Ctx) -> Result<(), Esc> {
         if main { blop::pump(c, false); run_pass(c)?; } else { crate::fiber::thread_switch_out(c); }
         slice_start();
     }
+    let me = if crate::gc::PRECISE { cur(c) } else { me };   // feature precise: `me` may have moved while the others ran
     if main && crate::builtins::process::signals_pending() { crate::builtins::process::run_pending_signals(c)?; }
     crate::builtins::misc::run_finalizer_queue(c, crate::builtins::misc::FinAt::Here);
     check_interrupt_at(c, me, false)
@@ -939,6 +948,7 @@ fn th_pass(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
         check_interrupt_at(c, me, false)?;
         crate::fiber::thread_switch_out(c);
     }
+    let me = if crate::gc::PRECISE { cur(c) } else { me };   // feature precise: `me` may have moved while the others ran
     // not a blocking call: :on_blocking interrupts wait (rb_thread_schedule's RUBY_VM_CHECK_INTS)
     check_interrupt_at(c, me, false)?;
     Ok(NIL)
