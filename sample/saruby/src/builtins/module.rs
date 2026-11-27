@@ -14,6 +14,11 @@ pub fn clone_class(c: &mut Ctx, k: Value) -> RV {
     if k == c.vm().c_basic_object.get() { return type_err(c, "can't copy the root class"); }
     let (is_module, sup) = { let cd = c.class(k); (cd.is_module, cd.superclass) };
     let n = if is_module { new_module(c) } else { new_class(c, sup) };
+    // n (new) parked while its singleton class is made
+    c.park(1, |c, p| { p.set(0, n); clone_class_into(c, k, n) })
+}
+fn clone_class_into(c: &mut Ctx, k: Value, n: Value) -> RV {
+    let is_module = c.class(k).is_module;
     if is_module { obj_set_klass(n, obj_klass(k)); }
     // entries are rebuilt for the new owner; plain data and Values are copied (no allocation until written)
     let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter()

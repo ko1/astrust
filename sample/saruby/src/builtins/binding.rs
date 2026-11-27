@@ -184,7 +184,12 @@ pub fn eval_file(c: &Ctx) -> &'static str {
     NAMES.with(|m| *m.borrow_mut().entry(name.clone()).or_insert_with(|| { crate::compile::set_file_enc(&name, crate::object::ENC_BINARY); Box::leak(name.into_boxed_str()) }))
 }
 
+/// bind parked: Kernel#eval's Binding of its caller is new, and compiling allocates
 pub fn eval_in_binding(c: &mut Ctx, bind: Value, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
+    c.park(1, |c, p| { p.set(0, bind); eval_in_binding_p(c, p.slot(0), src, enc, file, line) })
+}
+fn eval_in_binding_p(c: &mut Ctx, bs: &crate::slots::Slot, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
+    let bind = bs.get();
     let b = rbind(c, bind);
     let outer = vec![env_names(&b.names)];
     let (slf, env, cref, me, dc, svar, blk, visi) = (b.self_, b.env, b.cref, b.me, b.dc, (b.svar, b.ret), b.blk, b.visi);
@@ -208,7 +213,7 @@ pub fn eval_in_binding(c: &mut Ctx, bind: Value, src: &[u8], enc: u8, file: &'st
     let r = run_eval_iseq_env(c, is, slf, env, cref, me, visi, &mut new_env, dc, svar, blk);
     // locals the eval introduced stay visible through this Binding
     if is.env_size > 0 && new_env != NIL {
-        let b = rbind_mut(c, bind);
+        let b = rbind_mut(c, bs.get());
         let mut names: Vec<(Sym, u32, u32)> = is.local_names.iter().filter(|x| x.2 >= 0).map(|&(n, _, ei)| (n, 0, ei as u32)).collect();
         for &(n, h, i) in b.names.iter().flatten() { if !names.iter().any(|x| x.0 == n) { names.push((n, h + 1, i)); } }
         b.names = vec![names];
@@ -360,9 +365,10 @@ fn b_receiver(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rbind(c, 
 fn b_eval(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 3)?;
     let src = expect_str(c, a[0])?;
-    let (f, line) = eval_file_line(c, a.get(1).copied(), a.get(2).copied())?;
+    // read before eval_file_line allocates (src may be a #to_str result)
     let bytes = c.str_bytes(src).to_vec();
     let enc = c.str_enc(src);
+    let (f, line) = eval_file_line(c, a.get(1).copied(), a.get(2).copied())?;
     eval_in_binding(c, s, &bytes, enc, f, line)
 }
 /// eval's file and line arguments (StringValue / NUM2INT); no file or nil: "(eval at FILE:LINE)".

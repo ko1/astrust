@@ -102,12 +102,16 @@ fn check_regexp_type(c: &mut Ctx, v: Value) -> RV {
     Ok(r)
 }
 fn re_s_try_convert(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_regexp_type(c, a[0]) }
+/// k.new(s): the source s (new) parked while the Regexp is allocated and initialized
+fn new_regexp(c: &mut Ctx, k: Value, s: Value) -> RV {
+    c.park(1, |c, p| { p.set(0, s); crate::builtins::object::c_new(c, k, &[p.get(0)], Blk::NONE) })
+}
 fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     use crate::builtins::encoding as en;
     let one = a.len() == 1 && is_array(a[0]);
     let n = if one { c.ary_len(a[0]) } else { a.len() };
     let k = c.vm().c_regexp.get();
-    if n == 0 { let s = c.str_new(b"(?!)"); return crate::builtins::object::c_new(c, k, &[s], Blk::NONE); }
+    if n == 0 { let s = c.str_new(b"(?!)"); return new_regexp(c, k, s); }
     // the patterns, copied into an Array and re-read by index from its park (to_str / to_regexp may run Ruby code)
     let keep = if one { let v = c.ary(a[0]).to_vec(); c.ary_new_from(&v) } else { c.ary_new_from(a) };
     if n == 1 {
@@ -118,7 +122,7 @@ fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
             if r != NIL { return Ok(r); }
             let x = c.ary_get(q.get(0), 0);
             let e = re_s_escape(c, NIL, &[x], Blk::NONE)?;
-            crate::builtins::object::c_new(c, k, &[e], Blk::NONE)
+            new_regexp(c, k, e)
         });
     }
     let (mut asciionly, mut fixed, mut incompat): (bool, Option<u8>, Option<u8>) = (false, None, None);
@@ -159,36 +163,52 @@ fn re_s_union(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let enc = incompat.or(fixed).unwrap_or(ENC_BINARY);
     if incompat.is_some() { src = utf8_to_wide(&src, enc); }
     let s = c.str_from_vec_enc(src, enc);
-    crate::builtins::object::c_new(c, k, &[s], Blk::NONE)
+    new_regexp(c, k, s)
 }
 /// The String a match method searches: a Symbol's name, or the to_str of anything else.
+// a Symbol's is its frozen name (rb_sym2str), held by vm.sym_names
 fn subject(c: &mut Ctx, v: Value) -> RV {
-    if v.is_sym() { let b = crate::symbol::sym_bytes(v.as_sym()); return Ok(c.str_new_enc(b, if is_ascii(b) { ENC_ASCII } else { ENC_UTF8 })); }
+    if v.is_sym() { return Ok(crate::builtins::symbol_methods::sym_name_str(c, v)); }
     expect_str(c, v)
+}
+/// f on v's subject; a new one (a #to_str result) parked while f runs
+#[inline]
+fn with_subject<R>(c: &mut Ctx, v: Value, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
+    if is_string(v) { return f(c, v); }
+    if v.is_sym() { let s = crate::builtins::symbol_methods::sym_name_str(c, v); return f(c, s); }
+    with_new_subject(c, v, f)
+}
+#[cold]
+#[inline(never)]
+fn with_new_subject<R>(c: &mut Ctx, v: Value, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
+    c.park(1, |c, p| { let s = subject(c, v)?; p.set(0, s); f(c, s) })
 }
 fn re_match(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if a.is_empty() || a.len() > 2 { return argc_err(c, a.len(), 1, 2); }
     if a[0] == NIL { crate::builtins::svar::set_last_match(c, NIL); return Ok(NIL); }
-    let sv = subject(c, a[0])?;
-    let pos = if a.len() > 1 { let p = crate::builtins::numeric_methods::num_to_long(c, a[1])?; let n = c.str_char_len(sv) as i64; let p = if p < 0 { p + n } else { p }; if p < 0 || p > n { crate::builtins::svar::set_last_match(c, NIL); return Ok(NIL); } c.char_offsets(sv)[p as usize] } else { 0 };
-    let m = search(c, slf, sv, pos, true)?;
+    let m = with_subject(c, a[0], |c, sv| {
+        let pos = if a.len() > 1 { let p = crate::builtins::numeric_methods::num_to_long(c, a[1])?; let n = c.str_char_len(sv) as i64; let p = if p < 0 { p + n } else { p }; if p < 0 || p > n { crate::builtins::svar::set_last_match(c, NIL); return Ok(NIL); } c.char_offsets(sv)[p as usize] } else { 0 };
+        search(c, slf, sv, pos, true)
+    })?;
     if m != NIL && !blk.is_null() { return yield1(c, blk, m); }
     Ok(m)
 }
 fn re_match_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if a.is_empty() || a.len() > 2 { return argc_err(c, a.len(), 1, 2); }
     if a[0] == NIL { return Ok(FALSE); }
-    let sv = subject(c, a[0])?;
-    let pos = if a.len() > 1 { let p = crate::builtins::numeric_methods::num_to_long(c, a[1])?; let n = c.str_char_len(sv) as i64; let p = if p < 0 { p + n } else { p }; if p < 0 || p > n { prepare(c, slf, sv)?; return Ok(FALSE); } c.char_offsets(sv)[p as usize] } else { 0 };
-    Ok(Value::bool(search_timed(c, slf, sv, pos)?.is_some()))
+    with_subject(c, a[0], |c, sv| {
+        let pos = if a.len() > 1 { let p = crate::builtins::numeric_methods::num_to_long(c, a[1])?; let n = c.str_char_len(sv) as i64; let p = if p < 0 { p + n } else { p }; if p < 0 || p > n { prepare(c, slf, sv)?; return Ok(FALSE); } c.char_offsets(sv)[p as usize] } else { 0 };
+        Ok(Value::bool(search_timed(c, slf, sv, pos)?.is_some()))
+    })
 }
 fn re_match_op(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if a[0] == NIL { crate::builtins::svar::set_last_match(c, NIL); return Ok(NIL); }
-    let sv = subject(c, a[0])?;
-    let m = search(c, slf, sv, 0, true)?;
-    if m == NIL { return Ok(NIL); }
-    let off = md(c, m).groups[0].map_or(0, |g| g.0);
-    Ok(Value::fix(byte_to_char(c, sv, off)))
+    with_subject(c, a[0], |c, sv| {
+        let m = search(c, slf, sv, 0, true)?;
+        if m == NIL { return Ok(NIL); }
+        let off = md(c, m).groups[0].map_or(0, |g| g.0);
+        Ok(Value::fix(byte_to_char(c, sv, off)))
+    })
 }
 /// Regexp#~: match against $_.
 fn re_tilde(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
@@ -198,9 +218,8 @@ fn re_tilde(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn re_eqq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let v = a[0];
-    let sv = if is_string(v) { v } else if v.is_sym() { subject(c, v)? } else if v.is_heap() && respond_to(c, v, s::to_str, true) { expect_str(c, v)? } else { return Ok(FALSE) };
-    let m = search(c, slf, sv, 0, true)?;
-    Ok(Value::bool(m != NIL))
+    if !(is_string(v) || v.is_sym() || (v.is_heap() && respond_to(c, v, s::to_str, true))) { return Ok(FALSE); }
+    with_subject(c, v, |c, sv| { let m = search(c, slf, sv, 0, true)?; Ok(Value::bool(m != NIL)) })
 }
 fn re_source(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let r = rxc(c, slf)?;

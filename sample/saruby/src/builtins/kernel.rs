@@ -1724,12 +1724,13 @@ fn k_dir(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
 fn k_eval(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
     check_argc(c, args, 1, 4)?;
     let src = expect_str(c, args[0])?;
+    // read before eval_file_line allocates (src may be a #to_str result)
+    let (srcb, enc) = (c.str_bytes(src).to_vec(), c.str_enc(src));
     let bind = if args.len() > 1 { args[1] } else { NIL };
     if bind != NIL && !crate::builtins::binding::is_binding(c, bind) {
         return type_err(c, format!("wrong argument type {} (expected binding)", class_name_for_err(c, bind)));
     }
     let (file, line) = crate::builtins::binding::eval_file_line(c, args.get(2).copied(), args.get(3).copied())?;
-    let (srcb, enc) = (c.str_bytes(src).to_vec(), c.str_enc(src));
     if bind != NIL { return crate::builtins::binding::eval_in_binding(c, bind, &srcb, enc, file, line); }
     let b = crate::builtins::binding::binding_of_caller(c)?;
     // eval_string_with_cref(self, ...): the receiver (Kernel.eval) is self, the locals are the caller's

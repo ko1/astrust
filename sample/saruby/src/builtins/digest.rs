@@ -303,16 +303,19 @@ fn i_inspect(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
 fn i_equal(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
     let dm = digest_mod(c);
     let inst = const_get_at(c, dm, intern(b"Instance")).unwrap_or(NIL);
-    let (s1, s2) = if is_kind_of(c, a[0], inst) {
-        (i_digest(c, s, &[], b)?, i_digest(c, a[0], &[], b)?)
-    } else {
-        let s1 = i_to_s(c, s, &[], b)?;
-        let s2 = check_str(c, a[0])?;
-        if s2 == NIL { return Ok(FALSE); }
-        (s1, s2)
-    };
-    let (s1, s2) = (expect_str(c, s1)?, expect_str(c, s2)?);
-    Ok(Value::bool(c.str_bytes(s1) == c.str_bytes(s2)))
+    // the first digest parked while the second is made
+    c.park(2, |c, p| {
+        if is_kind_of(c, a[0], inst) {
+            p.set(0, i_digest(c, s, &[], b)?); p.set(1, i_digest(c, a[0], &[], b)?);
+        } else {
+            p.set(0, i_to_s(c, s, &[], b)?);
+            let s2 = check_str(c, a[0])?;
+            if s2 == NIL { return Ok(FALSE); }
+            p.set(1, s2);
+        }
+        p.set(0, expect_str(c, p.get(0))?); p.set(1, expect_str(c, p.get(1))?);
+        Ok(Value::bool(c.str_bytes(p.get(0)) == c.str_bytes(p.get(1))))
+    })
 }
 fn i_digest_length(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     let d = i_digest(c, s, &[], b)?;
