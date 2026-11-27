@@ -474,17 +474,20 @@ cfa!(a_include, a_include_s, |c, a, blk| {
     let fix = t.v(c).is_fixnum() && !crate::rt::redef(crate::rt::R_INT_EQ);
     // a String needle: String elements of another length are unequal without String#==
     let sfix = is_string(t.v(c)) && !crate::rt::redef(crate::rt::R_STR_EQ);
-    while let Some(&x) = c.ary(slf.v(c)).get(i) {
-        let t = t.read(c);
-        if x == t.v() { return Ok(TRUE); }
-        if sfix && is_string(x) && obj_klass(x) == c.vm().c_string.get() {
-            if c.str_len(x) == c.str_len(t.v()) && c.str_eq(x, t.v()) { return Ok(TRUE); }
-            i += 1; continue;
-        }
-        if !(fix && x.is_fixnum()) && rb_eq(c, x, t.v())? { return Ok(TRUE); }
+    loop {
+        // one read of the roots per stretch without a GC point: the scan below calls nothing
+        let (s, t) = (slf.read(c), t.read(c));
+        let x = loop {
+            let Some(&x) = c.ary(s.v()).get(i) else { return Ok(FALSE) };
+            if x == t.v() { return Ok(TRUE); }
+            if sfix && is_string(x) && obj_klass(x) == c.vm().c_string.get() {
+                if c.str_len(x) == c.str_len(t.v()) && c.str_eq(x, t.v()) { return Ok(TRUE); }
+            } else if !(fix && x.is_fixnum()) { break x; }
+            i += 1;
+        };
+        if rb_eq(c, x, t.v())? { return Ok(TRUE); }
         i += 1;
     }
-    Ok(FALSE)
 });
 // rb_ary_delete: the kept elements are compacted inside the receiver (a Vec of them was no root).
 // Precise: p = self and the item; q0 = the last deleted element, q1 = the element being compared.
@@ -712,8 +715,10 @@ pub fn ary_inspect(c: &mut Ctx, slf: impl Rooted) -> RV {
     let r = c.park(1, |c, p| {
         p.set(0, c.str_new_enc(b"[", ENC_BINARY));
         let mut i = 0;
-        while i < c.ary_len(slf.v(c)) {
-            let s2 = inspect_value(c, c.ary_get(slf.v(c), i))?;
+        loop {
+            let s = slf.read(c);
+            if i >= c.ary_len(s.v()) { break; }
+            let s2 = inspect_value(c, c.ary_get(s.v(), i))?;
             let out = p.get(0);
             if i > 0 { c.rstring_mut(out).b.extend_from_slice(b", "); }
             else { let e = c.str_enc(s2); c.rstring_mut(out).set_enc(e); }
@@ -742,8 +747,12 @@ cfa!(a_eq, a_eq_s, |c, a, blk| {
     if !rec_enter(c, slf.v(c), s::eq)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf.v(c)).min(c.ary_len(o.v(c))) { if !rb_eq(c, c.ary_get(slf.v(c), i), c.ary_get(o.v(c), i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf.v(c)) == c.ary_len(o.v(c)))
+        loop {
+            let (s, o) = (slf.read(c), o.read(c));
+            if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+            if !rb_eq(c, c.ary_get(s.v(), i), c.ary_get(o.v(), i))? { return Ok(false); }
+            i += 1;
+        }
     })();
     rec_leave(c, slf.v(c), s::eq);
     Ok(Value::bool(r?))
@@ -758,8 +767,12 @@ cfa!(a_eql, a_eql_s, |c, a, blk| {
     if !rec_enter(c, slf.v(c), s::eql_p)? { return Ok(TRUE); }
     let mut i = 0;
     let r: Result<bool, Esc> = (|| {
-        while i < c.ary_len(slf.v(c)).min(c.ary_len(o.v(c))) { if !rb_eql(c, c.ary_get(slf.v(c), i), c.ary_get(o.v(c), i))? { return Ok(false); } i += 1; }
-        Ok(c.ary_len(slf.v(c)) == c.ary_len(o.v(c)))
+        loop {
+            let (s, o) = (slf.read(c), o.read(c));
+            if i >= c.ary_len(s.v()).min(c.ary_len(o.v())) { return Ok(c.ary_len(s.v()) == c.ary_len(o.v())); }
+            if !rb_eql(c, c.ary_get(s.v(), i), c.ary_get(o.v(), i))? { return Ok(false); }
+            i += 1;
+        }
     })();
     rec_leave(c, slf.v(c), s::eql_p);
     Ok(Value::bool(r?))

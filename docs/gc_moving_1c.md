@@ -71,7 +71,7 @@ one bounds check `with_args` already makes, and **copies nothing**.
 A builtin is written with one macro form and never names its receiver or arguments as `Value`s:
 
 ```rust
-cfa!(a_include, |c, a, blk| {              // a: Args<'_>
+cfa!(a_include, a_include_s, |c, a, blk| {   // a: Args<'_>; the two names: by-value entry, slots entry (section 12)
     let mut i = 0;
     while i < c.ary_len(a.recv().v(c)) {
         let x = c.ary_get(a.recv().v(c), i);
@@ -119,10 +119,8 @@ Better:
 * **A read that cannot go stale.**  `Local<'c>` borrows the context; every GC point takes `&mut Ctx`; so a
   `Local` used after one is E0502 at compile time.  koruby's `KORB_REF_GET` returns a raw word and "re-read
   after anything that may collect" is found by CodeQL and STRESS.
-* **No raw argv.**  `Args` / `Arg` have no public constructor from a pointer; koruby needs CodeQL for
-  "`KORB_REF_AT(&local)`".  A slot reference is a `&Cell<Value>` whose lifetime is checked; `&local_cell`
-  would compile, but only as a `Rooted` that lives no longer than the local, and `gc::rooted` is the one place
-  that makes one.
+* **No raw argv.**  `Arg` has no constructor outside `args.rs`, and `Args` only the one the `cfa!` entries call
+  (`#[doc(hidden)]`; a grep keeps it there); there is no pointer arithmetic to get wrong.
 * **Scopes that cannot leak.**  `Park<'s>` is branded: a slot cannot be used after its scope gave it back
   (koruby: the cursor is popped by returning, and a ref kept past that is a CodeQL / audit matter).
 * **Payload borrows** (`c.ary(v) -> &[Value]`) cannot live across a GC point (safe_heap.md); koruby's
@@ -139,7 +137,12 @@ Cannot:
   `c` mutably borrowed.  (That is the gc-arena redesign: section 14.)
 * "Which call is a GC point" is over-approximated by `&mut Ctx` (`ary_push` kills `Local`s though it never
   collects).  Conservative, never unsound; koruby has `ARO_MAYGC` / `ARO_NOGC` annotations checked by CodeQL.
-* `Fixed` is a claim checked at run time, as koruby's "immortal" is.
+* `Fixed` is a claim checked at run time, as koruby's "immortal" is (the prototype does not check `Fixed::class`
+  yet).
+* `&Cell<Value>` is a `Rooted` wherever the cell lives, so a cell in a Rust local (which no collector visits)
+  passes the type check: koruby's "`KORB_REF_AT(&local)`", which it leaves to CodeQL.  `gc::result_slot` makes
+  such a cell on purpose in the default build.  Closing it needs a slot newtype that only the stack hands out; not
+  in the prototype.
 
 ## 5. Deviations from koruby's form
 
@@ -272,7 +275,7 @@ the converted functions) and the slots form.  Nothing here is claimed before tho
 ## 12. Old and new builtins together
 
 * Registration and `MethodEntry` are untouched: a converted builtin is registered by its by-value entry, like
-  any other.  `cfa!` also records the pair (by-value entry → slots entry); `fill_cc` looks the pair up when it
+  any other.  The file's `init` lists the pairs (`cfa_pairs!`: by-value entry → slots entry); `fill_cc` looks the pair up when it
   fills a call cache (cold) and stores the slots entry in `CallCache.cfunc_s`.
 * An unconverted builtin never has a pair: its path is today's code.
 * Anything else that calls a builtin keeps working through the by-value entry, in every build.
