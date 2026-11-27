@@ -1042,6 +1042,8 @@ pub fn EVAL_node_call_blk<D_recv: Disp, D_args: DispList, H_line: crate::vm::Lin
                 let share = it & IT_SHARE != 0;
                 let np = (it >> 8 & 0xff) as usize;
                 let mut bfr = block_frame(&b, bfp, frp, blk);
+                // self / env live below sp: a collection clears above it, and the loop allocates before its first step
+                c.set_sp(bb, 2);
                 c.frame = if share { &mut bfr.h } else { frp };
                 let a = [if k > 0 { base[2].get() } else { NIL }, if k > 1 { base[3].get() } else { NIL }];
                 let r = iter_loop(c, it, r0, &a[..k.min(2)], &base[1], &mut |c: &mut Ctx, v: &[Value]| {
