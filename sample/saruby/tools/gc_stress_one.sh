@@ -6,11 +6,11 @@
 # Result lines (tab separated: file status rc class detail) go to $GS_RES/<label>.tsv; the 40 last output lines of
 # every failure go to $GS_RES/fail/<label>/<file>.tail; baseline trouble goes to $GS_RES/base.tsv.
 F="$1"
+name=$(basename "$F" .rb)
 [ -e "$GS_RES/ABORT" ] && exit 0
 while [ -e "$GS_RES/PAUSE" ] && [ ! -e "$GS_RES/ABORT" ]; do sleep 5; done   # low memory: wait
 [ -n "$GS_RESUME" ] && grep -qx "$name" "$GS_RES/done.list" 2>/dev/null && exit 0
 ulimit -c 0   # a crashing stress run must not leave a core file
-name=$(basename "$F" .rb)
 W="$GS_WORK/$name"
 R="$W/run"
 rm -rf "${W:?}"
@@ -67,9 +67,9 @@ for v in $GS_VARIANTS; do
   run "$W/s" "$s" "${envarr[@]}" 2>/dev/null; rs=$?
   detail=""
   # ARO_GC_VERIFY_WB=report prints one line per unbarriered edge: count them, then compare the rest
-  nwb=$(grep -c '^VERIFY_WB: ' "$W/s.raw")
+  nwb=$(grep -ac '^VERIFY_WB: ' "$W/s.raw")
   if [[ "$envs" == *ARO_GC_VERIFY_WB=report* ]]; then
-    grep -v '^VERIFY_WB: ' "$W/s.raw" > "$W/s.raw2"; mv "$W/s.raw2" "$W/s.raw"; detail="wb_edges=$nwb"
+    grep -av '^VERIFY_WB: ' "$W/s.raw" > "$W/s.raw2"; mv "$W/s.raw2" "$W/s.raw"; detail="wb_edges=$nwb"
   fi
   norm "$W/s.raw" > "$W/s.n"
   status=same; cls=""
@@ -77,15 +77,15 @@ for v in $GS_VARIANTS; do
     status=slow; cls="timeout ${s}s"
   elif [ "$rs" != "$rb1" ] || ! cmp -s "$W/b1.n" "$W/s.n"; then
     status=fail
-    if grep -q 'a visited slot holds' "$W/s.raw"; then
-      cls="collector abort: $(grep -m1 -o 'a visited slot holds[^,;:]*' "$W/s.raw" | cut -c1-80)"
-    elif grep -q 'VERIFY_WB' "$W/s.raw"; then
+    if grep -aq 'a visited slot holds' "$W/s.raw"; then
+      cls="collector abort: $(grep -a -m1 -o 'a visited slot holds[^,;:]*' "$W/s.raw" | cut -c1-80)"
+    elif grep -aq 'VERIFY_WB' "$W/s.raw"; then
       cls="VERIFY_WB abort"
-    elif grep -q 'panicked at' "$W/s.raw"; then
-      cls="panic: $(grep -m1 -A1 'panicked at' "$W/s.raw" | tail -n 1 | cut -c1-100)"
+    elif grep -aq 'panicked at' "$W/s.raw"; then
+      cls="panic: $(grep -a -m1 -A1 'panicked at' "$W/s.raw" | tail -n 1 | cut -c1-100)"
     elif [ "$rs" -ge 128 ]; then
       case "$rs" in 139) cls="SIGSEGV";; 134) cls="SIGABRT";; 135) cls="SIGBUS";; 132) cls="SIGILL";; 137) cls="SIGKILL (not the timeout)";; *) cls="signal $((rs-128))";; esac
-    elif grep -Eq "$timing_re" "$F"; then
+    elif grep -Eaq "$timing_re" "$F"; then
       cls="depends on GC timing (expected)"
     else
       cls="output differs"
@@ -93,9 +93,9 @@ for v in $GS_VARIANTS; do
     {
       echo "rc=$rs baseline_rc=$rb1 class=$cls"
       echo "--- first differing lines (baseline < / stress >)"
-      diff "$W/b1.n" "$W/s.n" | head -n 10
+      diff -a "$W/b1.n" "$W/s.n" | head -n 10 | cut -c1-300
       echo "--- last 5 lines of the stress output"
-      tail -n 5 "$W/s.raw"
+      tail -n 5 "$W/s.raw" | cut -c1-300
     } > "$GS_RES/fail/$label/$name.tail"
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$rs" "$cls" "$detail" >> "$GS_RES/$label.tsv"
