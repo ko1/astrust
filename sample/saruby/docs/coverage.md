@@ -19,6 +19,15 @@ Each corpus process runs under `prlimit --as=$COV_MEM` (2 GiB) and `COV_SKIP` (d
 that need more; the coverage binary of those two ranges used about 7 GB each.  Children started with a cleared environment write
 `default_*.profraw` into their cwd; delete them from the test dir afterwards.  AOT-baked code and prelude Ruby are not covered.
 
+## Branch coverage
+
+`make COVERAGE=branch` adds `-Zcoverage-options=branch` (unstable; the Makefile sets `RUSTC_BOOTSTRAP=1` for it, so the stable toolchain accepts it)
+and builds into `target-cov-branch/`, copying `cov-branch/saruby` + `cov-branch/libsaruby.so`; `cov/` and `target-cov/` are separate.  A full build takes about 2.5 min.
+`COVERAGE=branch tools/coverage.sh build | hand | spec | report ...` uses that build (the env var picks `cov-branch` and adds branch columns to `report`);
+the llvm-cov export (`*.summary.json` / `*.full.json`) carries the branch records, `bin/branch_table.rb` of the trial `~/ruby/src/trials/2026-11-27-saruby-coverage-branch/` turns them into a per-file table.
+A "branch" is a llvm branch region: each boolean condition of an `if` / `while` / `&&` / `||` counts 2 (true, false); in a 10-line probe `match` arms and `for` loops produced no branch records.
+Do not mix profiles of the `cov` and `cov-branch` builds in one `.profdata` (different binaries).
+
 The trial `~/ruby/src/trials/2026-11-25-saruby-coverage/` has `bin/analyze.rb` (per-file table) and `bin/uncovered.rb`
 (largest uncovered line runs) over the llvm-cov export, and the baseline numbers.
 
