@@ -123,6 +123,11 @@ pub fn alloc_fixed(c: &mut Ctx, klass: Value, body: Body) -> Value {
 /// `v`, just made and referred to only by the caller, in the non-moving space: a node or a cache is to hold
 /// it by address (docs/gc_moving.md 13.4).  Under a moving backend it is copied there once; otherwise `v`.
 /// Not for kinds whose payload holds the object's own address (a Proc's block).
+/// The caller guarantees `v` is fresh: made by an allocation in the same function (str_new_enc, range_new,
+/// big_to_value, regexp_alloc, alloc), nothing but flag setting in between, not yet stored in a slot, frame,
+/// table or handed to Ruby code (rt.rs srb_fstr / srb_regex_lit / srb_dregex / srb_biglit / srb_range_lit /
+/// defined_str, String#-@, marshal interned_str, Symbol#name, Encoding init).  Under gc_check the husk left
+/// behind is poisoned like a dead slot: a stale use faults on its class.
 #[inline(always)]
 pub fn fixed(c: &mut Ctx, v: Value) -> Value {
     #[cfg(feature = "gc-copy")]
@@ -141,11 +146,19 @@ fn to_fixed(c: &mut Ctx, v: Value) -> Value {
     // the husk left behind owns nothing, has no class (ObjectSpace skips it) and no side-table flag
     let (klass, flags) = (obj_klass(v), obj_flags(v));
     let body = std::mem::replace(c.body_mut_of(v), Body::Free(std::ptr::null_mut()));
-    crate::heap::obj_set_klass(v, NIL);
+    crate::heap::obj_set_klass(v, husk_klass());
     crate::heap::obj_clear_flags(v, flags);
     let n = heap(&mut Scope).alloc_fixed(c, move || RObj { klass, flags, gc: GcHeader::new(), body });
     if flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0 { rekey(p.as_ptr() as usize, n.as_ptr() as usize, flags); }
     <Saruby as GcLang>::from_object(n)
+}
+
+// A husk's class: nil, or under gc_check the PROT_NONE poison (scan_edges and each_object skip it).
+#[cfg(feature = "gc-copy")]
+#[inline(always)]
+fn husk_klass() -> Value {
+    #[cfg(feature = "gc_check")] { poison_klass() }
+    #[cfg(not(feature = "gc_check"))] { NIL }
 }
 
 /// `v` keeps its address from now on (a node, a cache or a table holds it by address).
@@ -256,7 +269,11 @@ pub fn reachable_from(c: &mut Ctx, v: Value) -> Vec<Value> {
 /// Iterate live objects (ObjectSpace.each_object).  `f` must not allocate objects.
 pub fn each_object(mut f: impl FnMut(Value)) {
     // SAFETY: the backend enumerates allocated objects
+    #[cfg(not(all(feature = "gc-copy", feature = "gc_check")))]
     heap(&mut Scope).each_object(|p| f(unsafe { Value::from_ptr(p.as_ptr()) }));
+    // gc::fixed's husks (their class is the poison) are left out
+    #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+    heap(&mut Scope).each_object(|p| { let v = <Saruby as GcLang>::from_object(p); if obj_klass(v) != poison_klass() { f(v) } });
 }
 
 /// Values held by thread_locals (docs/gc_moving.md 3).  Out of line and in this file, not vm.rs: placed
@@ -424,6 +441,9 @@ unsafe impl GcLang for Saruby {
 
     #[inline(always)]
     fn scan_edges<V: RootVisitor<Self>>(&mut self, o: &mut RObj, v: &mut V) {
+        // a gc::fixed husk a stack word still points at: nothing to visit
+        #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+        if o.klass == poison_klass() { return; }
         v.visit(&mut o.klass);
         if o.flags & (FL_EXIVAR | FL_WEAK_KEYS | FL_WEAK_VALS) != 0 && rare_edges(o, v) { return; }
         scan_body(&mut o.body, v);
