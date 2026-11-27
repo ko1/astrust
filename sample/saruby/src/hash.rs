@@ -7,6 +7,8 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
 use crate::heap::no_legacy_hn::*;
 use crate::array::*;
+use crate::args::Rooted;
+use crate::slots::Slot;
 use crate::symbol::s;
 use crate::value::*;
 use crate::vm::*;
@@ -198,26 +200,29 @@ pub fn ruby_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> {
 }
 /// A table hash computed here (whose #hash is it >> 2), or what a Ruby #hash returned.
 enum Hv { Raw(u64), Ruby(u64) }
-fn hash_of(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
+/// hash_of where no Ruby code runs (an immediate, String, Float, Bignum, Kernel#hash); None: it has to call.
+#[inline]
+fn hash_of_quick(c: &Ctx, k: Value) -> Option<u64> {
     if k.is_fixnum() || k.is_sym() || !k.is_heap() {
-        if k.is_flonum() { let f = k.flonum_val(); return Ok(Hv::Raw(mix(if f == 0.0 { 0 } else { f.to_bits() }))); }
-        return Ok(Hv::Raw(mix(k.raw())));
+        if k.is_flonum() { let f = k.flonum_val(); return Some(mix(if f == 0.0 { 0 } else { f.to_bits() })); }
+        return Some(mix(k.raw()));
     }
-    if is_string(k) { return Ok(Hv::Raw(c.str_hash(k))); }
-    if is_float(k) { let f = float_val(k); return Ok(Hv::Raw(mix(if f == 0.0 { 0 } else { f.to_bits() }))); }
-    if is_bignum(k) { return Ok(Hv::Raw(big_hash(c, k))); }
+    if is_string(k) { return Some(c.str_hash(k)); }
+    if is_float(k) { let f = float_val(k); return Some(mix(if f == 0.0 { 0 } else { f.to_bits() })); }
+    if is_bignum(k) { return Some(big_hash(c, k)); }
+    if kernel_hash(c, k) { return Some(identity_hash(k)); }
+    None
+}
+fn hash_of(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
+    if let Some(h) = hash_of_quick(c, k) { return Ok(Hv::Raw(h)); }
     hash_of_obj(c, k)
 }
+fn kernel_hash(c: &Ctx, k: Value) -> bool { matches!(c.method_entry(class_of(k), s::hash), Some(me) if std::ptr::eq(me, c.vm().ids.kernel_hash.get())) }
 /// hash_of for other objects (#hash), out of line: its frame stays off the String / immediate path.
 #[inline(never)]
 fn hash_of_obj(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
-    let (kernel, array) = match c.method_entry(class_of(k), s::hash) {
-        Some(me) => (std::ptr::eq(me, c.vm().ids.kernel_hash.get()),
-            matches!(me.kind, MKind::Cfunc(f, _) if f as *const () as usize == crate::builtins::array_methods::a_hash as *const () as usize)),
-        None => (false, false),
-    };
-    if kernel { return Ok(Hv::Raw(identity_hash(k))); }
-    if is_array(k) && array { return Ok(Hv::Raw(ary_hash(c, k)?)); }
+    let array = matches!(c.method_entry(class_of(k), s::hash), Some(me) if matches!(me.kind, MKind::Cfunc(f, _) if f as *const () as usize == crate::builtins::array_methods::a_hash as *const () as usize));
+    if is_array(k) && array { return Ok(Hv::Raw(crate::args::rooted(c, k, |c, r| ary_hash_r(c, r))?)); }
     let r = funcall(c, k, s::hash, &[], std::ptr::null())?;
     if r.is_fixnum() { return Ok(Hv::Ruby(r.as_fix() as u64)); }
     if is_bignum(r) { return Ok(Hv::Raw(big_hash(c, r))); }
@@ -229,13 +234,14 @@ fn hash_of_obj(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
     type_err(c, format!("no implicit conversion of {} into Integer", crate::builtins::kernel::class_name_for_err(c, r)))
 }
 /// Array#hash over the elements' #hash values; a recursive array hashes by its length alone.
-pub fn ary_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> {
-    let n = c.ary_len(k);
+pub fn ary_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> { crate::args::rooted(c, k, |c, r| ary_hash_r(c, r)) }
+pub fn ary_hash_r(c: &mut Ctx, k: impl Rooted) -> Result<u64, Esc> {
+    let n = c.ary_len(k.v(c));
     let start: u64 = 0x345678 ^ n as u64;
-    hash_outer(c, k, crate::astrust::hash_merge(start, 0x41727261), |c| {
+    hash_outer_r(c, k, crate::astrust::hash_merge(start, 0x41727261), |c| {
         let mut h = start;
         let mut i = 0;
-        while i < c.ary_len(k) { let x = c.ary_get(k, i); h = crate::astrust::hash_merge(h, ruby_hash(c, x)?); i += 1; }
+        while i < c.ary_len(k.v(c)) { let x = c.ary_get(k.v(c), i); h = crate::astrust::hash_merge(h, ruby_hash(c, x)?); i += 1; }
         Ok(h)
     })
 }
@@ -246,52 +252,109 @@ thread_local! {
 /// rb_exec_recursive_outer for #hash of `v`: a recursion met anywhere inside makes the outermost
 /// call answer `rec`, so equal recursive structures hash alike.
 pub fn hash_outer(c: &mut Ctx, v: Value, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
-    if !crate::builtins::kernel::rec_enter(c, v, s::hash)? { HASH_RECURSED.with(|r| r.set(true)); return Ok(rec); }
+    crate::args::rooted(c, v, |c, r| hash_outer_r(c, r, rec, f))
+}
+pub fn hash_outer_r(c: &mut Ctx, v: impl Rooted, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
+    if !crate::builtins::kernel::rec_enter(c, v.v(c), s::hash)? { HASH_RECURSED.with(|r| r.set(true)); return Ok(rec); }
     let d = HASH_DEPTH.with(|x| { let d = x.get(); x.set(d + 1); d });
     let r = f(c);
     HASH_DEPTH.with(|x| x.set(d));
-    crate::builtins::kernel::rec_leave(c, v, s::hash);
+    crate::builtins::kernel::rec_leave(c, v.v(c), s::hash);
     if d == 0 && HASH_RECURSED.with(|x| x.replace(false)) { return r.map(|_| rec); }
     r
 }
 
+/// key_eql where no Ruby code runs; None: it has to call #eql?.
+#[inline]
+fn key_eql_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
+    if a == b { return Some(true); }
+    if !a.is_heap() {
+        if a.is_flonum() && is_float(b) { return Some(a.flonum_val() == float_val(b)); }
+        return Some(false);
+    }
+    if is_string(a) { return Some(is_string(b) && c.str_eq(a, b)); }
+    if is_float(a) { return Some(is_float(b) && float_val(a) == float_val(b)); }
+    if is_bignum(a) && b.is_heap() { return Some(is_bignum(b) && c.big(a) == c.big(b)); }
+    None
+}
 /// Ruby `eql?`.
 pub fn key_eql(c: &mut Ctx, a: Value, b: Value) -> Result<bool, Esc> {
-    if a == b { return Ok(true); }
-    if !a.is_heap() {
-        if a.is_flonum() && is_float(b) { return Ok(a.flonum_val() == float_val(b)); }
-        return Ok(false);
-    }
-    if is_string(a) { return Ok(is_string(b) && c.str_eq(a, b)); }
-    if is_float(a) { return Ok(is_float(b) && float_val(a) == float_val(b)); }
-    if is_bignum(a) && b.is_heap() { return Ok(is_bignum(b) && c.big(a) == c.big(b)); }
+    if let Some(r) = key_eql_quick(c, a, b) { return Ok(r); }
     let r = funcall(c, a, s::eql_p, &[b], std::ptr::null())?;
     Ok(r.truthy())
 }
 
+/// The table hash of a non-immediate key where no Ruby code runs; None: #hash has to be called.
+#[inline]
+fn table_hash_quick(c: &Ctx, hv: Value, k: Value) -> Option<u64> {
+    if c.hash(hv).identity { Some(identity_hash(k)) } else { hash_of_quick(c, k) }
+}
+/// Lookup of key k with hash code hc where no Ruby code runs; None: a key's #eql? has to be called.
+#[inline]
+fn lookup_quick(c: &Ctx, hv: Value, k: Value, hc: u64) -> Option<Option<usize>> {
+    let h = c.hash(hv);
+    let mut st = 0;
+    loop {
+        match h.probe(k, hc, &mut st) {
+            Probe::Found(i) => return Some(Some(i)),
+            Probe::Miss => return Some(None),
+            Probe::Ask(i, key) => if key_eql_quick(c, k, key)? { return Some(Some(i)) },
+        }
+    }
+}
+/// Entry index of key k where no Ruby code runs; None: it has to call (hash_lookup_r).
+#[inline]
+fn lookup_nogc(c: &Ctx, hv: Value, k: Value) -> Option<Option<usize>> {
+    if imm_key(k) { return Some(c.hash(hv).find_imm(k)); }
+    lookup_quick(c, hv, k, table_hash_quick(c, hv, k)?)
+}
+/// `f` with `a` and `b` in slots.
+#[inline]
+fn root2<R>(c: &mut Ctx, a: Value, b: Value, f: impl FnOnce(&mut Ctx, &Slot, &Slot) -> Result<R, Esc>) -> Result<R, Esc> {
+    c.park(2, |c, q| { q.set(0, a); q.set(1, b); f(c, q.slot(0), q.slot(1)) })
+}
+#[inline]
+fn root3<R>(c: &mut Ctx, a: Value, b: Value, d: Value, f: impl FnOnce(&mut Ctx, &Slot, &Slot, &Slot) -> Result<R, Esc>) -> Result<R, Esc> {
+    c.park(3, |c, q| { q.set(0, a); q.set(1, b); q.set(2, d); f(c, q.slot(0), q.slot(1), q.slot(2)) })
+}
+
 /// Entry index of key k.
 pub fn hash_lookup(c: &mut Ctx, hv: Value, k: Value) -> Result<Option<usize>, Esc> {
-    if imm_key(k) { return Ok(c.hash(hv).find_imm(k)); }
-    let hc = if c.hash(hv).identity { identity_hash(k) } else { key_hash(c, k)? };
+    if let Some(r) = lookup_nogc(c, hv, k) { return Ok(r); }
+    root2(c, hv, k, |c, h, k| hash_lookup_r(c, h, k))
+}
+/// hash_lookup on roots: a key's #hash / #eql? may collect.
+pub fn hash_lookup_r(c: &mut Ctx, hv: impl Rooted, k: impl Rooted) -> Result<Option<usize>, Esc> {
+    if imm_key(k.v(c)) { return Ok(c.hash(hv.v(c)).find_imm(k.v(c))); }
+    let hc = if c.hash(hv.v(c)).identity { identity_hash(k.v(c)) } else { key_hash(c, k.v(c))? };
     lookup_with_hash(c, hv, k, hc)
 }
 
-fn lookup_with_hash(c: &mut Ctx, hv: Value, k: Value, hc: u64) -> Result<Option<usize>, Esc> {
-    let mut st = 0;
-    loop {
-        // one borrow up to the next key that has to be asked; `eql?` is Ruby code and may change the table
-        let h = c.hash(hv);
-        let (i, key) = match h.probe(k, hc, &mut st) { Probe::Found(i) => return Ok(Some(i)), Probe::Miss => return Ok(None), Probe::Ask(i, key) => (i, key) };
-        let shape = (h.entries.len(), h.index.len());
-        let eq = key_eql(c, k, key)?;
-        let h = c.hash(hv);
-        let moved = (h.entries.len(), h.index.len()) != shape || h.entries[i].key != key;
-        if moved { st = 0; } else if eq { return Ok(Some(i)); }
-    }
+fn lookup_with_hash(c: &mut Ctx, hv: impl Rooted, k: impl Rooted, hc: u64) -> Result<Option<usize>, Esc> {
+    if let Some(r) = lookup_quick(c, hv.v(c), k.v(c), hc) { return Ok(r); }
+    // the key asked parked: a move changes its address, not its identity
+    c.park(1, |c, q| {
+        let mut st = 0;
+        loop {
+            // one borrow up to the next key that has to be asked; `eql?` is Ruby code and may change the table
+            let h = c.hash(hv.v(c));
+            let (i, key) = match h.probe(k.v(c), hc, &mut st) { Probe::Found(i) => return Ok(Some(i)), Probe::Miss => return Ok(None), Probe::Ask(i, key) => (i, key) };
+            let shape = (h.entries.len(), h.index.len());
+            q.set(0, key);
+            let eq = key_eql(c, k.v(c), key)?;
+            let h = c.hash(hv.v(c));
+            let moved = (h.entries.len(), h.index.len()) != shape || h.entries[i].key != q.get(0);
+            if moved { st = 0; } else if eq { return Ok(Some(i)); }
+        }
+    })
 }
 
 pub fn hash_get_opt(c: &mut Ctx, h: Value, k: Value) -> Result<Option<Value>, Esc> {
-    Ok(hash_lookup(c, h, k)?.map(|i| c.hash(h).entries[i].val))
+    if let Some(r) = lookup_nogc(c, h, k) { return Ok(r.map(|i| c.hash(h).entries[i].val)); }
+    root2(c, h, k, |c, h, k| hash_get_opt_r(c, h, k))
+}
+pub fn hash_get_opt_r(c: &mut Ctx, h: impl Rooted, k: impl Rooted) -> Result<Option<Value>, Esc> {
+    Ok(hash_lookup_r(c, h, k)?.map(|i| c.hash(h.v(c)).entries[i].val))
 }
 
 /// rb_hash_default_value: a redefined #default is called, the builtin one is read here.
@@ -322,39 +385,55 @@ pub fn hash_aref_at(c: &mut Ctx, h: Value, k: Value, line: impl AtLine) -> RV {
 fn hash_aref_rest(c: &mut Ctx, h: Value, k: Value) -> RV {
     // ar_lookup: an empty small table answers without the key's #hash
     let r = c.hash(h);
-    let found = if imm_key(k) || r.live == 0 && r.index.is_empty() { None } else { hash_lookup(c, h, k)? };
+    let found = if imm_key(k) || r.live == 0 && r.index.is_empty() { None } else {
+        match lookup_nogc(c, h, k) { Some(f) => f, None => return root2(c, h, k, |c, h, k| hash_aref_r(c, h, k)) }
+    };
     match found {
         Some(i) => Ok(c.hash(h).entries[i].val),
         None => hash_default_value(c, h, k),
     }
 }
+/// hash_aref_rest where the key's #hash / #eql? run.
+#[cold]
+#[inline(never)]
+fn hash_aref_r(c: &mut Ctx, h: &Slot, k: &Slot) -> RV {
+    match hash_lookup_r(c, h, k)? {
+        Some(i) => Ok(c.hash(h.get()).entries[i].val),
+        None => hash_default_value(c, h.get(), k.get()),
+    }
+}
 
 #[inline]
-pub fn hash_aset(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> { hash_aset_at(c, h, k, v, ()) }
+pub fn hash_aset(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> { hash_aset_at(c, h, k, v, ()).map(|_| ()) }
 
-/// Hash#[]=: `line` is stored before it raises or Ruby code can run; an immediate key needs neither.
+/// Hash#[]=, answering v (read again where something collected): `line` is stored before it raises or Ruby
+/// code can run; an immediate key needs neither.
 #[inline]
-pub fn hash_aset_at(c: &mut Ctx, h: Value, k: Value, v: Value, line: impl AtLine) -> Result<(), Esc> {
-    if imm_key(k) && obj_flags(h) & FL_FROZEN == 0 && set_imm(c, h, k, v) { return Ok(()); }
+pub fn hash_aset_at(c: &mut Ctx, h: Value, k: Value, v: Value, line: impl AtLine) -> RV {
+    if imm_key(k) && obj_flags(h) & FL_FROZEN == 0 && set_imm(c, h, k, v) { return Ok(v); }
     line.at(c);
     hash_aset_rest(c, h, k, v)
 }
-fn hash_aset_rest(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
+fn hash_aset_rest(c: &mut Ctx, h: Value, k: Value, v: Value) -> RV {
     if obj_flags(h) & FL_FROZEN != 0 { return Err(raise_frozen(c, h)); }
-    if crate::gc::PRECISE && is_string(k) { return hash_aset_str_kept(c, h, k, v); }
-    let k = if is_string(k) { str_key(c, h, k) } else { k };
-    hash_set(c, h, k, v)
+    if is_string(k) && obj_flags(k) & FL_FROZEN == 0 && !c.hash(h).identity {
+        // a String's hash and eql? call nothing: only the frozen copy of a new key allocates
+        let hc = c.str_hash(k);
+        match lookup_quick(c, h, k, hc) {
+            Some(Some(i)) => { c.hash_mut(h).entries[i].val = v; return Ok(v); }
+            Some(None) => return root2(c, h, v, |c, h, v| {
+                let d = str_key_copy(c, k);
+                hash_insert_new(c, h.get(), d, v.get(), hc)?;
+                Ok(v.get())
+            }),
+            None => {}
+        }
+    }
+    hash_set_v(c, h, k, v)
 }
-/// Feature precise: the Hash and the value parked while a String key's frozen copy is made.
-#[cold]
+/// The frozen copy a String key is stored as (rb_hash_key_str).
 #[inline(never)]
-fn hash_aset_str_kept(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
-    c.park(2, |c, q| { q.set(0, h); q.set(1, v); let k = str_key(c, h, k); hash_set(c, q.get(0), k, q.get(1)) })
-}
-/// A String key is stored as a frozen copy (unless frozen already, or compared by identity).
-#[inline(never)]
-fn str_key(c: &mut Ctx, h: Value, k: Value) -> Value {
-    if obj_flags(k) & FL_FROZEN != 0 || c.hash(h).identity { return k; }
+fn str_key_copy(c: &mut Ctx, k: Value) -> Value {
     let r = c.rstring(k);
     let (b, enc) = (r.b.to_vec(), r.enc());
     let d = c.str_from_vec_enc(b, enc);
@@ -363,30 +442,37 @@ fn str_key(c: &mut Ctx, h: Value, k: Value) -> Value {
 }
 
 /// Insert without key dup / frozen check.
-pub fn hash_set(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
-    let hc = if imm_key(k) {
-        if set_imm(c, h, k, v) { return Ok(()); }
-        mix(k.raw())
-    } else {
-        if crate::gc::PRECISE && !c.hash(h).identity { return hash_set_kept(c, h, k, v); }
-        let hc = if c.hash(h).identity { identity_hash(k) } else { key_hash(c, k)? };
-        if let Some(i) = lookup_with_hash(c, h, k, hc)? { c.hash_mut(h).entries[i].val = v; return Ok(()); }
-        hc
-    };
-    hash_insert_new(c, h, k, v, hc)
+pub fn hash_set(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> { hash_set_v(c, h, k, v).map(|_| ()) }
+/// hash_set answering v, read again where something collected.
+#[inline]
+fn hash_set_v(c: &mut Ctx, h: Value, k: Value, v: Value) -> RV {
+    if imm_key(k) {
+        if set_imm(c, h, k, v) { return Ok(v); }
+        hash_insert_new(c, h, k, v, mix(k.raw()))?;
+        return Ok(v);
+    }
+    if let Some(hc) = table_hash_quick(c, h, k) {
+        match lookup_quick(c, h, k, hc) {
+            Some(Some(i)) => { c.hash_mut(h).entries[i].val = v; return Ok(v); }
+            Some(None) => { hash_insert_new(c, h, k, v, hc)?; return Ok(v); }
+            None => {}
+        }
+    }
+    root3(c, h, k, v, |c, h, k, v| hash_set_r(c, h, k, v))
 }
-/// Feature precise: h / k / v parked while #hash and #eql? of the key run.
+/// hash_set on roots: the key's #hash and #eql? run (and collect).
 #[cold]
 #[inline(never)]
-fn hash_set_kept(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<(), Esc> {
-    c.park(3, |c, q| {
-        q.set(0, h); q.set(1, k); q.set(2, v);
-        let hc = key_hash(c, k)?;
-        let (h, k, v) = (q.get(0), q.get(1), q.get(2));
-        if let Some(i) = lookup_with_hash(c, h, k, hc)? { c.hash_mut(q.get(0)).entries[i].val = q.get(2); return Ok(()); }
-        hash_insert_new(c, q.get(0), q.get(1), v, hc)
-    })
+pub fn hash_set_r(c: &mut Ctx, h: impl Rooted, k: impl Rooted, v: impl Rooted) -> RV {
+    let hc = if c.hash(h.v(c)).identity { identity_hash(k.v(c)) } else { key_hash(c, k.v(c))? };
+    match lookup_with_hash(c, h, k, hc)? {
+        Some(i) => set_val(c, h.v(c), i, v.v(c)),
+        None => hash_insert_new(c, h.v(c), k.v(c), v.v(c), hc)?,
+    }
+    Ok(v.v(c))
 }
+#[inline(always)]
+fn set_val(c: &mut Ctx, h: Value, i: usize, v: Value) { c.hash_mut(h).entries[i].val = v; }
 #[inline(always)]
 fn hash_insert_new(c: &mut Ctx, h: Value, k: Value, v: Value, hc: u64) -> Result<(), Esc> {
     let r = c.hash_mut(h);
@@ -407,91 +493,99 @@ fn set_imm(c: &mut Ctx, h: Value, k: Value, v: Value) -> bool {
 
 /// rb_hash_add_new_element: insert k unless present (k hashed once); true if inserted.
 pub fn hash_add_new(c: &mut Ctx, h: Value, k: Value, v: Value) -> Result<bool, Esc> {
-    let hc = if imm_key(k) {
-        if c.hash(h).find_imm(k).is_some() { return Ok(false); }
-        mix(k.raw())
-    } else {
-        let hc = if c.hash(h).identity { identity_hash(k) } else { key_hash(c, k)? };
+    let quick = if imm_key(k) { Some(mix(k.raw())) } else { table_hash_quick(c, h, k) };
+    if let Some(hc) = quick {
+        if let Some(found) = lookup_quick(c, h, k, hc) {
+            if found.is_some() { return Ok(false); }
+            hash_insert_new(c, h, k, v, hc)?;
+            return Ok(true);
+        }
+    }
+    root3(c, h, k, v, |c, h, k, v| {
+        let hc = if c.hash(h.get()).identity { identity_hash(k.get()) } else { key_hash(c, k.get())? };
         if lookup_with_hash(c, h, k, hc)?.is_some() { return Ok(false); }
-        hc
-    };
-    let r = c.hash_mut(h);
-    if r.iter_lev != 0 { return err(c, c.vm().c_runtime_error.get(), "can't add a new key into hash during iteration"); }
-    if r.insert_new(k, v, hc) % 64 == 0 { c.malloc_increase(64 * 24); }
-    Ok(true)
+        hash_insert_new(c, h.get(), k.get(), v.get(), hc)?;
+        Ok(true)
+    })
 }
 
 /// rb_enum_tally_up: k hashed once, its count + 1 (no key copy); an existing count must be an Integer.
 pub fn hash_tally_up(c: &mut Ctx, h: Value, k: Value) -> Result<(), Esc> {
-    let (found, hc) = if imm_key(k) { (c.hash(h).find_imm(k), mix(k.raw())) } else {
-        let hc = if c.hash(h).identity { identity_hash(k) } else { key_hash(c, k)? };
-        (lookup_with_hash(c, h, k, hc)?, hc)
-    };
-    if let Some(i) = found {
-        let n = c.hash(h).entries[i].val;
-        // tally_up: FIXNUM_MAX itself fails its Check_Type(T_BIGNUM), as in CRuby
-        let at_max = crate::heap::is_bignum(n) && c.big(n).to_i64() == Some(FIXNUM_MAX);
-        let n1 = if n.is_fixnum() && n.as_fix() < FIXNUM_MAX { Value::fix(n.as_fix() + 1) } else if crate::heap::is_bignum(n) && !at_max {
-            let b = c.big(n).add(&crate::bignum::BigInt::from_i64(1));
-            c.big_to_value(b)
-        } else {
-            return type_err(c, format!("wrong argument type {} (expected Integer)", crate::builtins::kernel::class_name_for_err(c, n)));
+    root2(c, h, k, |c, h, k| {
+        let (found, hc) = if imm_key(k.get()) { (c.hash(h.get()).find_imm(k.get()), mix(k.get().raw())) } else {
+            let hc = if c.hash(h.get()).identity { identity_hash(k.get()) } else { key_hash(c, k.get())? };
+            (lookup_with_hash(c, h, k, hc)?, hc)
         };
-        // no Ruby code ran since the lookup: slot i is still k's
-        c.hash_mut(h).entries[i].val = n1;
-        return Ok(());
-    }
-    let r = c.hash_mut(h);
-    if r.iter_lev != 0 { return err(c, c.vm().c_runtime_error.get(), "can't add a new key into hash during iteration"); }
-    if r.insert_new(k, Value::fix(1), hc) % 64 == 0 { c.malloc_increase(64 * 24); }
-    Ok(())
+        if let Some(i) = found {
+            let n = c.hash(h.get()).entries[i].val;
+            // tally_up: FIXNUM_MAX itself fails its Check_Type(T_BIGNUM), as in CRuby
+            let at_max = crate::heap::is_bignum(n) && c.big(n).to_i64() == Some(FIXNUM_MAX);
+            let n1 = if n.is_fixnum() && n.as_fix() < FIXNUM_MAX { Value::fix(n.as_fix() + 1) } else if crate::heap::is_bignum(n) && !at_max {
+                let b = c.big(n).add(&crate::bignum::BigInt::from_i64(1));
+                c.big_to_value(b)
+            } else {
+                return type_err(c, format!("wrong argument type {} (expected Integer)", crate::builtins::kernel::class_name_for_err(c, n)));
+            };
+            // no Ruby code ran since the lookup: slot i is still k's
+            set_val(c, h.get(), i, n1);
+            return Ok(());
+        }
+        hash_insert_new(c, h.get(), k.get(), Value::fix(1), hc)
+    })
 }
 
 /// `dst[k] = v` for each entry of `src`, slot by slot: hashing a key runs Ruby code, which may
 /// change `src`, so its pairs are never copied out to an unrooted Vec first.
 pub fn hash_copy_entries(c: &mut Ctx, dst: Value, src: Value) -> Result<(), Esc> {
-    let mut i = 0;
-    while let Some((k, v)) = c.hash_entry_at(src, i) {
-        if k != UNDEF { hash_aset(c, dst, k, v)?; }
-        i += 1;
-    }
-    Ok(())
+    root2(c, dst, src, |c, dst, src| {
+        let mut i = 0;
+        while let Some((k, v)) = c.hash_entry_at(src.get(), i) {
+            if k != UNDEF { hash_aset(c, dst.get(), k, v)?; }
+            i += 1;
+        }
+        Ok(())
+    })
 }
 
 
 pub fn hash_delete(c: &mut Ctx, h: Value, k: Value) -> Result<Option<Value>, Esc> {
-    match hash_lookup(c, h, k)? {
-        Some(i) => {
-            let r = c.hash_mut(h);
-            let v = r.remove_slot(i);
-            if r.live != 0 && r.entries.len() > r.live * 2 + 16 { r.rebuild_index(); }
-            Ok(Some(v))
-        }
-        None => Ok(None),
+    match lookup_nogc(c, h, k) {
+        Some(found) => Ok(hash_delete_found(c, h, found)),
+        None => root2(c, h, k, |c, h, k| { let f = hash_lookup_r(c, h, k)?; Ok(hash_delete_found(c, h.get(), f)) }),
     }
+}
+fn hash_delete_found(c: &mut Ctx, h: Value, found: Option<usize>) -> Option<Value> {
+    let i = found?;
+    let r = c.hash_mut(h);
+    let v = r.remove_slot(i);
+    if r.live != 0 && r.entries.len() > r.live * 2 + 16 { r.rebuild_index(); }
+    Some(v)
 }
 
 pub fn hash_rehash(c: &mut Ctx, h: Value) -> Result<(), Esc> {
     if c.hash_iterating(h) { return err(c, c.vm().c_runtime_error.get(), "rehash during iteration"); }
     // the pairs move to a Ruby Array: `hash` of a key is Ruby code, and the emptied table roots nothing
-    let flat: Vec<Value> = c.hash(h).entries.iter().filter(|e| e.key != UNDEF).flat_map(|e| [e.key, e.val]).collect();
-    let keep = c.ary_from_vec(flat);
-    c.hash_clear(h);
-    let mut i = 0;
-    while i + 1 < c.ary_len(keep) {
-        let (k, v) = (c.ary_get(keep, i), c.ary_get(keep, i + 1));
-        hash_set(c, h, k, v)?;
-        i += 2;
-    }
-    Ok(())
+    root2(c, h, NIL, |c, h, keep| {
+        let flat: Vec<Value> = c.hash(h.get()).entries.iter().filter(|e| e.key != UNDEF).flat_map(|e| [e.key, e.val]).collect();
+        keep.set(c.ary_from_vec(flat));
+        c.hash_clear(h.get());
+        let mut i = 0;
+        while i + 1 < c.ary_len(keep.get()) {
+            let (k, v) = (c.ary_get(keep.get(), i), c.ary_get(keep.get(), i + 1));
+            hash_set(c, h.get(), k, v)?;
+            i += 2;
+        }
+        Ok(())
+    })
 }
 
-pub fn hash_to_a(c: &mut Ctx, h: Value) -> RV {
+pub fn hash_to_a(c: &mut Ctx, h: Value) -> RV { crate::args::rooted(c, h, |c, h| hash_to_a_r(c, h)) }
+pub fn hash_to_a_r(c: &mut Ctx, h: impl Rooted) -> RV {
     // the result parked while the pairs are made
     c.park(1, |c, p| {
-        p.set(0, c.ary_new_capa(c.hash_len(h)));
+        p.set(0, c.ary_new_capa(c.hash_len(h.v(c))));
         let mut i = 0;
-        while let Some((k, v)) = c.hash_entry_at(h, i) {
+        while let Some((k, v)) = c.hash_entry_at(h.v(c), i) {
             if k != UNDEF { let pr = c.ary_new_from(&[k, v]); c.ary_push(p.get(0), pr); }
             i += 1;
         }
@@ -504,12 +598,13 @@ pub fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if is_hash(v) { return Ok(Some(v)); }
     if !crate::rt::conv_target(v) { return Ok(None); }
     // rb_check_hash_type: to_hash through rb_check_funcall; nil is "not convertible"
+    let cls = real_class_of(c, v);
     let r = if crate::string::mm_redef() { crate::string::check_funcall(c, v, s::to_hash)? }
         else if respond_to(c, v, s::to_hash, true) { Some(funcall(c, v, s::to_hash, &[], std::ptr::null())?) } else { None };
     match r {
         None => Ok(None),
         Some(r) if r == NIL => Ok(None),
         Some(r) if is_hash(r) => Ok(Some(r)),
-        Some(r) => { let cls = class_path(c, real_class_of(c, v)); type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, real_class_of(c, r)))) }
+        Some(r) => { let rc = real_class_of(c, r); let cls = class_path(c, cls); type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc))) }
     }
 }
