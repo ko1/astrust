@@ -8,6 +8,8 @@ preload_store/
 /sample/saruby/work/
 /sample/saruby/target-cov/
 /sample/saruby/cov/
+/sample/saruby/target-cov-branch/
+/sample/saruby/cov-branch/
 /sample/saruby/test/regex/target/
 /sample/saruby/.features
 /.claude/
