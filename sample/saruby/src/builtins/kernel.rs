@@ -424,31 +424,32 @@ fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
 // ---- raise ------------------------------------------------------------------------------
 
 /// rb_make_exception: the arguments are positional (a keyword Hash goes to #exception as is).
+/// `args` may be a copy (k_raise's Vec): it is parked before the first GC point.
 pub fn make_exception_from_args(c: &mut Ctx, args: &[Value]) -> RV {
-    if args.len() > 3 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..3)", args.len())); }
-    let e = match args.len() {
-        0 => {
-            if c.errinfo != NIL { c.errinfo }
-            else { make_exception(c, c.vm().c_runtime_error.get(), "unhandled exception") }
-        }
-        1 if is_string(args[0]) => {
+    let n = args.len();
+    if n > 3 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..3)", n)); }
+    if n == 0 {
+        return Ok(if c.errinfo != NIL { c.errinfo } else { make_exception(c, c.vm().c_runtime_error.get(), "unhandled exception") });
+    }
+    // parked: 0..n = the arguments, 3 = the exception
+    c.park(4, |c, p| {
+        for (i, &v) in args.iter().enumerate() { p.set(i, v); }
+        if n == 1 && is_string(p.get(0)) {
             let e = new_object(c, c.vm().c_runtime_error.get());
-            ivar_set_raw(c, e, s::mesg, args[0]);
-            e
+            ivar_set_raw(c, e, s::mesg, p.get(0));
+            return Ok(e);
         }
-        _ => {
-            let k = args[0];
-            if !respond_to(c, k, s::exception, true) { return type_err(c, "exception class/object expected"); }
-            let e = funcall(c, k, s::exception, &args[1..args.len().min(2)], std::ptr::null())?;
-            if !is_exception(c, e) { return type_err(c, "exception object expected"); }
-            // rb_check_backtrace: nil leaves the backtrace to raise
-            if args.len() >= 3 && (args[2] != NIL || user_set_backtrace(c, e)) {
-                funcall(c, e, intern(b"set_backtrace"), &args[2..3], std::ptr::null())?;
-            }
-            e
+        if !respond_to(c, p.get(0), s::exception, true) { return type_err(c, "exception class/object expected"); }
+        let e = if n == 1 { funcall(c, p.get(0), s::exception, &[], std::ptr::null())? }
+                else { funcall(c, p.get(0), s::exception, &[p.get(1)], std::ptr::null())? };
+        if !is_exception(c, e) { return type_err(c, "exception object expected"); }
+        p.set(3, e);
+        // rb_check_backtrace: nil leaves the backtrace to raise
+        if n >= 3 && (p.get(2) != NIL || user_set_backtrace(c, e)) {
+            funcall(c, p.get(3), intern(b"set_backtrace"), &[p.get(2)], std::ptr::null())?;
         }
-    };
-    Ok(e)
+        Ok(p.get(3))
+    })
 }
 
 /// extract_raise_opts: `cause:` taken out of a trailing keyword Hash (UNDEF: not given).
