@@ -935,8 +935,8 @@ pub fn make_block(c: &mut Ctx, is: &'static Iseq, fp: Fp) -> Block {
     let f = unsafe { &*c.frame };
     let tag = c.next_serial();
     Block {
-        kind: BlockKind::Iseq(is), data: std::cell::Cell::new(NIL), self_: std::cell::Cell::new(fp[0].get()), env: std::cell::Cell::new(fp[1].get()), me: f.me, outer_blk: f.blk,
-        cref: f.cref(), home_id: f.id, tag, proc_val: std::cell::Cell::new(UNDEF), defined_class: std::cell::Cell::new(f.defined_class()),
+        kind: BlockKind::Iseq(is), data: crate::heap::Member::new(NIL), self_: crate::heap::Member::new(fp[0].get()), env: crate::heap::Member::new(fp[1].get()), me: f.me, outer_blk: f.blk,
+        cref: f.cref(), home_id: f.id, tag, proc_val: crate::heap::Member::new(UNDEF), defined_class: crate::heap::Member::new(f.defined_class()),
     }
 }
 

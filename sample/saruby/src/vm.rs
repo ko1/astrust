@@ -1,6 +1,6 @@
 // VM core: execution context, frames, blocks, methods, classes, calls, exceptions.
 #![allow(clippy::missing_safety_doc)]
-use crate::heap::{obj_flags, obj_klass, obj_set_flags, obj_set_klass};
+use crate::heap::{obj_flags, obj_klass, obj_set_flags, obj_set_klass, Member};
 use crate::gc::{EdgeVisitor, Saruby, RootVisitor};
 use crate::node::{NodePtr, DispatchFn};
 use crate::object::*;
@@ -119,25 +119,27 @@ impl BlkArg for &Block { #[inline(always)] fn ptr(self) -> *const Block { self }
 #[derive(Clone, Copy)]
 pub enum BlockKind { Iseq(*const Iseq), Sym(Sym), Method, Cfunc(CBlockFn), Proc }
 
-/// Value fields are Cells: the collector updates them through the shared pointers frames hold (Frame.blk).
+/// Value fields are Members: the collector updates them through the shared pointers frames hold (Frame.blk).
+/// A Block is heap-owned only as ProcData.blk, written through proc_data_mut (barriered); elsewhere it is on a
+/// machine stack (main's: a root; a fiber's: the Fiber is kept remembered).  A store through `&` needs a `Wb`.
 pub struct Block {
     pub kind: BlockKind,
-    pub data: Cell<Value>,   // Method: the Method object; Cfunc: its data; Proc: the Proc (NIL otherwise)
-    pub self_: Cell<Value>,
-    pub env: Cell<Value>,
+    pub data: Member,   // Method: the Method object; Cfunc: its data; Proc: the Proc (NIL otherwise)
+    pub self_: Member,
+    pub env: Member,
     pub me: *const MethodEntry,
     pub outer_blk: *const Block,
     pub cref: *const Cref,
     pub home_id: u64,
     pub tag: u64,
-    pub proc_val: Cell<Value>,
-    pub defined_class: Cell<Value>,
+    pub proc_val: Member,
+    pub defined_class: Member,
 }
 impl Clone for Block {
     /// A bitwise copy, as when Block was Copy: field by field, LLVM no longer copies it with wide moves (closures +2-4 %).
     #[inline(always)]
     fn clone(&self) -> Block {
-        // SAFETY: no drop glue; every field is plain data or a Cell of a Copy Value (what Cell::get reads); single-threaded
+        // SAFETY: no drop glue; every field is plain data or a Member (a Cell of a Copy Value: what Cell::get reads); single-threaded
         unsafe { std::ptr::read(self) }
     }
 }
@@ -147,8 +149,8 @@ const _: () = assert!(!std::mem::needs_drop::<Block>());
 impl Block {
     pub fn cfunc(c: &mut Ctx, f: CBlockFn, data: Value) -> Block {
         let tag = c.next_serial();
-        Block { kind: BlockKind::Cfunc(f), data: Cell::new(data), self_: Cell::new(NIL), env: Cell::new(NIL), me: std::ptr::null(), outer_blk: std::ptr::null(),
-                cref: std::ptr::null(), home_id: 0, tag, proc_val: Cell::new(UNDEF), defined_class: Cell::new(NIL) }
+        Block { kind: BlockKind::Cfunc(f), data: Member::new(data), self_: Member::new(NIL), env: Member::new(NIL), me: std::ptr::null(), outer_blk: std::ptr::null(),
+                cref: std::ptr::null(), home_id: 0, tag, proc_val: Member::new(UNDEF), defined_class: Member::new(NIL) }
     }
     /// A Cfunc block that runs `outer` (the builtin's own block): `f` gets it as its last argument.
     pub fn cfunc_for(c: &mut Ctx, f: CBlockFn, data: Value, outer: impl BlkArg) -> Block {
@@ -170,34 +172,49 @@ pub const VISI_MODFUNC: u8 = 3;
 #[derive(Clone, Copy)]
 pub enum MKind { Iseq(*const Iseq), Cfunc(CFunc, i32), AttrReader(Sym), AttrWriter(Sym), Bmethod, Undef, ZSuper }
 
-/// `body`: a Bmethod's Proc (NIL otherwise), a Cell so the collector updates it through a shared reference.
-/// `owner` / `orig_owner` are classes, which do not move.
-pub struct MethodEntry { pub name: Sym, pub owner: Value, pub visi: u8, pub kind: MKind, pub orig_owner: Value, pub cref: *const Cref, pub body: Cell<Value> }
+/// `body`: a Bmethod's Proc (NIL otherwise), a Member so the collector updates it through a shared reference.
+/// It is written only before the entry is published (a class table's insert, which barriers the class): its
+/// setters pass that class's `Wb`.  `owner` / `orig_owner` are classes, which do not move.
+pub struct MethodEntry { pub name: Sym, pub owner: Value, pub visi: u8, pub kind: MKind, pub orig_owner: Value, pub cref: *const Cref, pub body: MeBody }
+/// MethodEntry.body: given when the entry is made; no setter outside this file, and the one here restores a parked
+/// copy (the same Proc) in an entry not yet published.
+#[repr(transparent)]
+pub struct MeBody(Member);
+impl MeBody {
+    #[inline(always)] pub const fn new(v: Value) -> MeBody { MeBody(Member::new(v)) }
+    #[inline(always)] pub fn get(&self) -> Value { self.0.get() }
+    #[inline(always)] fn restore_parked(&self, w: crate::heap::Wb<'_>, v: Value) { self.0.set_wb(w, v) }
+}
 impl MethodEntry {
     /// A copy for another owner (alias, visibility change, class dup ...): kind, cref and body carried over.
     pub fn derive(&self, owner: Value, visi: u8, orig_owner: Value) -> MethodEntry {
-        MethodEntry { name: self.name, owner, visi, kind: self.kind, orig_owner, cref: self.cref, body: Cell::new(self.body.get()) }
+        MethodEntry { name: self.name, owner, visi, kind: self.kind, orig_owner, cref: self.cref, body: MeBody::new(self.body.get()) }
     }
     /// The Proc of a Bmethod entry.
     #[inline] pub fn bmethod(&self) -> Option<Value> { matches!(self.kind, MKind::Bmethod).then(|| self.body.get()) }
 }
 
 pub fn new_me(name: Sym, owner: Value, visi: u8, kind: MKind) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref: std::ptr::null(), body: Cell::new(NIL) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref: std::ptr::null(), body: MeBody::new(NIL) }))
 }
 pub fn new_me_cref(name: Sym, owner: Value, visi: u8, kind: MKind, cref: *const Cref) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref, body: Cell::new(NIL) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref, body: MeBody::new(NIL) }))
+}
+/// new_me_cref with a body (Refinement#import_methods' copies).
+pub fn new_me_cref_body(name: Sym, owner: Value, visi: u8, kind: MKind, cref: *const Cref, body: Value) -> *const MethodEntry {
+    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref, body: MeBody::new(body) }))
 }
 /// A define_method entry whose body is Proc `p`.
 pub fn new_bmethod_me(name: Sym, owner: Value, visi: u8, p: Value) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind: MKind::Bmethod, orig_owner: owner, cref: std::ptr::null(), body: Cell::new(p) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind: MKind::Bmethod, orig_owner: owner, cref: std::ptr::null(), body: MeBody::new(p) }))
 }
 
 // ---- lexical scope -------------------------------------------------------------------------
 
 /// def_target: where a `def` in this scope defines (instance_eval / class_exec's target; NIL: klass).
-/// Value fields are Cells: written in place (refinements) and by the GC through shared references.
-pub struct Cref { pub klass: Cell<Value>, pub prev: *const Cref, pub refinements: Cell<Value>, pub def_target: Cell<Value> }
+/// Value fields are Cells: written in place (refinements) and by the GC through shared references.  No barrier:
+/// every Cref is in vm.crefs, a root of each minor; `_rooted` keeps construction in this file, where it is pushed.
+pub struct Cref { pub klass: Cell<Value>, pub prev: *const Cref, pub refinements: Cell<Value>, pub def_target: Cell<Value>, _rooted: () }   // wb-audit: a root (vm.crefs)
 
 pub fn new_cref(klass: Value, prev: *const Cref) -> *const Cref { new_cref_target(klass, prev, NIL) }
 /// instance_eval(String) on an object that had no singleton class pushes its class, with the object as
@@ -211,7 +228,7 @@ pub fn cref_klass(c: &Ctx, cr: &Cref) -> Value {
     if c.class(k).is_singleton && c.class(k).attached == o { k } else { cr.klass.get() }
 }
 pub fn new_cref_target(klass: Value, prev: *const Cref, def_target: Value) -> *const Cref {
-    let p = Box::into_raw(Box::new(Cref { klass: Cell::new(klass), prev, refinements: Cell::new(NIL), def_target: Cell::new(def_target) })) as *const Cref;
+    let p = Box::into_raw(Box::new(Cref { klass: Cell::new(klass), prev, refinements: Cell::new(NIL), def_target: Cell::new(def_target), _rooted: () })) as *const Cref;
     vm().crefs.borrow_mut().push(p);
     p
 }
@@ -222,7 +239,7 @@ pub fn cref_with_def_target(c: &Ctx, cur: *const Cref, t: Value) -> *const Cref 
     let found = vm().crefs.borrow().iter().rev().copied().find(|&p| c.cref_ref(p).is_some_and(|x|
         x.def_target.get() == t && x.klass.get() == klass && std::ptr::eq(x.prev, prev) && x.refinements.get() == refinements));
     if let Some(p) = found { return p; }
-    let p = Box::into_raw(Box::new(Cref { klass: Cell::new(klass), prev, refinements: Cell::new(refinements), def_target: Cell::new(t) })) as *const Cref;
+    let p = Box::into_raw(Box::new(Cref { klass: Cell::new(klass), prev, refinements: Cell::new(refinements), def_target: Cell::new(t), _rooted: () })) as *const Cref;
     vm().crefs.borrow_mut().push(p);
     p
 }
@@ -957,7 +974,7 @@ pub fn define_user_method(c: &mut Ctx, klass: Value, name: Sym, me: *const Metho
         let _ = c.park(1, |c, p| {
             p.set(0, body);
             let r = warn_opt_redefinition(c, klass, name, me);
-            if let Some(m) = c.me_ref(me) { m.body.set(p.get(0)); }
+            if let Some(m) = c.me_ref(me) { m.body.restore_parked(c.wb(klass), p.get(0)); }
             r
         });
     }
@@ -2806,7 +2823,7 @@ pub fn invoke_untraced_raw(c: &mut Ctx, me: *const MethodEntry, recv: Value, bas
 // out of line: inlined into invoke_untraced's callers it changed call_slow's register allocation (+2 instructions per call)
 #[inline(never)]
 fn invoke_bmethod(c: &mut Ctx, me: *const MethodEntry, p: Value, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
-    let fr_blk = c.proc_data(p).blk.clone();
+    let mut fr_blk = c.proc_data(p).blk.clone();
     fr_blk.self_.set(recv);
     let args = to_vec(&base[2..2 + argc as usize]);
     invoke_block_full(c, &fr_blk, &args, blk, recv, true, me, flags & CF_KW != 0)
@@ -3153,7 +3170,7 @@ pub fn block_to_proc_raw(c: &mut Ctx, blk: *const Block) -> RV {
     pd.blk.outer_blk = outer;
     let p = c.alloc_with(vm().c_proc.get(), move || Body::Proc(pd));
     c.proc_data_mut(p).blk.proc_val.set(p);
-    b.proc_val.set(p);
+    b.proc_val.set_wb(crate::heap::Wb::no_holder(), p);   // wb-audit: proc_val was UNDEF, so not a Proc's block
     Ok(p)
 }
 
@@ -3244,7 +3261,7 @@ pub fn yield_with_self_raw(c: &mut Ctx, blk: *const Block, args: &[Value], self_
 /// yield_with_self passing `kw` on (instance_exec / class_exec: the running cfunc's kw_given).
 pub fn yield_with_self_kw(c: &mut Ctx, blk: impl BlkArg, args: &[Value], self_: Value, defined_class: Value, kw: bool) -> RV {
     let b = unsafe { &*blk.ptr() };
-    let b2 = b.clone();
+    let mut b2 = b.clone();
     b2.self_.set(self_);
     if defined_class != NIL { b2.defined_class.set(defined_class); }
     invoke_block_full(c, &b2, args, std::ptr::null(), self_, false, std::ptr::null(), kw)
@@ -3484,15 +3501,14 @@ pub fn visit_me<V: EdgeVisitor<Saruby> + ?Sized>(m: &mut V, me: *const MethodEnt
     let me = unsafe { &*me };
     // classes do not move (docs/gc_moving.md 4): marked through copies
     for o in [me.owner, me.orig_owner] { let mut v = o; m.visit(&mut v); debug_assert!(v == o, "a class moved"); }
-    let mut p = me.body.get();
-    if p != NIL { m.visit(&mut p); me.body.set(p); }
+    me.body.0.visit_unless(m, NIL);
 }
 
 /// Through a shared reference: the Value fields are Cells (a frame's block is borrowed by its caller meanwhile).
 pub fn visit_block<V: EdgeVisitor<Saruby> + ?Sized>(m: &mut V, b: &Block) {
-    for f in [&b.self_, &b.env, &b.proc_val, &b.defined_class, &b.data] { let mut v = f.get(); m.visit(&mut v); f.set(v); }
+    for f in [&b.self_, &b.env, &b.proc_val, &b.defined_class, &b.data] { f.visit(m); }
     // SAFETY: a frame's or a Proc's block points at its outer block while it can run (H4)
-    if let Some(ob) = unsafe { b.outer_blk.as_ref() } { let mut v = ob.proc_val.get(); if v != UNDEF { m.visit(&mut v); ob.proc_val.set(v); } }
+    if let Some(ob) = unsafe { b.outer_blk.as_ref() } { ob.proc_val.visit_unless(m, UNDEF); }
     if !b.me.is_null() { visit_me(m, b.me); }
 }
 

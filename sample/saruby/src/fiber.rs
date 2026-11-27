@@ -81,6 +81,10 @@ impl RData for FiberData {
     fn visit(&mut self, m: &mut crate::gc::Visitor) {
         for v in [&mut self.proc_, &mut self.xfer, &mut self.prev, &mut self.resuming, &mut self.storage, &mut self.locals, &mut self.owner] { m.visit(v); }
         if let Some(c) = &mut self.ctx {
+            // its stacks are written without barriers; running too (a minor then skips them, and the fiber must
+            // not leave the remembered set before it suspends)
+            #[cfg(feature = "gc-copy-gen")]
+            m.keep_remembered();
             if c.ptr() != crate::vm::scan_ctx() {
                 visit_ctx(m, c.get());
                 // docs/gc_moving.md 12.2 (the running context is cleared by vm::visit_roots)

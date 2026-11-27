@@ -57,7 +57,56 @@ files.each do |f|
   end
   statics = src.scan(/\bstatic\s+mut\s+\w+\s*:/).size
   rows << [rel, c, uns, converted ? true : (body_only ? :body : false), raw.include?('#![forbid(unsafe_code)]'), helpers, statics]
+  # a store into a Block with no holder: on a machine stack only, said on the line (vm.rs / rt.rs)
+  raw.each_line.with_index(1) do |l, i|
+    next unless l.sub(%r{//.*}, '') =~ /\bno_holder\(\)/ && rel != 'src/heap.rs'
+    bad << "#{rel}:#{i}: Wb::no_holder outside vm.rs / rt.rs or without `// wb-audit:`" unless %w[src/vm.rs src/rt.rs].include?(rel) && l.include?('// wb-audit:')
+  end
 end
+
+# heap-owned types (Body payloads, RData impls, Block, MethodEntry, and what their definitions name, transitively):
+# a Value in a Cell / RefCell there could be written through `&` without the barrier (docs/gc_moving.md 14.6, B2)
+defs = Hash.new { |h, k| h[k] = [] }
+files.each do |f|
+  raw = File.read(f)
+  raw.scan(/^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|type)\s+(\w+)/) do
+    name = $1; start = $~.begin(0); i = raw.index(/[{(;]/, $~.end(0))
+    next unless i
+    j = i; d = 0
+    if raw[i] != ';'
+      while (ch = raw[j])
+        d += 1 if '{(['.include?(ch); d -= 1 if '})]'.include?(ch)
+        j += 1
+        break if d == 0
+      end
+    end
+    defs[name] << [f.sub(ROOT + '/', ''), raw[start...j], raw[0...start].count("\n") + 1]
+  end
+end
+todo = %w[IvBuf ClassData RString AVec RHash BigInt ProcData EnvVals MethodObj Block MethodEntry]
+files.each { |f| File.read(f).scan(/impl\s+RData\s+for\s+(\w+)/) { todo << $1 } }
+owned = []
+# not followed: the barriered wrapper itself, and the value stacks (a context's: a root, or a fiber's: the Fiber is
+# kept remembered, fiber.rs) — memory written without barriers by design
+NOT_HEAP = %w[Member Slot Stack Stk StackRef Sp Fp FpHead Ctx Frame]
+until todo.empty?
+  n = todo.shift
+  next if owned.include?(n) || !defs.key?(n) || NOT_HEAP.include?(n)
+  owned << n
+  defs[n].each { |_, d, _| d.sub(/\A[^{(]*/, '').scan(/\b[A-Z]\w*/) { todo << $& } }
+end
+heap_cells = []
+owned.each do |n|
+  defs[n].each do |rel, d, line0|
+    d.each_line.with_index do |l, k|
+      next if File.readlines(File.join(ROOT, rel))[line0 + k - 1].include?('// wb-audit:')
+      l = l.sub(/\A.*?\b(?:struct|enum|type)\s+\w+/, '') if k == 0   # the type's own name
+      heap_cells << "#{rel}:#{line0 + k}: #{n}" if l.sub(%r{//.*}, '') =~ /\bCell<\s*(Option<\s*)?Value\b|RefCell<.*\bValue\b|[\[<]Slot\b|\*const Slot\b/
+    end
+  end
+end
+bad.concat(heap_cells.map { "#{_1}: a Value in a Cell of a heap-owned type (Member, or `// wb-audit:` why not)" })
+puts "heap Cell<Value>: #{heap_cells.size} (in #{owned.size} heap-owned types)"
 
 heads = COLS.keys
 sep = md ? ' | ' : ' '
