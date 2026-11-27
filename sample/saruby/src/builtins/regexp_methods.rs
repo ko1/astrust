@@ -15,6 +15,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::gc::{kept, result_slot};
 
 fn byte_to_char(c: &Ctx, sv: Value, off: usize) -> i64 {
     use crate::builtins::encoding as en;
@@ -337,7 +338,7 @@ fn group_index_strict(c: &mut Ctx, m: Value, k: Value) -> Result<usize, Esc> {
     Ok(i as usize)
 }
 fn md_aref(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?;
-    if a.len() == 2 || is_range(a[0]) { return c.park(1, |c, q| { q.set(0, md_to_a(c, slf, &[], Blk::NONE)?); crate::builtins::array_methods::ary_aref(c, q.get(0), a) }); }
+    if a.len() == 2 || is_range(a[0]) { return result_slot(c, |c, s| { let all = md_to_a(c, slf, &[], Blk::NONE)?; s.set(all); crate::builtins::array_methods::ary_aref(c, all, a) }); }
     match group_index(c, slf, a[0])? { Some(i) => Ok(nth_match(c, slf, i as i64)), None => Ok(NIL) }
 }
 fn md_match(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let i = group_index_strict(c, slf, a[0])?; Ok(nth_match(c, slf, i as i64)) }
@@ -359,17 +360,19 @@ fn md_captures(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { match_gro
 fn md_named_captures(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
     let symk = match kw_arg(c, a) { Some(hh) => crate::hash::hash_get_opt(c, hh, sym_value("symbolize_names"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
     let names = rregexp(c, md(c, slf).regexp).and_then(|r| r.re.as_ref()).map(|r| r.names()).unwrap_or_default();
-    // parked: 0 the Hash, 1 the group's value while its key is made
-    c.park(2, |c, q| {
-        q.set(0, c.hash_new());
+    // slots (parks under feature precise): the Hash, the group's value while its key is made
+    result_slot(c, |c, sh| result_slot(c, |c, sv| {
+        let h = c.hash_new();
+        sh.set(h);
         for (n, idx) in names {
-            q.set(1, NIL);
-            for &i in idx.iter() { let x = nth_match(c, slf, i as i64); if x != NIL { q.set(1, x); } }
+            let mut v = NIL;
+            sv.set(NIL);
+            for &i in idx.iter() { let x = nth_match(c, slf, i as i64); if x != NIL { v = x; sv.set(x); } }
             let k = if symk { Value::sym(intern(n.as_bytes())) } else { c.str_new(n.as_bytes()) };
-            crate::hash::hash_set(c, q.get(0), k, q.get(1))?;
+            crate::hash::hash_set(c, kept(sh, h), k, kept(sv, v))?;
         }
-        Ok(q.get(0))
-    })
+        Ok(kept(sh, h))
+    }))
 }
 fn md_names(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { let r = md(c, slf).regexp; if r == NIL { return Ok(c.ary_new()); } re_names(c, r, a, b) }
 /// Character offset of an end (0: begin, 1: end) of group a[0].
@@ -397,26 +400,28 @@ fn md_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix
 fn md_string(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(md(c, slf).str) }
 fn md_regexp(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(md(c, slf).regexp) }
 fn md_values_at(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    // parked: 0 every group, 1 the result
-    c.park(2, |c, q| {
-        q.set(0, md_to_a(c, slf, &[], b)?);
-        q.set(1, c.ary_new());
+    // slots (parks under feature precise): every group, the result
+    result_slot(c, |c, sa| result_slot(c, |c, so| {
+        let all = md_to_a(c, slf, &[], b)?;
+        sa.set(all);
+        let out = c.ary_new();
+        so.set(out);
         for &k in a {
             if k.is_sym() || is_string(k) {
                 let i = group_index(c, slf, k)?.unwrap_or(0);
                 let v = nth_match(c, slf, i as i64);
-                c.ary_push(q.get(1), v);
+                c.ary_push(kept(so, out), v);
             } else if is_range(k) {
-                let part = crate::builtins::array_methods::a_values_at(c, q.get(0), &[k], b)?;
+                let part = crate::builtins::array_methods::a_values_at(c, kept(sa, all), &[k], b)?;
                 let items = c.ary(part).to_vec();
-                for v in items { c.ary_push(q.get(1), v); }
+                for v in items { c.ary_push(kept(so, out), v); }
             } else {
                 let v = match group_index(c, slf, k)? { Some(i) => nth_match(c, slf, i as i64), None => NIL };
-                c.ary_push(q.get(1), v);
+                c.ary_push(kept(so, out), v);
             }
         }
-        Ok(q.get(1))
-    })
+        Ok(kept(so, out))
+    }))
 }
 fn md_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let mut out = String::from("#<MatchData ");
@@ -451,29 +456,31 @@ fn md_hash(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 fn md_deconstruct_keys(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let keys = a[0];
     if keys == NIL {
-        return c.park(2, |c, q| {
-            q.set(1, md_named_captures(c, slf, &[], b)?);
+        return result_slot(c, |c, sn| result_slot(c, |c, so| {
+            let named = md_named_captures(c, slf, &[], b)?;
+            sn.set(named);
             let out = c.hash_new();
-            q.set(0, out);
-            crate::hash::hash_each(c, q.get(1), |c, k, v| { let ks = c.str_to_sym(k); crate::hash::hash_set(c, q.get(0), ks, v) })?;
-            Ok(q.get(0))
-        });
+            so.set(out);
+            crate::hash::hash_each(c, kept(sn, named), |c, k, v| { let ks = c.str_to_sym(k); crate::hash::hash_set(c, kept(so, out), ks, v) })?;
+            Ok(kept(so, out))
+        }));
     }
     if !is_array(keys) { let t = class_path(c, real_class_of(c, keys)); return type_err(c, format!("wrong argument type {} (expected Array)", t)); }
     let ks = c.ary(keys).to_vec();
     let names = rregexp(c, md(c, slf).regexp).and_then(|r| r.re.as_ref()).map(|r| r.names()).unwrap_or_default();
     if ks.len() > names.len() { return Ok(c.hash_new()); }
-    c.park(1, |c, q| {
-        q.set(0, c.hash_new());
+    result_slot(c, |c, so| {
+        let out = c.hash_new();
+        so.set(out);
         for k in ks {
             if !k.is_sym() { let t = class_path(c, real_class_of(c, k)); return type_err(c, format!("wrong argument type {} (expected Symbol)", t)); }
             let nm = crate::symbol::sym_str(k.as_sym());
             if !names.iter().any(|(n, _)| *n == nm) { break; }
             let i = group_index(c, slf, k)?.unwrap_or(0);
             let v = nth_match(c, slf, i as i64);
-            crate::hash::hash_set(c, q.get(0), k, v)?;
+            crate::hash::hash_set(c, kept(so, out), k, v)?;
         }
-        Ok(q.get(0))
+        Ok(kept(so, out))
     })
 }
 
