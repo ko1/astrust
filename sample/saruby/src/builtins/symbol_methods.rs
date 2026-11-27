@@ -45,8 +45,8 @@ fn sym_cmp(_c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 }
 // String's builtin, not a dispatch: Symbol#upcase must not see a user's String#upcase (CRuby)
 fn via_str(c: &mut Ctx, s: Value, f: crate::vm::CFunc, a: &[Value], b: Blk) -> RV {
-    let st = sym_str_v(c, s);
-    f(c, st, a, b)
+    // the name (new) is f's receiver without a staged slot: parked
+    c.park(1, |c, p| { let st = sym_str_v(c, s); p.set(0, st); f(c, st, a, b) })
 }
 fn sym_upcase(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { let r = via_str(c, s, crate::builtins::string_methods::s_upcase, a, b)?; Ok(c.str_to_sym(r)) }
 fn sym_downcase(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { let r = via_str(c, s, crate::builtins::string_methods::s_downcase, a, b)?; Ok(c.str_to_sym(r)) }
@@ -60,8 +60,8 @@ fn sym_match(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { via_str(c, s, c
 fn sym_match_m(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { via_str(c, s, crate::builtins::string_methods::s_match, a, b) }
 fn sym_match_p(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { check_argc(c, a, 1, 2)?; via_str(c, s, crate::builtins::string_methods::s_match_p, a, b) }
 fn sym_empty(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(sym_bytes(s.as_sym()).is_empty())) }
-fn sym_casecmp(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { if !a[0].is_sym() { return Ok(NIL); } let o = sym_str_v(c, a[0]); via_str(c, s, crate::builtins::string_methods::s_casecmp, &[o], b) }
-fn sym_casecmp_p(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { if !a[0].is_sym() { return Ok(NIL); } let o = sym_str_v(c, a[0]); via_str(c, s, crate::builtins::string_methods::s_casecmp_p, &[o], b) }
+fn sym_casecmp(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { if !a[0].is_sym() { return Ok(NIL); } c.park(1, |c, p| { p.set(0, sym_str_v(c, a[0])); via_str(c, s, crate::builtins::string_methods::s_casecmp, &[p.get(0)], b) }) }
+fn sym_casecmp_p(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { if !a[0].is_sym() { return Ok(NIL); } c.park(1, |c, p| { p.set(0, sym_str_v(c, a[0])); via_str(c, s, crate::builtins::string_methods::s_casecmp_p, &[p.get(0)], b) }) }
 fn sym_all(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     let a = c.ary_new();
     for i in 1..crate::symbol::all_count() { c.ary_push(a, Value::sym(Sym(i as u32))); }
