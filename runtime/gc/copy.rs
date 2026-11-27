@@ -239,6 +239,8 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
     pub fn threshold(&self) -> usize { self.threshold }
     /// Pages of the non-moving space now.
     pub fn fixed_pages(&self) -> usize { self.fixed.len() }
+    /// Does `obj` keep its address (the non-moving space, or not in the arena)?
+    pub fn is_fixed(&self, obj: NonNull<L::Obj>) -> bool { self.a.page_of(obj.as_ptr() as usize).is_none_or(|pg| self.a.state[pg] == P_FIXED) }
 
     #[inline(always)]
     fn slot(&self, page: usize, i: usize) -> *mut L::Obj { (self.a.addr(page) + i * Self::SLOT) as *mut L::Obj }

@@ -931,7 +931,7 @@ fn interned_str(c: &mut Ctx, v: Value) -> Value {
     let key = c.str_bytes(v).to_vec();
     let e = c.str_enc(v);
     if let Some(&f) = c.vm().frozen_lits.borrow().get(&key) { if c.str_enc(f) == e { return f; } }
-    let f = if is_frozen(v) { v } else { let f = c.str_new_enc(&key, e); obj_set_flags(f, FL_FROZEN); f };
+    let f = if is_frozen(v) { v } else { let f = c.str_new_enc(&key, e); obj_set_flags(f, FL_FROZEN); crate::gc::fixed(c, f) };
     c.vm().frozen_lits.borrow_mut().insert(key, f);
     f
 }

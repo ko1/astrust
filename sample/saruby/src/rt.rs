@@ -248,11 +248,13 @@ pub fn srb_fstr(c: &mut Ctx, s: Str, enc: u32, lc: &LitCache) -> Value {
     // frozen literals share the -"str" pool, like CRuby's fstring table
     let found = vm().frozen_lits.borrow().get(s).copied();   // not borrowed across the allocation below
     let v = match found {
-        Some(v) if c.str_enc(v) == enc as u8 => v,
+        // a pool entry made by String#-@ from a frozen receiver may be in the moving space
+        Some(v) if c.str_enc(v) == enc as u8 => { crate::gc::pin(v); v }
         other => {
             let pooled = other.is_some();
             let v = c.str_new_enc(s, enc as u8);
             obj_set_flags(v, FL_FROZEN);
+            let v = crate::gc::fixed(c, v);
             if pooled { vm().node_values.borrow_mut().push(v); } else { vm().frozen_lits.borrow_mut().insert(s.to_vec(), v); }
             v
         }
@@ -327,6 +329,7 @@ pub fn srb_tostr(c: &mut Ctx, v: Value) -> RV {
 pub fn srb_regex_lit(c: &mut Ctx, src: Str, opts: u32, lc: &LitCache) -> RV {
     let r = crate::regexp::regexp_new_lit(c, src, opts)?;
     obj_set_flags(r, FL_FROZEN);
+    let r = crate::gc::fixed(c, r);
     vm().node_values.borrow_mut().push(r);
     lc.v.set(Some(r));
     Ok(r)
@@ -334,13 +337,14 @@ pub fn srb_regex_lit(c: &mut Ctx, src: Str, opts: u32, lc: &LitCache) -> RV {
 
 pub fn srb_dregex(c: &mut Ctx, s: Value, opts: u32, once: bool, lc: &LitCache) -> RV {
     let r = crate::regexp::regexp_new_dyn(c, s, opts)?;
-    if once { vm().node_values.borrow_mut().push(r); lc.v.set(Some(r)); }
+    if once { let r = crate::gc::fixed(c, r); vm().node_values.borrow_mut().push(r); lc.v.set(Some(r)); return Ok(r); }
     Ok(r)
 }
 
 pub fn srb_biglit(c: &mut Ctx, digits: Str, lc: &LitCache) -> Value {
     let b = crate::bignum::BigInt::parse(std::str::from_utf8(digits).unwrap(), 10).unwrap();
     let v = c.big_to_value(b);
+    let v = crate::gc::fixed(c, v);
     vm().node_values.borrow_mut().push(v);
     lc.v.set(Some(v));
     v
@@ -395,6 +399,7 @@ pub fn srb_range_new(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {
 pub fn srb_range_lit(c: &mut Ctx, b: Value, e: Value, excl: bool, lc: &LitCache) -> Value {
     let r = c.range_new(b, e, excl);
     obj_set_flags(r, FL_FROZEN);
+    let r = crate::gc::fixed(c, r);
     vm().node_values.borrow_mut().push(r);
     lc.v.set(Some(r));
     r
@@ -819,6 +824,7 @@ fn defined_str(c: &mut Ctx, s: &[u8]) -> Value {
     if let Some(&v) = vm().frozen_lits.borrow().get(&key) { return v; }
     let v = c.str_new_enc(s, ENC_ASCII);
     obj_set_flags(v, FL_FROZEN);
+    let v = crate::gc::fixed(c, v);
     vm().frozen_lits.borrow_mut().insert(key, v);
     v
 }

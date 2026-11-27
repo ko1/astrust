@@ -772,6 +772,8 @@ pub fn init(c: &mut Ctx) {
     for i in 0..NENC {
         let e = c.alloc(ek, Body::Data(Box::new(REnc { id: i as u8 })));
         obj_set_flags(e, FL_FROZEN);
+        // held by address: enc_objs, and constant caches
+        let e = crate::gc::fixed(c, e);
         vmr.enc_objs.borrow_mut().push(e);
         vmr.pinned.borrow_mut().push(e);
     }

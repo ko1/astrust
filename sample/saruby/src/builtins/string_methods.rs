@@ -1329,7 +1329,7 @@ cfn!(s_uminus, |c, slf, a, b_| {
     let key = c.str_bytes(slf).to_vec();
     if let Some(&v) = c.vm().frozen_lits.borrow().get(&key) { if c.str_enc(v) == c.str_enc(slf) { return Ok(v); } }
     // a bare frozen receiver becomes the pool entry itself
-    let v = if is_frozen(slf) { slf } else { let v = c.str_new_enc(&key, c.str_enc(slf)); obj_set_flags(v, FL_FROZEN); v };
+    let v = if is_frozen(slf) { slf } else { let v = c.str_new_enc(&key, c.str_enc(slf)); obj_set_flags(v, FL_FROZEN); crate::gc::fixed(c, v) };
     c.vm().frozen_lits.borrow_mut().insert(key, v);
     Ok(v)
 });
