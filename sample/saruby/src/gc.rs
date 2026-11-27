@@ -853,7 +853,10 @@ mod wb_report {
     fn cname(c: &Ctx, k: Value) -> String {
         if !k.is_heap() || !crate::heap::is_class_or_module(k) { return format!("{k:?}"); }
         let cd = c.class(k);
-        if cd.is_singleton { return format!("singleton({})", kind(c, cd.attached)); }
+        if cd.is_singleton {
+            let a = cd.attached;
+            return if a.is_heap() && crate::heap::is_class_or_module(a) { format!("singleton({})", cname(c, a)) } else { "singleton(object)".into() };
+        }
         match cd.name { Some(n) if crate::heap::is_string(n) => String::from_utf8_lossy(c.str_bytes(n)).into_owned(), _ => "anonymous".into() }
     }
 
