@@ -35,6 +35,14 @@ still has a by-value entry of the old type.
 
 ## 2. Convert an entry
 
+**Start with the script**: `python3 tools/cfa_convert.py src/builtins/FILE.rs` (in `sample/saruby`; `--dry` to look
+first, `--only=name,name` for some entries).  It does this section's rewrite for every `cfn!(name, |c, slf, a, blk|
+..)` entry it can do without understanding the body, adds the names to the file's `cfa_pairs!`, and lists the
+entries it left alone as `MANUAL` with the reason; those you convert by hand as below.  Entries written as plain
+`fn name(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV` are not touched by it: by hand.  After the script:
+compile, fix what the compiler says (step 3), then steps 4 – 6.  The script makes every use of the receiver and of an
+argument a fresh read, which is correct but not tuned; it does nothing about values made inside the body (step 5).
+
 Before:
 
 ```rust
@@ -68,6 +76,9 @@ cfa!(a_foo, |c, a, blk| {                            // a: Args; there is no `sl
 | `check_argc(c, a, 0, 1)?` | `a.check_argc(c, 0, 1)?` |
 | `blk` | unchanged |
 | `kw_arg(c, a)` / `kw_split(c, a)` | on `&a.vals(c)`; take the Hash's **position** (`a.len() - 1`) and use `a.arg(pos)` from then on |
+
+Inside a payload borrow the context cannot be read (`let v = c.ary_mut(x.v(c)); v.push(y.v(c))` is a borrow
+error): use `y.raw()` there — no GC point can run while a payload reference lives.
 
 `.v(c)` is for argument positions only: `f(c, x.v(c))`, `c.method(x.v(c), y)`.  **Never** `let v = x.v(c);`
 (heap_audit rejects it).  To bind, use `let v = x.read(c);` and then `v.v()` in argument positions: the compiler

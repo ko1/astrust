@@ -1348,6 +1348,8 @@ fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
             let cd = c.class_mut(r);
             cd.refined = true; cd.attached = k;
             ivar_set_raw(c, r, intern(b"__defined_at__"), slf);
+            // the list again from the module: making r may have moved it (modules themselves do not move)
+            let list = refinements_of(c, slf);
             c.ary_push(list, r);
             // refine blocks run before see it too (a module's refinements are activated together)
             let act = ivar_get(c, slf, intern(b"__activated"));
@@ -1359,6 +1361,7 @@ fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let Some(mut blk) = c.block_copy(b) else { return arg_err(c, "no block given") };
     let outer = cref_refinements(blk.cref);
     let mut v = if outer != NIL { c.ary(outer).to_vec() } else { vec![] };
+    let list = refinements_of(c, slf);
     for &x in c.ary(list) { if !v.contains(&x) { v.push(x); } }
     q.set(0, r);
     let active = c.ary_from_vec(v);

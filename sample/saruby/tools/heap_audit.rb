@@ -63,7 +63,7 @@ files.each do |f|
     (src.scan(/^\s*cfa!\((?:#\[[^\]]*\]\s*)*(\w+)\s*,/).flatten - paired).each { bad << "#{rel}: cfa!(#{_1}) is not in a cfa_pairs!" }
     raw.each_line.with_index(1) do |l, i|
       code = l.sub(%r{//.*}, '')
-      bad << "#{rel}:#{i}: raw read of a root bound to a let" if code =~ /\blet\s+(?:mut\s+)?[\w(), ]+(?::[^=]+)?=[^;=]*\.v\(c?\)\s*;/
+      bad << "#{rel}:#{i}: raw read of a root bound to a let" if code =~ /\blet\s+(?:mut\s+)?[\w(), ]+(?::[^=]+)?=[^;=]*\.(?:v\(c?\)|raw\(\))\s*;/
     end
   end
   statics = src.scan(/\bstatic\s+mut\s+\w+\s*:/).size

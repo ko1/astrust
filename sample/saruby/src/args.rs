@@ -22,10 +22,17 @@ impl Local<'_> {
 pub trait Rooted: Copy {
     /// The value now, raw: for an argument position only.
     fn v(self, c: &Ctx) -> Value;
+    /// The value now, where the context is mutably borrowed by a payload reference (`let v = c.ary_mut(x); v.push(y.raw())`):
+    /// no GC point can run while that borrow lives.  For an argument position only, like `v`.
+    #[inline(always)] fn raw(self) -> Value where Self: RawRead { RawRead::raw_read(self) }
     /// The value now, usable until the next `&mut Ctx` call.
     #[inline(always)] fn read(self, c: &Ctx) -> Local<'_> { Local(self.v(c), PhantomData) }
 }
 impl Rooted for &Slot { #[inline(always)] fn v(self, _: &Ctx) -> Value { self.get() } }
+/// A root that can be read without the context (Rooted::raw).
+pub trait RawRead { fn raw_read(self) -> Value; }
+impl RawRead for &Slot { #[inline(always)] fn raw_read(self) -> Value { self.get() } }
+impl RawRead for Arg<'_> { #[inline(always)] fn raw_read(self) -> Value { self.0.get() } }
 
 /// A Value that cannot move: an immediate, or an object of the non-moving space (a class).
 #[derive(Clone, Copy)]
