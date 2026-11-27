@@ -45,7 +45,7 @@ mod tests {
         fn scan_edges<V: RootVisitor<Self>>(&mut self, o: &mut Obj, v: &mut V) {
             v.visit(&mut o.a);
             if o.flags & STACK != 0 { v.visit_ambiguous(std::slice::from_ref(&o.b)); }
-            else if o.flags & WEAKB != 0 { self.weak_holders.push(o as *mut Obj as usize); v.holds_weak(); }
+            else if o.flags & WEAKB != 0 { self.weak_holders.push(o as *mut Obj as usize); v.keep_remembered(); }
             else { v.visit(&mut o.b); }
         }
         unsafe fn finalize(&mut self, obj: NonNull<Obj>) {
@@ -892,6 +892,20 @@ mod tests {
         t.collect();
         let yw4 = *t.l.roots.last().unwrap();
         assert_eq!(o(yw4).b, 0, "cleared by the major that frees the referent");
+
+        // a major keeps such a holder remembered: what the barrier does not cover (here a raw store) is still seen
+        let w = t.l.roots[0];
+        t.collect();
+        let w = { assert_ne!(t.l.roots[0], w); t.l.roots[0] };
+        assert!(t.gc.backend().remembered() >= 1);
+        let (kept, lost) = (t.obj(5, 5, 0), t.obj(7, 7, 0));
+        t.l.roots.push(kept);
+        o(w).b = lost;
+        t.minor();
+        assert_eq!(o(w).b, 0);
+        o(w).b = *t.l.roots.last().unwrap();
+        t.minor();
+        assert_eq!(o(w).b, *t.l.roots.last().unwrap());
 
         // a weak holder promoted while its referent is young
         let mut t = T::with(CopyGen::<Toy>::with_config(GenConfig { promote_age: 0, ..gcfg() }));

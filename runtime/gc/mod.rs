@@ -122,9 +122,10 @@ pub trait RootVisitor<L: GcLang>: EdgeVisitor<L> {
     /// machine stack.  What they designate stays alive and is never moved; the words
     /// themselves are never rewritten.
     fn visit_ambiguous(&mut self, words: &[usize]);
-    /// The object being scanned holds weak references it does not visit: a generational backend keeps it remembered.
+    /// The object being scanned has references the write barrier does not cover (weak slots it does not visit,
+    /// memory written without the barrier such as a stack): a generational backend scans it at every minor.
     #[inline(always)]
-    fn holds_weak(&mut self) {}
+    fn keep_remembered(&mut self) {}
 }
 
 /// A heap layout and collection algorithm for the objects of `L`.

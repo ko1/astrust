@@ -10,6 +10,8 @@
 // promotion age, to the old space.  A promoted object that still refers to a young one is remembered.
 // A young page an ambiguous word points into stays where it is: its survivors turn old in place.
 // Major: `copy`'s collection over the young and old pages; everything it keeps lands in the old space.
+// An object whose scan calls `RootVisitor::keep_remembered` (weak slots, a stack) is in the remembered set
+// whenever it is old.
 //
 // Barrier: `barrier(holder, _)` remembers an old holder that is not DIRTY.  A language without
 // `GcLang::WRITE_BARRIERS` gets every old object scanned at each minor instead (Config::remember_all).
@@ -53,7 +55,8 @@ pub struct Config {
     pub shrink_div: usize,
     pub shrink_n: usize,
     pub young_log: bool,
-    /// Before each minor, abort on an old object that is not remembered and refers to a young one.
+    /// Before each minor, abort on an old object that is not remembered and refers to a young one (with
+    /// `remember_all` too: the barriers are checked while nothing relies on them).
     pub verify_wb: bool,
     /// No remembered set is trusted: every old object is a root of each minor.
     pub remember_all: bool,
@@ -87,7 +90,7 @@ impl Config {
             shrink_div: knob("ARO_GC_YOUNG_SHRINK", 16, 1),
             shrink_n: knob("ARO_GC_YOUNG_SHRINK_N", 8, 0),
             young_log: set("ARO_GC_YOUNG_LOG"),
-            verify_wb: d.verify_wb || (barriers && set("ARO_GC_VERIFY_WB")),
+            verify_wb: d.verify_wb || set("ARO_GC_VERIFY_WB"),
             remember_all: d.remember_all || set("ARO_GC_REMEMBER_ALL"),
             purge: check || set("ASTRO_GC_PURGE"),
             release_from: set("ASTRO_GC_RELEASE_FROM"),
@@ -360,7 +363,7 @@ impl<L: GcLang, const CHECK: bool> CopyGen<L, CHECK> {
         let t0 = if self.cfg.young_log { Some(std::time::Instant::now()) } else { None };
         self.count();
         self.close();
-        if self.cfg.verify_wb && !self.cfg.remember_all { self.verify(lang); }
+        if self.cfg.verify_wb { self.verify(lang); }
         let mut from = std::mem::take(&mut self.young);
         self.retire(&from);
         let used: usize = from.iter().map(|&pg| self.a.used[pg as usize] as usize).sum();
@@ -557,7 +560,7 @@ struct Fwd<'a, L: GcLang, const CHECK: bool, const MAJOR: bool> {
     grey: Vec<*mut L::Obj>,                    // marked non-moving objects not scanned yet
     moved: Vec<(*mut L::Obj, *mut L::Obj)>,    // copies GcLang::moved is to hear about
     in_roots: bool,
-    saw_young: bool,                           // minor: the object being scanned refers to the young space
+    saw_young: bool,                           // the object being scanned refers to the young space (a major: asked to stay remembered)
     promoted: usize,                           // minor: objects copied to the old space
     cursor: (usize, usize),                    // minor: the next promoted object to scan (index in `old`, slot)
 }
@@ -594,11 +597,11 @@ impl<L: GcLang, const CHECK: bool, const MAJOR: bool> Fwd<'_, L, CHECK, MAJOR> {
     #[inline(never)]
     fn pending(&mut self, lang: &mut L, obj: &mut L::Obj) { lang.scan_edges(obj, self); }
 
-    /// Scan old object `p` in a minor: remembered if it refers to the young space.
+    /// Scan old object `p`: remembered if it refers to the young space or asks for it (keep_remembered).
     #[inline(never)]
     fn scan_old(&mut self, lang: &mut L, p: *mut L::Obj) {
         self.saw_young = false;
-        // SAFETY: an initialized old object (a dead one is not finalized before a major); the mutator is stopped
+        // SAFETY: an initialized old object (a minor: a dead one is not finalized before a major); the mutator is stopped
         lang.scan_edges(unsafe { &mut *p }, self);
         if self.saw_young {
             // SAFETY: as above
@@ -628,15 +631,13 @@ impl<L: GcLang, const CHECK: bool, const MAJOR: bool> Fwd<'_, L, CHECK, MAJOR> {
             // SAFETY: (from, to) of a copy made by visit: a husk's address and the live copy, which nothing else borrows
             while let Some((a, b)) = self.moved.pop() { unsafe { lang.moved(NonNull::new_unchecked(a), &mut *b); } }
             if let Some(p) = self.grey.pop() {
-                // SAFETY: marked objects are allocated and initialized; the mutator is stopped
-                if MAJOR { lang.scan_edges(unsafe { &mut *p }, self); } else { self.scan_old(lang, p); }
+                self.scan_old(lang, p);
                 continue;
             }
             let mut c = self.cursor;
             if let Some(p) = Self::next(self.b, &self.b.old, self.b.opage, &mut c) {
                 self.cursor = c;
-                // SAFETY: a copy made by this collection, below its page's extent
-                if MAJOR { lang.scan_edges(unsafe { &mut *p }, self); } else { self.scan_old(lang, p); }
+                self.scan_old(lang, p);
                 continue;
             }
             self.cursor = c;
@@ -711,9 +712,9 @@ impl<L: GcLang, const CHECK: bool, const MAJOR: bool> RootVisitor<L> for Fwd<'_,
         }
     }
 
-    // its weak slots may refer to the young space
+    // what the barrier does not cover may refer to the young space
     #[inline(always)]
-    fn holds_weak(&mut self) { self.saw_young = true; }
+    fn keep_remembered(&mut self) { self.saw_young = true; }
 }
 
 // after tracing: copied or marked means alive; a minor does not judge the old space
