@@ -42,10 +42,14 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
 - [ ] [P1][L][推定] phase 1b: 実行時コスト 0 の root（thread_local / static の Value、json_parser の `Resumable.st.cache`、置き換えられた MethodEntry、`Vm.enc_objs`）、frame 鎖の走査、MethodEntry / Cref の Cell 化（一覧は trial README「Inventory」）
   - 2026-11-26 session 4（~/ruby/src/trials/2026-11-25-astrust-moving-gc/ Session 4）: thread_local の root と RObj closure の `#[inline(always)]` は cgu=1 で全行 ≤ +0.18 %（branch moving-gc-s4-roots）。Cref の Value を `Cell` に、生きている frame と Binding の MethodEntry を visit（moving-gc-s4-cell）
   - [ ] MethodEntry の `owner` / `orig_owner` を `Cell<Value>` に、Bmethod の Proc を `MKind` から entry の `Cell<Value>` 欄へ（MKind は Copy のまま、visit_me の `*const → *mut` を消す）。呼び出しの hot path なので sp4 で測ってから
-- [ ] [P1][L][実測あり] phase 1c: builtin の ABI を slot 渡しに（koruby の規約。設計 `docs/gc_moving_1c.md`、記録 `~/ruby/src/trials/2026-11-28-saruby-phase1c-cfunc-abi/`、試作 branch `c1c-proto` 先頭 c657a83）
-  - 試作（2026-11-28）: `src/args.rs` の `Args` / `Arg` / `Rooted` / `Local<'c>`（root から読んだ値は context を借り、`&mut Ctx` の呼び出しをまたぐと E0502）と `cfa!`。Array#inspect / == / eql? / include? を変換。feature `slot_args`（`precise` に含まれる扱い）で slot 表現、無ければ値渡し表現（default build の機械語は slice 自身の関数以外 master と同一）
+- [ ] [P1][L][実測あり] phase 1c: builtin の ABI を slot 渡しに（koruby の規約。設計 `docs/gc_moving_1c.md`、記録 `~/ruby/src/trials/2026-11-28-saruby-phase1c-cfunc-abi/`、branch `c1c-proto`）
+  - **見出しの数字**（GC=copy・machine stack scan なし・stress で通る t/hand の本数。lead の `headline_when_free.sh`）: master 157 → kit 252 → spine 第 1 弾 423 → Array 92 entry 機械変換 432（2287 本中、2026-11-28 朝）
+  - kit（2026-11-28）: `src/args.rs` の `Args` / `Arg` / `Rooted` / `Local<'c>`（root から読んだ値は context を借り、`&mut Ctx` の呼び出しをまたぐと E0502）と `cfa!(name, |c, a, blk| ..)` / `cfa_pairs!`。全ビルドで slot（値渡し表現は測った上で削除）。手順 `docs/gc_moving_1c_recipe.md`、機械変換 `tools/cfa_convert.py`、関門 `tools/moving_gate.rb`、作業一覧 `tools/moving_worklist.rb`
+  - spine 第 1 弾（f6bfbde）: obj_dup / finish_dup、singleton_class、require_feature、Kernel#p、Array の each / map / select / reject / each_with_index と baked inline iterator（受け手の staged slot を渡す）、srb_callx_arg（引数 Array の slot）、exc_bt、match_new、thread_setup、str_dup
   - 実測（sp4、命令数、ベンチ毎）: slot 表現の本体コストは 1 呼び出し +8〜+34 命令（GC 点の無い区間ごとに root を 1 回読む書き方で）。素朴に毎回読むと +3〜11 %。値渡し entry 経由（Rust からの呼び出し）は移行中 +51 命令。未変換の経路は glue の形で動く（doc 11）
-  - user の方針（2026-11-28）: koruby のやり方（全ビルド slot）で、ある程度の遅さは許容。default build を切り替える時期は表を見て決める
+  - user の方針（2026-11-28）: koruby のやり方（全ビルド slot）で、ある程度の遅さは許容。mostly copying は不可（machine stack scan は移行中の網で、見出しの数字が全本数になったら消す）
+  - [ ] array_methods.rs の残り 9 entry（aset / insert / cmp / sum / values_at / sample / shuffle / cycle / inject）と、本体の中で作った値を GC 点をまたいで持つ箇所（script も compiler も見つけない。関門で出る）
+  - [ ] ABI の外の類: stale なコピーを slot / object に書く（visit_ctx 70 本、REnum の visit 75 本、make_backtrace_lazy 36 本: 書いた場所が未特定）、enum_native の run_each / int_range、transcode s_encode、hash h_aset_at、string subst
   - [ ] 変換の本番（doc 13.3 の順: kernel.rs の require と vm.rs / regexp.rs の helper → array_methods.rs → rt.rs の呼び出し helper → string / hash / object / numeric ...）。単位ごとの関門は doc 13.2（copy + gc_check precise + PRECISE_ALL + STRESS の sweep、address space 制限なし、間隔 7 / 17、control）
   - [ ] 最後に機械 ABI を切り替える（`MKind::Cfunc` が slot entry を持つ。値渡し entry・`with_args`・`BI_SLOTS` を消す）
   - [ ] `Fixed::class` の gc_check 検査、`&Cell<Value>` をどこでも `Rooted` にできる穴（local の Cell）を slot 専用型で塞ぐ
