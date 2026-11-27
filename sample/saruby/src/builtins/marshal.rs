@@ -696,9 +696,9 @@ impl Loader<'_> {
                     if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(v)) { return fmt(c); }
                 }
                 if is_struct_class(c, vk) {
-                    let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
+                    let n1 = { let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?; c.ary_len(m1) };
                     let m0 = funcall(c, vk, intern(b"members"), &[], std::ptr::null())?;
-                    if c.ary_len(m1) != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    if n1 != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
                 }
                 obj_set_klass(v, k);
                 v
@@ -756,19 +756,24 @@ impl Loader<'_> {
                 let n = self.len(c)?;
                 if !is_struct_class(c, k) { return type_err(c, format!("class {} not a struct", class_path(c, k))); }
                 let v = crate::builtins::object::alloc_instance(c, k)?;
-                let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
-                if !is_array(mem) || c.ary_len(mem) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                // in the table (its root) before `members` runs; CRuby enters it after the size check, which only raises
                 self.entry0(c, v, idx);
-                for i in 0..n {
-                    let want = c.ary_get(mem, i);
-                    let slot = self.symbol(c)?;
-                    if !want.is_sym() || sym_bytes(want.as_sym()) != sym_bytes(slot) {
-                        let wn = if want.is_sym() { ps(sym_bytes(want.as_sym())) } else { String::new() };
-                        return type_err(c, format!("struct {} not compatible (:{} for :{})", class_path(c, k), ps(sym_bytes(slot)), wn));
+                crate::gc::result_slot(c, |c, ms| {
+                    let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
+                    ms.set(mem);
+                    if !is_array(mem) || c.ary_len(mem) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    for i in 0..n {
+                        let want = c.ary_get(crate::gc::kept(ms, mem), i);
+                        let slot = self.symbol(c)?;
+                        if !want.is_sym() || sym_bytes(want.as_sym()) != sym_bytes(slot) {
+                            let wn = if want.is_sym() { ps(sym_bytes(want.as_sym())) } else { String::new() };
+                            return type_err(c, format!("struct {} not compatible (:{} for :{})", class_path(c, k), ps(sym_bytes(slot)), wn));
+                        }
+                        let x = self.object(c)?;
+                        ivar_set_raw(c, v, want.as_sym(), x);
                     }
-                    let x = self.object(c)?;
-                    ivar_set_raw(c, v, want.as_sym(), x);
-                }
+                    Ok(())
+                })?;
                 let d = data_class(c);
                 if d != NIL && crate::builtins::inherits(c, k, d) { obj_set_flags(v, FL_FROZEN); }
                 self.leave(c, v, partial)?
