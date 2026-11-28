@@ -369,16 +369,21 @@ fn dump_obj(c: &mut Ctx, v: Value) -> String {
 }
 
 /// Append to a String or write to an IO (dump.c's output).
+// out rooted while the String to write is made
 fn emit(c: &mut Ctx, out: Value, b: &[u8]) -> Result<(), Esc> {
-    if is_string(out) { c.str_modify(out)?.b.extend_from_slice(b); Ok(()) } else { let st = c.str_new(b); funcall(c, out, intern(b"write"), &[st], std::ptr::null()).map(|_| ()) }
+    if is_string(out) { c.str_modify(out)?.b.extend_from_slice(b); return Ok(()); }
+    crate::args::rooted(c, out, |c, o| { let st = c.str_new(b); funcall(c, o.get(), intern(b"write"), &[st], std::ptr::null()).map(|_| ()) })
 }
-// ObjectSpace._dump(obj, out)
+// ObjectSpace._dump(obj, out): the output rooted (dumping and writing allocate)
 fn os_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut line = dump_obj(c, a[0]);
-    // dump.c ends the line of a heap object only
-    if a[0].is_heap() { line.push('\n'); }
-    emit(c, a[1], line.as_bytes())?;
-    Ok(a[1])
+    let (obj, heap) = (a[0], a[0].is_heap());
+    crate::args::rooted(c, a[1], |c, o| {
+        let mut line = dump_obj(c, obj);
+        // dump.c ends the line of a heap object only
+        if heap { line.push('\n'); }
+        emit(c, o.get(), line.as_bytes())?;
+        Ok(o.get())
+    })
 }
 // ObjectSpace._dump_all(out, full, since, shapes)
 fn os_dump_all(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {

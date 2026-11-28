@@ -137,13 +137,16 @@ fn class2path(c: &mut Ctx, k: Value) -> Result<(Vec<u8>, u8), Esc> {
 fn extended_modules(c: &Ctx, sing: Value, real: Value) -> Vec<Value> {
     ancestors(c, sing).iter().copied().take_while(|&m| m != real).filter(|&m| m != sing).collect()
 }
+// v rooted: its singleton class is allocated before v goes on m's extended_by (m, a module, does not move)
 fn extend_object(c: &mut Ctx, v: Value, m: Value) -> Result<(), Esc> {
     if is_frozen(v) && v.is_heap() { return Err(raise_frozen(c, v)); }
-    let k = singleton_class(c, v);
-    if k == NIL { return type_err(c, "can't define singleton"); }
-    include_module_c(c, k, m);
-    c.class_mut(m).extended_by.push(v);
-    Ok(())
+    crate::args::rooted(c, v, |c, v| {
+        let k = singleton_class(c, v.get());
+        if k == NIL { return type_err(c, "can't define singleton"); }
+        include_module_c(c, k, m);
+        crate::gc::live(v.get(), "a module's extended_by"); c.class_mut(m).extended_by.push(v.get());
+        Ok(())
+    })
 }
 
 // keep, userdefs (the objects inside their _dump, an Array) and the object table's keys are parked: dumping runs Ruby code
