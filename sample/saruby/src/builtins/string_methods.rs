@@ -225,7 +225,7 @@ cfa!(s_mod, |c, a, b_| {
     let x = a.arg(0);
     let arr = if is_array(x.v(c)) { x.v(c) } else if crate::rt::conv_target(x.v(c)) && !is_string(x.v(c)) && respond_to(c, x.v(c), intern(b"to_ary"), true) {
         let r = funcall(c, x.v(c), intern(b"to_ary"), &[], std::ptr::null())?;
-        if is_array(r) || r == NIL { r } else { return type_err(c, format!("can't convert {} to Array ({}#to_ary gives {})", class_name_for_err(c, x.v(c)), class_name_for_err(c, x.v(c)), class_name_for_err(c, r))); }
+        if is_array(r) || r == NIL { r } else { return type_err(c, format!("can't convert {} into Array ({}#to_ary gives {})", class_name_for_err(c, x.v(c)), class_name_for_err(c, x.v(c)), class_name_for_err(c, r))); }
     } else { NIL };
     // the elements stay reachable through `arr`, kept alive past the call
     let args: Vec<Value> = if arr != NIL { c.ary(arr).to_vec() } else { vec![x.v(c)] };
@@ -1884,7 +1884,7 @@ cfa!(s_s_try_convert, |c, a, b_| {
     match check_funcall(c, a.arg(0).v(c), s::to_str)? {
         None => Ok(NIL),
         Some(r) if r == NIL || is_string(r) => Ok(r),
-        Some(r) => { let cls = class_name_for_err(c, a.arg(0).v(c)); let rc = class_name_for_err(c, r); type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, rc)) }
+        Some(r) => { let cls = class_name_for_err(c, a.arg(0).v(c)); let rc = class_name_for_err(c, r); type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cls, cls, rc)) }
     }
 });
 

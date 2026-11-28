@@ -1759,7 +1759,7 @@ fn convert(c: &mut Ctx, mut val: Value, digs: Option<usize>, raise: bool) -> RV 
     }
     let s = if is_string(val) { val } else if val.is_heap() && respond_to(c, val, intern(b"to_str"), true) {
         let s = funcall(c, val, intern(b"to_str"), &[], std::ptr::null())?;
-        if !is_string(s) { let cn = class_path(c, real_class_of(c, val)); return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cn, cn, class_path(c, real_class_of(c, s)))); }
+        if !is_string(s) { let cn = class_path(c, real_class_of(c, val)); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cn, cn, class_path(c, real_class_of(c, s)))); }
         s
     } else {
         if raise { return type_err(c, format!("can't convert {} into BigDecimal", class_path(c, real_class_of(c, val)))); }
