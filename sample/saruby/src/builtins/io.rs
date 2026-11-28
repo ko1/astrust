@@ -2193,7 +2193,7 @@ cfa!(io_s_popen, |c, a, blk| {
                 if o { q.set(1, c.ary_get(cmd.v(c), n - 1)); }
                 (lo, n - o as usize)
             } else { (0, 1) };
-            if q.get(1) != NIL { let h = exec_opts(c, q.get(1))?; q.set(1, h); }
+            if q.get(1) != NIL { let h = exec_opts(c, q.slot(1))?; q.set(1, h); }
             let words: Vec<Value> = if is_array(cmd.v(c)) { c.ary(cmd.v(c)).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd.v(c)] };
             let env = if q.get(0) != NIL { Some(q.get(0)) } else { None };
             let opts = if q.get(1) != NIL { Some(q.get(1)) } else { None };
@@ -2230,13 +2230,13 @@ cfa!(io_s_popen, |c, a, blk| {
     })
 });
 /// The options of a popen Hash that are not IO options (those go to the stream).
-fn exec_opts(c: &mut Ctx, h: Value) -> RV {
+fn exec_opts(c: &mut Ctx, h: impl Rooted) -> RV {
     const IO_KEYS: &[&str] = &["mode", "flags", "perm", "textmode", "binmode", "autoclose", "encoding", "external_encoding", "internal_encoding",
         "invalid", "undef", "replace", "fallback", "xml", "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline"];
     c.park(1, |c, q| {
         let out = c.hash_new();
         q.set(0, out);
-        crate::hash::hash_each(c, h, |c, k, v| {
+        crate::hash::hash_each(c, h.v(c), |c, k, v| {
             if k.is_sym() && IO_KEYS.iter().any(|n| crate::symbol::sym_str(k.as_sym()) == *n) { return Ok(()); }
             crate::hash::hash_set(c, q.get(0), k, v)
         })?;
