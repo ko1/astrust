@@ -278,12 +278,20 @@ impl Dumper<'_> {
         // v is re-read from the park slot after anything that may allocate or run Ruby code
         c.park(1, |c, p| { p.set(0, v); self.obj_heap(c, p.slot(0), limit) })
     }
+    /// check_userdump_arg: the dump of an object must not be an instance of the same class (CLASS_OF, singleton included).
+    fn same_class_check(&mut self, c: &mut Ctx, v: Value, d: Value, name: &str) -> Result<(), Esc> {
+        let (kv, kd) = if v.is_heap() && d.is_heap() { (obj_klass(v), obj_klass(d)) } else { (class_of(v), class_of(d)) };
+        if kv != kd { return Ok(()); }
+        let n = class_path(c, kv);
+        err(c, c.vm().c_runtime_error.get(), format!("{}#{} returned same class instance", n, name))
+    }
     fn obj_heap(&mut self, c: &mut Ctx, vs: &Slot, limit: i64) -> Result<(), Esc> {
         let v = vs.get();
         if v.is_flonum() { self.remember(c, v); self.out.push(b'f'); w_bytes(&mut self.out, float_repr(float_val(v)).as_bytes()); return Ok(()); }
         if respond_to(c, v, intern(b"marshal_dump"), true) {
             self.remember(c, v);
             let d = funcall(c, v, intern(b"marshal_dump"), &[], std::ptr::null())?;
+            self.same_class_check(c, vs.get(), d, "marshal_dump")?;
             let di = c.ary_len(self.keep.get());
             c.ary_push(self.keep.get(), d);
             self.w_class(c, b'U', vs.get(), false)?;
@@ -293,6 +301,7 @@ impl Dumper<'_> {
         if respond_to(c, v, intern(b"_dump"), true) {
             if c.ary(self.userdefs.get()).contains(&v) { return err(c, c.vm().c_runtime_error.get(), "can't dump recursive object using _dump()"); }
             let d = funcall(c, v, intern(b"_dump"), &[Value::fix(limit)], std::ptr::null())?;
+            self.same_class_check(c, vs.get(), d, "_dump")?;
             if !is_string(d) { return type_err(c, "_dump() must return string"); }
             let di = c.ary_len(self.keep.get());
             c.ary_push(self.keep.get(), d);
@@ -741,7 +750,7 @@ impl Loader<'_> {
                 let t2 = self.byte(c)?;
                 let v = if k == c.vm().c_hash.get() && (t2 == b'{' || t2 == b'}') {
                     return self.hash(c, partial, t2, true);
-                } else { self.object_for(c, partial, None, k, extmod, t2)? };
+                } else { self.object_for(c, partial, None, NIL, extmod, t2)? };   // the class is set after the type check (a Regexp took it early)
                 let fmt = |c: &mut Ctx| -> RV { arg_err(c, "dump format error (user class)") };
                 if !v.is_heap() || is_class_or_module(v) || (matches!(c.body_of(v), Body::Object(_)) && !is_struct_class(c, real_class_of(c, v))) { return fmt(c); }
                 // v is re-read from its slot after the allocation and the `members` calls
@@ -750,7 +759,9 @@ impl Loader<'_> {
                     let vk = real_class_of(c, p.get(0));
                     if !crate::builtins::inherits(c, k, vk) {
                         let tmp = crate::builtins::object::alloc_instance(c, k)?;
-                        if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(p.get(0))) { return fmt(c); }
+                        let (v0, rx) = (p.get(0), crate::regexp::is_regexp(c, tmp));
+                        // TYPE(v) != TYPE(tmp): a Regexp body (typed data) is not told apart by the body variant alone
+                        if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(v0)) || rx != crate::regexp::is_regexp(c, v0) || is_string(tmp) != is_string(v0) || is_array(tmp) != is_array(v0) || is_hash(tmp) != is_hash(v0) { return fmt(c); }
                     }
                     if is_struct_class(c, vk) {
                         let n1 = { let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?; c.ary_len(m1) };
