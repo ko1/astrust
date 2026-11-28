@@ -362,10 +362,10 @@ cfa!(cpx_pow, |c, a, blk| {
     let slf = a.recv();
     // the exponent: the Integer of a Rational with denominator 1, the real part of a Complex with an exact zero imaginary part
     let oe = |c: &Ctx| {
-        let o = a.arg(0).v(c);
-        if is_rational(c, o) && rat_parts(c, o).1 == Value::fix(1) { return rat_parts(c, o).0; }
-        if is_complex(c, o) { let (or, oi) = cpx_parts(c, o); if exact_zero(c, oi) { return or; } }
-        o
+        let o = a.arg(0).read(c);
+        if is_rational(c, o.v()) && rat_parts(c, o.v()).1 == Value::fix(1) { return rat_parts(c, o.v()).0; }
+        if is_complex(c, o.v()) { let (or, oi) = cpx_parts(c, o.v()); if exact_zero(c, oi) { return or; } }
+        o.v()
     };
     if k_numeric(c, a.arg(0).v(c)) && exact_zero(c, a.arg(0).v(c)) { return Ok(cpx_raw(c, Value::fix(1), Value::fix(0))); }
     if oe(c) == Value::fix(1) { let (re, im) = cpx_parts(c, slf.v(c)); return Ok(cpx_raw(c, re, im)); }

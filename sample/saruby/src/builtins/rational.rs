@@ -277,7 +277,7 @@ cfa!(rat_abs, |c, a, blk| { let n = rat_parts(c, a.recv().v(c)).0; Ok(if isneg(c
 cfa!(rat_pow, |c, a, blk| {
     let slf = a.recv();
     // the exponent, an Integer when it is a Rational with denominator 1; read at each use
-    let oe = |c: &Ctx| { let o = a.arg(0).v(c); if is_rational(c, o) && rat_parts(c, o).1 == Value::fix(1) { rat_parts(c, o).0 } else { o } };
+    let oe = |c: &Ctx| { let o = a.arg(0).read(c); if is_rational(c, o.v()) && rat_parts(c, o.v()).1 == Value::fix(1) { rat_parts(c, o.v()).0 } else { o.v() } };
     if exact_zero(c, a.arg(0).v(c)) { return Ok(rat_raw(c, Value::fix(1), Value::fix(1))); }
     let (n, d) = rat_parts(c, slf.v(c));
     // 0**n and 1**n of an exact n
@@ -415,9 +415,9 @@ fn rat_round_common(c: &mut Ctx, a: Args, mode: u8) -> RV {
     if npos > 1 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..1)", npos)); }
     let (n, d) = rat_parts(c, slf.v(c));
     if npos == 0 { return Ok(r_by_mode(c, mode, half, n, d)); }
-    let nd = a.arg(0).v(c);
-    if !is_integer(nd) { return type_err(c, "not an integer"); }
-    let nd = match if nd.is_fixnum() { Some(nd.as_fix()) } else { c.to_big(nd).to_i64() } { Some(k) => k, None => return arg_err(c, "exponent is too large") };
+    if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
+    let nd = a.arg(0).read(c);
+    let nd = match if nd.v().is_fixnum() { Some(nd.v().as_fix()) } else { c.to_big(nd.v()).to_i64() } { Some(k) => k, None => return arg_err(c, "exponent is too large") };
     if nd.unsigned_abs().saturating_mul(4) > 1u64 << 34 { return arg_err(c, "exponent is too large"); }
     Ok(rat_round_nd(c, slf.v(c), nd, mode, half))
 }
