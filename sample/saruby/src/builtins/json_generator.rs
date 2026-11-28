@@ -178,12 +178,27 @@ fn esc1(o: &mut Vec<u8>, ch: u8) {
 }
 fn u_esc(o: &mut Vec<u8>, w: u32) { o.extend_from_slice(&[b'\\', b'u', HEX[(w >> 12) as usize & 0xf], HEX[(w >> 8) as usize & 0xf], HEX[(w >> 4) as usize & 0xf], HEX[w as usize & 0xf]]); }
 /// The escaped body of a string whose bytes are valid (convert_UTF8_to_*_JSON).
-fn escape_into(o: &mut Vec<u8>, b: &[u8], ascii_only: bool, script_safe: bool) {
+/// unsafe_html_tag_p: `<!--`, `<script` or `</script` (the 0x20-or compare of the C code, byte for byte).
+fn unsafe_html_tag(t: &[u8]) -> bool {
+    if t.len() < 4 { return false; }
+    if &t[..4] == b"<!--" { return true; }
+    if t.len() < 7 { return false; }
+    let mut ch = [0u8; 8];
+    ch[..t.len().min(8)].copy_from_slice(&t[..t.len().min(8)]);
+    for x in ch.iter_mut() { *x |= 0x20; }
+    if t.len() >= 8 && &ch == b"</script" { return true; }
+    ch[7] = 0;
+    &ch == b"<script\0"
+}
+/// script_safe's extra escapes: json 3 only the `<` of an html tag, json 2 `/` (and U+2028 / U+2029 below).
+fn script_hit(ch: u8, tail: &[u8], v2: bool) -> bool { if v2 { ch == b'/' } else { ch == b'<' && unsafe_html_tag(tail) } }
+fn escape_into(o: &mut Vec<u8>, b: &[u8], ascii_only: bool, script_safe: bool, v2: bool) {
     let mut i = 0;
     let mut run = 0;
     while i < b.len() {
         let ch = b[i];
-        if ch >= 0x20 && ch != b'"' && ch != b'\\' && ch < 0x80 && !(script_safe && ch == b'/') { i += 1; continue; }
+        if ch >= 0x20 && ch != b'"' && ch != b'\\' && ch < 0x80 && !(script_safe && script_hit(ch, &b[i..], v2)) { i += 1; continue; }
+        if ch == b'<' { o.extend_from_slice(&b[run..i]); o.extend_from_slice(b"\\u003c"); i += 1; run = i; continue; }
         if ch < 0x80 { o.extend_from_slice(&b[run..i]); esc1(o, ch); i += 1; run = i; continue; }
         let len = match ch { 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => 1 }.min(b.len() - i);
         if ascii_only {
@@ -193,7 +208,7 @@ fn escape_into(o: &mut Vec<u8>, b: &[u8], ascii_only: bool, script_safe: bool) {
             if w <= 0xffff { u_esc(o, w); } else { let w = w - 0x10000; u_esc(o, 0xd800 + (w >> 10)); u_esc(o, 0xdc00 + (w & 0x3ff)); }
             i += len; run = i; continue;
         }
-        if script_safe && ch == 0xe2 && len == 3 && b[i + 1] == 0x80 && (b[i + 2] >> 1) == 0x54 {
+        if script_safe && v2 && ch == 0xe2 && len == 3 && b[i + 1] == 0x80 && (b[i + 2] >> 1) == 0x54 {
             o.extend_from_slice(&b[run..i]);
             o.extend_from_slice(if b[i + 2] & 1 != 0 { b"\\u2029" } else { b"\\u2028" });
             i += 3; run = i; continue;
@@ -206,18 +221,22 @@ fn escape_into(o: &mut Vec<u8>, b: &[u8], ascii_only: bool, script_safe: bool) {
 /// The appends of convert_UTF8_to_*_JSON, for an IO target (where each growth may flush).
 enum Op { Put(Vec<u8>), Reserve(usize), Add(Vec<u8>) }
 fn needs_basic(ch: u8) -> bool { ch < 0x20 || ch == b'"' || ch == b'\\' }
+/// The escape of the one character at b[i..i + len] (a hit of the searches), with the string's tail for `<`.
+fn escape_char(o: &mut Vec<u8>, b: &[u8], i: usize, len: usize, ascii_only: bool, script_safe: bool, v2: bool) {
+    if b[i] == b'<' { o.extend_from_slice(b"\\u003c"); } else { escape_into(o, &b[i..i + len], ascii_only, script_safe, v2); }
+}
 fn escape_ops(b: &[u8], ascii_only: bool, script_safe: bool, v2: bool) -> Vec<Op> {
     let mut ops = vec![];
     let n = b.len();
-    let esc = |i: usize, len: usize| { let mut o = vec![]; escape_into(&mut o, &b[i..i + len], ascii_only, script_safe); o };
+    let esc = |i: usize, len: usize| { let mut o = vec![]; escape_char(&mut o, b, i, len, ascii_only, script_safe, v2); o };
     if ascii_only || script_safe {
         // the scalar searches: a run, then each escaped character
         let (mut i, mut run) = (0, 0);
         while i < n {
             let ch = b[i];
             let len = match ch { 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => 1 }.min(n - i);
-            let hit = if ch < 0x80 { needs_basic(ch) || (script_safe && ch == b'/') }
-                else if ascii_only { true } else { len == 3 && ch == 0xe2 && b[i + 1] == 0x80 && (b[i + 2] >> 1) == 0x54 };
+            let hit = if ch < 0x80 { needs_basic(ch) || (script_safe && script_hit(ch, &b[i..], v2)) }
+                else if ascii_only { true } else { script_safe && v2 && len == 3 && ch == 0xe2 && b[i + 1] == 0x80 && (b[i + 2] >> 1) == 0x54 };
             if hit {
                 if i > run { ops.push(Op::Put(b[run..i].to_vec())); }
                 ops.push(Op::Put(esc(i, len)));
@@ -355,7 +374,7 @@ impl G {
         if self.out.io == NIL {
             self.out.b.push(b'"');
             let b = c.str_bytes(v);
-            escape_into(&mut self.out.b, b, ao, ss);
+            escape_into(&mut self.out.b, b, ao, ss, self.v2);
             self.out.b.push(b'"');
             return Ok(());
         }
