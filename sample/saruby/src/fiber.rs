@@ -304,9 +304,14 @@ fn resume_kw(c: &mut Ctx, f: Value, v: Value, a: &[Value], exc: bool) -> RV {
         else { "" };
     if !e.is_empty() { return fiber_err(c, e); }
     let d = if started && (v != UNDEF || a.len() <= 1) { d } else {
-        let v2 = if v != UNDEF { v } else if started { args_value(c, a) } else { start_args(c, a) };
-        if !started { start(c, f)?; }
-        return resume_started(c, cur, f, v2, exc);
+        // the two fibers and the value parked: the argument Array and the new stack are allocated
+        return c.park(3, |c, q| {
+            q.set(0, f); q.set(1, cur);
+            let v2 = if v != UNDEF { v } else if started { args_value(c, a) } else { start_args(c, a) };
+            q.set(2, v2);
+            if !started { start(c, q.get(0))?; }
+            resume_started(c, q.get(1), q.get(0), q.get(2), exc)
+        });
     };
     let v = if v != UNDEF { v } else { a.first().copied().unwrap_or(NIL) };
     d.prev = cur; d.yielding = false;

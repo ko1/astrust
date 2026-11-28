@@ -1716,9 +1716,15 @@ pub fn srb_call_kw(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, k: usize, c
         base[1].set(h);
         for (j, &nm) in ci.kw_names.iter().enumerate() {
             let v = base[2 + npos + j].get();
-            hash_set(c, h, Value::sym(nm), v)?;
+            hash_set(c, base[1].get(), Value::sym(nm), v)?;
         }
-        base[2 + npos].set(h); c.set_sp(base, 3 + npos);
+        base[2 + npos].set(base[1].get()); c.set_sp(base, 3 + npos);
+        // the literal block was made before the Hash and no frame shows it to the collector yet: its self / env /
+        // class from the frame again
+        if let Some(b) = c.block_ref(blk) {
+            b.self_.set(fp[0].get()); b.env.set(fp[1].get());
+            b.defined_class.set(c.frame().defined_class());
+        }
         call_cached(c, cc, mid, base, npos as u32 + 1, blk, flags | CF_KW)
     };
     match r {

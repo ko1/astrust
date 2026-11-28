@@ -446,9 +446,9 @@ fn rbconfig_ruby(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "saruby".into());
     Ok(c.str_new(exe.as_bytes()))
 }
-// h[k] = v for new Strings (the key frozen): the key parked while the value is made; h is the caller's
+// h[k] = v for new Strings (the key frozen): the Hash and the key parked while the Strings are made
 fn set_str_pair(c: &mut Ctx, h: Value, k: &[u8], v: &[u8]) -> Result<(), Esc> {
-    c.park(1, |c, p| { p.set(0, c.str_new_frozen(k)); let vs = c.str_new(v); hash_set(c, h, p.get(0), vs) })
+    c.park(2, |c, p| { p.set(1, h); p.set(0, c.str_new_frozen(k)); let vs = c.str_new(v); hash_set(c, p.get(1), p.get(0), vs) })
 }
 /// false when there is no such file or it rejects this version (then the built-in table is used).
 fn rbconfig_from_ref(c: &mut Ctx, archdir: &str, bindir: &str, name: &str) -> bool {
@@ -456,14 +456,18 @@ fn rbconfig_from_ref(c: &mut Ctx, archdir: &str, bindir: &str, name: &str) -> bo
     let Ok(src) = std::fs::read(&path) else { return false };
     let file: &'static str = Box::leak(path.into_boxed_str());
     if crate::builtins::kernel::run_source(c, &src, file, 1).is_err() { return false; }
-    let Some(rbc) = const_get_at(c, c.vm().c_object.get(), intern(b"RbConfig")) else { return false };
+    // RbConfig's Hashes from their constants at each use: every store allocates
+    fn table(c: &mut Ctx, name: &[u8]) -> Option<Value> {
+        let rbc = const_get_at(c, c.vm().c_object.get(), intern(b"RbConfig"))?;
+        const_get_at(c, rbc, intern(name)).filter(|&h| is_hash(h))
+    }
     // saruby's binary; the library paths stay the reference ruby's (its libruby.so)
-    let Some(h) = const_get_at(c, rbc, intern(b"CONFIG")).filter(|&h| is_hash(h)) else { return false };
     for (k, v) in [("ruby_install_name", name), ("RUBY_INSTALL_NAME", name), ("bindir", bindir)] {
+        let Some(h) = table(c, b"CONFIG") else { return false };
         if set_str_pair(c, h, k.as_bytes(), v.as_bytes()).is_err() { return false; }
     }
     // bindir in MAKEFILE_CONFIG too, so that expanding it gives CONFIG's
-    let Some(m) = const_get_at(c, rbc, intern(b"MAKEFILE_CONFIG")).filter(|&m| is_hash(m)) else { return false };
+    let Some(m) = table(c, b"MAKEFILE_CONFIG") else { return false };
     set_str_pair(c, m, b"bindir", bindir.as_bytes()).is_ok()
 }
 pub fn rbconfig_init(c: &mut Ctx) {
