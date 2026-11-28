@@ -978,8 +978,9 @@ pub fn EVAL_node_call<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineHol
     let (base, r0) = if bi != 0 {
         // baked C-method site named as builtins of inline_builtin.rs (bi: their bodies): the one the cache
         // holds, staging only for the call
-        let r0 = <D_recv as Disp>::call(c, recv, fp)?;
-        let a0 = if k == 1 { <D_args as DispList>::nth(c, args, 0, fp)? } else { NIL };
+        let mut r0 = <D_recv as Disp>::call(c, recv, fp)?;
+        // the receiver held while the argument runs (a slot under feature `precise`; nothing in the default build)
+        let a0 = if k == 1 { let hd = crate::gc::Held::new(c, r0)?; let a = <D_args as DispList>::nth(c, args, 0, fp); let r = hd.get(r0); hd.release(c); r0 = r; a? } else { NIL };
         if bi.is_power_of_two() {
             let b = bi.trailing_zeros();
             if bi_hit(cc, r0, b) { if let Some(v) = bi_body(c, b, r0, a0) { return Ok(v); } }

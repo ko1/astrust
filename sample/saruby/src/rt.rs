@@ -900,14 +900,17 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
                 // respond_to_missing?
                 let rm = lookup_method(c, class_of(r), s::respond_to_missing_p);
                 // defined? answers nil for an exception raised while asking respond_to?
-                let asked = if rm.is_null() { Ok(false) } else if !crate::string::mm_redef() { Ok(true) } else { check_respond_basic(c, r, s::respond_to_missing_p) };
-                let asked = match asked { Ok(b) => b, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
-                if asked
-                    && unsafe { (*rm).owner } != vm().c_object.get() && unsafe { (*rm).owner } != vm().m_kernel.get() {
-                    let t = funcall(c, r, s::respond_to_missing_p, &[Value::sym(name), FALSE], std::ptr::null())?;
-                    if t.truthy() { return yes(c, b"method"); }
-                }
-                return Ok(NIL);
+                // r parked: asking respond_to? runs Ruby code
+                return crate::args::rooted(c, r, |c, r| {
+                    let asked = if rm.is_null() { Ok(false) } else if !crate::string::mm_redef() { Ok(true) } else { check_respond_basic(c, r.get(), s::respond_to_missing_p) };
+                    let asked = match asked { Ok(b) => b, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
+                    if asked
+                        && unsafe { (*rm).owner } != vm().c_object.get() && unsafe { (*rm).owner } != vm().m_kernel.get() {
+                        let t = funcall(c, r.get(), s::respond_to_missing_p, &[Value::sym(name), FALSE], std::ptr::null())?;
+                        if t.truthy() { return yes(c, b"method"); }
+                    }
+                    Ok(NIL)
+                });
             }
             let visi = unsafe { (*me).visi };
             if visi == VISI_PUBLIC { return yes(c, b"method"); }
