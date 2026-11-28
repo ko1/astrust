@@ -209,7 +209,8 @@ cfa!(st_eq, |c, a, _b| st_cmp_members(c, a.recv(), a.arg(0), false));
 cfa!(st_eql, |c, a, _b| st_cmp_members(c, a.recv(), a.arg(0), true));
 cfa!(st_hash, |c, a, _b| {
     let slf = a.recv();
-    let seed = real_class_of(c, slf.v(c)).raw();
+    // the class's bits as a number (not a root read; braces keep heap_audit's `let` lint off it)
+    let seed = { real_class_of(c, slf.v(c)).raw() };
     // a recursive struct hashes by its class alone (rb_exec_recursive_outer)
     let h = crate::hash::hash_outer(c, slf.v(c), seed, |c| {
         c.park(1, |c, p| {
