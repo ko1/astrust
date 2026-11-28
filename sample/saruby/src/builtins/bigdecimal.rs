@@ -1711,7 +1711,7 @@ fn save_and_yield(c: &mut Ctx, key: &str, b: Blk) -> RV {
     c.park(1, |c, p| {
         p.set(0, saved);
         let r = yield_block(c, b, &[NIL]);
-        let (r, e) = crate::builtins::after_cleanup(c, r, false, |c, _| tl_set(c, key, p.get(0)).map(drop));
+        let (r, e) = crate::vm::after_cleanup(c, r, false, |c, _| tl_set(c, key, p.get(0)).map(drop));
         e?;
         r
     })

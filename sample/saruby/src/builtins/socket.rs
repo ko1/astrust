@@ -1667,7 +1667,7 @@ fn socketpair(c: &mut Ctx, klass: Value, d: Value, t: Value, p: Value, b: Blk) -
         // each socket is read from the pair (slot 0) when its turn comes: closing collects
         for idx in [1usize, 0] {
             let s = c.ary_get(q.get(0), idx);
-            let (r2, closed) = crate::builtins::after_cleanup(c, res, true, |c, _| funcall(c, s, intern(b"close"), &[], std::ptr::null()).map(drop));
+            let (r2, closed) = crate::vm::after_cleanup(c, res, true, |c, _| funcall(c, s, intern(b"close"), &[], std::ptr::null()).map(drop));
             res = r2;
             if res.is_ok() && closed.is_err() { let k = c.vm().c_io_error.get(); if !is_kind_of(c, c.esc_val, k) { return Err(Esc); } }
         }

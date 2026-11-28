@@ -508,7 +508,7 @@ fn def_s_deflate(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     let bytes = c.str_bytes(src).to_vec();
     let cx = RunCx { obj: NIL, blk, reuse: NIL };
     let r = zstream_run(c, &mut z, &bytes, Z_FINISH, cx).and_then(|_| detach_buffer(c, &mut z, cx));
-    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
+    let (r, e) = crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
     if r.is_err() { return r; }
     e?;
     r
@@ -606,7 +606,7 @@ fn inf_s_inflate(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     let bytes = c.str_bytes(src).to_vec();
     let cx = RunCx { obj: NIL, blk, reuse: NIL };
     let r = zstream_run(c, &mut z, &bytes, Z_SYNC_FLUSH, cx).and_then(|_| zstream_run(c, &mut z, b"", Z_FINISH, cx)).and_then(|_| detach_buffer(c, &mut z, cx));
-    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
+    let (r, e) = crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
     if r.is_err() { return r; }
     e?;
     r
@@ -1016,7 +1016,7 @@ fn gz_end(c: &mut Ctx, g: &mut GzCore, io: Value, orig_name: Value, comment: Val
     } else if g.finished() && g.z.flags & GZ_FOOTER_FINISHED == 0 {
         check_footer(c, g, io, NIL)
     } else { Ok(()) };
-    let (r, e) = crate::builtins::after_cleanup(c, r.map(|_| NIL), true, |c, _| zstream_end(c, &mut g.z));
+    let (r, e) = crate::vm::after_cleanup(c, r.map(|_| NIL), true, |c, _| zstream_end(c, &mut g.z));
     if r.is_err() { return r.map(|_| ()); }
     e
 }
@@ -1599,7 +1599,7 @@ fn z_gzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         let data = g.z.buf.take().unwrap_or_default();
         Ok(bin(c, data))
     })();
-    if g.z.ready() { return crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z)).0; }
+    if g.z.ready() { return crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z)).0; }
     r
 }
 fn z_gunzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
@@ -1621,7 +1621,7 @@ fn z_gunzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         Ok(bin(c, data))
     })();
     g.z.flags |= FLAG_CLOSING;
-    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z));
+    let (r, e) = crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z));
     if r.is_err() { return r; }
     e?;
     r

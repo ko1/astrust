@@ -761,7 +761,7 @@ pub fn io_close_interrupt(c: &mut Ctx, io: Value) -> Result<(), Esc> {
 }
 /// wake_all while an exception may be on its way out.
 fn pass_on_all(c: &mut Ctx, key: u64) {
-    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_all(c, key); Ok(()) });
+    let _ = crate::vm::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_all(c, key); Ok(()) });
 }
 fn fwaits(c: &mut Ctx) -> Value {
     let l = FWAITS.get(c);
@@ -831,7 +831,7 @@ fn wake_all_on(c: &mut Ctx, v: Value, tag: u64) -> Result<(), Esc> { if blop::ha
 fn wake_all(c: &mut Ctx, key: u64) -> Result<(), Esc> { if blop::notify(c, key) { run_unblocks_now(c)?; } Ok(()) }
 /// Hand a wake-up on `key` to the next waiter while an exception is on its way out.
 fn pass_on(c: &mut Ctx, key: u64) {
-    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_one(c, key); Ok(()) });
+    let _ = crate::vm::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_one(c, key); Ok(()) });
 }
 /// Kernel#sleep with a scheduler: kernel_sleep(*args).
 pub fn sched_kernel_sleep(c: &mut Ctx, s: Value, args: &[Value]) -> Result<(), Esc> {
@@ -1308,7 +1308,7 @@ fn mutex_sleep(c: &mut Ctx, m: Value, t: Value, token: Value) -> RV {
         let beg = unix_secs();
         release(c, q.get(0))?;
         let r = sleep_wait(c, q.get(2), q.get(1), dur, q.get(0)).map(Value::bool);
-        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let (r, waited) = crate::vm::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
         let waited = waited?;
         if !r?.truthy() { return Ok(NIL); }
         // what arrived while re-locking (the sleep's own wait delivered the earlier ones)
@@ -1352,7 +1352,7 @@ fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         held_dec();
         wake_one_on(c, q.get(0), 0)?;
         let r = cv_wait_raw(c, q.get(1), q.get(2), q.get(0)).map(Value::bool);
-        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let (r, waited) = crate::vm::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
         let waited = waited?;
         lk_mut(c, q.get(0)).count = count;
         if waited && r.is_ok() { let me = cur(c); check_interrupt(c, me)?; }

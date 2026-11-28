@@ -722,19 +722,21 @@ fn k_exit_bang(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     crate::builtins::sys::_exit(st as i32)
 }
 
+// the message parked: $stderr.puts and the SystemExit's allocation move it
 pub fn k_abort(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let msg = if let Some(&m) = args.first() {
-        let m = expect_str(c, m)?;
-        // rb_f_abort: $stderr.puts(msg)
-        let se = *c.vm().globals.borrow().get(&intern(b"$stderr")).unwrap_or(&c.vm().stderr.get());
-        if se == c.vm().stderr.get() { let mut b = c.str_bytes(m).to_vec(); b.push(b'\n'); err_write(&b); } else { funcall(c, se, intern(b"puts"), &[m], std::ptr::null())?; }
-        m
-    } else { c.str_new(b"exit") };
-    let e = new_object(c, c.vm().c_system_exit.get());
-    ivar_set_raw(c, e, s::mesg, msg);
-    ivar_set_raw(c, e, s::status, Value::fix(1));
-    let _ = c;
-    Err(raise_exc(c, e))
+    let m0 = args.first().copied();
+    c.park(1, |c, q| {
+        if let Some(m) = m0 {
+            q.set(0, expect_str(c, m)?);
+            // rb_f_abort: $stderr.puts(msg)
+            let se = *c.vm().globals.borrow().get(&intern(b"$stderr")).unwrap_or(&c.vm().stderr.get());
+            if se == c.vm().stderr.get() { let mut b = c.str_bytes(q.get(0)).to_vec(); b.push(b'\n'); err_write(&b); } else { funcall(c, se, intern(b"puts"), &[q.get(0)], std::ptr::null())?; }
+        } else { q.set(0, c.str_new(b"exit")); }
+        let e = new_object(c, c.vm().c_system_exit.get());
+        ivar_set_raw(c, e, s::mesg, q.get(0));
+        ivar_set_raw(c, e, s::status, Value::fix(1));
+        Err(raise_exc(c, e))
+    })
 }
 
 fn k_at_exit(c: &mut Ctx, _s: Value, _args: &[Value], blk: Blk) -> RV {
