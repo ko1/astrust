@@ -539,49 +539,55 @@ fn ec_primitive_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let kw = kw_arg(c, a);
     let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
     if pos.len() < 2 || pos.len() > 5 { return argc_err(c, a.len(), 2, 5); }
-    let (input, output) = (pos[0], pos[1]);
-    let off_v = pos.get(2).copied().unwrap_or(NIL);
-    let size_v = pos.get(3).copied().unwrap_or(NIL);
-    let flags_v = pos.get(4).copied().unwrap_or(NIL);
-    ecm(c, slf)?;
-    let mut off: i64 = if off_v == NIL { 0 } else { to_i32(c, off_v)? };
-    let mut size: i64 = if size_v == NIL { 0 } else { to_i32(c, size_v)? };
-    let flags = if flags_v != NIL {
-        if kw.is_some() { return argc_err(c, pos.len() + 1, 2, 5); }
-        to_int_val(c, flags_v)? as u32
-    } else if let Some(h) = kw {
+    let g = |i: usize| pos.get(i).copied().unwrap_or(NIL);
+    // parked: q0 self, q1 the input, q2 the output, q3..5 offset / size / flags, q6 the keywords — each
+    // conversion below may run Ruby code
+    c.park(7, |c, q| {
+    for (i, v) in [slf, g(0), g(1), g(2), g(3), g(4), kw.unwrap_or(NIL)].into_iter().enumerate() { q.set(i, v); }
+    ecm(c, q.get(0))?;
+    let mut off: i64 = if q.get(3) == NIL { 0 } else { to_i32(c, q.get(3))? };
+    let mut size: i64 = if q.get(4) == NIL { 0 } else { to_i32(c, q.get(4))? };
+    let size_nil = q.get(4) == NIL;
+    let flags = if q.get(5) != NIL {
+        if q.get(6) != NIL { return argc_err(c, pos.len() + 1, 2, 5); }
+        to_int_val(c, q.get(5))? as u32
+    } else if q.get(6) != NIL {
         let mut f = 0;
-        if get(c, h, "partial_input")?.truthy() { f |= ev::PARTIAL_INPUT; }
-        if get(c, h, "after_output")?.truthy() { f |= ev::AFTER_OUTPUT; }
+        if get(c, q.get(6), "partial_input")?.truthy() { f |= ev::PARTIAL_INPUT; }
+        if get(c, q.get(6), "after_output")?.truthy() { f |= ev::AFTER_OUTPUT; }
         f
     } else { 0 };
-    let output = expect_str(c, output)?;
-    let input = if input != NIL { Some(expect_str(c, input)?) } else { None };
-    c.str_modify(output)?;
-    if input == Some(output) { return arg_err(c, "cannot convert into the source string"); }
-    if size_v == NIL {
-        size = (c.str_len(output).max(23)) as i64;
-        if let Some(i) = input { size = size.max(c.str_len(i) as i64); }
+    let out_s = expect_str(c, q.get(2))?;
+    q.set(2, out_s);
+    let has_input = q.get(1) != NIL;
+    if has_input { let i = expect_str(c, q.get(1))?; q.set(1, i); }
+    c.str_modify(q.get(2))?;
+    if has_input && q.get(1) == q.get(2) { return arg_err(c, "cannot convert into the source string"); }
+    if size_nil {
+        size = (c.str_len(q.get(2)).max(23)) as i64;
+        if has_input { size = size.max(c.str_len(q.get(1)) as i64); }
     }
-    let mut off_nil = off_v == NIL;
+    let mut off_nil = q.get(3) == NIL;
     let res = loop {
+        let output = q.get(2);
         if off_nil { off = c.str_len(output) as i64; }
         if off < 0 { return arg_err(c, "negative output_byteoffset"); }
         if (c.str_len(output) as i64) < off { return arg_err(c, "output_byteoffset too big"); }
         if size < 0 { return arg_err(c, "negative output_bytesize"); }
         if off.checked_add(size).is_none() { return arg_err(c, "output_byteoffset+output_bytesize too big"); }
-        let src: Vec<u8> = match input { Some(i) => c.str_bytes(i).to_vec(), None => vec![] };
+        let src: Vec<u8> = if has_input { c.str_bytes(q.get(1)).to_vec() } else { vec![] };
         let mut out: Vec<u8> = c.str_bytes(output)[..off as usize].to_vec();
         let stop = off as usize + size as usize;
         let mut ip = 0;
-        let res = ec_of(c, slf)?.convert(&src, &mut ip, &mut out, stop, flags);
-        c.rstring_mut(output).set_bytes(out.into());
-        if let Some(i) = input { if ip > 0 { c.str_modify(i)?.b.remove_front(ip); } }
-        if size_v == NIL && res == Res::DestinationBufferFull { size = size.saturating_mul(2); off_nil = true; continue; }
+        let res = ec_of(c, q.get(0))?.convert(&src, &mut ip, &mut out, stop, flags);
+        c.rstring_mut(q.get(2)).set_bytes(out.into());
+        if has_input && ip > 0 { c.str_modify(q.get(1))?.b.remove_front(ip); }
+        if size_nil && res == Res::DestinationBufferFull { size = size.saturating_mul(2); off_nil = true; continue; }
         break res;
     };
-    if let Some(d) = ecm(c, slf)?.denc { c.rstring_mut(output).set_enc(d); }
+    if let Some(d) = ecm(c, q.get(0))?.denc { c.rstring_mut(q.get(2)).set_enc(d); }
     Ok(res_sym(res))
+    })
 }
 
 /// primitive_convert(src, dst, nil, nil, flags) and its error / finished checks: dst.
