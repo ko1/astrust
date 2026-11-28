@@ -1700,16 +1700,21 @@ fn h_s_r2k_hash_p(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     if !is_hash(args[0]) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, args[0]))); }
     Ok(Value::bool(obj_flags(args[0]) & FL_KWHASH != 0))
 }
-fn h_s_r2k_hash(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    if !is_hash(args[0]) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, args[0]))); }
-    // rb_hash_dup: class, ivars, default / default_proc, compare_by_identity kept
-    let h = args[0];
-    let d = c.hash_dup(h);
-    obj_set_klass(d, real_class_of(c, h));
-    if obj_flags(h) & crate::object::FL_EXIVAR != 0 { for (k, v) in ivar_list(c, h) { ivar_set_raw(c, d, k, v); } }
-    obj_set_flags(d, FL_KWHASH);
-    Ok(d)
-}
+// rb_hash_dup: class, ivars, default / default_proc, compare_by_identity kept; the source read from its slot and
+// the copy parked across the allocations
+cfa!(h_s_r2k_hash, |c, a, b_| {
+    if !is_hash(a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, a.arg(0).v(c)))); }
+    c.park(1, |c, q| {
+        q.set(0, c.hash_dup(a.arg(0).v(c)));
+        obj_set_klass(q.get(0), real_class_of(c, a.arg(0).v(c)));
+        if obj_flags(a.arg(0).v(c)) & crate::object::FL_EXIVAR != 0 {
+            let n = ivar_list(c, a.arg(0).v(c)).len();
+            for j in 0..n { let (k, v) = ivar_list(c, a.arg(0).v(c))[j]; ivar_set_raw(c, q.get(0), k, v); }
+        }
+        obj_set_flags(q.get(0), FL_KWHASH);
+        Ok(q.get(0))
+    })
+});
 fn m_s_nesting(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
     let out = c.ary_new();
     let mut cr = c.caller_frame().map_or(std::ptr::null(), |f| f.cref());
@@ -1782,7 +1787,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_print, k_p, k_puts, k_eval);
+    cfa_pairs!(k_print, k_p, k_puts, k_eval, h_s_r2k_hash);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);

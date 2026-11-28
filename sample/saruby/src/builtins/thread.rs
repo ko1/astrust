@@ -16,6 +16,7 @@ use crate::builtins::numeric_methods::num_to_long;
 use crate::hash::*;
 use crate::string::*;
 use crate::symbol::intern;
+use crate::args::Rooted;
 use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Relaxed, SeqCst}};
@@ -371,9 +372,9 @@ pub fn block_on(c: &mut Ctx, cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, ke
 /// block_on; a non-blocking fiber with a scheduler calls `hook` instead of waiting, and a notify of
 /// `key` calls the scheduler's unblock(`ublocker`, fiber).
 fn block_on_by(c: &mut Ctx, hook: Hook, ublocker: Value, mut cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, key: Option<u64>, deadline: Option<Instant>, deadlockable: bool) -> Result<bool, Esc> {
-    let me = cur(c);
     loop {
-        check_interrupt(c, me)?;
+        // the current thread read again after each wait (the others run and may move it)
+        check_interrupt(c, cur(c))?;
         if cond(c)? { return Ok(true); }
         if deadline.is_some_and(|d| Instant::now() >= d) { return Ok(false); }
         if let (Some(k), false) = (key, matches!(hook, Hook::None)) {
@@ -925,18 +926,23 @@ pub fn spawn_ractor_thread(c: &mut Ctx, p: Value, ractor: Value) -> RV {
     timer_run(true);
     Ok(t)
 }
-fn th_join(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    thr(c, slf)?;
-    if slf == cur(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be current thread"); }
-    if slf == MAIN.get(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be main thread"); }
-    check_argc(c, a, 0, 1)?;
-    let deadline = match a.first() { Some(&t) if t != NIL => { let f = crate::builtins::numeric_methods::num2dbl(c, t)?; Some(Instant::now() + secs(f)) } _ => None };
-    if !block_on_by(c, Hook::Join(slf), NIL, |c| Ok(th(c, slf).dead), Some(wkey(slf)), deadline, true)? { return Ok(NIL); }
-    let e = th(c, slf).exc;
+// the joined thread read from its slot: the other threads run (and allocate) while this one waits
+fn join_impl(c: &mut Ctx, slf: impl Rooted, limit: Option<crate::args::Arg<'_>>) -> Result<bool, Esc> {
+    thr(c, slf.v(c))?;
+    if slf.v(c) == cur(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be current thread"); }
+    if slf.v(c) == MAIN.get(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be main thread"); }
+    let deadline = match limit { Some(t) if t.v(c) != NIL => { let f = crate::builtins::numeric_methods::num2dbl(c, t.v(c))?; Some(Instant::now() + secs(f)) } _ => None };
+    if !block_on_by(c, Hook::Join(slf.v(c)), NIL, |c| Ok(th(c, slf.v(c)).dead), Some(wkey(slf.v(c))), deadline, true)? { return Ok(false); }
+    let e = th(c, slf.v(c)).exc;
     if e != NIL { return Err(raise_exc(c, e)); }
-    Ok(slf)
+    Ok(true)
 }
-fn th_value(c: &mut Ctx, slf: Value, _a: &[Value], b: Blk) -> RV { th_join(c, slf, &[], b)?; Ok(th(c, slf).value) }
+crate::cfa!(th_join, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let limit = if a.len() == 1 { Some(a.arg(0)) } else { None };
+    Ok(if join_impl(c, a.recv(), limit)? { a.recv().v(c) } else { NIL })
+});
+crate::cfa!(th_value, |c, a, _b| { join_impl(c, a.recv(), None)?; Ok(th(c, a.recv().v(c)).value) });
 fn th_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cur(c)) }
 /// Thread.main / Thread.list see the current Ractor's threads only.
 fn th_main(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
@@ -1513,6 +1519,7 @@ pub fn init(c: &mut Ctx) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, th, n, f, a);
     define_private_cfunc(c, th, "initialize", th_initialize, -1);
     TH_INIT.store(lookup_method(c, th, crate::symbol::s::initialize) as usize, Relaxed);
+    crate::cfa_pairs!(th_join, th_value);
     d(c, "join", th_join, -1); d(c, "value", th_value, 0); d(c, "[]", th_aref, 1); d(c, "[]=", th_aset, 2); d(c, "key?", th_key_p, 1); d(c, "keys", th_keys, 0);
     d(c, "thread_variable_get", th_tv_get, 1); d(c, "thread_variable_set", th_tv_set, 2); d(c, "thread_variable?", th_tv_p, 1); d(c, "thread_variables", th_tvs, 0);
     d(c, "alive?", th_alive, 0); d(c, "stop?", th_stop_p, 0); d(c, "status", th_status, 0); d(c, "to_s", th_inspect, 0); crate::builtins::object::alias_builtin(c, th, "inspect", "to_s");

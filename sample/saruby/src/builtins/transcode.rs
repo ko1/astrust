@@ -590,40 +590,38 @@ fn ec_primitive_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     })
 }
 
-/// primitive_convert(src, dst, nil, nil, flags) and its error / finished checks: dst.
+/// primitive_convert(q0's source q1, destination q2, nil, nil, flags) and its error / finished checks: q2.
 #[inline(always)]
-fn ec_convert_rest(c: &mut Ctx, slf: Value, src: Value, dst: Value, flags: i64, finished_err: bool) -> RV {
-    let r = ec_primitive_convert(c, slf, &[src, dst, NIL, NIL, Value::fix(flags)], Blk::NONE)?;
+fn ec_convert_rest(c: &mut Ctx, q: &crate::gc::Park, flags: i64, finished_err: bool) -> RV {
+    let r = ec_primitive_convert(c, q.get(0), &[q.get(1), q.get(2), NIL, NIL, Value::fix(flags)], Blk::NONE)?;
     if r == res_sym(Res::InvalidByteSequence) || r == res_sym(Res::UndefinedConversion) || r == res_sym(Res::IncompleteInput) {
-        let ec = ec_of(c, slf)?.clone();
+        let ec = ec_of(c, q.get(0))?.clone();
         let e = econv_exception(c, &ec).unwrap();
         return Err(raise_exc(c, e));
     }
     if finished_err && r == res_sym(Res::Finished) { return arg_err(c, "converter already finished"); }
-    Ok(dst)
+    Ok(q.get(2))
 }
+// parked: q0 self, q1 the source copy, q2 the destination (to_str and the allocations move self)
 fn ec_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    ecm(c, slf)?;
-    let fl = ev::PARTIAL_INPUT as i64;
-    if !crate::gc::PRECISE { let src = c.str_copy(s); let dst = c.str_new_enc(b"", ENC_BINARY); return ec_convert_rest(c, slf, src, dst, fl, true); }
-    // feature precise: the source copy and the destination parked (primitive_convert gets them from a Rust array;
-    // the default build's machine-stack scan roots them)
-    c.park(2, |c, q| {
-        q.set(0, c.str_copy(s));
-        q.set(1, c.str_new_enc(b"", ENC_BINARY));
-        ec_convert_rest(c, slf, q.get(0), q.get(1), fl, true)?;
-        Ok(q.get(1))
+    let src = a[0];
+    c.park(3, |c, q| {
+        q.set(0, slf);
+        q.set(1, src);
+        let s = expect_str(c, q.get(1))?;
+        q.set(1, s);
+        ecm(c, q.get(0))?;
+        q.set(1, c.str_copy(q.get(1)));
+        q.set(2, c.str_new_enc(b"", ENC_BINARY));
+        ec_convert_rest(c, &q, ev::PARTIAL_INPUT as i64, true)
     })
 }
 fn ec_finish(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     ecm(c, slf)?;
-    if !crate::gc::PRECISE { let dst = c.str_new_enc(b"", ENC_BINARY); return ec_convert_rest(c, slf, NIL, dst, 0, false); }
-    // feature precise: the destination parked
-    c.park(1, |c, q| {
-        q.set(0, c.str_new_enc(b"", ENC_BINARY));
-        ec_convert_rest(c, slf, NIL, q.get(0), 0, false)?;
-        Ok(q.get(0))
+    c.park(3, |c, q| {
+        q.set(0, slf);
+        q.set(2, c.str_new_enc(b"", ENC_BINARY));
+        ec_convert_rest(c, &q, 0, false)
     })
 }
 fn ec_primitive_errinfo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {

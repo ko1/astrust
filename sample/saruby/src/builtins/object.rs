@@ -716,14 +716,15 @@ cfa!(m_attr, |c, a, b| {
 });
 
 /// private/public/protected/module_function with or without names.
-fn set_visibility(c: &mut Ctx, slf: Value, a: &[Value], visi: u8) -> RV {
+// the names read from the call's slots (to_sym_arg and the allocations move them); slf is a class (no move)
+fn set_visibility(c: &mut Ctx, slf: Value, a: crate::args::Args<'_>, visi: u8) -> RV {
     if a.is_empty() {
         // a class_eval / Class.new body block keeps its default for the rest of that block
         let set = c.caller_frame().is_some_and(|p| p.kind == FK_CLASS || p.kind == FK_TOP || p.kind == FK_EVAL || (p.kind == FK_BLOCK && p.defined_class() == slf));
         if set { c.set_caller_visi(visi); }
         return Ok(NIL);
     }
-    let list: Vec<Value> = if a.len() == 1 && is_array(a[0]) { c.ary(a[0]).to_vec() } else { a.to_vec() };
+    let list: Vec<Value> = if a.len() == 1 && is_array(a.arg(0).v(c)) { c.ary(a.arg(0).v(c)).to_vec() } else { a.vals(c).to_vec() };
     let keep = c.ary_new_from(&list);
     // parked, each name re-read by index (to_sym_arg may run Ruby code; the Vec copy is no root)
     c.park(1, |c, q| {
@@ -777,19 +778,19 @@ fn set_visibility(c: &mut Ctx, slf: Value, a: &[Value], visi: u8) -> RV {
         }
         Ok(())
     })?;
-    Ok(if a.len() == 1 { a[0] } else { c.ary_new_from(a) })
+    Ok(if a.len() == 1 { a.arg(0).v(c) } else { let v = a.vals(c); c.ary_new_from(&v) })
 }
-cfa!(m_private, |c, a, _b| { set_visibility(c, a.recv().v(c), &a.vals(c), VISI_PRIVATE) });
-cfa!(m_public, |c, a, _b| { set_visibility(c, a.recv().v(c), &a.vals(c), VISI_PUBLIC) });
-cfa!(m_protected, |c, a, _b| { set_visibility(c, a.recv().v(c), &a.vals(c), VISI_PROTECTED) });
+cfa!(m_private, |c, a, _b| { set_visibility(c, a.recv().v(c), a, VISI_PRIVATE) });
+cfa!(m_public, |c, a, _b| { set_visibility(c, a.recv().v(c), a, VISI_PUBLIC) });
+cfa!(m_protected, |c, a, _b| { set_visibility(c, a.recv().v(c), a, VISI_PROTECTED) });
 cfa!(m_module_function, |c, a, _b| {
     if !c.class(a.recv().v(c)).is_module { return type_err(c, "module_function must be called for modules"); }
-    set_visibility(c, a.recv().v(c), &a.vals(c), VISI_MODFUNC)
+    set_visibility(c, a.recv().v(c), a, VISI_MODFUNC)
 });
-cfa!(top_private, |c, a, _b| { set_visibility(c, c.vm().c_object.get(), &a.vals(c), VISI_PRIVATE) });
-cfa!(top_public, |c, a, _b| { set_visibility(c, c.vm().c_object.get(), &a.vals(c), VISI_PUBLIC) });
-cfa!(m_private_class_method, |c, a, _b| { let k = singleton_class(c, a.recv().v(c)); set_visibility(c, k, &a.vals(c), VISI_PRIVATE)?; Ok(NIL) });
-cfa!(m_public_class_method, |c, a, _b| { let k = singleton_class(c, a.recv().v(c)); set_visibility(c, k, &a.vals(c), VISI_PUBLIC)?; Ok(NIL) });
+cfa!(top_private, |c, a, _b| { set_visibility(c, c.vm().c_object.get(), a, VISI_PRIVATE) });
+cfa!(top_public, |c, a, _b| { set_visibility(c, c.vm().c_object.get(), a, VISI_PUBLIC) });
+cfa!(m_private_class_method, |c, a, _b| { let k = singleton_class(c, a.recv().v(c)); set_visibility(c, k, a, VISI_PRIVATE)?; Ok(NIL) });
+cfa!(m_public_class_method, |c, a, _b| { let k = singleton_class(c, a.recv().v(c)); set_visibility(c, k, a, VISI_PUBLIC)?; Ok(NIL) });
 
 // a private constant referenced with a scope: (receiver, name) for the const_missing it calls
 thread_local! { pub static PRIVATE_REF: std::cell::Cell<Option<(Value, Sym)>> = const { std::cell::Cell::new(None) }; }
@@ -1262,15 +1263,18 @@ pub fn private_ref_error(c: &mut Ctx, n: Sym) -> Result<Option<Esc>, Esc> {
 }
 /// name_err_mesg_to_str: a module is shown by its #name, else its #inspect (errors fall back to the path).
 pub fn mesg_receiver_name(c: &mut Ctx, k: Value) -> String {
-    let saved = (c.esc, c.esc_val);
-    for m in [intern(b"name"), s::inspect] {
-        match funcall(c, k, m, &[], std::ptr::null()) {
-            Ok(v) if is_string(v) => return String::from_utf8_lossy(c.str_bytes(v)).into_owned(),
-            Ok(_) => {}
-            Err(_) => { c.esc = saved.0; c.esc_val = saved.1; }
+    // k is a module (no move)
+    let r = crate::vm::with_esc_saved(c, |c, sv| {
+        for m in [intern(b"name"), s::inspect] {
+            match funcall(c, k, m, &[], std::ptr::null()) {
+                Ok(v) if is_string(v) => return Some(String::from_utf8_lossy(c.str_bytes(v)).into_owned()),
+                Ok(_) => {}
+                Err(_) => sv.restore(c),
+            }
         }
-    }
-    class_path(c, k)
+        None
+    });
+    r.unwrap_or_else(|| class_path(c, k))
 }
 cfa!(m_const_missing, |c, a, _b| {
     // a private constant referenced with a scope comes here first (rb_const_missing after private_const_reference)

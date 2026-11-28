@@ -663,12 +663,11 @@ fn error_write(c: &mut Ctx, e: Value, opt: Value, highlight: bool, reverse: bool
 // the exception is slot 1 of `shown`, the options slot 2: read at each use (every step here may collect)
 fn error_write_p(c: &mut Ctx, highlight: bool, reverse: bool, protect: bool, shown: crate::gc::Park<'_>) -> Result<Vec<u8>, Esc> {
     let bt = bt_lines(c, shown.get(1))?;
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    let m = match get_detailed_message(c, shown.get(1), shown.get(2)) {
+    let m = crate::vm::with_esc_saved(c, |c, sv| match get_detailed_message(c, shown.get(1), shown.get(2)) {
         // the uncaught report falls back to the class name (rb_ec_error_print's EC_PUSH_TAG)
-        Err(_) if protect => { (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved; NIL }
-        r => r?,
-    };
+        Err(_) if protect => { sv.restore(c); Ok(NIL) }
+        r => r,
+    })?;
     shown.set(3, m);
     let mut o = vec![];
     {

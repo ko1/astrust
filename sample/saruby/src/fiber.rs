@@ -259,11 +259,18 @@ pub(crate) fn fiber_main(c: &mut Ctx, args: Value, exc: bool) -> ! {
 #[inline(never)]
 fn thread_scheduler_end(c: &mut Ctx, r: RV) -> RV {
     if crate::builtins::thread::thread_scheduler(c) == NIL { return r; }
-    let (ek, ev) = (c.esc, c.esc_val);
-    c.esc = EscKind::None;
-    if let Err(e) = crate::builtins::thread::scheduler_finalize(c) { return Err(e); }
-    c.esc = ek; c.esc_val = ev;
-    r
+    // r's value and the escape state parked across the scheduler's close (Ruby code)
+    let (ok, v) = match r { Ok(v) => (true, v), Err(_) => (false, NIL) };
+    c.park_low(1, |c, q| {
+        q.set(0, v);
+        crate::vm::with_esc_saved(c, |c, sv| {
+            c.esc = EscKind::None;
+            crate::builtins::thread::scheduler_finalize(c)?;
+            sv.restore(c);
+            Ok(())
+        })?;
+        if ok { Ok(q.get(0)) } else { Err(Esc) }
+    })
 }
 
 /// Where control goes when `cur` ends (CRuby return_fiber(true); fiber_yield does the other case).
@@ -368,10 +375,12 @@ pub fn fiber_yield(c: &mut Ctx, v: Value) -> RV {
 // ---- green threads (builtins/thread.rs): a thread is a fiber chain entered from the scheduler ----
 
 pub fn new_thread_fiber(c: &mut Ctx, proc_: Value, args: Value, storage: Value) -> Value {
+    // the arguments and storage in the body before the allocation (a collection there visits it)
     let k = c.vm().c_fiber.get();
-    let f = new_fiber(c, k, proc_);
-    let d = fdm(c, f);
-    d.xfer = args; d.owner = f; d.storage = storage; d.blocking = true;
+    let mut d = FiberData::new(proc_);
+    d.xfer = args; d.storage = storage; d.blocking = true;
+    let f = c.alloc(k, Body::Data(Box::new(d)));
+    fdm(c, f).owner = f;
     f
 }
 pub fn is_done(c: &Ctx, f: Value) -> bool { fd(c, f).done }
