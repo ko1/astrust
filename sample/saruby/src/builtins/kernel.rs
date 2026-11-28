@@ -1121,14 +1121,14 @@ fn run_traces(c: &mut Ctx, name: Sym, v: Value) -> Result<(), Esc> {
     // a variable's traces do not run again for an assignment made by one of them (CRuby's block_trace)
     thread_local! { static RUNNING: std::cell::RefCell<Vec<Sym>> = const { std::cell::RefCell::new(vec![]) }; }
     if RUNNING.with(|r| r.borrow().contains(&name)) { return Ok(()); }
-    let Some(l) = traces_of(c, name)? else { return Ok(()) };
-    let cmds: Vec<Value> = c.ary(l).iter().rev().copied().collect();
-    let keep = c.ary_new_from(&cmds);
-    RUNNING.with(|r| r.borrow_mut().push(name));
-    // the commands parked and re-read by index (the Vec copy is no root); v parked too
+    // v is parked before anything allocates; the commands parked and re-read by index (the Vec copy is no root)
     let r = c.park(2, |c, q| {
-        q.set(0, keep);
         q.set(1, v);
+        let Some(l) = traces_of(c, name)? else { return Ok(()) };
+        let cmds: Vec<Value> = c.ary(l).iter().rev().copied().collect();
+        let keep = c.ary_new_from(&cmds);
+        q.set(0, keep);
+        RUNNING.with(|r| r.borrow_mut().push(name));
         let mut r = Ok(());
         for i in 0..c.ary_len(q.get(0)) {
             let (cmd, v) = (c.ary_get(q.get(0), i), q.get(1));
@@ -1136,9 +1136,9 @@ fn run_traces(c: &mut Ctx, name: Sym, v: Value) -> Result<(), Esc> {
                 else { funcall(c, cmd, intern(b"call"), &[v], std::ptr::null()).map(drop) };
             if r.is_err() { break; }
         }
+        RUNNING.with(|r| { let mut r = r.borrow_mut(); if let Some(i) = r.iter().rposition(|&x| x == name) { r.remove(i); } });
         r
     });
-    RUNNING.with(|r| { let mut r = r.borrow_mut(); if let Some(i) = r.iter().rposition(|&x| x == name) { r.remove(i); } });
     r
 }
 /// Kernel#trace_var(name, cmd = block): cmd (a Proc or a String to eval) runs at each assignment.
@@ -1148,12 +1148,17 @@ fn k_trace_var(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
     let name = resolve_gvar(c, name);
     let cmd = if a.len() == 2 { a[1] } else if !b.is_null() { block_to_proc(c, b)? } else { return arg_err(c, "tried to create Proc object without a block"); };
     if cmd == NIL { return untrace(c, name, None); }
-    if TRACES.get(c) == NIL { let h = c.hash_new(); TRACES.set(c, h); }
-    let t = TRACES.get(c);
-    let l = match hash_get_opt(c, t, Value::sym(name))? { Some(l) => l, None => { let l = c.ary_new(); hash_set(c, t, Value::sym(name), l)?; l } };
-    c.ary_push(l, cmd);
-    TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(NIL)
+    // slots: the command, the command list (TRACES is a root; both are read again after each allocation)
+    c.park(2, |c, p| {
+        p.set(0, cmd);
+        if TRACES.get(c) == NIL { let h = c.hash_new(); TRACES.set(c, h); }
+        let t = TRACES.get(c);
+        let l = match hash_get_opt(c, t, Value::sym(name))? { Some(l) => l, None => { let l = c.ary_new(); p.set(1, l); hash_set(c, TRACES.get(c), Value::sym(name), p.get(1))?; p.get(1) } };
+        p.set(1, l);
+        c.ary_push(p.get(1), p.get(0));
+        TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(NIL)
+    })
 }
 /// Kernel#untrace_var(name, cmd = nil): the commands removed (all of them without cmd).
 fn k_untrace_var(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {

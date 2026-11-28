@@ -176,10 +176,15 @@ pub fn blocking_point(c: &mut Ctx) -> Result<(), Esc> {
 fn blocking_point_slow(c: &mut Ctx) -> Result<(), Esc> { let me = cur(c); check_interrupt_at(c, me, true) }
 /// Queue an interrupt for t (rb_threadptr_pending_interrupt_enque) and wake it if it may take it.
 fn enqueue_interrupt(c: &mut Ctx, t: Value, e: Value) {
-    let q = th(c, t).pending;
-    if q == NIL { let q = c.ary_new_from(&[e]); th_mut(c, t).pending = q; } else { c.ary_push(q, e); }
-    QUEUED.fetch_add(1, Relaxed);
-    if th(c, t).interrupted(c) { kick(c, t); }
+    // the thread and the interrupt are parked while the queue is made or grown
+    c.park_low(2, |c, p| {
+        p.set(0, t); p.set(1, e);
+        let q = th(c, p.get(0)).pending;
+        if q == NIL { let q = c.ary_new_from(&[p.get(1)]); let t = p.get(0); th_mut(c, t).pending = q; } else { c.ary_push(q, p.get(1)); }
+        QUEUED.fetch_add(1, Relaxed);
+        let t = p.get(0);
+        if th(c, t).interrupted(c) { kick(c, t); }
+    })
 }
 /// Make a parked thread runnable (an interrupt or a wakeup was posted for it).
 fn kick(c: &mut Ctx, t: Value) { if let Some(id) = th(c, t).blop { blop::interrupt(c, id, blop::ECANCELED); } }
@@ -572,18 +577,24 @@ fn th_s_handle_interrupt(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
         let v: Vec<Value> = pairs.iter().flat_map(|p| [p.0, p.1]).collect();
         c.ary_from_vec(v)
     };
-    let me = cur(c);
-    let ms = th(c, me).masks;
-    if ms == NIL { let ms = c.ary_new_from(&[mask]); th_mut(c, me).masks = ms; } else { c.ary_push(ms, mask); }
-    let r = check_interrupt_at(c, me, false).and_then(|_| yield_block(c, b, &[NIL]));
-    let (ek, ev) = (c.esc, c.esc_val);
-    let ms = th(c, me).masks;
-    c.ary_mut(ms).pop();
-    if c.ary_len(ms) == 0 { th_mut(c, me).masks = NIL; }
-    // a held-back interrupt replaces the block's result or exception
-    check_interrupt_at(c, me, false)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // the thread is read again from its root (cur) at each use, the mask and the saved raise value are parked
+    c.park(3, |c, q| {
+        q.set(0, mask);
+        let ms = th(c, cur(c)).masks;
+        if ms == NIL { let ms = c.ary_new_from(&[q.get(0)]); let me = cur(c); th_mut(c, me).masks = ms; } else { c.ary_push(ms, q.get(0)); }
+        let me = cur(c);
+        let r = check_interrupt_at(c, me, false).and_then(|_| yield_block(c, b, &[NIL]));
+        let ek = c.esc;
+        q.set(2, c.esc_val);
+        let ms = th(c, cur(c)).masks;
+        c.ary_mut(ms).pop();
+        if c.ary_len(ms) == 0 { let me = cur(c); th_mut(c, me).masks = NIL; }
+        // a held-back interrupt replaces the block's result or exception
+        let me = cur(c);
+        check_interrupt_at(c, me, false)?;
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(2); }
+        r
+    })
 }
 /// Thread.pending_interrupt?(err = nil) / Thread#pending_interrupt?
 fn pending_interrupt_p(c: &mut Ctx, t: Value, a: &[Value]) -> RV {
@@ -642,15 +653,19 @@ pub fn set_scheduler(c: &mut Ctx, s: Value) -> RV {
         }
         if !respond_to(c, s, intern(b"fiber_interrupt"), false) { gvar_warn(c, "Scheduler should implement #fiber_interrupt", false)?; }
     }
-    let me = cur(c);
-    let old = th(c, me).scheduler;
-    if old != NIL {
-        let r = scheduler_close(c, old);
-        set_thread_scheduler(c, me, NIL);
-        r?;
-    }
-    set_thread_scheduler(c, me, s);
-    Ok(s)
+    // the new scheduler and the old one are parked; the current thread is read again from its root
+    c.park(2, |c, q| {
+        q.set(0, s);
+        let old = th(c, cur(c)).scheduler;
+        q.set(1, old);
+        if old != NIL {
+            let r = scheduler_close(c, q.get(1));
+            set_thread_scheduler(c, cur(c), NIL);
+            r?;
+        }
+        set_thread_scheduler(c, cur(c), q.get(0));
+        Ok(q.get(0))
+    })
 }
 /// rb_fiber_scheduler_close: scheduler_close, else close.
 fn scheduler_close(c: &mut Ctx, s: Value) -> RV {
@@ -1002,10 +1017,15 @@ fn th_s_exit(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let t = cur(
 fn th_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     thr(c, slf)?;
     if th(c, slf).dead { return Ok(NIL); }
-    let e = exception_setup(c, a)?;
-    if slf == cur(c) { return Err(raise_exc(c, e)); }
-    enqueue_interrupt(c, slf, e);
-    Ok(NIL)
+    // the thread is parked while the exception is made
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        let e = exception_setup(c, a)?;
+        p.set(1, e);
+        if p.get(0) == cur(c) { return Err(raise_exc(c, p.get(1))); }
+        enqueue_interrupt(c, p.get(0), p.get(1));
+        Ok(NIL)
+    })
 }
 fn th_wakeup(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     thr(c, slf)?;
@@ -1234,22 +1254,30 @@ fn mx_locked(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::boo
 fn mx_owned(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(lk(c, s).owner == cur_fiber(c))) }
 fn mx_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     if b.is_null() { return err(c, c.vm().c_thread_error.get(), "must be called with a block"); }
-    acquire(c, s)?;
-    let r = yield_block(c, b, &[]);
-    let (ek, ev) = (c.esc, c.esc_val);
-    if lk(c, s).owner == cur_fiber(c) { release(c, s)?; }
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // slots: the mutex, the block's result (or the pending raise value): releasing may collect
+    c.park(2, |c, p| {
+        p.set(0, s);
+        acquire(c, s)?;
+        let r = yield_block(c, b, &[]);
+        let ek = c.esc;
+        p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
+        if lk(c, p.get(0)).owner == cur_fiber(c) { release(c, p.get(0))?; }
+        match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
+    })
 }
 /// monitor_synchronize: rb_ensure(yield, monitor_exit), so leaving unowned raises.
 fn mon_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     acquire(c, s)?;
     if b.is_null() { release(c, s)?; return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let r = yield_block(c, b, &[]);
-    let (ek, ev) = (c.esc, c.esc_val);
-    release(c, s)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // slots: the monitor, the block's result (or the pending raise value): releasing may collect
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let r = yield_block(c, b, &[]);
+        let ek = c.esc;
+        p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
+        release(c, p.get(0))?;
+        match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
+    })
 }
 fn mx_sleep(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; mutex_sleep(c, s, a.first().copied().unwrap_or(NIL), NIL) }
 /// time(2): CLOCK_REALTIME_COARSE's seconds (vDSO; SystemTime's conversion costs ~150 instructions a call)
@@ -1316,9 +1344,14 @@ fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 fn cv_waiters(c: &mut Ctx, cv: Value) -> Value {
     let w = ivar_get(c, cv, intern(b"__waiters"));
     if w != NIL { return w; }
-    let w = c.ary_new();
-    ivar_set_raw(c, cv, intern(b"__waiters"), w);
-    w
+    // the condition variable is parked while the list is made
+    c.park_low(2, |c, p| {
+        p.set(0, cv);
+        let w = c.ary_new();
+        p.set(1, w);
+        ivar_set_raw(c, p.get(0), intern(b"__waiters"), p.get(1));
+        p.get(1)
+    })
 }
 /// A waiter: [signalled, thread, sleeps natively] (a Mutex; else the object's #sleep, which a signal ends by Thread#wakeup).
 fn cv_token(c: &mut Ctx, w: Value, native: bool) -> Value {
@@ -1355,18 +1388,27 @@ fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {
     wake_all_on(c, token, 0)
 }
 fn cv_signal(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let w = cv_waiters(c, s);
-    if c.ary_len(w) > 0 { let t = c.ary_mut(w).remove(0); cv_wake(c, t)?; }
-    Ok(s)
+    // the condition variable and the waiter are parked: waking runs hooks
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let w = cv_waiters(c, p.get(0));
+        if c.ary_len(w) > 0 { let t = c.ary_mut(w).remove(0); p.set(1, t); cv_wake(c, p.get(1))?; }
+        Ok(p.get(0))
+    })
 }
 fn cv_broadcast(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let w = cv_waiters(c, s);
-    let ts = c.ary(w).to_vec();
-    c.ary_mut(w).clear();
-    let snap = c.ary_from_vec(ts);   // keeps the tokens alive while unblock hooks run
-    let mut i = 0;
-    while let Some(&t) = c.ary(snap).get(i) { i += 1; cv_wake(c, t)?; }
-    Ok(s)
+    // the condition variable and the snapshot are parked: waking runs hooks
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let w = cv_waiters(c, p.get(0));
+        let ts = c.ary(w).to_vec();
+        c.ary_mut(w).clear();
+        let snap = c.ary_from_vec(ts);   // keeps the tokens alive while unblock hooks run
+        p.set(1, snap);
+        let mut i = 0;
+        while let Some(&t) = c.ary(p.get(1)).get(i) { i += 1; cv_wake(c, t)?; }
+        Ok(p.get(0))
+    })
 }
 
 // ---- Queue / SizedQueue -------------------------------------------------------------------------

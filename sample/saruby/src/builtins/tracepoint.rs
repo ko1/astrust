@@ -153,9 +153,15 @@ fn current_thread(c: &mut Ctx) -> Value {
     let k = c.vm().c_thread.get();
     // reports nothing itself
     let was = IN_HOOK.with(|h| h.replace(true));
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v);
-    let t = funcall(c, k, intern(b"current"), &[], std::ptr::null()).unwrap_or(NIL);
-    (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v) = saved;
+    // the saved raise values are parked: the call allocates
+    let t = c.park_low(2, |c, q| {
+        let saved = (c.esc, c.esc_tag);
+        q.set(0, c.esc_val); q.set(1, c.esc_tag_v);
+        let t = funcall(c, k, intern(b"current"), &[], std::ptr::null()).unwrap_or(NIL);
+        (c.esc, c.esc_tag) = saved;
+        c.esc_val = q.get(0); c.esc_tag_v = q.get(1);
+        t
+    });
     IN_HOOK.with(|h| h.set(was));
     t
 }
@@ -190,7 +196,12 @@ pub fn fire(c: &mut Ctx, a: Arg) -> Result<(), Esc> {
 
 fn call_hook(c: &mut Ctx, tp: Value, a: Arg) -> Result<(), Esc> { crate::args::rooted(c, tp, |c, ts| call_hook_r(c, ts, a)) }
 fn call_hook_r(c: &mut Ctx, tp: impl Rooted, a: Arg) -> Result<(), Esc> {
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
+    // the saved raise values and errinfo are parked: the hook allocates
+    c.park(3, |c, q| call_hook_in(c, tp, a, q))
+}
+fn call_hook_in(c: &mut Ctx, tp: impl Rooted, a: Arg, q: crate::gc::Park<'_>) -> Result<(), Esc> {
+    let saved = (c.esc, c.esc_tag);
+    q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo);
     c.errinfo = NIL;
     let stf = { let d = rt_mut(c, tp.v(c)); d.cur = Some(a); d.stf };
     // allow_reentry lets events reach hooks again, but not the hooks those run
@@ -201,7 +212,8 @@ fn call_hook_r(c: &mut Ctx, tp: impl Rooted, a: Arg) -> Result<(), Esc> {
     IN_HOOK.with(|h| h.set(was));
     if let Some(d) = c.data_mut::<RTrace>(tp.v(c)) { d.cur = None; }
     r?;
-    (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved;
+    (c.esc, c.esc_tag) = saved;
+    c.esc_val = q.get(0); c.esc_tag_v = q.get(1); c.errinfo = q.get(2);
     Ok(())
 }
 
@@ -251,8 +263,10 @@ pub fn run_traced_body(c: &mut Ctx, is: &'static Iseq, base: Stk, call_ev: u32, 
         Err(_) if (c.esc == EscKind::Return && c.esc_tag == fid) || (ret_ev == EV_B_RETURN && c.esc == EscKind::Next) => a.ret = c.esc_val,
         Err(_) => {}
     }
-    fire(c, a)?;
-    r
+    // the result (or the pending raise value) is parked while the return hook runs, and read back after it
+    let rv = match &r { Ok(v) => *v, Err(_) => c.esc_val };
+    let rv = c.park(1, |c, p| { p.set(0, rv); fire(c, a)?; Ok(p.get(0)) })?;
+    match r { Ok(_) => Ok(rv), Err(e) => { c.esc_val = rv; Err(e) } }
 }
 
 /// invoke while call events are traced: the events of a method that is not compiled for tracing are
@@ -368,9 +382,14 @@ pub fn trace_raise(c: &mut Ctx, e: Value) {
     if trace_mask() & EV_C_RETURN != 0 && c.cur_frame().is_some_and(|f| f.kind == FK_CFUNC) { RAISE_PENDING.with(|p| p.set(true)); return; }
     let mut a = frame_arg(c, EV_RAISE);
     a.exc = e;
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    let _ = fire(c, a);
-    (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved;
+    // the saved raise values and errinfo are parked: the hook allocates
+    c.park_low(3, |c, q| {
+        let saved = (c.esc, c.esc_tag);
+        q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo);
+        let _ = fire(c, a);
+        (c.esc, c.esc_tag) = saved;
+        c.esc_val = q.get(0); c.esc_tag_v = q.get(1); c.errinfo = q.get(2);
+    });
 }
 
 /// fiber_main of a thread's root fiber: thread_begin / thread_end (No path, line 0).  An exception
@@ -380,10 +399,15 @@ pub fn trace_raise(c: &mut Ctx, e: Value) {
 pub fn trace_thread(c: &mut Ctx, ev: u32) -> Result<(), Esc> {
     let th = crate::builtins::thread::current_thread(c);
     let a = Arg { ev, path: "", line: 0, mid: None, callee: None, klass: NIL, self_: th, ret: NIL, exc: NIL, frame: 0, iseq: 0, lambda: false, script: NIL };
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    fire(c, a)?;
-    (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved;
-    Ok(())
+    // the saved raise values and errinfo are parked: the hook allocates
+    c.park(3, |c, q| {
+        let saved = (c.esc, c.esc_tag);
+        q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo);
+        fire(c, a)?;
+        (c.esc, c.esc_tag) = saved;
+        c.esc_val = q.get(0); c.esc_tag_v = q.get(1); c.errinfo = q.get(2);
+        Ok(())
+    })
 }
 
 /// eval: the script_compiled event.

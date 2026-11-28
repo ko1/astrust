@@ -2525,11 +2525,17 @@ fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off:
 pub fn check_io(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if is_io(c, v) { return Ok(Some(v)); }
     if !v.is_heap() { return Ok(None); }
-    let Some(r) = crate::string::check_funcall(c, v, intern(b"to_io"))? else { return Ok(None) };
-    if r == NIL { return Ok(None); }
-    if is_io(c, r) { return Ok(Some(r)); }
-    let k = class_name_for_err(c, v);
-    type_err(c, format!("can't convert {} to IO ({}#to_io gives {})", k, k, class_name_for_err(c, r)))
+    // the receiver and the answer are parked: #to_io and the error message allocate
+    c.park(2, |c, p| {
+        p.set(0, v);
+        let Some(r) = crate::string::check_funcall(c, p.get(0), intern(b"to_io"))? else { return Ok(None) };
+        if r == NIL { return Ok(None); }
+        if is_io(c, r) { return Ok(Some(r)); }
+        p.set(1, r);
+        let k = class_name_for_err(c, p.get(0));
+        let k2 = class_name_for_err(c, p.get(1));
+        type_err(c, format!("can't convert {} into IO ({}#to_io gives {})", k, k, k2))
+    })
 }
 fn io_s_try_convert(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV { Ok(check_io(c, a[0])?.unwrap_or(NIL)) }
 /// rb_cloexec_dup2: the descriptor is close-on-exec unless it is a standard one.

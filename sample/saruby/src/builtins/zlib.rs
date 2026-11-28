@@ -725,11 +725,15 @@ fn take_gz(c: &mut Ctx, ov: Value) -> Result<Box<GzCore>, Esc> {
 fn put_gz(c: &mut Ctx, ov: Value, g: Box<GzCore>) { if let Some(r) = c.data_mut::<RGz>(ov) { r.g = Some(g); } }
 /// Run `f` on the gzfile; `ready` is get_gzfile's check ("closed gzip stream").
 fn with_gz(c: &mut Ctx, ov: Value, ready: bool, f: impl FnOnce(&mut Ctx, &mut GzCore) -> RV) -> RV {
-    let mut g = take_gz(c, ov)?;
-    if ready && !g.z.ready() { put_gz(c, ov, g); return err(c, zk().gz_error, "closed gzip stream"); }
-    let r = f(c, &mut g);
-    put_gz(c, ov, g);
-    r
+    // the gzfile object is read from its slot when the state is put back (f allocates)
+    c.park(1, |c, p| {
+        p.set(0, ov);
+        let mut g = take_gz(c, ov)?;
+        if ready && !g.z.ready() { put_gz(c, p.get(0), g); return err(c, zk().gz_error, "closed gzip stream"); }
+        let r = f(c, &mut g);
+        put_gz(c, p.get(0), g);
+        r
+    })
 }
 
 fn gz_raise<T>(c: &mut Ctx, g: &GzCore, klass: Value, msg: &str) -> Result<T, Esc> {
@@ -750,11 +754,16 @@ fn gzfile_reset(g: &mut GzCore) {
 /// gzfile_write_raw.
 fn write_raw(c: &mut Ctx, g: &mut GzCore, io: Value) -> Result<(), Esc> {
     if g.z.filled() > 0 {
-        let data = g.z.buf.take().unwrap_or_default();
-        g.z.avail_out = 0;
-        let s = bin(c, data);
-        funcall(c, io, intern(b"write"), &[s], std::ptr::null())?;
-        if g.z.flags & GZ_SYNC != 0 && respond_to(c, io, intern(b"flush"), false) { funcall(c, io, intern(b"flush"), &[], std::ptr::null())?; }
+        // the io is parked: the String allocation and the calls collect
+        c.park(1, |c, p| {
+            p.set(0, io);
+            let data = g.z.buf.take().unwrap_or_default();
+            g.z.avail_out = 0;
+            let s = bin(c, data);
+            funcall(c, p.get(0), intern(b"write"), &[s], std::ptr::null())?;
+            if g.z.flags & GZ_SYNC != 0 && respond_to(c, p.get(0), intern(b"flush"), false) { funcall(c, p.get(0), intern(b"flush"), &[], std::ptr::null())?; }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -828,8 +837,13 @@ fn make_footer(g: &mut GzCore) {
 }
 /// gzfile_read_header; returns (orig_name, comment) as found.
 fn read_header(c: &mut Ctx, g: &mut GzCore, io: Value, outbuf: Value) -> Result<(Value, Value), Esc> {
+    // slots: 0 the name, 1 the comment, 2 the io, 3 the output buffer (every read and String allocates)
+    c.park(4, |c, p| read_header_in(c, g, p, io, outbuf))
+}
+fn read_header_in(c: &mut Ctx, g: &mut GzCore, p: crate::gc::Park<'_>, io: Value, outbuf: Value) -> Result<(Value, Value), Esc> {
+    p.set(2, io); p.set(3, outbuf);
     let k = zk();
-    if !read_raw_ensure(c, g, io, 10, outbuf)? { return gz_raise(c, g, k.gz_error, "not in gzip format"); }
+    if !read_raw_ensure(c, g, p.get(2), 10, p.get(3))? { return gz_raise(c, g, k.gz_error, "not in gzip format"); }
     let head: Vec<u8> = g.z.input.as_ref().unwrap()[..10].to_vec();
     if head[0] != 0x1f || head[1] != 0x8b { return gz_raise(c, g, k.gz_error, "not in gzip format"); }
     if head[2] != 8 { return err(c, k.gz_error, format!("unsupported compression method {}", head[2])); }
@@ -841,25 +855,25 @@ fn read_header(c: &mut Ctx, g: &mut GzCore, io: Value, outbuf: Value) -> Result<
     g.mtime = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
     g.os_code = head[9];
     g.z.discard_input(10);
-    let (mut name, mut comment) = (NIL, NIL);
     if flags & 0x4 != 0 {
-        if !read_raw_ensure(c, g, io, 2, outbuf)? { return err(c, k.gz_error, "unexpected end of file"); }
+        if !read_raw_ensure(c, g, p.get(2), 2, p.get(3))? { return err(c, k.gz_error, "unexpected end of file"); }
         let i = g.z.input.as_ref().unwrap();
         let len = i[0] as usize | (i[1] as usize) << 8;
-        if !read_raw_ensure(c, g, io, 2 + len, outbuf)? { return err(c, k.gz_error, "unexpected end of file"); }
+        if !read_raw_ensure(c, g, p.get(2), 2 + len, p.get(3))? { return err(c, k.gz_error, "unexpected end of file"); }
         g.z.discard_input(2 + len);
     }
-    for (bit, slot) in [(0x8u8, &mut name), (0x10u8, &mut comment)] {
+    for (bit, slot) in [(0x8u8, 0usize), (0x10u8, 1usize)] {
         if flags & bit != 0 {
-            if !read_raw_ensure(c, g, io, 1, outbuf)? { return err(c, k.gz_error, "unexpected end of file"); }
-            let p = read_raw_until_zero(c, g, io, 0)?;
-            let s = g.z.input.as_ref().unwrap()[..p].to_vec();
-            *slot = c.str_new_enc(&s, ENC_BINARY);
-            g.z.discard_input(p + 1);
+            if !read_raw_ensure(c, g, p.get(2), 1, p.get(3))? { return err(c, k.gz_error, "unexpected end of file"); }
+            let pz = read_raw_until_zero(c, g, p.get(2), 0)?;
+            let s = g.z.input.as_ref().unwrap()[..pz].to_vec();
+            let sv = c.str_new_enc(&s, ENC_BINARY);
+            p.set(slot, sv);
+            g.z.discard_input(pz + 1);
         }
     }
     if g.z.input_len() > 0 { zstream_run(c, &mut g.z, b"", Z_SYNC_FLUSH, NOCX)?; }
-    Ok((name, comment))
+    Ok((p.get(0), p.get(1)))
 }
 fn check_footer(c: &mut Ctx, g: &mut GzCore, io: Value, outbuf: Value) -> Result<(), Esc> {
     let k = zk();
@@ -876,13 +890,17 @@ fn check_footer(c: &mut Ctx, g: &mut GzCore, io: Value, outbuf: Value) -> Result
     Ok(())
 }
 fn gz_write(c: &mut Ctx, g: &mut GzCore, io: Value, orig_name: Value, comment: Value, s: &[u8]) -> Result<(), Esc> {
-    if g.z.flags & GZ_HEADER_FINISHED == 0 { make_header(c, g, orig_name, comment); }
-    if !s.is_empty() || g.z.flags & GZ_SYNC != 0 {
-        g.crc = crc32(g.crc, s);
-        let fl = if g.z.flags & GZ_SYNC != 0 { Z_SYNC_FLUSH } else { Z_NO_FLUSH };
-        zstream_run(c, &mut g.z, s, fl, NOCX)?;
-    }
-    write_raw(c, g, io)
+    // the io (and the header strings) are parked: the header and the compression allocate
+    c.park(3, |c, p| {
+        p.set(0, io); p.set(1, orig_name); p.set(2, comment);
+        if g.z.flags & GZ_HEADER_FINISHED == 0 { make_header(c, g, p.get(1), p.get(2)); }
+        if !s.is_empty() || g.z.flags & GZ_SYNC != 0 {
+            g.crc = crc32(g.crc, s);
+            let fl = if g.z.flags & GZ_SYNC != 0 { Z_SYNC_FLUSH } else { Z_NO_FLUSH };
+            zstream_run(c, &mut g.z, s, fl, NOCX)?;
+        }
+        write_raw(c, g, p.get(0))
+    })
 }
 fn read_more(c: &mut Ctx, g: &mut GzCore, io: Value, outbuf: Value) -> Result<usize, Esc> {
     while !g.z.finished() {
@@ -994,12 +1012,17 @@ fn gz_end(c: &mut Ctx, g: &mut GzCore, io: Value, orig_name: Value, comment: Val
 }
 /// gzfile_close: end, forget io, and io.close when asked.
 fn gz_close(c: &mut Ctx, ov: Value, g: &mut GzCore, closeflag: bool) -> RV {
-    let (io, on, cm) = gz_vals(c, ov);
-    let r = gz_end(c, g, io, on, cm);
-    if let Some(d) = c.data_mut::<RGz>(ov) { d.io = NIL; d.orig_name = NIL; d.comment = NIL; }
-    r?;
-    if closeflag && respond_to(c, io, intern(b"close"), false) { funcall(c, io, intern(b"close"), &[], std::ptr::null())?; }
-    Ok(io)
+    // slots: the gzfile, its io (gz_end allocates)
+    c.park(2, |c, p| {
+        p.set(0, ov);
+        let (io, on, cm) = gz_vals(c, ov);
+        p.set(1, io);
+        let r = gz_end(c, g, io, on, cm);
+        if let Some(d) = c.data_mut::<RGz>(p.get(0)) { d.io = NIL; d.orig_name = NIL; d.comment = NIL; }
+        r?;
+        if closeflag && respond_to(c, p.get(1), intern(b"close"), false) { funcall(c, p.get(1), intern(b"close"), &[], std::ptr::null())?; }
+        Ok(p.get(1))
+    })
 }
 
 fn gzf_to_io(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { with_gz(c, s, true, |c, _g| Ok(gz_io(c, s))) }
@@ -1051,14 +1074,21 @@ fn header_str(c: &mut Ctx, s: Value, v: Value) -> RV {
     Ok(d)
 }
 fn gzw_set_orig_name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let d = header_str(c, s, a[0])?;
-    if let Some(r) = c.data_mut::<RGz>(s) { r.orig_name = d; }
-    Ok(a[0])
+    // the receiver and the argument are parked: the copy allocates
+    c.park(2, |c, p| {
+        p.set(0, s); p.set(1, a[0]);
+        let d = header_str(c, p.get(0), p.get(1))?;
+        if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.orig_name = d; }
+        Ok(p.get(1))
+    })
 }
 fn gzw_set_comment(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let d = header_str(c, s, a[0])?;
-    if let Some(r) = c.data_mut::<RGz>(s) { r.comment = d; }
-    Ok(a[0])
+    c.park(2, |c, p| {
+        p.set(0, s); p.set(1, a[0]);
+        let d = header_str(c, p.get(0), p.get(1))?;
+        if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.comment = d; }
+        Ok(p.get(1))
+    })
 }
 fn gzf_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let ready = with_gz(c, s, false, |_c, g| Ok(Value::bool(g.z.ready())))?;
@@ -1171,25 +1201,35 @@ fn gzw_flush(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     Ok(s)
 }
 fn gzw_write(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut total = 0usize;
-    for &v in a {
-        let mut str = if is_string(v) { v } else { to_s_value(c, v)? };
-        let (enc2, io, on, cm) = { let (io, on, cm) = gz_vals(c, s); (with_gz(c, s, true, |_c, g| Ok(g.enc2.map(|e| Value::fix(e as i64)).unwrap_or(NIL)))?, io, on, cm) };
-        if enc2 != NIL && enc2.as_fix() as u8 != ENC_BINARY {
-            let to = enc2.as_fix() as u8;
-            let from = c.str_enc(str);
-            if from != to && crate::builtins::encoding::can_convert(from, to) {
-                let o = crate::builtins::encoding::parse_tc_opts(c, NIL)?;
-                let b = c.str_bytes(str).to_vec();
-                let out = crate::builtins::encoding::transcode(c, &b, from, to, &o)?;
-                str = c.str_from_vec_enc(out, to);
+    // slots: 0 the writer, 1 the String, 2 io, 3 orig_name, 4 comment, then the arguments (copies)
+    c.park(5 + a.len(), |c, p| {
+        p.set(0, s);
+        for (i, &x) in a.iter().enumerate() { p.set(5 + i, x); }
+        let mut total = 0usize;
+        for i in 0..a.len() {
+            let v = p.get(5 + i);
+            let sv = if is_string(v) { v } else { to_s_value(c, v)? };
+            p.set(1, sv);
+            let (io, on, cm) = gz_vals(c, p.get(0));
+            p.set(2, io); p.set(3, on); p.set(4, cm);
+            let enc2 = with_gz(c, p.get(0), true, |_c, g| Ok(g.enc2.map(|e| Value::fix(e as i64)).unwrap_or(NIL)))?;
+            if enc2 != NIL && enc2.as_fix() as u8 != ENC_BINARY {
+                let to = enc2.as_fix() as u8;
+                let from = c.str_enc(p.get(1));
+                if from != to && crate::builtins::encoding::can_convert(from, to) {
+                    let o = crate::builtins::encoding::parse_tc_opts(c, NIL)?;
+                    let b = c.str_bytes(p.get(1)).to_vec();
+                    let out = crate::builtins::encoding::transcode(c, &b, from, to, &o)?;
+                    let ns = c.str_from_vec_enc(out, to);
+                    p.set(1, ns);
+                }
             }
+            let bytes = c.str_bytes(p.get(1)).to_vec();
+            with_gz(c, p.get(0), true, |c, g| { gz_write(c, g, p.get(2), p.get(3), p.get(4), &bytes)?; Ok(NIL) })?;
+            total += bytes.len();
         }
-        let bytes = c.str_bytes(str).to_vec();
-        with_gz(c, s, true, |c, g| { gz_write(c, g, io, on, cm, &bytes)?; Ok(NIL) })?;
-        total += bytes.len();
-    }
-    Ok(Value::fix(total as i64))
+        Ok(Value::fix(total as i64))
+    })
 }
 fn gzw_putc(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let ch = if is_string(a[0]) { c.str_bytes(a[0]).first().copied().unwrap_or(0) } else { num_to_long(c, a[0])? as u8 };
@@ -1203,19 +1243,23 @@ fn gzw_putc(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 fn gzr_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, opt) = match a.last() { Some(&h) if a.len() > 1 && is_hash(h) => (&a[..a.len() - 1], h), _ => (a, NIL) };
     check_argc(c, pos, 1, 1)?;
-    let io = pos[0];
-    let i = inflate_init(c, -MAX_WBITS)?;
-    with_gz(c, s, false, |c, g| {
-        g.z.eng = Eng::Inf(i);
-        g.z.flags |= FLAG_READY;
-        if let Some(r) = c.data_mut::<RGz>(s) { r.io = io; }
-        let (on, cm) = read_header(c, g, io, NIL)?;
-        if let Some(r) = c.data_mut::<RGz>(s) { r.orig_name = on; r.comment = cm; }
-        ecopts(c, s, g, opt)?;
-        Ok(NIL)
-    })?;
-    init_path(c, s, io)?;
-    Ok(s)
+    // slots: 0 the reader, 1 the io, 2 the options, 3 the original name, 4 the comment (every step below allocates)
+    c.park(5, |c, p| {
+        p.set(0, s); p.set(1, pos[0]); p.set(2, opt);
+        let i = inflate_init(c, -MAX_WBITS)?;
+        with_gz(c, p.get(0), false, |c, g| {
+            g.z.eng = Eng::Inf(i);
+            g.z.flags |= FLAG_READY;
+            if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.io = p.get(1); }
+            let (on, cm) = read_header(c, g, p.get(1), NIL)?;
+            p.set(3, on); p.set(4, cm);
+            if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.orig_name = p.get(3); r.comment = p.get(4); }
+            ecopts(c, p.get(0), g, p.get(2))?;
+            Ok(NIL)
+        })?;
+        init_path(c, p.get(0), p.get(1))?;
+        Ok(p.get(0))
+    })
 }
 fn ecopts_of(c: &Ctx, s: Value) -> Value { c.data::<RGz>(s).map(|r| r.ecopts).unwrap_or(NIL) }
 fn gzr_rewind(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
