@@ -277,25 +277,35 @@ fn i_block_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c
 fn i_new(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let n = obj_clone(c, s)?; call0(c, n, b"reset")?; Ok(n) }
 fn digest_of(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
     check_argc(c, a, 0, 1)?;
-    if let Some(&str) = a.first() {
-        call0(c, s, b"reset")?;
-        call1(c, s, b"update", str)?;
-        let v = call0(c, s, b"finish")?;
-        call0(c, s, b"reset")?;
-        Ok(v)
-    } else {
-        let n = obj_clone(c, s)?;
-        call0(c, n, b"finish")
-    }
+    // slots: the digest object, the data, the result (every call runs Ruby code)
+    c.park(3, |c, p| {
+        p.set(0, s);
+        if let Some(&str) = a.first() {
+            p.set(1, str);
+            call0(c, p.get(0), b"reset")?;
+            call1(c, p.get(0), b"update", p.get(1))?;
+            let v = call0(c, p.get(0), b"finish")?;
+            p.set(2, v);
+            call0(c, p.get(0), b"reset")?;
+            Ok(p.get(2))
+        } else {
+            let n = obj_clone(c, p.get(0))?;
+            call0(c, n, b"finish")
+        }
+    })
 }
 fn i_digest(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { digest_of(c, s, a) }
-fn i_digest_bang(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let v = call0(c, s, b"finish")?; call0(c, s, b"reset")?; Ok(v) }
+fn i_digest_bang(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+    c.park(2, |c, p| { p.set(0, s); let v = call0(c, s, b"finish")?; p.set(1, v); call0(c, p.get(0), b"reset")?; Ok(p.get(1)) })
+}
 fn i_hexdigest(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let v = digest_of(c, s, a)?; hexencode(c, v) }
 fn i_hexdigest_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { let v = i_digest_bang(c, s, a, b)?; hexencode(c, v) }
 fn i_to_s(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { call0(c, s, b"hexdigest") }
 fn i_inspect(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
+    // the class name is read before the digest is made (the receiver goes stale then)
+    let name = class_path(c, real_class_of(c, s));
     let h = i_hexdigest(c, s, &[], b)?;
-    let mut out = format!("#<{}: ", class_path(c, real_class_of(c, s))).into_bytes();
+    let mut out = format!("#<{}: ", name).into_bytes();
     out.extend_from_slice(c.str_bytes(h));
     out.push(b'>');
     Ok(c.str_new(&out))
@@ -326,10 +336,17 @@ fn i_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { call0(c, s, b"
 
 fn c_s_digest(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
     if a.is_empty() { return arg_err(c, "no data given"); }
-    let str = expect_str(c, a[0])?;
-    let o = call0(c, k, b"allocate")?;
-    funcall(c, o, intern(b"initialize"), &a[1..], nb())?;
-    call1(c, o, b"digest", str)
+    // slots: the data String, the new digest, then the initialize arguments (copies)
+    c.park(2 + a.len(), |c, p| {
+        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        let str = expect_str(c, p.get(2))?;
+        p.set(0, str);
+        let o = call0(c, k, b"allocate")?;
+        p.set(1, o);
+        let rest: Vec<Value> = (3..2 + a.len()).map(|i| p.get(i)).collect();
+        funcall(c, p.get(1), intern(b"initialize"), &rest, nb())?;
+        call1(c, p.get(1), b"digest", p.get(0))
+    })
 }
 fn c_s_hexdigest(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV { let v = funcall(c, k, intern(b"digest"), a, nb())?; hexencode(c, v) }
 fn c_init(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(s) }

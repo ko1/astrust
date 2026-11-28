@@ -302,14 +302,16 @@ fn timespec_arg(c: &mut Ctx, v: Value) -> Result<sys::Timespec, Esc> {
     let f = crate::builtins::numeric_methods::to_f(c, v)?;
     Ok(sys::Timespec { sec: f.floor() as i64, nsec: ((f - f.floor()) * 1e9) as i64 })
 }
-fn utime_impl(c: &mut Ctx, a: &[Value], nofollow: bool) -> RV {
+fn utime_impl(c: &mut Ctx, a: crate::args::Args<'_>, nofollow: bool) -> RV {
     if a.len() < 2 { return argc_err(c, a.len(), 2, -1); }
-    let ts = [timespec_arg(c, a[0])?, timespec_arg(c, a[1])?];
-    for &x in &a[2..] { let p = path_arg(c, x)?; if sys::utimensat_cwd(&p.cstr(), &ts, if nofollow { 0x100 } else { 0 }) < 0 { return Err(last_err_at(c, "apply2files - ", &p)); } }
+    // each argument is read from its slot when its turn comes (converting one may collect)
+    let t0 = timespec_arg(c, a.arg(0).v(c))?;
+    let ts = [t0, timespec_arg(c, a.arg(1).v(c))?];
+    for i in 2..a.len() { let p = path_arg(c, a.arg(i).v(c))?; if sys::utimensat_cwd(&p.cstr(), &ts, if nofollow { 0x100 } else { 0 }) < 0 { return Err(last_err_at(c, "apply2files - ", &p)); } }
     Ok(Value::fix(a.len() as i64 - 2))
 }
-cfa!(f_s_utime, |c, a, _b| utime_impl(c, &a.vals(c), false));
-cfa!(f_s_lutime, |c, a, _b| utime_impl(c, &a.vals(c), true));
+cfa!(f_s_utime, |c, a, _b| utime_impl(c, a, false));
+cfa!(f_s_lutime, |c, a, _b| utime_impl(c, a, true));
 
 // paths are bytes (CRuby takes any bytes but NUL)
 fn trim_end(b: &[u8]) -> &[u8] { let mut n = b.len(); while n > 0 && b[n - 1] == b'/' { n -= 1; } &b[..n] }
@@ -509,6 +511,11 @@ fn base_end(b: &[u8]) -> usize {
 }
 /// File.expand_path (tilde) / absolute_path: (bytes, encoding).
 pub(crate) fn expand_enc(c: &mut Ctx, a: &[Value], tilde: bool) -> Result<(Vec<u8>, u8), Esc> {
+    // the base directory argument is parked: converting the path may collect
+    let d = a.get(1).copied().unwrap_or(NIL);
+    c.park(1, |c, p| { p.set(0, d); expand_enc_in(c, a, tilde, p.slot(0)) })
+}
+fn expand_enc_in(c: &mut Ctx, a: &[Value], tilde: bool, dir: &crate::slots::Slot) -> Result<(Vec<u8>, u8), Esc> {
     let sv = path_str(c, a[0])?;
     let mut enc = c.str_enc(sv);
     let f = c.str_bytes(sv).to_vec();
@@ -534,9 +541,9 @@ pub(crate) fn expand_enc(c: &mut Ctx, a: &[Value], tilde: bool) -> Result<(Vec<u
         let n = h.len();
         (h, n, rest)
     } else if f.first() != Some(&b'/') {
-        let base = if a.len() > 1 && a[1] != NIL {
+        let base = if a.len() > 1 && dir.get() != NIL {
             // fs_enc_check: an ASCII-only path takes the base directory's encoding
-            let (d, de) = expand_enc(c, &a[1..2], tilde)?;
+            let (d, de) = expand_enc(c, &[dir.get()], tilde)?;
             if crate::string::is_ascii(&f) { enc = de; }
             d
         } else { relative(c)?; if enc == ENC_ASCII { enc = crate::builtins::encoding::default_external(); } cwd() };
@@ -587,17 +594,19 @@ fn realpath_rec(resolved: &mut Vec<u8>, unresolved: &[u8], strict: bool, last: b
     }
     Ok(())
 }
-fn realpath_impl(c: &mut Ctx, a: &[Value], strict: bool) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let sv = path_str(c, a[0])?;
+fn realpath_impl(c: &mut Ctx, a: crate::args::Args<'_>, strict: bool) -> RV {
+    a.check_argc(c, 1, 2)?;
+    let sv = path_str(c, a.arg(0).v(c))?;
     let enc = c.str_enc(sv);
     let orig = c.str_bytes(sv).to_vec();
-    let mut ea = a.to_vec(); ea[0] = sv;
+    // the argument list is copied after the conversion, so the base directory is current
+    let mut ea = a.vals(c).to_vec(); ea[0] = sv;
+    let a1 = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
     let p = PathArg(expand(c, &ea, false)?, enc);
     if strict {
         return match std::fs::canonicalize(&p) {
             Ok(r) => Ok(c.str_new_enc(r.as_os_str().as_bytes(), enc)),
-            Err(e) => Err(os_err_at(c, &e, "rb_check_realpath_internal - ", if a.len() > 1 && a[1] != NIL { (p.as_bytes(), p.1) } else { (&orig[..], enc) })),
+            Err(e) => Err(os_err_at(c, &e, "rb_check_realpath_internal - ", if a1 != NIL { (p.as_bytes(), p.1) } else { (&orig[..], enc) })),
         };
     }
     let mut r = b"/".to_vec();
@@ -611,8 +620,8 @@ fn realpath_impl(c: &mut Ctx, a: &[Value], strict: bool) -> RV {
         Err((e, path)) => Err(crate::builtins::io::raise_errno_at(c, e, "realpath_rec - ", (&path[..], enc))),
     }
 }
-cfa!(f_s_realpath, |c, a, _b| realpath_impl(c, &a.vals(c), true));
-cfa!(f_s_realdirpath, |c, a, _b| realpath_impl(c, &a.vals(c), false));
+cfa!(f_s_realpath, |c, a, _b| realpath_impl(c, a, true));
+cfa!(f_s_realdirpath, |c, a, _b| realpath_impl(c, a, false));
 cfa!(f_s_path, |c, a, _b| { let sv = path_str(c, a.arg(0).v(c))?; Ok(c.str_dup(sv)) });
 
 // ---- File instance methods --------------------------------------------------------------------
@@ -1273,12 +1282,15 @@ fn d_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let k = class_path(c, real_class_of(c, s));
     if p != NIL {
         // dir_inspect: rb_str_buf_new + appends, so a non-ASCII path brings its encoding
-        return crate::gc::result_slot(c, |c, q| {
+        // slots: the new String, the Dir (its path is read again after the allocation)
+        return c.park(2, |c, q| {
+            q.set(1, s);
             let v0 = c.str_new_enc(format!("#<{}:", k).as_bytes(), crate::object::ENC_BINARY);
-            q.set(v0);
-            crate::string::str_append_str(c, crate::gc::kept(q, v0), p)?;
-            c.rstring_mut(crate::gc::kept(q, v0)).b.push(b'>');
-            Ok(crate::gc::kept(q, v0))
+            q.set(0, v0);
+            let p = ivar_get(c, q.get(1), iv("@path"));
+            crate::string::str_append_str(c, q.get(0), p)?;
+            c.rstring_mut(q.get(0)).b.push(b'>');
+            Ok(q.get(0))
         });
     }
     let s = if ivar_get(c, s, iv("@ents")) == NIL { format!("#<{}: uninitialized>", k) } else { crate::builtins::kernel::any_to_s_str(c, s) };

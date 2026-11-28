@@ -490,8 +490,13 @@ fn wm_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let mut parts = vec![];
     // as weakmap.c: immediates by #inspect, objects by rb_any_to_s
     let show = |c: &mut Ctx, v: Value| if v.is_imm() { inspect_str(c, v) } else { Ok(any_to_s_str(c, v)) };
-    wm_walk(c, s, |c, k, v| { parts.push(format!("{} => {}", show(c, k)?, show(c, v)?)); Ok(()) })?;
-    Ok(c.str_new(format!("#<{}:0x{:016x}{}{}>", class_path(c, real_class_of(c, s)), s.raw(), if parts.is_empty() { "" } else { ": " }, parts.join(", ")).as_bytes()))
+    // the map and each value are re-read from slots: inspecting the key allocates
+    c.park(1, |c, p| {
+        p.set(0, s);
+        wm_walk(c, s, |c, k, v| c.park(1, |c, q| { q.set(0, v); let ks = show(c, k)?; let vs = show(c, q.get(0))?; parts.push(format!("{} => {}", ks, vs)); Ok(()) }))?;
+        let s = p.get(0);
+        Ok(c.str_new(format!("#<{}:0x{:016x}{}{}>", class_path(c, real_class_of(c, s)), s.raw(), if parts.is_empty() { "" } else { ": " }, parts.join(", ")).as_bytes()))
+    })
 }
 fn wkm_aset(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if a[0].is_imm() || is_float(a[0]) || is_bignum(a[0]) { return arg_err(c, "WeakKeyMap keys must be garbage collectable"); }

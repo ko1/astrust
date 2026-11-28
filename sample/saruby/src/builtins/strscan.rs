@@ -239,28 +239,42 @@ fn ss_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c,
 fn ss_captures(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let s = sc(c, slf)?;
     let Some(n) = s.ngroups else { return Ok(NIL) };
-    let out = c.ary_new();
-    for i in 1..n { let v = group(c, slf, i as i64); c.ary_push(out, v); }
-    Ok(out)
+    // slots: the scanner, the result (re-read after each group is made)
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        p.set(1, c.ary_new());
+        for i in 1..n { let v = group(c, p.get(0), i as i64); c.ary_push(p.get(1), v); }
+        Ok(p.get(1))
+    })
 }
 fn ss_values_at(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let s = sc(c, slf)?;
     if s.ngroups.is_none() { return Ok(NIL); }
-    let out = c.ary_new();
-    for &x in a { let v = ss_aref(c, slf, &[x], b)?; c.ary_push(out, v); }
-    Ok(out)
+    // slots: the scanner, the result, then the arguments (copies)
+    c.park(2 + a.len(), |c, p| {
+        // the arguments first: the Array allocation would move the copies
+        p.set(0, slf);
+        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        p.set(1, c.ary_new());
+        for i in 0..a.len() { let v = ss_aref(c, p.get(0), &[p.get(2 + i)], b)?; c.ary_push(p.get(1), v); }
+        Ok(p.get(1))
+    })
 }
 fn ss_named_captures(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let s = sc(c, slf)?;
-    let h = c.hash_new();
-    let names = match crate::regexp::rregexp(c, s.re) { Some(r) => r.re.as_ref().unwrap().names(), None => return Ok(h) };
-    for (name, idx) in names {
-        let mut v = NIL;
-        for &i in &idx { let g = group(c, slf, i as i64); if g != NIL { v = g; } }
-        let k = c.str_new(name.as_bytes());
-        crate::hash::hash_aset(c, h, k, v)?;
-    }
-    Ok(h)
+    // slots: the scanner, the Hash, the value, the key
+    c.park(4, |c, p| {
+        p.set(0, slf);
+        p.set(1, c.hash_new());
+        let names = match crate::regexp::rregexp(c, s.re) { Some(r) => r.re.as_ref().unwrap().names(), None => return Ok(p.get(1)) };
+        for (name, idx) in names {
+            p.set(2, NIL);
+            for &i in &idx { let g = group(c, p.get(0), i as i64); if g != NIL { p.set(2, g); } }
+            p.set(3, c.str_new(name.as_bytes()));
+            crate::hash::hash_aset(c, p.get(1), p.get(3), p.get(2))?;
+        }
+        Ok(p.get(1))
+    })
 }
 fn ss_scan_integer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     // def scan_integer(base: 10) (strscan.rb)
