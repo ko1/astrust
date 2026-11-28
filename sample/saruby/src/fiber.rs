@@ -512,8 +512,12 @@ fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
     let blk = Block::cfunc(c, enum_feed, e);
     let r = crate::builtins::enumerator::enum_each_with(c, e, Blk::of(&blk))?;
     let k = c.vm().c_stop_iteration.get();
-    let ex = make_exception_rb(c, k, "iteration reached an end");
-    ivar_set_raw(c, ex, crate::symbol::intern(b"result"), r);
+    // the result parked while the StopIteration is made
+    let ex = crate::args::rooted(c, r, |c, r| {
+        let ex = make_exception_rb(c, k, "iteration reached an end");
+        ivar_set_raw(c, ex, crate::symbol::intern(b"result"), r.get());
+        Ok(ex)
+    })?;
     let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
     c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
     Ok(UNDEF)
