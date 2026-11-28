@@ -3073,9 +3073,10 @@ pub fn setup_params(c: &mut Ctx, is: &Iseq, base: Stk, argc: u32, blk: *const Bl
         } else if (flags & CF_KW_SPLAT != 0 || is_block) && is_hash(h) && c.hash(h).live == 0 {
             argc -= 1;
         } else if is.ruby2_keywords.get() && p.rest.is_some() && is_hash(h) {
+            // h into its slot before the copy is allocated (its local is stale after)
+            base[kws].set(h);
             let d = c.hash_new();
             base[a0 + argc - 1].set(d);
-            base[kws].set(h);
             crate::hash::hash_copy_entries(c, base[a0 + argc - 1].get(), base[kws].get())?;
             base[kws].set(NIL);
             obj_set_flags(base[a0 + argc - 1].get(), FL_KWHASH);
