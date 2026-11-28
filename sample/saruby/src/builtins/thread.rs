@@ -928,7 +928,8 @@ pub fn spawn_ractor_thread(c: &mut Ctx, p: Value, ractor: Value) -> RV {
         q.set(0, new_thread(c, c.vm().c_thread.get())?);
         q.set(2, c.ary_new());
         let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
-        Ok((q.get(0), c.ary_new_from(&[q.get(1), q.get(2), storage])))
+        let start = c.ary_new_from(&[q.get(1), q.get(2), storage]);
+        Ok((q.get(0), start))
     })?;
     let r = th_mut(c, t);
     r.start = start; r.ractor = ractor; r.inited = true;

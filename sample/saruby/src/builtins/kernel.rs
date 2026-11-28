@@ -224,10 +224,15 @@ pub fn rec_outer(c: &mut Ctx) -> RV {
     let loc = crate::builtins::thread::current_locals(c)?;
     let key = Value::sym(intern(b"__recursive_key__"));
     if let Some(h) = hash_get_opt(c, loc, key)? { if is_hash(h) { return Ok(h); } }
-    let h = ident_hash(c);
-    for t in [&b"nonzero?"[..], b"hash", b"==", b"join", b"inspect"] { let l = ident_hash(c); hash_set(c, h, Value::sym(intern(t)), l)?; }
-    hash_set(c, loc, key, h)?;
-    Ok(h)
+    // slots: the locals Hash, the new recursion Hash (each allocation may move them)
+    c.park(2, |c, p| {
+        p.set(0, loc);
+        let h = ident_hash(c);
+        p.set(1, h);
+        for t in [&b"nonzero?"[..], b"hash", b"==", b"join", b"inspect"] { let l = ident_hash(c); hash_set(c, p.get(1), Value::sym(intern(t)), l)?; }
+        hash_set(c, p.get(0), key, p.get(1))?;
+        Ok(p.get(1))
+    })
 }
 /// recursive_list_access
 fn rec_list(c: &mut Ctx, tag: Sym) -> RV {
@@ -1715,12 +1720,20 @@ fn h_s_r2k_hash_p(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
 fn h_s_r2k_hash(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     if !is_hash(args[0]) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, args[0]))); }
     // rb_hash_dup: class, ivars, default / default_proc, compare_by_identity kept
-    let h = args[0];
-    let d = c.hash_dup(h);
-    obj_set_klass(d, real_class_of(c, h));
-    if obj_flags(h) & crate::object::FL_EXIVAR != 0 { for (k, v) in ivar_list(c, h) { ivar_set_raw(c, d, k, v); } }
-    obj_set_flags(d, FL_KWHASH);
-    Ok(d)
+    // slots: the source Hash, the copy (the allocations below may move them)
+    c.park(2, |c, p| {
+        p.set(0, args[0]);
+        let d = c.hash_dup(p.get(0));
+        p.set(1, d);
+        let k = real_class_of(c, p.get(0));
+        obj_set_klass(p.get(1), k);
+        if obj_flags(p.get(0)) & crate::object::FL_EXIVAR != 0 {
+            let mut i = 0;
+            while let Some(&(k, v)) = ivar_list(c, p.get(0)).get(i) { ivar_set_raw(c, p.get(1), k, v); i += 1; }
+        }
+        obj_set_flags(p.get(1), FL_KWHASH);
+        Ok(p.get(1))
+    })
 }
 fn m_s_nesting(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
     let out = c.ary_new();
