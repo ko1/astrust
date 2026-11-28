@@ -420,10 +420,14 @@ fn zonelocal(c: &mut Ctx, t: Value, zone: Value) -> Result<(), Esc> {
 }
 
 fn t_now(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+    // the keyword Hash is parked first: the Time allocations below would move it
+    c.park(1, |c, q| { q.set(0, kw_arg(c, a).unwrap_or(NIL)); t_now_in(c, slf, q.slot(0)) })
+}
+fn t_now_in(c: &mut Ctx, slf: Value, kw: &crate::slots::Slot) -> RV {
     let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     let w = c.int_from_i128(d.as_secs() as i128 * NS as i128 + d.subsec_nanos() as i128);
     let t = new_time(c, slf, w, LOCAL, NIL);
-    match kw_arg(c, a) { Some(h) => in_zone(c, t, h), None => Ok(t) }
+    if kw.get() != NIL { in_zone(c, t, kw.get()) } else { Ok(t) }
 }
 /// a new Time t with the `in:` of keywords h applied (t parked across the zone's calls)
 #[cold]
@@ -445,8 +449,11 @@ fn get_scale(c: &mut Ctx, unit: Value) -> Result<i64, Esc> {
     arg_err(c, format!("unexpected unit: {}", ins))
 }
 fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    let a = if kw.is_some() { &a[..a.len() - 1] } else { a };
+    // the keyword Hash is parked first: the conversions and the Time allocations below would move it
+    c.park(1, |c, q| { q.set(0, kw_arg(c, a).unwrap_or(NIL)); t_at_in(c, slf, a, q.slot(0)) })
+}
+fn t_at_in(c: &mut Ctx, slf: Value, a: &[Value], kw: &crate::slots::Slot) -> RV {
+    let a = if kw.get() != NIL { &a[..a.len() - 1] } else { a };
     check_argc(c, a, 1, 3)?;
     let t = if a.len() >= 2 {
         let scale = get_scale(c, a.get(2).copied().unwrap_or(sym_value("microsecond")))?;
@@ -471,7 +478,7 @@ fn t_at(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         let x = num_exact(c, a[0])?;
         let w = ex_mul(c, x, ns()); new_time(c, slf, w, LOCAL, NIL)
     };
-    match kw { Some(h) => in_zone(c, t, h), None => Ok(t) }
+    if kw.get() != NIL { in_zone(c, t, kw.get()) } else { Ok(t) }
 }
 
 /// a Fixnum, or a Rational of Fixnums: ex_cmp on it allocates nothing

@@ -88,22 +88,28 @@ cfa!(env_value_p, |c, a, _b| {
     Ok(Value::bool(pairs().iter().any(|p| p.1 == v)))
 });
 cfa!(env_key, |c, a, _b| { let v = name_arg(c, a.arg(0).v(c), "value")?; Ok(match pairs().into_iter().find(|p| p.1 == v) { Some(p) => env_str(c, &p.0), None => NIL }) });
-cfa!(env_keys, |c, _a, _b| { let out = c.ary_new(); for (k, _) in pairs() { let s = env_str(c, &k); c.ary_push(out, s); } Ok(out) });
-cfa!(env_values, |c, _a, _b| { let out = c.ary_new(); for (_, v) in pairs() { let s = env_str(c, &v); c.ary_push(out, s); } Ok(out) });
-fn pair_ary(c: &mut Ctx, k: &[u8], v: &[u8]) -> Value { let (ks, vs) = (env_str(c, k), env_str(c, v)); c.ary_new_from(&[ks, vs]) }
+cfa!(env_keys, |c, _a, _b| c.park(1, |c, p| { p.set(0, c.ary_new()); for (k, _) in pairs() { let s = env_str(c, &k); c.ary_push(p.get(0), s); } Ok(p.get(0)) }));
+cfa!(env_values, |c, _a, _b| c.park(1, |c, p| { p.set(0, c.ary_new()); for (_, v) in pairs() { let s = env_str(c, &v); c.ary_push(p.get(0), s); } Ok(p.get(0)) }));
+fn pair_ary(c: &mut Ctx, k: &[u8], v: &[u8]) -> Value {
+    // the key String is parked while the value String is made
+    c.park_low(1, |c, p| { let ks = env_str(c, k); p.set(0, ks); let vs = env_str(c, v); c.ary_new_from(&[p.get(0), vs]) })
+}
 // ENV.to_h: with a block, each [key, value] it returns (the block gets two values).
 cfa!(env_to_h, |c, _a, b| {
     if b.is_null() { return to_hash(c); }
-    let h = c.hash_new();
-    for (k, v) in pairs() {
-        let (ks, vs) = (env_str(c, &k), env_str(c, &v));
-        let r = yield_block(c, b, &[ks, vs])?;
-        let Some(r) = crate::array::check_array(c, r)? else { let n = crate::builtins::kernel::class_name_for_err(c, r); return type_err(c, format!("wrong element type {} (expected array)", n)); };
-        if c.ary_len(r) != 2 { return arg_err(c, format!("element has wrong array length (expected 2, was {})", c.ary_len(r))); }
-        let (x, y) = (c.ary_get(r, 0), c.ary_get(r, 1));
-        hash_aset(c, h, x, y)?;
-    }
-    Ok(h)
+    // slots: key, value, the Hash being built
+    c.park(3, |c, p| {
+        p.set(2, c.hash_new());
+        for (k, v) in pairs() {
+            p.set(0, env_str(c, &k)); p.set(1, env_str(c, &v));
+            let r = yield_block(c, b, &[p.get(0), p.get(1)])?;
+            let Some(r) = crate::array::check_array(c, r)? else { let n = crate::builtins::kernel::class_name_for_err(c, r); return type_err(c, format!("wrong element type {} (expected array)", n)); };
+            if c.ary_len(r) != 2 { return arg_err(c, format!("element has wrong array length (expected 2, was {})", c.ary_len(r))); }
+            let (x, y) = (c.ary_get(r, 0), c.ary_get(r, 1));
+            hash_aset(c, p.get(2), x, y)?;
+        }
+        Ok(p.get(2))
+    })
 });
 cfa!(env_size, |_c, _a, _b| { Ok(Value::fix(pairs().len() as i64)) });
 cfa!(env_empty, |_c, _a, _b| { Ok(Value::bool(pairs().is_empty())) });
@@ -132,12 +138,15 @@ cfa!(env_each_value, |c, a, b| {
 /// select / filter (keep = true) and reject: a Hash of the pairs the block (key, value) decides.
 fn env_select_impl(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool) -> RV {
     if b.is_null() { return sized_enum(c, s, a); }
-    let h = c.hash_new();
-    for (k, v) in pairs() {
-        let (ks, vs) = (env_str(c, &k), env_str(c, &v));
-        if yield_block(c, b, &[ks, vs])?.truthy() == keep { hash_aset(c, h, ks, vs)?; }
-    }
-    Ok(h)
+    // slots: key, value, the Hash being built
+    c.park(3, |c, p| {
+        p.set(2, c.hash_new());
+        for (k, v) in pairs() {
+            p.set(0, env_str(c, &k)); p.set(1, env_str(c, &v));
+            if yield_block(c, b, &[p.get(0), p.get(1)])?.truthy() == keep { hash_aset(c, p.get(2), p.get(0), p.get(1))?; }
+        }
+        Ok(p.get(2))
+    })
 }
 cfa!(env_select, |c, a, b| { env_select_impl(c, a.recv().v(c), &a.vals(c), b, true) });
 cfa!(env_reject, |c, a, b| { env_select_impl(c, a.recv().v(c), &a.vals(c), b, false) });
@@ -145,11 +154,15 @@ cfa!(env_reject, |c, a, b| { env_select_impl(c, a.recv().v(c), &a.vals(c), b, fa
 fn env_filter_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk, keep: bool, bang: bool) -> RV {
     if b.is_null() { return sized_enum(c, s, a); }
     let mut changed = false;
-    for (k, v) in pairs() {
-        let (ks, vs) = (env_str(c, &k), env_str(c, &v));
-        if yield_block(c, b, &[ks, vs])?.truthy() != keep { set(c, &k, None)?; changed = true; }
-    }
-    Ok(if bang && !changed { NIL } else { s })
+    // slots: key, value, ENV (the receiver is read again after the block ran)
+    c.park(3, |c, p| {
+        p.set(2, s);
+        for (k, v) in pairs() {
+            p.set(0, env_str(c, &k)); p.set(1, env_str(c, &v));
+            if yield_block(c, b, &[p.get(0), p.get(1)])?.truthy() != keep { set(c, &k, None)?; changed = true; }
+        }
+        Ok(if bang && !changed { NIL } else { p.get(2) })
+    })
 }
 cfa!(env_select_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, true, true) });
 cfa!(env_keep_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, true, false) });
@@ -157,27 +170,40 @@ cfa!(env_reject_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), 
 cfa!(env_delete_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, false, false) });
 /// ENV.slice: the values of the names that exist, under the given key objects.
 fn env_slice(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let h = c.hash_new();
-    for &k in a {
-        let n = name_arg(c, k, "name")?;
-        if let Some(v) = get(&n) { let vs = env_str(c, &v); hash_aset(c, h, k, vs)?; }
-    }
-    Ok(h)
+    // slots: the Hash, the value String, then the names (copies)
+    c.park(2 + a.len(), |c, p| {
+        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        p.set(0, c.hash_new());
+        for i in 0..a.len() {
+            let n = name_arg(c, p.get(2 + i), "name")?;
+            if let Some(v) = get(&n) { p.set(1, env_str(c, &v)); hash_aset(c, p.get(0), p.get(2 + i), p.get(1))?; }
+        }
+        Ok(p.get(0))
+    })
 }
 fn env_except(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let h = to_hash(c)?;
-    for &k in a { hash_delete(c, h, k)?; }
-    Ok(h)
+    // slots: the Hash, then the names (copies)
+    c.park(1 + a.len(), |c, p| {
+        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+        let h = to_hash(c)?;
+        p.set(0, h);
+        for i in 0..a.len() { hash_delete(c, p.get(0), p.get(1 + i))?; }
+        Ok(p.get(0))
+    })
 }
 fn env_values_at(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let out = c.ary_new();
-    for &k in a { let n = name_arg(c, k, "name")?; let v = match get(&n) { Some(v) => env_str(c, &v), None => NIL }; c.ary_push(out, v); }
-    Ok(out)
+    // slots: the result, then the names (copies)
+    c.park(1 + a.len(), |c, p| {
+        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+        p.set(0, c.ary_new());
+        for i in 0..a.len() { let n = name_arg(c, p.get(1 + i), "name")?; let v = match get(&n) { Some(v) => env_str(c, &v), None => NIL }; c.ary_push(p.get(0), v); }
+        Ok(p.get(0))
+    })
 }
 cfa!(env_assoc, |c, a, _b| {
     let k = expect_str(c, a.arg(0).v(c))?;
     let n = c.str_bytes(k).to_vec();
-    Ok(match get(&n) { Some(v) => { let vs = env_str(c, &v); c.ary_new_from(&[k, vs]) } None => NIL })
+    Ok(match get(&n) { Some(v) => { let vs = env_str(c, &v); let kk = expect_str(c, a.arg(0).v(c))?; c.ary_new_from(&[kk, vs]) } None => NIL })
 });
 cfa!(env_rassoc, |c, a, _b| {
     let Some(v) = check_str(c, a.arg(0).v(c))? else { return Ok(NIL) };
@@ -185,14 +211,19 @@ cfa!(env_rassoc, |c, a, _b| {
     Ok(match pairs().into_iter().find(|p| p.1 == v) { Some((k, v)) => pair_ary(c, &k, &v), None => NIL })
 });
 cfa!(env_invert, |c, _a, _b| {
-    let h = c.hash_new();
-    for (k, v) in pairs() { let (ks, vs) = (env_str(c, &k), env_str(c, &v)); hash_aset(c, h, vs, ks)?; }
-    Ok(h)
+    // slots: the Hash, key, value
+    c.park(3, |c, p| {
+        p.set(0, c.hash_new());
+        for (k, v) in pairs() { p.set(1, env_str(c, &k)); p.set(2, env_str(c, &v)); hash_aset(c, p.get(0), p.get(2), p.get(1))?; }
+        Ok(p.get(0))
+    })
 });
 cfa!(env_to_a, |c, _a, _b| {
-    let out = c.ary_new();
-    for (k, v) in pairs() { let p = pair_ary(c, &k, &v); c.ary_push(out, p); }
-    Ok(out)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        for (k, v) in pairs() { let p = pair_ary(c, &k, &v); c.ary_push(q.get(0), p); }
+        Ok(q.get(0))
+    })
 });
 cfa!(env_shift, |c, _a, _b| {
     let Some((k, v)) = pairs().into_iter().next() else { return Ok(NIL) };

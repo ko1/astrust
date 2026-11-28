@@ -1536,6 +1536,17 @@ pub fn new_object(c: &mut Ctx, klass: Value) -> Value {
     let n = c.class(klass).ivar_names.len();
     c.alloc_with(klass, move || Body::Object(crate::ivbuf::IvBuf::filled(n)))
 }
+/// Feature precise: the caller's stack Block on a frame while the object is allocated (no frame visits it otherwise).
+#[cold]
+#[inline(never)]
+fn new_object_blk(c: &mut Ctx, klass: Value, cc: &CallCache, blk: *const Block) -> Value {
+    let pf = c.frame;
+    let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
+    c.frame = &mut fr;
+    let o = new_object(c, klass);
+    c.frame = pf;
+    o
+}
 
 pub fn object_id(v: Value) -> u64 {
     if v.is_fixnum() { return (v.as_fix() as u64).wrapping_mul(2).wrapping_add(1); }
@@ -1596,17 +1607,37 @@ pub fn user_set_backtrace(c: &Ctx, e: Value) -> bool {
     }
 }
 /// setup_exception's set_backtrace call: the Locations stay, a failure inside is dropped.
+/// The escape state saved by with_esc_saved: its Values (esc_val, esc_tag_v, errinfo) in park slots.
+pub struct EscSaved<'p, 's> { q: &'p crate::gc::Park<'s>, kind: EscKind, tag: u64 }
+impl EscSaved<'_, '_> {
+    /// Put the saved esc / esc_val / esc_tag / esc_tag_v / errinfo back, read from their slots.
+    pub fn restore(&self, c: &mut Ctx) { c.esc = self.kind; c.esc_val = self.q.get(0); c.esc_tag = self.tag; c.esc_tag_v = self.q.get(1); c.errinfo = self.q.get(2); }
+    pub fn kind(&self) -> EscKind { self.kind }
+    pub fn val(&self) -> Value { self.q.get(0) }
+}
+/// Save the escape state for `f`, which may run Ruby code and collect, and restore it with `s.restore(c)`:
+/// a tuple copy of c.esc_val / esc_tag_v / errinfo would be stale after the collection.
+pub fn with_esc_saved<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &EscSaved) -> R) -> R {
+    c.park_low(3, |c, q| {
+        q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo);
+        let s = EscSaved { q: &q, kind: c.esc, tag: c.esc_tag };
+        f(c, &s)
+    })
+}
+
+// the exception parked (locs / lines and the call allocate)
 #[cold]
 #[inline(never)]
 pub fn call_set_backtrace(c: &mut Ctx, e: Value) {
-    let locs = crate::builtins::exception::exc_locations(c, e);
-    let lines = exc_bt(c, e);
-    ivar_set_raw(c, e, s::bt, NIL);
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    let _ = funcall(c, e, s::set_backtrace, &[lines], std::ptr::null());
-    (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved;
-    ivar_set_raw(c, e, crate::symbol::intern(b"__bt_locs"), locs);
-    ivar_set_raw(c, e, crate::symbol::intern(b"__bt_set"), NIL);
+    c.park_low(3, |c, q| {
+        q.set(0, e);
+        q.set(1, crate::builtins::exception::exc_locations(c, q.get(0)));
+        q.set(2, exc_bt(c, q.get(0)));
+        ivar_set_raw(c, q.get(0), s::bt, NIL);
+        with_esc_saved(c, |c, sv| { let _ = funcall(c, q.get(0), s::set_backtrace, &[q.get(2)], std::ptr::null()); sv.restore(c); });
+        ivar_set_raw(c, q.get(0), crate::symbol::intern(b"__bt_locs"), q.get(1));
+        ivar_set_raw(c, q.get(0), crate::symbol::intern(b"__bt_set"), NIL);
+    })
 }
 
 /// $! becomes the cause of an exception that has none (and is then a cause itself: its own is nil).
@@ -2204,7 +2235,7 @@ fn cc_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: 
                 let ni = unsafe { &*(cc.fast.get() as *const NewInfo) };
                 if argc == ni.init_argc {
                     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("site: new");
-                    let o = new_object(c, ni.klass);
+                    let o = if crate::gc::PRECISE && !blk.is_null() { new_object_blk(c, ni.klass, cc, blk) } else { new_object(c, ni.klass) };
                     base[0].set(o);   // self of initialize: keeps o alive and gives it back
                     c.call_me = ni.init_me; c.call_blk = blk;
                     let r = run_entry(c, ni.init_entry, base, argc);
@@ -2943,14 +2974,18 @@ pub fn kw_arg(c: &Ctx, args: &[Value]) -> Option<Value> {
 }
 
 /// rb_get_kwargs' check: ArgumentError naming the keys of `h` not in `known`.
+// the Hash rooted: each key's #inspect runs Ruby code
 pub fn kw_unknown(c: &mut Ctx, h: Value, known: &[&str]) -> Result<(), Esc> {
-    let mut unknown = vec![];
-    let mut i = 0;
-    while let Some((k, _)) = c.hash_entry_at(h, i) {
-        i += 1;
-        if k == UNDEF || k.is_sym() && known.iter().any(|n| sym_str(k.as_sym()) == *n) { continue; }
-        unknown.push(crate::builtins::kernel::inspect_str(c, k)?);
-    }
+    let unknown = crate::args::rooted(c, h, |c, h| {
+        let mut unknown = vec![];
+        let mut i = 0;
+        while let Some((k, _)) = c.hash_entry_at(h.get(), i) {
+            i += 1;
+            if k == UNDEF || k.is_sym() && known.iter().any(|n| sym_str(k.as_sym()) == *n) { continue; }
+            unknown.push(crate::builtins::kernel::inspect_str(c, k)?);
+        }
+        Ok(unknown)
+    })?;
     if unknown.is_empty() { return Ok(()); }
     arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", ")))
 }

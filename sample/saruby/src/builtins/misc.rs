@@ -143,11 +143,16 @@ fn gc_config(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if hash_get_opt(c, h, sym_value("implementation"))?.is_some() { return arg_err(c, "Attempting to set read-only key \"Implementation\""); }
         if let Some(v) = hash_get_opt(c, h, sym_value("rgengc_allow_full_mark"))? { ALLOW_FULL_MARK.store(v.truthy(), Relaxed); }
     } }
-    let h = c.hash_new();
-    hash_set(c, h, sym_value("rgengc_allow_full_mark"), Value::bool(ALLOW_FULL_MARK.load(Relaxed)))?;
-    let d = c.str_new(b"default");
-    hash_set(c, h, sym_value("implementation"), d)?;
-    Ok(h)
+    // the Hash is re-read from its slot after each allocation
+    c.park(2, |c, p| {
+        let h = c.hash_new();
+        p.set(0, h);
+        hash_set(c, p.get(0), sym_value("rgengc_allow_full_mark"), Value::bool(ALLOW_FULL_MARK.load(Relaxed)))?;
+        let d = c.str_new(b"default");
+        p.set(1, d);
+        hash_set(c, p.get(0), sym_value("implementation"), p.get(1))?;
+        Ok(p.get(0))
+    })
 }
 fn gc_set_stress(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     crate::gc::set_stress(if a[0].truthy() { 1 } else { 0 });

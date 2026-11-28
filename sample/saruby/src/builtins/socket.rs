@@ -1663,11 +1663,13 @@ fn socketpair(c: &mut Ctx, klass: Value, d: Value, t: Value, p: Value, b: Blk) -
     let r = c.ary_new_from(&[q.get(0), s2]);
     q.set(0, r);
     if blk_given(b) {
-        let res = yield_block(c, b, &[r]);
-        let (s1, s2) = (c.ary_get(q.get(0), 0), c.ary_get(q.get(0), 1));
-        for s in [s2, s1] {
-            if res.is_err() { let (e, v) = (c.esc, c.esc_val); let _ = funcall(c, s, intern(b"close"), &[], std::ptr::null()); c.esc = e; c.esc_val = v; }
-            else if let Err(x) = funcall(c, s, intern(b"close"), &[], std::ptr::null()) { let _ = x; let k = c.vm().c_io_error.get(); if !is_kind_of(c, c.esc_val, k) { return Err(Esc); } }
+        let mut res = yield_block(c, b, &[r]);
+        // each socket is read from the pair (slot 0) when its turn comes: closing collects
+        for idx in [1usize, 0] {
+            let s = c.ary_get(q.get(0), idx);
+            let (r2, closed) = crate::builtins::after_cleanup(c, res, true, |c, _| funcall(c, s, intern(b"close"), &[], std::ptr::null()).map(drop));
+            res = r2;
+            if res.is_ok() && closed.is_err() { let k = c.vm().c_io_error.get(); if !is_kind_of(c, c.esc_val, k) { return Err(Esc); } }
         }
         return res;
     }

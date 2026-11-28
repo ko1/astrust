@@ -870,8 +870,7 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
         }
         DEF_CONST => {
             let cref = unsafe { (*c.frame).cref() };
-            let saved = (c.esc, c.esc_val);
-            match const_defined_lex(c, cref, name) { true => yes(c, b"constant"), false => { c.esc = saved.0; c.esc_val = saved.1; Ok(NIL) } }
+            match crate::vm::with_esc_saved(c, |c, sv| { let d = const_defined_lex(c, cref, name); if !d { sv.restore(c); } d }) { true => yes(c, b"constant"), false => Ok(NIL) }
         }
         DEF_CPATH => {
             let p = match D::call(c, recv, fp) { Ok(v) => v, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };

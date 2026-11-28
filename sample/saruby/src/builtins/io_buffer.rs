@@ -740,11 +740,17 @@ fn b_slice(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let (off, len) = offset_length(c, slf, a)?;
     validate_range(c, slf, off, len)?;
     let k = real_class_of(c, slf);
-    let inst = new_instance(c, k)?;
-    let (flags, base, src) = { let b = buf(c, slf); (b.flags & READONLY, b.base, b.source) };
-    let s = buf_mut(c, inst);
-    s.flags = flags; s.base = base.wrapping_add(off); s.size = len; s.source = if src != NIL { src } else { slf };
-    Ok(inst)
+    // the receiver is read from its slot after the allocation
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        let inst = new_instance(c, k)?;
+        p.set(1, inst);
+        let (flags, base, src) = { let b = buf(c, p.get(0)); (b.flags & READONLY, b.base, b.source) };
+        let recv = p.get(0);
+        let s = buf_mut(c, p.get(1));
+        s.flags = flags; s.base = base.wrapping_add(off); s.size = len; s.source = if src != NIL { src } else { recv };
+        Ok(p.get(1))
+    })
 }
 fn b_transfer(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     if buf(c, slf).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Cannot transfer ownership of locked buffer!"); }
@@ -830,16 +836,20 @@ fn b_get_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let mut off = extract(c, a[1], "Offset")?;
     for_reading(c, slf)?;
     if !is_array(a[0]) { return arg_err(c, "Argument buffer_types should be an array!"); }
-    let out = c.ary_new();
-    let mut i = 0;
-    while let Some(&tv) = c.ary(a[0]).get(i) {
-        let t = ty_of(c, tv)?;
-        let v = value_at(c, slf, t, off)?;
-        c.ary_push(out, v);
-        off += t.size();
-        i += 1;
-    }
-    Ok(out)
+    // slots: the buffer, the result, the types Array (each is read again after a step that allocates)
+    c.park(3, |c, p| {
+        p.set(0, slf); p.set(2, a[0]);
+        p.set(1, c.ary_new());
+        let mut i = 0;
+        while let Some(&tv) = c.ary(p.get(2)).get(i) {
+            let t = ty_of(c, tv)?;
+            let v = value_at(c, p.get(0), t, off)?;
+            c.ary_push(p.get(1), v);
+            off += t.size();
+            i += 1;
+        }
+        Ok(p.get(1))
+    })
 }
 /// One value at `off`, from the buffer's current bytes.
 fn value_at(c: &mut Ctx, slf: Value, t: Ty, off: usize) -> RV {
@@ -874,27 +884,36 @@ fn b_each(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     let (_, size) = for_reading(c, slf)?;
     let (id, t) = type_arg(c, a)?;
     let (mut off, count) = offset_count(c, t, size, a.get(1..).unwrap_or(&[]))?;
-    for _ in 0..count {
-        let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
-        let v = value_at(c, slf, t, off)?;
-        let o = u64_value(c, off as u64);
-        yield_block(c, blk, &[o, v])?;
-        off += t.size();
-    }
-    Ok(slf)
+    // slots: the buffer, the value (u64_value allocates)
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        for _ in 0..count {
+            let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
+            let v = value_at(c, p.get(0), t, off)?;
+            p.set(1, v);
+            let o = u64_value(c, off as u64);
+            yield_block(c, blk, &[o, p.get(1)])?;
+            off += t.size();
+        }
+        Ok(p.get(0))
+    })
 }
 fn b_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let (_, size) = for_reading(c, slf)?;
     let (id, t) = type_arg(c, a)?;
     let (mut off, count) = offset_count(c, t, size, a.get(1..).unwrap_or(&[]))?;
-    let out = c.ary_new();
-    for _ in 0..count {
-        let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
-        let v = value_at(c, slf, t, off)?;
-        c.ary_push(out, v);
-        off += t.size();
-    }
-    Ok(out)
+    // slots: the buffer, the result
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        p.set(1, c.ary_new());
+        for _ in 0..count {
+            let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
+            let v = value_at(c, p.get(0), t, off)?;
+            c.ary_push(p.get(1), v);
+            off += t.size();
+        }
+        Ok(p.get(1))
+    })
 }
 fn b_each_byte(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_byte"), a, NIL); }
@@ -903,19 +922,27 @@ fn b_each_byte(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     let (off, count) = offset_count(c, Some(u8t), size, a)?;
     // CRuby reads past the end here; refuse instead
     if off.checked_add(count).is_none_or(|e| e > size) { return arg_err(c, "Specified offset+length is bigger than the buffer size!"); }
-    for i in 0..count {
-        let v = value_at(c, slf, u8t, off + i)?;
-        yield1(c, blk, v)?;
-    }
-    Ok(slf)
+    // the buffer is read from its slot after each block call
+    c.park(1, |c, p| {
+        p.set(0, slf);
+        for i in 0..count {
+            let v = value_at(c, p.get(0), u8t, off + i)?;
+            yield1(c, blk, v)?;
+        }
+        Ok(p.get(0))
+    })
 }
 /// io_buffer_try_lock + rb_ensure (4.0.10): the conversions in `f` cannot free or resize the buffer.
 fn with_lock(c: &mut Ctx, slf: Value, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
     if buf(c, slf).flags & LOCKED != 0 { return f(c); }
     buf_mut(c, slf).flags |= LOCKED;
-    let r = f(c);
-    buf_mut(c, slf).flags &= !LOCKED;
-    r
+    // the buffer is read from its slot after f ran (f allocates)
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        let r = f(c);
+        buf_mut(c, p.get(0)).flags &= !LOCKED;
+        r
+    })
 }
 fn b_set_value(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     for_writing(c, slf)?;

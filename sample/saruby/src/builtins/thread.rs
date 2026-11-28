@@ -16,6 +16,7 @@ use crate::builtins::numeric_methods::num_to_long;
 use crate::hash::*;
 use crate::string::*;
 use crate::symbol::intern;
+use crate::args::Rooted;
 use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Relaxed, SeqCst}};
@@ -176,10 +177,15 @@ pub fn blocking_point(c: &mut Ctx) -> Result<(), Esc> {
 fn blocking_point_slow(c: &mut Ctx) -> Result<(), Esc> { let me = cur(c); check_interrupt_at(c, me, true) }
 /// Queue an interrupt for t (rb_threadptr_pending_interrupt_enque) and wake it if it may take it.
 fn enqueue_interrupt(c: &mut Ctx, t: Value, e: Value) {
-    let q = th(c, t).pending;
-    if q == NIL { let q = c.ary_new_from(&[e]); th_mut(c, t).pending = q; } else { c.ary_push(q, e); }
-    QUEUED.fetch_add(1, Relaxed);
-    if th(c, t).interrupted(c) { kick(c, t); }
+    // the thread and the interrupt are parked while the queue is made or grown
+    c.park_low(2, |c, p| {
+        p.set(0, t); p.set(1, e);
+        let q = th(c, p.get(0)).pending;
+        if q == NIL { let q = c.ary_new_from(&[p.get(1)]); let t = p.get(0); th_mut(c, t).pending = q; } else { c.ary_push(q, p.get(1)); }
+        QUEUED.fetch_add(1, Relaxed);
+        let t = p.get(0);
+        if th(c, t).interrupted(c) { kick(c, t); }
+    })
 }
 /// Make a parked thread runnable (an interrupt or a wakeup was posted for it).
 fn kick(c: &mut Ctx, t: Value) { if let Some(id) = th(c, t).blop { blop::interrupt(c, id, blop::ECANCELED); } }
@@ -371,9 +377,9 @@ pub fn block_on(c: &mut Ctx, cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, ke
 /// block_on; a non-blocking fiber with a scheduler calls `hook` instead of waiting, and a notify of
 /// `key` calls the scheduler's unblock(`ublocker`, fiber).
 fn block_on_by(c: &mut Ctx, hook: Hook, ublocker: Value, mut cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, key: Option<u64>, deadline: Option<Instant>, deadlockable: bool) -> Result<bool, Esc> {
-    let me = cur(c);
     loop {
-        check_interrupt(c, me)?;
+        // the current thread read again after each wait (the others run and may move it)
+        check_interrupt(c, cur(c))?;
         if cond(c)? { return Ok(true); }
         if deadline.is_some_and(|d| Instant::now() >= d) { return Ok(false); }
         if let (Some(k), false) = (key, matches!(hook, Hook::None)) {
@@ -572,18 +578,24 @@ fn th_s_handle_interrupt(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
         let v: Vec<Value> = pairs.iter().flat_map(|p| [p.0, p.1]).collect();
         c.ary_from_vec(v)
     };
-    let me = cur(c);
-    let ms = th(c, me).masks;
-    if ms == NIL { let ms = c.ary_new_from(&[mask]); th_mut(c, me).masks = ms; } else { c.ary_push(ms, mask); }
-    let r = check_interrupt_at(c, me, false).and_then(|_| yield_block(c, b, &[NIL]));
-    let (ek, ev) = (c.esc, c.esc_val);
-    let ms = th(c, me).masks;
-    c.ary_mut(ms).pop();
-    if c.ary_len(ms) == 0 { th_mut(c, me).masks = NIL; }
-    // a held-back interrupt replaces the block's result or exception
-    check_interrupt_at(c, me, false)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // the thread is read again from its root (cur) at each use, the mask and the saved raise value are parked
+    c.park(3, |c, q| {
+        q.set(0, mask);
+        let ms = th(c, cur(c)).masks;
+        if ms == NIL { let ms = c.ary_new_from(&[q.get(0)]); let me = cur(c); th_mut(c, me).masks = ms; } else { c.ary_push(ms, q.get(0)); }
+        let me = cur(c);
+        let r = check_interrupt_at(c, me, false).and_then(|_| yield_block(c, b, &[NIL]));
+        let ek = c.esc;
+        q.set(2, c.esc_val);
+        let ms = th(c, cur(c)).masks;
+        c.ary_mut(ms).pop();
+        if c.ary_len(ms) == 0 { let me = cur(c); th_mut(c, me).masks = NIL; }
+        // a held-back interrupt replaces the block's result or exception
+        let me = cur(c);
+        check_interrupt_at(c, me, false)?;
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(2); }
+        r
+    })
 }
 /// Thread.pending_interrupt?(err = nil) / Thread#pending_interrupt?
 fn pending_interrupt_p(c: &mut Ctx, t: Value, a: &[Value]) -> RV {
@@ -642,15 +654,19 @@ pub fn set_scheduler(c: &mut Ctx, s: Value) -> RV {
         }
         if !respond_to(c, s, intern(b"fiber_interrupt"), false) { gvar_warn(c, "Scheduler should implement #fiber_interrupt", false)?; }
     }
-    let me = cur(c);
-    let old = th(c, me).scheduler;
-    if old != NIL {
-        let r = scheduler_close(c, old);
-        set_thread_scheduler(c, me, NIL);
-        r?;
-    }
-    set_thread_scheduler(c, me, s);
-    Ok(s)
+    // the new scheduler and the old one are parked; the current thread is read again from its root
+    c.park(2, |c, q| {
+        q.set(0, s);
+        let old = th(c, cur(c)).scheduler;
+        q.set(1, old);
+        if old != NIL {
+            let r = scheduler_close(c, q.get(1));
+            set_thread_scheduler(c, cur(c), NIL);
+            r?;
+        }
+        set_thread_scheduler(c, cur(c), q.get(0));
+        Ok(q.get(0))
+    })
 }
 /// rb_fiber_scheduler_close: scheduler_close, else close.
 fn scheduler_close(c: &mut Ctx, s: Value) -> RV {
@@ -745,9 +761,7 @@ pub fn io_close_interrupt(c: &mut Ctx, io: Value) -> Result<(), Esc> {
 }
 /// wake_all while an exception may be on its way out.
 fn pass_on_all(c: &mut Ctx, key: u64) {
-    let (ek, ev) = (c.esc, c.esc_val);
-    if wake_all(c, key).is_err() { c.esc = EscKind::None; }
-    c.esc = ek; c.esc_val = ev;
+    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_all(c, key); Ok(()) });
 }
 fn fwaits(c: &mut Ctx) -> Value {
     let l = FWAITS.get(c);
@@ -817,9 +831,7 @@ fn wake_all_on(c: &mut Ctx, v: Value, tag: u64) -> Result<(), Esc> { if blop::ha
 fn wake_all(c: &mut Ctx, key: u64) -> Result<(), Esc> { if blop::notify(c, key) { run_unblocks_now(c)?; } Ok(()) }
 /// Hand a wake-up on `key` to the next waiter while an exception is on its way out.
 fn pass_on(c: &mut Ctx, key: u64) {
-    let (ek, ev) = (c.esc, c.esc_val);
-    if wake_one(c, key).is_err() { c.esc = EscKind::None; }
-    c.esc = ek; c.esc_val = ev;
+    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_one(c, key); Ok(()) });
 }
 /// Kernel#sleep with a scheduler: kernel_sleep(*args).
 pub fn sched_kernel_sleep(c: &mut Ctx, s: Value, args: &[Value]) -> Result<(), Esc> {
@@ -925,18 +937,23 @@ pub fn spawn_ractor_thread(c: &mut Ctx, p: Value, ractor: Value) -> RV {
     timer_run(true);
     Ok(t)
 }
-fn th_join(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    thr(c, slf)?;
-    if slf == cur(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be current thread"); }
-    if slf == MAIN.get(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be main thread"); }
-    check_argc(c, a, 0, 1)?;
-    let deadline = match a.first() { Some(&t) if t != NIL => { let f = crate::builtins::numeric_methods::num2dbl(c, t)?; Some(Instant::now() + secs(f)) } _ => None };
-    if !block_on_by(c, Hook::Join(slf), NIL, |c| Ok(th(c, slf).dead), Some(wkey(slf)), deadline, true)? { return Ok(NIL); }
-    let e = th(c, slf).exc;
+// the joined thread read from its slot: the other threads run (and allocate) while this one waits
+fn join_impl(c: &mut Ctx, slf: impl Rooted, limit: Option<crate::args::Arg<'_>>) -> Result<bool, Esc> {
+    thr(c, slf.v(c))?;
+    if slf.v(c) == cur(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be current thread"); }
+    if slf.v(c) == MAIN.get(c) { return err(c, c.vm().c_thread_error.get(), "Target thread must not be main thread"); }
+    let deadline = match limit { Some(t) if t.v(c) != NIL => { let f = crate::builtins::numeric_methods::num2dbl(c, t.v(c))?; Some(Instant::now() + secs(f)) } _ => None };
+    if !block_on_by(c, Hook::Join(slf.v(c)), NIL, |c| Ok(th(c, slf.v(c)).dead), Some(wkey(slf.v(c))), deadline, true)? { return Ok(false); }
+    let e = th(c, slf.v(c)).exc;
     if e != NIL { return Err(raise_exc(c, e)); }
-    Ok(slf)
+    Ok(true)
 }
-fn th_value(c: &mut Ctx, slf: Value, _a: &[Value], b: Blk) -> RV { th_join(c, slf, &[], b)?; Ok(th(c, slf).value) }
+crate::cfa!(th_join, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let limit = if a.len() == 1 { Some(a.arg(0)) } else { None };
+    Ok(if join_impl(c, a.recv(), limit)? { a.recv().v(c) } else { NIL })
+});
+crate::cfa!(th_value, |c, a, _b| { join_impl(c, a.recv(), None)?; Ok(th(c, a.recv().v(c)).value) });
 fn th_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cur(c)) }
 /// Thread.main / Thread.list see the current Ractor's threads only.
 fn th_main(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
@@ -1004,10 +1021,22 @@ fn th_s_exit(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let t = cur(
 fn th_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     thr(c, slf)?;
     if th(c, slf).dead { return Ok(NIL); }
-    let e = exception_setup(c, a)?;
-    if slf == cur(c) { return Err(raise_exc(c, e)); }
-    enqueue_interrupt(c, slf, e);
-    Ok(NIL)
+    // the thread is parked while the exception is made
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        let e = exception_setup(c, a)?;
+        p.set(1, e);
+        if p.get(0) == cur(c) {
+            if th(c, p.get(0)).masks == NIL { return Err(raise_exc(c, p.get(1))); }
+            // under a handle_interrupt mask: queued like another thread's, delivered when the mask allows (at its end)
+            enqueue_interrupt(c, p.get(0), p.get(1));
+            let me = cur(c);
+            check_interrupt_at(c, me, false)?;
+            return Ok(NIL);
+        }
+        enqueue_interrupt(c, p.get(0), p.get(1));
+        Ok(NIL)
+    })
 }
 fn th_wakeup(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     thr(c, slf)?;
@@ -1093,14 +1122,19 @@ fn th_tv_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let k = key_sy
 fn th_tvs(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let h = tvars(c, slf)?; Ok(hash_keys(c, h)) }
 fn th_name(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(th(c, s).name) }
 fn th_set_name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = if a[0] == NIL { NIL } else {
-        let v = expect_str(c, a[0])?;
-        if c.str_bytes(v).contains(&0) { return arg_err(c, "string contains null byte"); }
-        let d = c.str_dup(v); crate::heap::obj_set_flags(d, crate::object::FL_FROZEN); d
-    };
-    thr(c, s)?;
-    th_mut(c, s).name = n;
-    Ok(a[0])
+    // slots: the thread, the argument, the frozen copy (the copy allocates)
+    c.park(3, |c, p| {
+        p.set(0, s); p.set(1, a[0]);
+        let n = if p.get(1) == NIL { NIL } else {
+            let v = expect_str(c, p.get(1))?;
+            if c.str_bytes(v).contains(&0) { return arg_err(c, "string contains null byte"); }
+            let d = c.str_dup(v); crate::heap::obj_set_flags(d, crate::object::FL_FROZEN); d
+        };
+        p.set(2, n);
+        thr(c, p.get(0))?;
+        th_mut(c, p.get(0)).name = p.get(2);
+        Ok(p.get(1))
+    })
 }
 fn th_report(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; let r = th(c, s).report; Ok(if r == UNDEF { Value::bool(REPORT_ALL.load(Relaxed)) } else { r }) }
 fn th_set_report(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { thr(c, s)?; th_mut(c, s).report = Value::bool(a[0].truthy()); Ok(a[0]) }
@@ -1236,22 +1270,30 @@ fn mx_locked(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::boo
 fn mx_owned(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(lk(c, s).owner == cur_fiber(c))) }
 fn mx_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     if b.is_null() { return err(c, c.vm().c_thread_error.get(), "must be called with a block"); }
-    acquire(c, s)?;
-    let r = yield_block(c, b, &[]);
-    let (ek, ev) = (c.esc, c.esc_val);
-    if lk(c, s).owner == cur_fiber(c) { release(c, s)?; }
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // slots: the mutex, the block's result (or the pending raise value): releasing may collect
+    c.park(2, |c, p| {
+        p.set(0, s);
+        acquire(c, s)?;
+        let r = yield_block(c, b, &[]);
+        let ek = c.esc;
+        p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
+        if lk(c, p.get(0)).owner == cur_fiber(c) { release(c, p.get(0))?; }
+        match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
+    })
 }
 /// monitor_synchronize: rb_ensure(yield, monitor_exit), so leaving unowned raises.
 fn mon_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     acquire(c, s)?;
     if b.is_null() { release(c, s)?; return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let r = yield_block(c, b, &[]);
-    let (ek, ev) = (c.esc, c.esc_val);
-    release(c, s)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // slots: the monitor, the block's result (or the pending raise value): releasing may collect
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let r = yield_block(c, b, &[]);
+        let ek = c.esc;
+        p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
+        release(c, p.get(0))?;
+        match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
+    })
 }
 fn mx_sleep(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; mutex_sleep(c, s, a.first().copied().unwrap_or(NIL), NIL) }
 /// time(2): CLOCK_REALTIME_COARSE's seconds (vDSO; SystemTime's conversion costs ~150 instructions a call)
@@ -1259,17 +1301,20 @@ fn unix_secs() -> i64 { let mut t = sys::Timespec { sec: 0, nsec: 0 }; sys::cloc
 /// rb_mutex_sleep: whole seconds slept (by the clock), nil when the timeout passed. `token`: the
 /// ConditionVariable waiter whose signal also ends the sleep (nil: none).
 fn mutex_sleep(c: &mut Ctx, m: Value, t: Value, token: Value) -> RV {
-    let dur = if t != NIL { Some(crate::builtins::process::time_interval(c, t)?) } else { None };
-    let beg = unix_secs();
-    release(c, m)?;
-    let r = sleep_wait(c, token, t, dur, m);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let waited = relock(c, m)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    if !r? { return Ok(NIL); }
-    // what arrived while re-locking (the sleep's own wait delivered the earlier ones)
-    if waited { let me = cur(c); check_interrupt(c, me)?; }
-    Ok(Value::fix(unix_secs() - beg))
+    // slots: the mutex, the timeout, the waiter token (the wait and the re-lock collect)
+    c.park(3, |c, q| {
+        q.set(0, m); q.set(1, t); q.set(2, token);
+        let dur = if q.get(1) != NIL { Some(crate::builtins::process::time_interval(c, q.get(1))?) } else { None };
+        let beg = unix_secs();
+        release(c, q.get(0))?;
+        let r = sleep_wait(c, q.get(2), q.get(1), dur, q.get(0)).map(Value::bool);
+        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let waited = waited?;
+        if !r?.truthy() { return Ok(NIL); }
+        // what arrived while re-locking (the sleep's own wait delivered the earlier ones)
+        if waited { let me = cur(c); check_interrupt(c, me)?; }
+        Ok(Value::fix(unix_secs() - beg))
+    })
 }
 /// mutex_lock_uninterruptible: interrupts wait until the lock is held again. true: it waited.
 fn relock(c: &mut Ctx, m: Value) -> Result<bool, Esc> {
@@ -1298,19 +1343,22 @@ fn mon_check_owner(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
 }
 /// Monitor#wait_for_cond(cond, timeout): fully release, wait on cond, re-enter with the old count.
 fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let count = lk(c, s).count;
-    let l = lk_mut(c, s);
-    l.owner = NIL; l.count = 0;
-    held_dec();
-    wake_one_on(c, s, 0)?;
-    let r = cv_wait_raw(c, a[0], a[1], s);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let waited = relock(c, s)?;
-    lk_mut(c, s).count = count;
-    if waited && r.is_ok() { let me = cur(c); check_interrupt(c, me)?; }
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r?;
-    Ok(TRUE)
+    // slots: the monitor, the condition variable, the timeout (the wait and the re-lock collect)
+    c.park(3, |c, q| {
+        q.set(0, s); q.set(1, a[0]); q.set(2, a[1]);
+        let count = lk(c, q.get(0)).count;
+        let l = lk_mut(c, q.get(0));
+        l.owner = NIL; l.count = 0;
+        held_dec();
+        wake_one_on(c, q.get(0), 0)?;
+        let r = cv_wait_raw(c, q.get(1), q.get(2), q.get(0)).map(Value::bool);
+        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let waited = waited?;
+        lk_mut(c, q.get(0)).count = count;
+        if waited && r.is_ok() { let me = cur(c); check_interrupt(c, me)?; }
+        r?;
+        Ok(TRUE)
+    })
 }
 
 // ---- ConditionVariable ------------------------------------------------------------------------
@@ -1318,37 +1366,58 @@ fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 fn cv_waiters(c: &mut Ctx, cv: Value) -> Value {
     let w = ivar_get(c, cv, intern(b"__waiters"));
     if w != NIL { return w; }
-    let w = c.ary_new();
-    ivar_set_raw(c, cv, intern(b"__waiters"), w);
-    w
+    // the condition variable is parked while the list is made
+    c.park_low(2, |c, p| {
+        p.set(0, cv);
+        let w = c.ary_new();
+        p.set(1, w);
+        ivar_set_raw(c, p.get(0), intern(b"__waiters"), p.get(1));
+        p.get(1)
+    })
 }
 /// A waiter: [signalled, thread, sleeps natively] (a Mutex; else the object's #sleep, which a signal ends by Thread#wakeup).
 fn cv_token(c: &mut Ctx, w: Value, native: bool) -> Value {
-    let me = cur(c);
-    let token = c.ary_new_from(&[FALSE, me, Value::bool(native)]);
-    c.ary_push(w, token);
-    token
+    // the waiter list and the token are parked: each allocation may move them
+    c.park_low(2, |c, p| {
+        p.set(0, w);
+        let me = cur(c);
+        let token = c.ary_new_from(&[FALSE, me, Value::bool(native)]);
+        p.set(1, token);
+        c.ary_push(p.get(0), p.get(1));
+        p.get(1)
+    })
 }
 fn cv_untoken(c: &mut Ctx, w: Value, token: Value) { c.ary_mut(w).retain(|&x| x != token); }
 /// Monitor#wait_for_cond's wait (the monitor already released).
 fn cv_wait_raw(c: &mut Ctx, cv: Value, timeout: Value, mutex: Value) -> Result<bool, Esc> {
-    let dur = if timeout == NIL { None } else { Some(crate::builtins::process::time_interval(c, timeout)?) };
-    let w = cv_waiters(c, cv);
-    let token = cv_token(c, w, true);
-    let r = sleep_wait(c, token, timeout, dur, mutex);
-    cv_untoken(c, w, token);
-    r
+    // slots: 0 the condition variable, 1 the timeout, 2 the mutex, 3 the waiter list, 4 the token (the wait collects)
+    c.park(5, |c, p| {
+        p.set(0, cv); p.set(1, timeout); p.set(2, mutex);
+        let dur = if p.get(1) == NIL { None } else { Some(crate::builtins::process::time_interval(c, p.get(1))?) };
+        let w = cv_waiters(c, p.get(0));
+        p.set(3, w);
+        let token = cv_token(c, p.get(3), true);
+        p.set(4, token);
+        let r = sleep_wait(c, p.get(4), p.get(1), dur, p.get(2));
+        cv_untoken(c, p.get(3), p.get(4));
+        r
+    })
 }
 /// rb_condvar_wait: mutex.sleep(timeout) while queued as a waiter.
 fn cv_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
-    let (m, t) = (a[0], a.get(1).copied().unwrap_or(NIL));
-    let native = c.data::<RLock>(m).is_some_and(|l| !l.monitor);
-    let w = cv_waiters(c, s);
-    let token = cv_token(c, w, native);
-    let r = if native { mutex_sleep(c, m, t, token) } else { funcall(c, m, intern(b"sleep"), &[t], std::ptr::null()) };
-    cv_untoken(c, w, token);
-    r
+    // slots: 0 the condition variable, 1 the mutex, 2 the timeout, 3 the waiter list, 4 the token (the wait collects)
+    c.park(5, |c, p| {
+        p.set(0, s); p.set(1, a[0]); p.set(2, a.get(1).copied().unwrap_or(NIL));
+        let native = c.data::<RLock>(p.get(1)).is_some_and(|l| !l.monitor);
+        let w = cv_waiters(c, p.get(0));
+        p.set(3, w);
+        let token = cv_token(c, p.get(3), native);
+        p.set(4, token);
+        let r = if native { mutex_sleep(c, p.get(1), p.get(2), p.get(4)) } else { funcall(c, p.get(1), intern(b"sleep"), &[p.get(2)], std::ptr::null()) };
+        cv_untoken(c, p.get(3), p.get(4));
+        r
+    })
 }
 /// Wake a waiter (sync_wakeup): its token, and the thread itself when it sleeps in another object's #sleep.
 fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {
@@ -1357,18 +1426,27 @@ fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {
     wake_all_on(c, token, 0)
 }
 fn cv_signal(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let w = cv_waiters(c, s);
-    if c.ary_len(w) > 0 { let t = c.ary_mut(w).remove(0); cv_wake(c, t)?; }
-    Ok(s)
+    // the condition variable and the waiter are parked: waking runs hooks
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let w = cv_waiters(c, p.get(0));
+        if c.ary_len(w) > 0 { let t = c.ary_mut(w).remove(0); p.set(1, t); cv_wake(c, p.get(1))?; }
+        Ok(p.get(0))
+    })
 }
 fn cv_broadcast(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let w = cv_waiters(c, s);
-    let ts = c.ary(w).to_vec();
-    c.ary_mut(w).clear();
-    let snap = c.ary_from_vec(ts);   // keeps the tokens alive while unblock hooks run
-    let mut i = 0;
-    while let Some(&t) = c.ary(snap).get(i) { i += 1; cv_wake(c, t)?; }
-    Ok(s)
+    // the condition variable and the snapshot are parked: waking runs hooks
+    c.park(2, |c, p| {
+        p.set(0, s);
+        let w = cv_waiters(c, p.get(0));
+        let ts = c.ary(w).to_vec();
+        c.ary_mut(w).clear();
+        let snap = c.ary_from_vec(ts);   // keeps the tokens alive while unblock hooks run
+        p.set(1, snap);
+        let mut i = 0;
+        while let Some(&t) = c.ary(p.get(1)).get(i) { i += 1; cv_wake(c, t)?; }
+        Ok(p.get(0))
+    })
 }
 
 // ---- Queue / SizedQueue -------------------------------------------------------------------------
@@ -1513,6 +1591,7 @@ pub fn init(c: &mut Ctx) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, th, n, f, a);
     define_private_cfunc(c, th, "initialize", th_initialize, -1);
     TH_INIT.store(lookup_method(c, th, crate::symbol::s::initialize) as usize, Relaxed);
+    crate::cfa_pairs!(th_join, th_value);
     d(c, "join", th_join, -1); d(c, "value", th_value, 0); d(c, "[]", th_aref, 1); d(c, "[]=", th_aset, 2); d(c, "key?", th_key_p, 1); d(c, "keys", th_keys, 0);
     d(c, "thread_variable_get", th_tv_get, 1); d(c, "thread_variable_set", th_tv_set, 2); d(c, "thread_variable?", th_tv_p, 1); d(c, "thread_variables", th_tvs, 0);
     d(c, "alive?", th_alive, 0); d(c, "stop?", th_stop_p, 0); d(c, "status", th_status, 0); d(c, "to_s", th_inspect, 0); crate::builtins::object::alias_builtin(c, th, "inspect", "to_s");

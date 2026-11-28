@@ -275,49 +275,64 @@ impl Dumper<'_> {
         if v.is_sym() { return self.sym(c, v.as_sym()); }
         if let Some(i) = self.objs.get(c, v) { self.out.push(b'@'); w_long(&mut self.out, i as i64); return Ok(()); }
         let limit = if limit > 0 { limit - 1 } else { limit };
+        // v is re-read from the park slot after anything that may allocate or run Ruby code
+        c.park(1, |c, p| { p.set(0, v); self.obj_heap(c, p.slot(0), limit) })
+    }
+    fn obj_heap(&mut self, c: &mut Ctx, vs: &Slot, limit: i64) -> Result<(), Esc> {
+        let v = vs.get();
         if v.is_flonum() { self.remember(c, v); self.out.push(b'f'); w_bytes(&mut self.out, float_repr(float_val(v)).as_bytes()); return Ok(()); }
         if respond_to(c, v, intern(b"marshal_dump"), true) {
             self.remember(c, v);
             let d = funcall(c, v, intern(b"marshal_dump"), &[], std::ptr::null())?;
+            let di = c.ary_len(self.keep.get());
             c.ary_push(self.keep.get(), d);
-            self.w_class(c, b'U', v, false)?;
+            self.w_class(c, b'U', vs.get(), false)?;
+            let d = c.ary_get(self.keep.get(), di);
             return self.obj(c, d, limit);
         }
         if respond_to(c, v, intern(b"_dump"), true) {
             if c.ary(self.userdefs.get()).contains(&v) { return err(c, c.vm().c_runtime_error.get(), "can't dump recursive object using _dump()"); }
             let d = funcall(c, v, intern(b"_dump"), &[Value::fix(limit)], std::ptr::null())?;
             if !is_string(d) { return type_err(c, "_dump() must return string"); }
+            let di = c.ary_len(self.keep.get());
             c.ary_push(self.keep.get(), d);
-            let en = self.encoding_name(c, v);
-            let mut iv = self.has_ivars(c, v, en, !matches!(c.body_of(v), Body::Object(_) | Body::Class(_)));
+            let en = self.encoding_name(c, vs.get());
+            let g = !matches!(c.body_of(vs.get()), Body::Object(_) | Body::Class(_));
+            let mut iv = self.has_ivars(c, vs.get(), en, g);
             let mut en = en;
+            let d = c.ary_get(self.keep.get(), di);
             let en2 = self.encoding_name(c, d);
+            let d = c.ary_get(self.keep.get(), di);
             let iv2 = self.has_ivars(c, d, en2, true);
             if iv2.0 != 0 { iv = iv2; en = en2; }
             if iv.0 != 0 { self.out.push(b'I'); }
-            self.w_class(c, b'u', v, false)?;
+            self.w_class(c, b'u', vs.get(), false)?;
+            let d = c.ary_get(self.keep.get(), di);
             w_bytes(&mut self.out, c.str_bytes(d));
             if iv.0 != 0 {
-                c.ary_push(self.userdefs.get(), v);
+                c.ary_push(self.userdefs.get(), vs.get());
                 let r = self.w_ivar(c, iv.0, en, &iv.1, iv.2, limit);
+                let v = vs.get();
                 let u = self.userdefs.get(); if let Some(i) = c.ary(u).iter().rposition(|&x| x == v) { c.ary_mut(u).remove(i); }
                 r?;
             }
-            self.remember(c, v);
+            self.remember(c, vs.get());
             return Ok(());
         }
         self.remember(c, v);
-        let en = self.encoding_name(c, v);
-        // the kind and the fields needed, by value: the arms below call out
-        enum K { Big, Class(bool, bool), Str, Re, Ary, Hash(Value, Value, bool), Range(Value, Value, bool), Struct, Obj, Float, Data }
+        let en = self.encoding_name(c, vs.get());
+        let v = vs.get();
+        // the kind and the fields needed, by value (Values re-read from v's body when used): the arms below call out
+        enum K { Big, Class(bool, bool), Str, Re, Ary, Hash(bool), Range(bool), Struct, Obj, Float, Data }
         let kind = match c.body_of(v) {
             Body::Bignum(_) => K::Big, Body::Class(cd) => K::Class(cd.is_singleton, cd.is_module), Body::Array(_) => K::Ary,
             Body::String(_) => K::Str, Body::Float(_) => K::Float,
-            Body::Hash(h) => K::Hash(h.default_proc, h.default, h.identity), Body::Range(b, e, x) => K::Range(*b, *e, *x),
+            Body::Hash(h) => K::Hash(h.identity), Body::Range(_, _, x) => K::Range(*x),
             Body::Object(_) => K::Obj, _ => if crate::regexp::is_regexp(c, v) { K::Re } else { K::Data },
         };
         let kind = if matches!(kind, K::Obj) && is_struct_class(c, real_class_of(c, v)) { K::Struct } else if matches!(kind, K::Obj) && is_dir(c, v) { K::Data } else { kind };
         let (hasiv, ivs, ivb) = match kind { K::Obj | K::Class(..) | K::Range(..) => (0, vec![], 0), _ => self.has_ivars(c, v, en, true) };
+        let v = vs.get();
         if hasiv != 0 { self.out.push(b'I'); }
         match kind {
             K::Class(singleton, m) => {
@@ -329,70 +344,77 @@ impl Dumper<'_> {
             K::Big => bignum(&mut self.out, c.big(v)),
             K::Str => {
                 let k = c.vm().c_string.get();
-                self.w_uclass(c, v, k)?;
+                self.w_uclass(c, vs.get(), k)?;
                 self.out.push(b'"');
-                w_bytes(&mut self.out, c.str_bytes(v));
+                w_bytes(&mut self.out, c.str_bytes(vs.get()));
             }
             K::Re => {
                 let k = c.vm().c_regexp.get();
-                self.w_uclass(c, v, k)?;
-                let (src, opts) = { let r = crate::regexp::rregexp(c, v).expect("a Regexp"); (r.src.clone(), r.opts) };
+                self.w_uclass(c, vs.get(), k)?;
+                let (src, opts) = { let r = crate::regexp::rregexp(c, vs.get()).expect("a Regexp"); (r.src.clone(), r.opts) };
                 self.out.push(b'/');
                 w_bytes(&mut self.out, &src);
                 self.out.push((opts & 0xff) as u8);
             }
             K::Ary => {
                 let k = c.vm().c_array.get();
-                self.w_uclass(c, v, k)?;
+                self.w_uclass(c, vs.get(), k)?;
                 self.out.push(b'[');
-                let len = c.ary_len(v);
+                let len = c.ary_len(vs.get());
                 w_long(&mut self.out, len as i64);
                 let mut i = 0;
-                while let Some(&x) = c.ary(v).get(i) {
+                while let Some(&x) = c.ary(vs.get()).get(i) {
                     self.obj(c, x, limit)?;
-                    if c.ary_len(v) != len { return err(c, c.vm().c_runtime_error.get(), "array modified during dump"); }
+                    if c.ary_len(vs.get()) != len { return err(c, c.vm().c_runtime_error.get(), "array modified during dump"); }
                     i += 1;
                 }
             }
-            K::Hash(default_proc, def, identity) => {
+            K::Hash(identity) => {
                 let kh = c.vm().c_hash.get();
-                self.w_uclass(c, v, kh)?;
+                self.w_uclass(c, vs.get(), kh)?;
                 if identity { self.out.push(b'C'); self.sym(c, intern(b"Hash"))?; }
+                let (default_proc, def) = { let Body::Hash(h) = c.body_of(vs.get()) else { unreachable!() }; (h.default_proc, h.default) };
                 if default_proc != NIL { return type_err(c, "can't dump hash with default proc"); }
                 self.out.push(if def == NIL { b'{' } else { b'}' });
-                w_long(&mut self.out, c.hash_len(v) as i64);
-                each_pair(c, v, |c, k, x| { self.obj(c, k, limit)?; self.obj(c, x, limit) })?;
+                w_long(&mut self.out, c.hash_len(vs.get()) as i64);
+                each_pair(c, vs.get(), |c, k, x| { c.park(1, |c, p| { p.set(0, x); self.obj(c, k, limit)?; self.obj(c, p.get(0), limit) }) })?;
+                let def = { let Body::Hash(h) = c.body_of(vs.get()) else { unreachable!() }; h.default };
                 if def != NIL { self.obj(c, def, limit)?; }
             }
-            K::Range(b, e, excl) => {
+            K::Range(excl) => {
                 // range_dumper: an Object with the ivars, then excl / begin / end
-                self.w_class(c, b'o', v, true)?;
-                let ivs = dump_ivars(c, v);
+                self.w_class(c, b'o', vs.get(), true)?;
+                let ivs = dump_ivars(c, vs.get());
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64 + 3);
                 for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
                 self.sym(c, intern(b"excl"))?; self.obj(c, Value::bool(excl), limit)?;
-                self.sym(c, intern(b"begin"))?; self.obj(c, b, limit)?;
-                self.sym(c, intern(b"end"))?; self.obj(c, e, limit)?;
+                self.sym(c, intern(b"begin"))?;
+                let b = { let Body::Range(b, _, _) = c.body_of(vs.get()) else { unreachable!() }; *b };
+                self.obj(c, b, limit)?;
+                self.sym(c, intern(b"end"))?;
+                let e = { let Body::Range(_, e, _) = c.body_of(vs.get()) else { unreachable!() }; *e };
+                self.obj(c, e, limit)?;
             }
             K::Struct => {
-                self.w_class(c, b'S', v, true)?;
-                let k = real_class_of(c, v);
+                self.w_class(c, b'S', vs.get(), true)?;
+                let k = real_class_of(c, vs.get());
                 let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
+                let mi = c.ary_len(self.keep.get());
                 c.ary_push(self.keep.get(), mem);
                 w_long(&mut self.out, c.ary_len(mem) as i64);
                 let mut i = 0;
-                while let Some(&m) = c.ary(mem).get(i) {
+                while let Some(&m) = c.ary(c.ary_get(self.keep.get(), mi)).get(i) {
                     let m = m.as_sym();
                     self.sym(c, m)?;
-                    let x = ivar_get(c, v, m);
+                    let x = ivar_get(c, vs.get(), m);
                     self.obj(c, x, limit)?;
                     i += 1;
                 }
             }
             K::Obj => {
-                self.w_class(c, b'o', v, true)?;
-                let ivs = dump_ivars(c, v);
+                self.w_class(c, b'o', vs.get(), true)?;
+                let ivs = dump_ivars(c, vs.get());
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64);
                 for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
@@ -401,15 +423,24 @@ impl Dumper<'_> {
                 let k = real_class_of(c, v);
                 if crate::builtins::rational::is_rational(c, v) || crate::builtins::complex::is_complex(c, v) {
                     let (x, y) = if crate::builtins::rational::is_rational(c, v) { crate::builtins::rational::rat_parts(c, v) } else { crate::builtins::complex::cpx_parts(c, v) };
-                    self.w_class(c, b'U', v, false)?;
+                    let xi = c.ary_len(self.keep.get());
+                    c.ary_push(self.keep.get(), x);
+                    c.ary_push(self.keep.get(), y);
+                    self.w_class(c, b'U', vs.get(), false)?;
                     self.n += 1;
-                    self.out.push(b'['); w_long(&mut self.out, 2); self.obj(c, x, limit)?; self.obj(c, y, limit)?;
+                    self.out.push(b'['); w_long(&mut self.out, 2);
+                    let x = c.ary_get(self.keep.get(), xi);
+                    self.obj(c, x, limit)?;
+                    let y = c.ary_get(self.keep.get(), xi + 1);
+                    self.obj(c, y, limit)?;
                 } else if crate::builtins::io::is_io(c, v) || crate::builtins::inherits(c, k, c.vm().c_match_data.get()) {
                     return type_err(c, format!("can't dump {}", class_path(c, k)));
                 } else if respond_to(c, v, intern(b"_dump_data"), true) {
                     let d = funcall(c, v, intern(b"_dump_data"), &[], std::ptr::null())?;
+                    let di = c.ary_len(self.keep.get());
                     c.ary_push(self.keep.get(), d);
-                    self.w_class(c, b'd', v, true)?;
+                    self.w_class(c, b'd', vs.get(), true)?;
+                    let d = c.ary_get(self.keep.get(), di);
                     self.obj(c, d, limit)?;
                 } else {
                     return type_err(c, format!("no _dump_data is defined for class {}", class_path(c, k)));
@@ -432,17 +463,21 @@ fn bignum(out: &mut Vec<u8>, b: &BigInt) {
 /// Each live pair of Hash h, slot by slot (the callback may run Ruby code that changes h); new
 /// keys are refused meanwhile, as CRuby's rb_hash_foreach does.
 pub fn each_pair(c: &mut Ctx, h: Value, mut f: impl FnMut(&mut Ctx, Value, Value) -> Result<(), Esc>) -> Result<(), Esc> {
-    c.hash_iter_enter(h);
-    let mut i = 0;
-    let mut r = Ok(());
-    while let Some((k, x)) = c.hash_entry_at(h, i) {
-        i += 1;
-        if k == UNDEF { continue; }
-        r = f(c, k, x);
-        if r.is_err() { break; }
-    }
-    c.hash_iter_leave(h);
-    r
+    // h is re-read from its slot: the callback allocates and may move it
+    c.park(1, |c, p| {
+        p.set(0, h);
+        c.hash_iter_enter(p.get(0));
+        let mut i = 0;
+        let mut r = Ok(());
+        while let Some((k, x)) = c.hash_entry_at(p.get(0), i) {
+            i += 1;
+            if k == UNDEF { continue; }
+            r = f(c, k, x);
+            if r.is_err() { break; }
+        }
+        c.hash_iter_leave(p.get(0));
+        Ok(r)
+    }).and_then(|r| r)
 }
 
 fn io_needed<T>(c: &mut Ctx) -> Result<T, Esc> { type_err(c, "instance of IO needed") }
@@ -535,6 +570,16 @@ impl Loader<'_> {
         if let Some(p) = self.partial() { c.ary_push(p, v); }
         v
     }
+    /// The entry `idx` of the object table (its root): objects that live across reads are re-read from here.
+    fn at(&self, c: &mut Ctx, idx: usize) -> Value { c.ary_get(self.objs.get(), idx) }
+    /// Copies the ivars of `from` that `to` lacks; the list is read again each step (setting an ivar may move objects).
+    fn copy_ivars(c: &mut Ctx, from: &Slot, to: &Slot) {
+        let mut i = 0;
+        while let Some(&(n, x)) = ivar_list(c, from.get()).get(i) {
+            i += 1;
+            if !ivar_defined(c, to.get(), n) { ivar_set_raw(c, to.get(), n, x); }
+        }
+    }
     fn entry(&mut self, c: &mut Ctx, v: Value) -> Value { let i = c.ary_len(self.objs.get()); self.entry0(c, v, i) }
     fn prepare(&mut self, c: &mut Ctx) -> usize { c.ary_push(self.objs.get(), UNDEF); c.ary_len(self.objs.get()) - 1 }
     fn post_proc(&mut self, c: &mut Ctx, v: Value) -> RV {
@@ -607,14 +652,16 @@ impl Loader<'_> {
         Ok(true)
     }
     /// r_encname: the first pair if it is the encoding; the count left.
-    fn encname(&mut self, c: &mut Ctx, v: Value) -> Result<i64, Esc> {
+    fn encname(&mut self, c: &mut Ctx, vs: &Slot) -> Result<i64, Esc> {
         let mut n = self.long(c)?;
-        if n > 0 { let k = self.symbol(c)?; let x = self.object(c)?; if self.ivar_encoding(c, v, k, x)? { n -= 1; } }
+        if n > 0 { let k = self.symbol(c)?; let x = self.object(c)?; if self.ivar_encoding(c, vs.get(), k, x)? { n -= 1; } }
         Ok(n)
     }
-    fn r_ivar(&mut self, c: &mut Ctx, v: Value, has_enc: &mut bool) -> Result<(), Esc> {
+    /// `vs` (a root) is re-read after each ivar is read: reading calls out and may move it.
+    fn r_ivar(&mut self, c: &mut Ctx, vs: &Slot, has_enc: &mut bool) -> Result<(), Esc> {
         let n = self.long(c)?;
         if n <= 0 { return Ok(()); }
+        let v = vs.get();
         if is_class_or_module(v) {
             let kind = if c.class(v).is_module { "module" } else { "class" };
             return type_err(c, format!("can't override instance variable of {} '{}'", kind, class_path(c, v)));
@@ -623,6 +670,7 @@ impl Loader<'_> {
         for _ in 0..n {
             let k = self.symbol(c)?;
             let x = self.object(c)?;
+            let v = vs.get();
             if self.ivar_encoding(c, v, k, x)? { *has_enc = true; }
             else if sym_bytes(k) == b"K" {
                 if !is_hash(v) { let sv = crate::builtins::kernel::inspect_str(c, v)?; return arg_err(c, format!("ruby2_keywords flag is given but {} is not a Hash", sv)); }
@@ -656,7 +704,7 @@ impl Loader<'_> {
             b'I' => {
                 let mut ivar = true;
                 let v = self.object0(c, true, Some(&mut ivar), extmod)?;
-                if ivar { self.r_ivar(c, v, &mut false)?; }
+                let v = c.park(1, |c, p| { p.set(0, v); if ivar { self.r_ivar(c, p.slot(0), &mut false)?; } Ok(p.get(0)) })?;
                 self.leave(c, v, partial)?
             }
             b'e' => {
@@ -678,6 +726,7 @@ impl Loader<'_> {
                         while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
                     } else {
                         c.ary_push(extmod, m);
+                        let extmod = crate::gc::kept(es, extmod);
                         v = self.object0(c, true, None, extmod)?;
                         while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, v, m2)?; }
                     }
@@ -695,18 +744,22 @@ impl Loader<'_> {
                 } else { self.object_for(c, partial, None, k, extmod, t2)? };
                 let fmt = |c: &mut Ctx| -> RV { arg_err(c, "dump format error (user class)") };
                 if !v.is_heap() || is_class_or_module(v) || (matches!(c.body_of(v), Body::Object(_)) && !is_struct_class(c, real_class_of(c, v))) { return fmt(c); }
-                let vk = real_class_of(c, v);
-                if !crate::builtins::inherits(c, k, vk) {
-                    let tmp = crate::builtins::object::alloc_instance(c, k)?;
-                    if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(v)) { return fmt(c); }
-                }
-                if is_struct_class(c, vk) {
-                    let n1 = { let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?; c.ary_len(m1) };
-                    let m0 = funcall(c, vk, intern(b"members"), &[], std::ptr::null())?;
-                    if n1 != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
-                }
-                obj_set_klass(v, k);
-                v
+                // v is re-read from its slot after the allocation and the `members` calls
+                c.park(1, |c, p| {
+                    p.set(0, v);
+                    let vk = real_class_of(c, p.get(0));
+                    if !crate::builtins::inherits(c, k, vk) {
+                        let tmp = crate::builtins::object::alloc_instance(c, k)?;
+                        if std::mem::discriminant(c.body_of(tmp)) != std::mem::discriminant(c.body_of(p.get(0))) { return fmt(c); }
+                    }
+                    if is_struct_class(c, vk) {
+                        let n1 = { let m1 = funcall(c, k, intern(b"members"), &[], std::ptr::null())?; c.ary_len(m1) };
+                        let m0 = funcall(c, vk, intern(b"members"), &[], std::ptr::null())?;
+                        if n1 != c.ary_len(m0) { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    }
+                    obj_set_klass(p.get(0), k);
+                    Ok(p.get(0))
+                })?
             }
             b'0' => self.leave(c, NIL, false)?,
             b'T' => self.leave(c, TRUE, false)?,
@@ -740,7 +793,7 @@ impl Loader<'_> {
                     let opts = self.byte(c)? as u32;
                     let idx = self.prepare(c);
                     let mut has_enc = false;
-                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, str, &mut has_enc)?; *iv = false; }
+                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, ss, &mut has_enc)?; *iv = false; }
                     let str = crate::gc::kept(ss, str);
                     let b = if has_enc { c.str_bytes(str).to_vec() } else { strip_18_escapes(c.str_bytes(str)) };
                     let e = c.str_enc(str);
@@ -784,10 +837,12 @@ impl Loader<'_> {
                             return type_err(c, format!("struct {} not compatible (:{} for :{})", class_path(c, k), ps(sym_bytes(slot)), wn));
                         }
                         let x = self.object(c)?;
+                        let v = self.at(c, idx);
                         ivar_set_raw(c, v, want.as_sym(), x);
                     }
                     Ok(())
                 })?;
+                let v = self.at(c, idx);
                 let d = data_class(c);
                 if d != NIL && crate::builtins::inherits(c, k, d) { obj_set_flags(v, FL_FROZEN); }
                 self.leave(c, v, partial)?
@@ -800,7 +855,7 @@ impl Loader<'_> {
                 // the String (in no table) parked while its ivars are read
                 let v = c.park(1, |c, p| {
                     p.set(0, data);
-                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, data, &mut false)?; *iv = false; }
+                    if let Some(iv) = ivp.as_deref_mut() { self.r_ivar(c, p.slot(0), &mut false)?; *iv = false; }
                     funcall(c, k, intern(b"_load"), &[p.get(0)], std::ptr::null())
                 })?;
                 let mut v = self.entry(c, v);
@@ -829,15 +884,20 @@ impl Loader<'_> {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
                     // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
                     let v = self.entry(c, v);
-                    if extmod != NIL { let n = c.ary_len(extmod); for i in (0..n).rev() { let m = c.ary_get(extmod, i); extend_object(c, v, m)?; } }
-                    if !respond_to(c, v, intern(b"marshal_load"), true) { return type_err(c, format!("instance of {} needs to have method 'marshal_load'", ps(&name))); }
-                    let d = self.object(c)?;
-                    funcall(c, v, intern(b"marshal_load"), &[d], std::ptr::null())?;
-                    for (n, x) in ivar_list(c, d) { if !ivar_defined(c, v, n) { ivar_set_raw(c, v, n, x); } }
-                    if self.freeze && v.is_heap() { obj_set_flags(v, FL_FROZEN); }
-                    let v = self.post_proc(c, v)?;
-                    if extmod != NIL { c.ary_mut(extmod).clear(); }
-                    v
+                    // slots: the extmod list, the loaded argument, the object
+                    c.park(3, |c, p| {
+                        p.set(0, extmod); p.set(2, v);
+                        if extmod != NIL { let n = c.ary_len(p.get(0)); for i in (0..n).rev() { let m = c.ary_get(p.get(0), i); extend_object(c, p.get(2), m)?; } }
+                        if !respond_to(c, p.get(2), intern(b"marshal_load"), true) { return type_err(c, format!("instance of {} needs to have method 'marshal_load'", ps(&name))); }
+                        let d = self.object(c)?;
+                        p.set(1, d);
+                        funcall(c, p.get(2), intern(b"marshal_load"), &[p.get(1)], std::ptr::null())?;
+                        Self::copy_ivars(c, p.slot(1), p.slot(2));
+                        if self.freeze && p.get(2).is_heap() { obj_set_flags(p.get(2), FL_FROZEN); }
+                        let v = self.post_proc(c, p.get(2))?;
+                        if p.get(0) != NIL { c.ary_mut(p.get(0)).clear(); }
+                        Ok(v)
+                    })?
                 }
             }
             b'o' => {
@@ -849,11 +909,16 @@ impl Loader<'_> {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
                     self.entry0(c, v, idx);
                     let n = self.long(c)?;
-                    let (mut b, mut e, mut excl) = (NIL, NIL, false);
-                    for _ in 0..n.max(0) {
-                        let name = self.symbol(c)?; let x = self.object(c)?;
-                        match sym_bytes(name) { b"begin" => b = x, b"end" => e = x, b"excl" => excl = x.truthy(), _ => ivar_set_raw(c, v, name, x) }
-                    }
+                    // slots: begin, end (the object is re-read from the table)
+                    let (b, e, excl) = c.park(2, |c, p| {
+                        let mut excl = false;
+                        for _ in 0..n.max(0) {
+                            let name = self.symbol(c)?; let x = self.object(c)?;
+                            match sym_bytes(name) { b"begin" => p.set(0, x), b"end" => p.set(1, x), b"excl" => excl = x.truthy(), _ => { let v = self.at(c, idx); ivar_set_raw(c, v, name, x) } }
+                        }
+                        Ok((p.get(0), p.get(1), excl))
+                    })?;
+                    let v = self.at(c, idx);
                     c.range_set(v, b, e, excl);
                     obj_set_flags(v, FL_FROZEN);
                     self.leave(c, v, partial)?
@@ -861,7 +926,7 @@ impl Loader<'_> {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
                     if !matches!(c.body_of(v), Body::Object(_)) || is_struct_class(c, k) || is_dir(c, v) { return arg_err(c, "dump format error"); }
                     self.entry0(c, v, idx);
-                    self.r_ivar(c, v, &mut false)?;
+                    let v = c.park(1, |c, p| { p.set(0, v); self.r_ivar(c, p.slot(0), &mut false)?; Ok(p.get(0)) })?;
                     self.leave(c, v, partial)?
                 }
             }
@@ -870,10 +935,14 @@ impl Loader<'_> {
                 let k = self.path2class(c, &name)?;
                 let v = crate::builtins::object::alloc_instance(c, k)?;
                 if !matches!(c.body_of(v), Body::Data(_)) && !is_dir(c, v) { return arg_err(c, "dump format error"); }
-                let v = self.entry(c, v);
-                if !respond_to(c, v, intern(b"_load_data"), true) { return type_err(c, format!("class {} needs to have instance method '_load_data'", ps(&name))); }
+                let at = c.ary_len(self.objs.get());
+                self.entry(c, v);
+                let dv = self.at(c, at);
+                if !respond_to(c, dv, intern(b"_load_data"), true) { return type_err(c, format!("class {} needs to have instance method '_load_data'", ps(&name))); }
                 let r = self.object0(c, partial, None, extmod)?;
+                let v = self.at(c, at);
                 funcall(c, v, intern(b"_load_data"), &[r], std::ptr::null())?;
+                let v = self.at(c, at);
                 self.leave(c, v, partial)?
             }
             b'M' => {
@@ -885,8 +954,11 @@ impl Loader<'_> {
             }
             b'c' | b'm' => {
                 let str = self.r_string(c)?;
-                if let Some(iv) = ivp.as_deref_mut() { if *iv { *iv = self.encname(c, str)? > 0; } }
-                let b = c.str_bytes(str).to_vec();
+                let b = c.park(1, |c, p| {
+                    p.set(0, str);
+                    if let Some(iv) = ivp.as_deref_mut() { if *iv { *iv = self.encname(c, p.slot(0))? > 0; } }
+                    Ok(c.str_bytes(p.get(0)).to_vec())
+                })?;
                 let v = if t == b'c' { self.path2class(c, &b)? } else { self.path2module(c, &b)? };
                 if ivp.as_deref().is_some_and(|x| *x) { return type_err(c, format!("can't override instance variable of {} '{}'", if t == b'c' { "class" } else { "module" }, ps(&b))); }
                 let v = self.entry(c, v);
@@ -907,13 +979,21 @@ impl Loader<'_> {
         let n = self.len(c)?;
         let v = c.hash_new();
         if ident { c.hash_mut(v).identity = true; }
+        let at = c.ary_len(self.objs.get());
         self.entry(c, v);
+        // the Hash is re-read from the table, the key from a slot
         for _ in 0..n {
             let k = self.object(c)?;
-            let x = self.object(c)?;
-            hash_aset(c, v, k, x)?;
+            c.park(1, |c, p| {
+                p.set(0, k);
+                let x = self.object(c)?;
+                let v = self.at(c, at);
+                hash_aset(c, v, p.get(0), x)?;
+                Ok(())
+            })?;
         }
-        if t == b'}' { let d = self.object(c)?; c.hash_mut(v).default = d; }
+        if t == b'}' { let d = self.object(c)?; let v = self.at(c, at); c.hash_mut(v).default = d; }
+        let v = self.at(c, at);
         self.leave(c, v, partial)
     }
 }
@@ -966,20 +1046,19 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, opts) = kw_split(c, a);
     check_argc(c, pos, 1, 2)?;
     // the Values of the Loader (a Rust struct, no root) parked: objs, src (#to_str's), partial, proc_
-    c.park(4, |c, q| {
-    q.set(1, pos[0]); q.set(3, pos.get(1).copied().unwrap_or(NIL));
+    c.park(5, |c, q| {
+    q.set(1, pos[0]); q.set(3, pos.get(1).copied().unwrap_or(NIL)); q.set(4, opts.unwrap_or(NIL));
     let objs = c.ary_new();
     q.set(0, objs);
     let mut l = Loader { src: q.slot(1), data: vec![], io: false, pos: 0, syms: vec![], objs: q.slot(0), partial: q.slot(2), proc_: q.slot(3), freeze: false };
-    if let Some(h) = opts {
-        let mut bad = vec![];
-        each_pair(c, h, |_c, k, _| { if k != sym_value("freeze") { bad.push(k); } Ok(()) })?;
-        if !bad.is_empty() {
-            let mut names = vec![];
-            for k in bad { names.push(crate::builtins::kernel::inspect_str(c, k)?); }
+    if opts.is_some() {
+        // the unknown keys as their inspect text (a Value list would go stale)
+        let mut names: Vec<String> = vec![];
+        each_pair(c, q.get(4), |c, k, _| { if k != sym_value("freeze") { names.push(crate::builtins::kernel::inspect_str(c, k)?); } Ok(()) })?;
+        if !names.is_empty() {
             return arg_err(c, format!("unknown keyword{}: {}", if names.len() > 1 { "s" } else { "" }, names.join(", ")));
         }
-        if let Some(v) = hash_get_opt(c, h, sym_value("freeze"))? { l.freeze = v.truthy(); }
+        if let Some(v) = hash_get_opt(c, q.get(4), sym_value("freeze"))? { l.freeze = v.truthy(); }
     }
     if !is_string(l.src.get()) {
         if respond_to(c, l.src.get(), intern(b"to_str"), true) { let v = expect_str(c, l.src.get())?; l.src.set(v); }
@@ -1005,16 +1084,16 @@ fn call1(c: &mut Ctx, o: Value, m: &str, x: Value) -> RV { funcall(c, o, intern(
 // slots: getutc's Time, year, nano, the String, the offset (the parts are results of Ruby calls)
 fn time_dump(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
-    c.park(5, |c, p| time_dump_p(c, slf, p))
+    c.park(6, |c, p| { p.set(5, slf); time_dump_p(c, p) })
 }
-fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
-    let utc = call0(c, slf, "utc?")?.truthy();
-    ps.set(0, call0(c, slf, "getutc")?);
+fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
+    let utc = call0(c, ps.get(5), "utc?")?.truthy();
+    ps.set(0, call0(c, ps.get(5), "getutc")?);
     let mut f = [0i64; 6];
     ps.set(1, call0(c, ps.get(0), "year")?);
     for (i, m) in ["year", "mon", "mday", "hour", "min", "sec"].iter().enumerate().skip(1) { let x = call0(c, ps.get(0), m)?; f[i] = num_to_long(c, x)?; }
     // nano = subsec * 10**9: whole ns (usec + nsec) and the rest
-    let sub = call0(c, slf, "subsec")?;
+    let sub = call0(c, ps.get(5), "subsec")?;
     let nano = call1(c, sub, "*", Value::fix(1_000_000_000))?;
     let dm = call1(c, nano, "divmod", Value::fix(1))?;
     let (whole, subnano) = (c.ary_get(dm, 0), c.ary_get(dm, 1));
@@ -1041,7 +1120,7 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
     }
     ps.set(3, c.str_from_vec_enc(buf, ENC_BINARY));
     let str = ps.get(3);
-    for (n, x) in ivar_list(c, slf) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, str, n, x); } }
+    for (n, x) in ivar_list(c, ps.get(5)) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, str, n, x); } }
     let nano = ps.get(2);
     let (num, den) = if crate::builtins::rational::is_rational(c, nano) { crate::builtins::rational::rat_parts(c, nano) } else { (nano, Value::fix(1)) };
     if num != Value::fix(0) {
@@ -1056,13 +1135,13 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
         ivar_set_raw(c, ps.get(3), intern(b"submicro"), smv);
     }
     if !utc {
-        ps.set(4, call0(c, slf, "utc_offset")?);
+        ps.set(4, call0(c, ps.get(5), "utc_offset")?);
         let dm = call1(c, ps.get(4), "divmod", Value::fix(1))?;
         let off = if c.ary_get(dm, 1) == Value::fix(0) { c.ary_get(dm, 0) } else { ps.get(4) };
         ivar_set_raw(c, ps.get(3), intern(b"offset"), off);
     }
     // a zone object by its #name (NoMethodError without one)
-    let mut zone = call0(c, slf, "zone")?;
+    let mut zone = call0(c, ps.get(5), "zone")?;
     if zone != NIL && !is_string(zone) { zone = call0(c, zone, "name")?; }
     else if is_string(zone) && is_ascii(c.str_bytes(zone)) { zone = c.str_copy_enc(zone, ENC_ASCII); }
     ivar_set_raw(c, ps.get(3), intern(b"zone"), zone);
@@ -1072,7 +1151,8 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
 // the ivars taken off the String are held only here: slots nano_num nano_den submicro offset zone year ns t
 fn time_load(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
     let str = expect_str(c, a[0])?;
-    c.park(8, |c, p| {
+    c.park(9, |c, p| {
+        p.set(8, str);
         for (i, n) in [&b"nano_num"[..], b"nano_den", b"submicro", b"offset", b"zone", b"year"].into_iter().enumerate() { p.set(i, ivar_remove(c, str, intern(n)).unwrap_or(NIL)); }
         time_load_p(c, k, str, p)
     })
@@ -1129,9 +1209,10 @@ fn time_load_p(c: &mut Ctx, k: Value, str: Value, ps: crate::gc::Park<'_>) -> RV
     ps.set(7, t);
     if offset != NIL { call1(c, ps.get(7), "localtime", ps.get(3))?; }
     if zone != NIL { crate::builtins::time::mload_zone(c, ps.get(7), ps.get(4))?; }
-    let t = ps.get(7);
-    for (n, x) in ivar_list(c, str) { ivar_set_raw(c, t, n, x); }
-    Ok(t)
+    // the String (slot 8) and the Time (slot 7) are read again at each step: setting an ivar may collect
+    let mut i = 0;
+    while let Some(&(n, x)) = ivar_list(c, ps.get(8)).get(i) { ivar_set_raw(c, ps.get(7), n, x); i += 1; }
+    Ok(ps.get(7))
 }
 
 /// Defines Marshal and returns it (boot).

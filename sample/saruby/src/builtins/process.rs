@@ -27,9 +27,13 @@ pub fn set_last_status(c: &mut Ctx, pid: i32, raw: i32) { crate::builtins::threa
 fn new_status(c: &mut Ctx, pid: i32, raw: i32) -> Value {
     let k = const_get_at(c, c.vm().m_process.get(), intern(b"Status")).unwrap();
     let o = new_object(c, k);
-    ivar_set_raw(c, o, intern(b"@pid"), Value::fix(pid as i64));
-    ivar_set_raw(c, o, intern(b"@st"), Value::fix(raw as i64));
-    o
+    // the object is re-read from its slot: setting an ivar may allocate and move it
+    c.park_low(1, |c, p| {
+        p.set(0, o);
+        ivar_set_raw(c, p.get(0), intern(b"@pid"), Value::fix(pid as i64));
+        ivar_set_raw(c, p.get(0), intern(b"@st"), Value::fix(raw as i64));
+        p.get(0)
+    })
 }
 /// Process.argv0: $0 before the first `$0 =`.
 static ARGV0: Global = Global::new();
@@ -61,7 +65,8 @@ pub fn last_status(c: &mut Ctx) -> Value {
     let st = new_status(c, pid, raw);
     let pair = c.ary_new_from(&[key, st]);
     LAST_ST.set(c, pair);
-    st
+    let pair = LAST_ST.get(c);
+    c.ary_get(pair, 1)
 }
 fn exited(st: i32) -> bool { st & 0x7f == 0 }
 fn exitstatus(st: i32) -> i32 { (st >> 8) & 0xff }

@@ -94,19 +94,24 @@ fn rawmode_opt(c: &mut Ctx, a: &[Value], max: usize) -> Result<(Option<RawOpts>,
     check_argc(c, pos, 0, max)?;
     let n = pos.len();
     let Some(h) = kw else { return Ok((None, n)) };
-    kw_unknown(c, h, &["min", "time", "intr"])?;
-    let get = |c: &mut Ctx, k: &str| -> Result<Value, Esc> { Ok(crate::hash::hash_get_opt(c, h, sym_value(k))?.unwrap_or(NIL)) };
-    let (vmin, vtime, intr) = (get(c, "min")?, get(c, "time")?, get(c, "intr")?);
-    let mut o = RawOpts { vmin: 1, vtime: 0, intr: false };
-    let mut set = false;
-    if vmin != NIL { o.vmin = clamp_uchar(num_to_int32(c, vmin)?); set = true; }
-    if vtime != NIL { let t = to_vtime(c, vtime)?; o.vtime = clamp_uchar(t); set = true; }
-    if intr == TRUE { o.intr = true; set = true; } else if intr == FALSE { set = true; } else if intr != NIL {
-        let s = crate::rt::srb_tostr(c, intr)?;
-        let m = format!("true or false expected as intr: {}", String::from_utf8_lossy(c.str_bytes(s)));
-        return arg_err(c, m);
-    }
-    Ok((if set { Some(o) } else { None }, n))
+    // slots: the options Hash, then the three values (each lookup may run Ruby code)
+    c.park(4, |c, p| {
+        p.set(0, h);
+        kw_unknown(c, p.get(0), &["min", "time", "intr"])?;
+        let get = |c: &mut Ctx, k: &str| -> Result<Value, Esc> { Ok(crate::hash::hash_get_opt(c, p.get(0), sym_value(k))?.unwrap_or(NIL)) };
+        for (i, k) in ["min", "time", "intr"].into_iter().enumerate() { let v = get(c, k)?; p.set(1 + i, v); }
+        let mut o = RawOpts { vmin: 1, vtime: 0, intr: false };
+        let mut set = false;
+        if p.get(1) != NIL { o.vmin = clamp_uchar(num_to_int32(c, p.get(1))?); set = true; }
+        if p.get(2) != NIL { let t = to_vtime(c, p.get(2))?; o.vtime = clamp_uchar(t); set = true; }
+        let intr = p.get(3);
+        if intr == TRUE { o.intr = true; set = true; } else if intr == FALSE { set = true; } else if intr != NIL {
+            let s = crate::rt::srb_tostr(c, p.get(3))?;
+            let m = format!("true or false expected as intr: {}", String::from_utf8_lossy(c.str_bytes(s)));
+            return arg_err(c, m);
+        }
+        Ok((if set { Some(o) } else { None }, n))
+    })
 }
 
 /// (read fd, write fd): rb_io_descriptor of the IO and of its write IO.
@@ -451,6 +456,8 @@ fn s_console(c: &mut Ctx, klass: Value, a: &[Value], _b: Blk) -> RV {
         con = io::new_io(c, klass, fd, b"/dev/tty", true, true);
         if let Some(i) = c.data_mut::<RIo>(con) { i.sync = true; i.has_path = true; }
         ivar_set_raw(c, holder, console_sym(), con);
+        // re-read from the holder (its root): setting the ivar may collect
+        con = ivar_get(c, holder, console_sym());
     }
     if let Some(s) = sym { return funcall(c, con, intern(b"send"), &[&[s][..], &a[1..]].concat(), Blk::NONE); }
     Ok(con)

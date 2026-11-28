@@ -415,35 +415,42 @@ pub fn visit_orig_err<V: gc::EdgeVisitor<gc::Saruby> + ?Sized>(m: &mut V) { ORIG
 /// rb_ec_cleanup: the EXIT trap, at_exit procs (LIFO; each error reported as it happens), the trap's error,
 /// then the main error (`errored`: c.esc holds it) last, unless a handler error showed it as its cause;
 /// a later error's status wins.
-pub fn finish(c: &mut Ctx, errored: bool) -> i32 {
+pub fn finish(c: &mut Ctx, errored: bool) -> i32 { c.park_low(5, |c, q| finish_parked(c, errored, &q)) }
+// parked: q0 / q1 the main error's esc_val / esc_tag_v, q2 / q3 the trap's, q4 an at_exit handler's error (each
+// handler and report runs Ruby code)
+fn finish_parked(c: &mut Ctx, errored: bool, q: &gc::Park<'_>) -> i32 {
     let vm = vm();
-    let take = |c: &mut Ctx| { let s = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v); c.esc = EscKind::None; s };
-    let put = |c: &mut Ctx, s: (EscKind, Value, u64, Value)| { c.esc = s.0; c.esc_val = s.1; c.esc_tag = s.2; c.esc_tag_v = s.3; };
-    let main_err = errored.then(|| take(c));
-    if let Some((EscKind::Raise, e, _, _)) = main_err { c.errinfo = e; ORIG_ERR.set((e, false)); }
+    let take = |c: &mut Ctx, i: usize| { q.set(i, c.esc_val); q.set(i + 1, c.esc_tag_v); let s = (c.esc, c.esc_tag); c.esc = EscKind::None; s };
+    let put = |c: &mut Ctx, i: usize, s: (EscKind, u64)| { c.esc = s.0; c.esc_val = q.get(i); c.esc_tag = s.1; c.esc_tag_v = q.get(i + 1); };
+    let main_err = errored.then(|| take(c, 0));
+    if let Some((EscKind::Raise, _)) = main_err { c.errinfo = q.get(0); ORIG_ERR.set((q.get(0), false)); }
     let mut later: Option<i32> = None;
     // the main thread's scheduler runs to completion first (rb_ec_fiber_scheduler_finalize)
     if builtins::thread::scheduler_finalize(c).is_err() { later = Some(handle_toplevel_error(c)); }
-    let trap_err = builtins::process::run_exit_trap(c).is_err().then(|| take(c));
+    let trap_err = builtins::process::run_exit_trap(c).is_err().then(|| take(c, 2));
     loop {
         let ae = vm.at_exit.get();
         let Some(p) = c.ary_mut(ae).pop() else { break };
         c.esc = EscKind::None;
         if call_proc(c, p, &[], std::ptr::null()).is_err() {
             // the next handlers see this error in $! (rb_ec_exec_end_proc)
-            let raised = (c.esc == EscKind::Raise).then_some(c.esc_val);
-            if let Some(e) = raised { let o = ORIG_ERR.get(); if o.0 != NIL && ivar_get(c, e, symbol::s::cause) == o.0 && !is_kind_of(c, e, c.vm().c_system_exit.get()) { ORIG_ERR.set((o.0, true)); } }
+            let raised = c.esc == EscKind::Raise;
+            if raised {
+                q.set(4, c.esc_val);
+                let o = ORIG_ERR.get();
+                if o.0 != NIL && ivar_get(c, q.get(4), symbol::s::cause) == o.0 && !is_kind_of(c, q.get(4), c.vm().c_system_exit.get()) { ORIG_ERR.set((o.0, true)); }
+            }
             later = Some(handle_toplevel_error(c));
-            if let Some(e) = raised { c.errinfo = e; }
+            if raised { c.errinfo = q.get(4); }
         }
     }
     let trapped = trap_err.is_some();
-    if let Some(t) = trap_err { put(c, t); later = Some(handle_toplevel_error(c)); }
+    if let Some(t) = trap_err { put(c, 2, t); later = Some(handle_toplevel_error(c)); }
     builtins::thread::terminate_all(c);
     if !trapped { builtins::misc::run_finalizers(c); }
     let mut status = later.unwrap_or(0);
     if let Some(m) = main_err {
-        put(c, m);
+        put(c, 0, m);
         let st = if ORIG_ERR.get().1 { 1 } else { handle_toplevel_error(c) };
         if later.is_none() { status = st; }
     }
