@@ -368,7 +368,8 @@ cfa!(st_init_copy, |c, a, _b| {
 pub fn init(c: &mut Ctx, object: Value, _enumerable: Value) -> Value {
     cfa_pairs!(st_s_new, st_initialize, st_to_a, st_to_h, st_aref, st_aset, st_eq, st_eql, st_hash, st_members, st_select, st_each, st_each_pair, st_inspect, st_size, st_dig, st_values_at, st_deconstruct_keys, st_init_copy);
     let st = define_class(c, "Struct", object);
-    include_module(c, st, crate::vm::vm().m_enumerable.get());   // the module again: define_class may have moved the argument
+    let vmr = c.vm();
+    include_module(c, st, vmr.m_enumerable.get());   // the module again: define_class may have moved the argument
     define_singleton_cfunc(c, st, "new", st_s_new, -1);
     define_private_cfunc(c, st, "initialize", st_initialize, -1);
     define_private_cfunc(c, st, "initialize_copy", st_init_copy, 1);

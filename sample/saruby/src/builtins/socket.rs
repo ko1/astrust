@@ -1116,11 +1116,15 @@ fn send_all(c: &mut Ctx, s: Value, msg: &[u8], flags: i32, to: &[u8]) -> Result<
 }
 fn bs_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 2, 3)?;
-    let m = expect_str(c, a[0])?;
-    let to = match a.get(2) { Some(&t) if t != NIL => sockaddr_arg(c, t)?.0, _ => vec![] };
-    sfd(c, s)?;
-    let flags = to_i32(c, a[1])?;
-    let msg = c.str_bytes(m).to_vec();
+    let m0 = expect_str(c, a[0])?;
+    // the message parked while the destination and the flags are converted
+    let (to, flags, msg) = c.park(1, |c, q| -> Result<(Vec<u8>, i32, Vec<u8>), Esc> {
+        q.set(0, m0);
+        let to = match a.get(2) { Some(&t) if t != NIL => sockaddr_arg(c, t)?.0, _ => vec![] };
+        sfd(c, s)?;
+        let flags = to_i32(c, a[1])?;
+        Ok((to, flags, c.str_bytes(q.get(0)).to_vec()))
+    })?;
     match send_all(c, s, &msg, flags, &to)? {
         Ok(n) => Ok(Value::fix(n as i64)),
         Err(e) => Err(sys_fail(c, e, if to.is_empty() { "send(2)" } else { "sendto(2)" })),
@@ -1134,7 +1138,10 @@ fn strbuf_len(c: &mut Ctx, v: Value) -> Result<usize, Esc> {
     Ok(n as usize)
 }
 fn check_outbuf(c: &mut Ctx, v: Option<&Value>) -> Result<Option<Value>, Esc> {
-    match v { Some(&b) if b != NIL => { let b = expect_str(c, b)?; check_frozen(c, b)?; Ok(Some(b)) } _ => Ok(None) }
+    match v {
+        Some(&b0) if b0 != NIL => c.park(1, |c, q| { let b = expect_str(c, b0)?; q.set(0, b); check_frozen(c, q.get(0))?; Ok(Some(q.get(0))) }),
+        _ => Ok(None),
+    }
 }
 fn recv_result(c: &mut Ctx, sock: Value, from: From, str: Value, sa: &[u8], alen: usize) -> RV {
     match from {
@@ -1248,15 +1255,19 @@ fn ancdata_new(c: &mut Ctx, family: i32, level: i32, typ: i32, data: Value) -> R
     })
 }
 fn sendmsg_common(c: &mut Ctx, s: Value, a: &[Value], nonblock: bool) -> RV {
+    // 0 the message, 1 the controls Array, 2 the control data being read
+    c.park(3, |c, q| sendmsg_in(c, q, s, a, nonblock))
+}
+fn sendmsg_in(c: &mut Ctx, q: crate::gc::Park<'_>, s: Value, a: &[Value], nonblock: bool) -> RV {
     let m = expect_str(c, a[0])?;
+    q.set(0, m); q.set(1, a[3]);
     let mut flags = if a[1] == NIL { 0 } else { to_i32(c, a[1])? };
     let dest = if a[2] == NIL { vec![] } else { sockaddr_arg(c, a[2])?.0 };
     let fd = sfd(c, s)?;
     let family = getfamily(fd);
     let mut ctl: Vec<u8> = vec![];
-    let controls = a[3];
-    for i in 0..c.ary_len(controls) {
-        let e = c.ary_get(controls, i);
+    for i in 0..c.ary_len(q.get(1)) {
+        let e = c.ary_get(q.get(1), i);
         let (level, typ, data) = if let Some(arr) = check_array(c, e)? {
             if c.ary_len(arr) != 3 { return arg_err(c, "an element of controls should be 3-elements array"); }
             let (l, t, d) = (c.ary_get(arr, 0), c.ary_get(arr, 1), c.ary_get(arr, 2));
@@ -1267,7 +1278,9 @@ fn sendmsg_common(c: &mut Ctx, s: Value, a: &[Value], nonblock: bool) -> RV {
             let l = funcall(c, e, intern(b"level"), &[], std::ptr::null())?;
             let t = funcall(c, e, intern(b"type"), &[], std::ptr::null())?;
             let d = funcall(c, e, intern(b"data"), &[], std::ptr::null())?;
-            (to_i32(c, l)?, to_i32(c, t)?, d)
+            q.set(2, d);
+            let (li, ti) = (to_i32(c, l)?, to_i32(c, t)?);
+            (li, ti, q.get(2))
         };
         let d = expect_str(c, data)?;
         let db = c.str_bytes(d).to_vec();
@@ -1279,7 +1292,7 @@ fn sendmsg_common(c: &mut Ctx, s: Value, a: &[Value], nonblock: bool) -> RV {
         ctl[start + 16..start + 16 + db.len()].copy_from_slice(&db);
     }
     if nonblock { flags |= k("MSG_DONTWAIT"); }
-    let msg = c.str_bytes(m).to_vec();
+    let msg = c.str_bytes(q.get(0)).to_vec();
     loop {
         let fd = sfd(c, s)?;
         let n = sys::sendmsg(fd, &msg, &dest, &ctl, flags);
@@ -1581,11 +1594,16 @@ cfa!(udp_bind, |c, a, _b| {
 cfa!(udp_send, |c, a, b| {
     if a.len() == 2 || a.len() == 3 { return bs_send(c, a.recv().v(c), &a.vals(c), b); }
     a.check_argc(c, 4, 4)?;
-    let m = expect_str(c, a.arg(0).v(c))?;
-    let fd = sfd(c, a.recv().v(c))?;
-    let flags = to_i32(c, a.arg(1).v(c))?;
-    let res = addrinfo_list(c, a.arg(2).v(c), a.arg(3).v(c), fd_family(fd), SOCK_DGRAM, 0)?;
-    let msg = c.str_bytes(m).to_vec();
+    let m0 = expect_str(c, a.arg(0).v(c))?;
+    // the message parked while the flags and the address are converted
+    let (fd, flags, res, msg) = c.park(1, |c, q| -> Result<(i32, i32, Vec<sys::AddrInfo>, Vec<u8>), Esc> {
+        q.set(0, m0);
+        let fd = sfd(c, a.recv().v(c))?;
+        let flags = to_i32(c, a.arg(1).v(c))?;
+        let res = addrinfo_list(c, a.arg(2).v(c), a.arg(3).v(c), fd_family(fd), SOCK_DGRAM, 0)?;
+        Ok((fd, flags, res, c.str_bytes(q.get(0)).to_vec()))
+    })?;
+    let _ = fd;
     let mut last = 0;
     for r in &res { match send_all(c, a.recv().v(c), &msg, flags, &r.4)? { Ok(n) => return Ok(Value::fix(n as i64)), Err(e) => last = e } }
     Err(fail_host_port(c, last, "sendto(2)", a.arg(2).v(c), a.arg(3).v(c)))
@@ -1869,8 +1887,7 @@ cfa!(sock_s_getnameinfo, |c, a, _b| {
     let fl = if a.len() > 1 && a.arg(1).v(c) != NIL { to_i32(c, a.arg(1).v(c))? } else { 0 };
     // 0 the Array form of the argument (a converted Array is referenced by nothing else), 1 the result
     c.park(2, |c, q| {
-        let sa0 = a.arg(0).v(c);
-        let addrs: Vec<Vec<u8>> = if is_addrinfo(c, sa0) || is_string(sa0) || (sa0.is_heap() && !is_array(sa0) && respond_to(c, sa0, s::to_str, true)) {
+        let addrs: Vec<Vec<u8>> = if is_addrinfo(c, a.arg(0).v(c)) || is_string(a.arg(0).v(c)) || (a.arg(0).v(c).is_heap() && !is_array(a.arg(0).v(c)) && respond_to(c, a.arg(0).v(c), s::to_str, true)) {
             let (b, _) = sockaddr_arg(c, a.arg(0).v(c))?;
             if b.len() > SS_LEN { return type_err(c, "sockaddr length too big"); }
             let need = match afamily(&b) { AF_INET => SIN_LEN, AF_INET6 => SIN6_LEN, _ => 0 };
