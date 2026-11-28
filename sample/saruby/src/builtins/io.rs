@@ -2154,18 +2154,21 @@ cfa!(io_s_pipe, |c, a, blk| {
     Ok(p.get(2))
     })
 });
-fn io_s_popen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let (mut pos, opts): (Vec<Value>, Option<Value>) = match a.last() { Some(&l) if is_hash(l) && a.len() > 1 => (a[..a.len() - 1].to_vec(), Some(l)), _ => (a.to_vec(), None) };
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let env = if is_hash(pos[0]) && pos.len() > 1 { Some(pos.remove(0)) } else { None };
-    let cmd = pos[0];
-    let mode = if pos.len() > 1 { let m = expect_str(c, pos[1])?; lossy(c.str_bytes(m)) } else { "r".into() };
+cfa!(io_s_popen, |c, a, blk| {
+    // the arguments are read from their slots where used (expect_str, exec_opts and the spawn collect)
+    let has_opts = a.len() > 1 && is_hash(a.arg(a.len() - 1).v(c));
+    let np = if has_opts { a.len() - 1 } else { a.len() };
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let env_given = is_hash(a.arg(0).v(c)) && np > 1;
+    let base = env_given as usize;
+    let cmd = a.arg(base);
+    let mode = if np - base > 1 { let m = expect_str(c, a.arg(base + 1).v(c))?; lossy(c.str_bytes(m)) } else { "r".into() };
     let (flags, bin, _) = mode_str_flags(c, &mode)?;
     let acc = flags & sys::O_ACCMODE;
     let (rd, wr) = (acc != sys::O_WRONLY, acc != sys::O_RDONLY);
     let mut pr = [-1i32; 2]; let mut pw = [-1i32; 2];
     if rd { sys::pipe2(&mut pr, sys::O_CLOEXEC | sys::O_NONBLOCK); } if wr { sys::pipe2(&mut pw, sys::O_CLOEXEC | sys::O_NONBLOCK); }
-    let fork_dash = is_string(cmd) && c.str_bytes(cmd) == b"-";
+    let fork_dash = is_string(cmd.v(c)) && c.str_bytes(cmd.v(c)) == b"-";
     let pid = if fork_dash {
         flush_all(c);
         let pid = sys::fork();
@@ -2178,41 +2181,54 @@ fn io_s_popen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
         }
         pid
     } else {
-        // [env, words..., opts]: the words copied after exec_opts (a callback may move them)
-        let (env, lo, hi, opts) = if is_array(cmd) {
-            let n = c.ary_len(cmd);
-            let lo = (n > 0 && is_hash(c.ary_get(cmd, 0))) as usize;
-            let o = n - lo > 1 && is_hash(c.ary_get(cmd, n - 1));
-            (if lo > 0 { Some(c.ary_get(cmd, 0)) } else { env }, lo, n - o as usize, if o { Some(c.ary_get(cmd, n - 1)) } else { opts })
-        } else { (env, 0, 1, opts) };
-        let opts = match opts { Some(h) => Some(exec_opts(c, h)?), None => None };
-        let words: Vec<Value> = if is_array(cmd) { c.ary(cmd).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd] };
-        let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
-        // the pipe goes first so err: [:child, :out] refers to it
-        if rd { spec.redirect.insert(0, (1, pr[1])); }
-        if wr { spec.redirect.insert(0, (0, pw[0])); }
-        crate::builtins::process::spawn_exec(c, &mut spec)?
+        // [env, words..., opts]: env (0) and the Hash of exec options (1) are parked across exec_opts; the words are read after it
+        c.park(2, |c, q| {
+            q.set(0, if env_given { a.arg(0).v(c) } else { NIL });
+            q.set(1, if has_opts { a.arg(np).v(c) } else { NIL });
+            let (lo, hi) = if is_array(cmd.v(c)) {
+                let n = c.ary_len(cmd.v(c));
+                let lo = (n > 0 && is_hash(c.ary_get(cmd.v(c), 0))) as usize;
+                let o = n - lo > 1 && is_hash(c.ary_get(cmd.v(c), n - 1));
+                if lo > 0 { q.set(0, c.ary_get(cmd.v(c), 0)); }
+                if o { q.set(1, c.ary_get(cmd.v(c), n - 1)); }
+                (lo, n - o as usize)
+            } else { (0, 1) };
+            if q.get(1) != NIL { let h = exec_opts(c, q.get(1))?; q.set(1, h); }
+            let words: Vec<Value> = if is_array(cmd.v(c)) { c.ary(cmd.v(c)).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd.v(c)] };
+            let env = if q.get(0) != NIL { Some(q.get(0)) } else { None };
+            let opts = if q.get(1) != NIL { Some(q.get(1)) } else { None };
+            let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
+            // the pipe goes first so err: [:child, :out] refers to it
+            if rd { spec.redirect.insert(0, (1, pr[1])); }
+            if wr { spec.redirect.insert(0, (0, pw[0])); }
+            crate::builtins::process::spawn_exec(c, &mut spec)
+        })?
     };
     if rd { sys::close(pr[1]); } if wr { sys::close(pw[0]); }
     if pid < 0 { return Err(raise_errno(c, sys::errno(), "fork(2)")); }
-    let io = new_io(c, slf, if rd { pr[0] } else { pw[1] }, b"", rd, wr);
-    { let r = io_mut(c, io); if rd && wr { r.wfd = pw[1]; } r.pid = pid; r.sync = true; r.binmode = bin; if bin { r.enc = Some(ENC_BINARY); } conv_note(r); }
-    let text = mode_str_flags(c, &mode)?.2;
-    let enc = match mode.find(':') { Some(i) => Some(parse_mode_enc(c, mode[i + 1..].as_bytes())?.0), None => None };
-    let mut eo = (if rd && text { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 }, None);
-    let mut enc = enc;
-    if let Some(h) = opts {
-        if let Some((e, _)) = crate::args::rooted(c, h, |c, hr| enc_options(c, hr))? { if enc.is_some() { return arg_err(c, "encoding specified twice"); } enc = Some(e); }
-        eo = crate::args::rooted(c, h, |c, hr| prepare_ecopts(c, Some(hr), eo.0))?;
-    }
-    if enc.is_some() || eo.0 != 0 || eo.1.is_some() { let (e0, e1) = rio(c, io).map(|i| (i.enc, i.enc2)).unwrap_or((None, None)); set_encs(c, io, enc.unwrap_or((e0, e1)), eo); }
-    if blk.is_null() { return Ok(io); }
-    let r = yield1(c, blk, io);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let _ = close_io(c, io);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
-}
+    let io = new_io(c, a.recv().v(c), if rd { pr[0] } else { pw[1] }, b"", rd, wr);
+    // the stream (0), the block's result (1) and the pending exception (2) are parked
+    c.park(3, |c, q| {
+        q.set(0, io);
+        { let r = io_mut(c, q.get(0)); if rd && wr { r.wfd = pw[1]; } r.pid = pid; r.sync = true; r.binmode = bin; if bin { r.enc = Some(ENC_BINARY); } conv_note(r); }
+        let text = mode_str_flags(c, &mode)?.2;
+        let enc = match mode.find(':') { Some(i) => Some(parse_mode_enc(c, mode[i + 1..].as_bytes())?.0), None => None };
+        let mut eo = (if rd && text { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 }, None);
+        let mut enc = enc;
+        if has_opts {
+            if let Some((e, _)) = enc_options(c, &a.slots()[np])? { if enc.is_some() { return arg_err(c, "encoding specified twice"); } enc = Some(e); }
+            eo = prepare_ecopts(c, Some(&a.slots()[np]), eo.0)?;
+        }
+        if enc.is_some() || eo.0 != 0 || eo.1.is_some() { let (e0, e1) = rio(c, q.get(0)).map(|i| (i.enc, i.enc2)).unwrap_or((None, None)); set_encs(c, q.get(0), enc.unwrap_or((e0, e1)), eo); }
+        if blk.is_null() { return Ok(q.get(0)); }
+        let r = yield1(c, blk, q.get(0));
+        if let Ok(v) = r { q.set(1, v); }
+        let ek = c.esc; q.set(2, c.esc_val);
+        let _ = close_io(c, q.get(0));
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(2); return r; }
+        Ok(q.get(1))
+    })
+});
 /// The options of a popen Hash that are not IO options (those go to the stream).
 fn exec_opts(c: &mut Ctx, h: Value) -> RV {
     const IO_KEYS: &[&str] = &["mode", "flags", "perm", "textmode", "binmode", "autoclose", "encoding", "external_encoding", "internal_encoding",
@@ -2595,7 +2611,7 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach);
+    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach, io_s_popen);
     let vmr = c.vm();
     // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
     // gives a program the same fd numbers (IO.pipe is [5, 6] in both)
