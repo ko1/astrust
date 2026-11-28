@@ -1013,10 +1013,11 @@ pub fn to_regexp(c: &mut Ctx, pat: Value) -> RV {
 
 pub fn match_groups_array(c: &mut Ctx, m: Value) -> RV {
     let n = rmatch(c, m).map_or(0, |md| md.groups.len());
-    crate::gc::result_slot(c, |c, s| {
-        let a = c.ary_new();
-        s.set(a);
-        for i in 1..n { let x = nth_match(c, m, i as i64); c.ary_push(crate::gc::kept(s, a), x); }
-        Ok(crate::gc::kept(s, a))
+    // q0 the MatchData, q1 the result: each group's String allocates
+    c.park(2, |c, q| {
+        q.set(0, m);
+        q.set(1, c.ary_new());
+        for i in 1..n { let x = nth_match(c, q.get(0), i as i64); c.ary_push(q.get(1), x); }
+        Ok(q.get(1))
     })
 }

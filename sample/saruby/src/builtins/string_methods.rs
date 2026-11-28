@@ -1458,29 +1458,26 @@ cfa!(s_casecmp_p, |c, a, b_| {
     let f = |c: &Ctx, v: Value| { let r = c.rstring(v); if r.enc() != ENC_UTF8 && crate::builtins::encoding::is_unicode(r.enc()) && crate::builtins::encoding::is_valid(r.enc(), &r.b) { fold_case(&regexp::to_utf8_form(&r.b, r.enc()), ENC_UTF8) } else { fold_case(&r.b, r.enc()) } };
     Ok(Value::bool(f(c, a.recv().v(c)) == f(c, o)))
 });
-fn part3(c: &mut Ctx, slf: Value, ms: usize, me: usize, sep: Value) -> RV {
-    // slots (parks only under feature precise): `sep` (a #to_str result only this call holds) and the result, each
-    // piece pushed as it is made
-    crate::gc::result_slot(c, |c, ss| crate::gc::result_slot(c, |c, sa| {
-        ss.set(sep);
-        let out = c.ary_new_capa(3);
-        sa.set(out);
-        let x = c.str_sub(slf, 0..ms);
-        c.ary_push(crate::gc::kept(sa, out), x);
-        let y = if sep == NIL { c.str_sub(slf, ms..me) } else { crate::gc::kept(ss, sep) };
-        c.ary_push(crate::gc::kept(sa, out), y);
-        let z = c.str_sub(slf, me..c.str_len(slf));
-        c.ary_push(crate::gc::kept(sa, out), z);
-        Ok(crate::gc::kept(sa, out))
-    }))
+fn part3(c: &mut Ctx, slf: impl Rooted, ms: usize, me: usize, sep: Value) -> RV {
+    // parked: q0 `sep` (a #to_str result only this call holds), q1 the result; each piece pushed as it is made
+    c.park(2, |c, q| {
+        q.set(0, sep);
+        q.set(1, c.ary_new_capa(3));
+        let x = c.str_sub(slf.v(c), 0..ms);
+        c.ary_push(q.get(1), x);
+        let y = if q.get(0) == NIL { c.str_sub(slf.v(c), ms..me) } else { q.get(0) };
+        c.ary_push(q.get(1), y);
+        let z = c.str_sub(slf.v(c), me..c.str_len(slf.v(c)));
+        c.ary_push(q.get(1), z);
+        Ok(q.get(1))
+    })
 }
 /// [f0(), f1(), f2()] for partition's not-found results, each pushed as it is made.
-fn three(c: &mut Ctx, slf: Value, f: [fn(&mut Ctx, Value) -> Value; 3]) -> RV {
-    crate::gc::result_slot(c, |c, sa| {
-        let out = c.ary_new_capa(3);
-        sa.set(out);
-        for g in f { let x = g(c, slf); c.ary_push(crate::gc::kept(sa, out), x); }
-        Ok(crate::gc::kept(sa, out))
+fn three(c: &mut Ctx, slf: impl Rooted, f: [fn(&mut Ctx, Value) -> Value; 3]) -> RV {
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_capa(3));
+        for g in f { let x = g(c, slf.v(c)); c.ary_push(q.get(0), x); }
+        Ok(q.get(0))
     })
 }
 cfa!(s_partition, |c, a, b_| {
@@ -1493,8 +1490,8 @@ cfa!(s_partition, |c, a, b_| {
         find_on_boundary(c, a.recv().v(c), sep, 0).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, a.recv().v(c), ms, me, sep)?,
-        None => three(c, a.recv().v(c), [|c, s| c.str_copy(s), |c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0)])?,
+        Some((ms, me, sep)) => part3(c, a.recv(), ms, me, sep)?,
+        None => three(c, a.recv(), [|c, s| c.str_copy(s), |c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0)])?,
     })
 });
 cfa!(s_rpartition, |c, a, b_| {
@@ -1507,8 +1504,8 @@ cfa!(s_rpartition, |c, a, b_| {
         rindex_bytes(c, a.recv().v(c), sep, len).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, a.recv().v(c), ms, me, sep)?,
-        None => three(c, a.recv().v(c), [|c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0), |c, s| c.str_copy(s)])?,
+        Some((ms, me, sep)) => part3(c, a.recv(), ms, me, sep)?,
+        None => three(c, a.recv(), [|c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0), |c, s| c.str_copy(s)])?,
     })
 });
 /// deleted_prefix_length / deleted_suffix_length: bytes to drop (0: none).
