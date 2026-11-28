@@ -376,28 +376,34 @@ pub fn block_on(c: &mut Ctx, cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, ke
 }
 /// block_on; a non-blocking fiber with a scheduler calls `hook` instead of waiting, and a notify of
 /// `key` calls the scheduler's unblock(`ublocker`, fiber).
+/// The hook's value and `ublocker` are parked (q0 / q1) across the waits; `cond` reads what it tests from roots.
 fn block_on_by(c: &mut Ctx, hook: Hook, ublocker: Value, mut cond: impl FnMut(&mut Ctx) -> Result<bool, Esc>, key: Option<u64>, deadline: Option<Instant>, deadlockable: bool) -> Result<bool, Esc> {
-    loop {
-        // the current thread read again after each wait (the others run and may move it)
-        check_interrupt(c, cur(c))?;
-        if cond(c)? { return Ok(true); }
-        if deadline.is_some_and(|d| Instant::now() >= d) { return Ok(false); }
-        if let (Some(k), false) = (key, matches!(hook, Hook::None)) {
-            let s = scheduler_current(c);
-            if s != NIL { sched_block(c, s, k, hook, ublocker, deadline)?; continue; }
+    let (kind, hv) = match hook { Hook::Block(b) => (1, b), Hook::Join(b) => (2, b), Hook::Sleep(d) => (3, d), Hook::None => (0, NIL) };
+    c.park(2, |c, q| {
+        q.set(0, hv); q.set(1, ublocker);
+        loop {
+            // the current thread read again after each wait (the others run and may move it)
+            check_interrupt(c, cur(c))?;
+            if cond(c)? { return Ok(true); }
+            if deadline.is_some_and(|d| Instant::now() >= d) { return Ok(false); }
+            if let (Some(k), true) = (key, kind != 0) {
+                let s = scheduler_current(c);
+                let h = match kind { 1 => Hook::Block(q.get(0)), 2 => Hook::Join(q.get(0)), _ => Hook::Sleep(q.get(0)) };
+                if s != NIL { sched_block(c, s, k, h, q.get(1), deadline)?; continue; }
+            }
+            let op = match key { Some(k) => Op::Wake(k), None => Op::Timer };
+            let _ = wait(c, op, deadline, deadlockable)?;   // any wake re-checks cond
         }
-        let op = match key { Some(k) => Op::Wake(k), None => Op::Timer };
-        let _ = wait(c, op, deadline, deadlockable)?;   // any wake re-checks cond
-    }
+    })
 }
 /// Kernel#sleep when threads are in play.
 pub fn sleep(c: &mut Ctx, dur: Option<f64>) -> Result<(), Esc> { sleep_as(c, dur, false) }
 /// `deadlockable`: a sleep forever counts for deadlock detection (Mutex#sleep does, Kernel#sleep does not, as CRuby).
 fn sleep_as(c: &mut Ctx, dur: Option<f64>, deadlockable: bool) -> Result<(), Esc> {
-    let me = cur(c);
-    th_mut(c, me).wake = false;
+    th_mut(c, cur(c)).wake = false;
     let deadline = dur.map(|d| Instant::now() + secs(d));
-    block_on(c, |c| Ok(std::mem::take(&mut th_mut(c, me).wake)), None, deadline, deadlockable)?;
+    // the current thread read at each test (others run during the wait and may move it)
+    block_on(c, |c| Ok(std::mem::take(&mut th_mut(c, cur(c)).wake)), None, deadline, deadlockable)?;
     Ok(())
 }
 /// Sleep `d` through the scheduler (back-off of a retried call that has no fd to wait on).
@@ -771,25 +777,32 @@ fn fwaits(c: &mut Ctx) -> Value {
     l
 }
 /// Block the running non-blocking fiber through scheduler `s` until a notify of `key` (or the hook returns).
+// parked: q0 the scheduler, q1 the hook's value, q2 the waiter entry, q3 the unblocker (each step below allocates or runs Ruby code)
 fn sched_block(c: &mut Ctx, s: Value, key: u64, hook: Hook, ublocker: Value, deadline: Option<Instant>) -> Result<(), Esc> {
-    let id = blop::submit_fiber(c, key);
-    let (i, g) = id.parts();
-    let (f, me) = (crate::fiber::current(c), cur(c));
-    let ublocker = if matches!(hook, Hook::Join(_)) { me } else { ublocker };
-    let ent = c.ary_new_from(&[Value::fix(i), Value::fix(g), ublocker, f, me]);
-    let l = fwaits(c);
-    c.ary_push(l, ent);
-    let t = timeout_value(c, deadline);
-    let r = match hook {
-        Hook::Block(b) | Hook::Join(b) => funcall(c, s, intern(b"block"), &[b, t], std::ptr::null()),
-        Hook::Sleep(d) => funcall(c, s, intern(b"kernel_sleep"), &[d], std::ptr::null()),
-        Hook::None => Ok(NIL),
-    };
-    c.ary_mut(l).retain(|&e| e != ent);
-    let (_, res) = blop::take(c, id);
-    // a wake-up this fiber got but leaves without acting on goes to the next waiter
-    if r.is_err() && res.is_ok() { pass_on(c, key); }
-    r.map(|_| ())
+    let (kind, hv) = match hook { Hook::Block(b) => (1, b), Hook::Join(b) => (2, b), Hook::Sleep(d) => (3, d), Hook::None => (0, NIL) };
+    c.park(4, |c, q| {
+        q.set(0, s); q.set(1, hv); q.set(3, ublocker);
+        let id = blop::submit_fiber(c, key);
+        let (i, g) = id.parts();
+        let (f, me) = (crate::fiber::current(c), cur(c));
+        let ublocker = if kind == 2 { me } else { q.get(3) };
+        q.set(2, c.ary_new_from(&[Value::fix(i), Value::fix(g), ublocker, f, me]));
+        let l = fwaits(c);
+        c.ary_push(l, q.get(2));
+        let t = timeout_value(c, deadline);
+        let r = match kind {
+            1 | 2 => funcall(c, q.get(0), intern(b"block"), &[q.get(1), t], std::ptr::null()),
+            3 => funcall(c, q.get(0), intern(b"kernel_sleep"), &[q.get(1)], std::ptr::null()),
+            _ => Ok(NIL),
+        };
+        let ent = q.get(2);
+        let l = fwaits(c);
+        c.ary_mut(l).retain(|&e| e != ent);
+        let (_, res) = blop::take(c, id);
+        // a wake-up this fiber got but leaves without acting on goes to the next waiter
+        if r.is_err() && res.is_ok() { pass_on(c, key); }
+        r.map(|_| ())
+    })
 }
 /// The scheduler's unblock for the fibers whose ops a notify completed (rb_fiber_scheduler_unblock;
 /// called at the waker's next check point or wait instead of inside the notify: the notify paths then
@@ -986,7 +999,7 @@ fn th_stop(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
         return err(c, c.vm().c_thread_error.get(), "stopping only thread\n\tnote: use sleep to stop forever");
     }
     th_mut(c, me).wake = false;
-    block_on(c, |c| Ok(std::mem::take(&mut th_mut(c, me).wake)), None, None, true)?;
+    block_on(c, |c| Ok(std::mem::take(&mut th_mut(c, cur(c)).wake)), None, None, true)?;
     Ok(NIL)
 }
 fn exit_exception(c: &mut Ctx) -> Value {
@@ -1230,22 +1243,26 @@ fn acquire(c: &mut Ctx, m: Value) -> Result<(), Esc> {
         if l.monitor { lk_mut(c, m).count += 1; return Ok(()); }
         return err(c, c.vm().c_thread_error.get(), "deadlock; recursive locking");
     }
-    if l.owner != NIL { lock_wait(c, m)?; }
+    if l.owner != NIL { return crate::args::rooted(c, m, |c, m| { lock_wait(c, m)?; take_lock(c, m.get()); Ok(()) }); }
+    take_lock(c, m);
+    Ok(())
+}
+fn take_lock(c: &mut Ctx, m: Value) {
+    let me = cur_fiber(c);
     let l = lk_mut(c, m);
     l.owner = me; l.count = 1;
     HELD.fetch_add(1, Relaxed);
-    Ok(())
 }
 #[inline(never)]
-fn lock_wait(c: &mut Ctx, m: Value) -> Result<(), Esc> {
-    let o = lk(c, m).owner;
+// m in a slot: other threads run during the wait
+fn lock_wait(c: &mut Ctx, m: &crate::slots::Slot) -> Result<(), Esc> {
+    let o = lk(c, m.get()).owner;
     if scheduler_current(c) == NIL && !IGNORE_DEADLOCK.load(Relaxed) && crate::fiber::thread_root_of(c, o) == crate::fiber::current_thread_root(c) {
         return err(c, c.vm().c_thread_error.get(), "deadlock; lock already owned by another fiber belonging to the same thread");
     }
-    let me = cur(c);
-    th_mut(c, me).locking = m;
-    let r = block_on_by(c, Hook::Block(m), m, |c| Ok(lk(c, m).owner == NIL), Some(wkey(m)), None, true);
-    th_mut(c, me).locking = NIL;
+    th_mut(c, cur(c)).locking = m.get();
+    let r = block_on_by(c, Hook::Block(m.get()), m.get(), |c| Ok(lk(c, m.get()).owner == NIL), Some(wkey(m.get())), None, true);
+    th_mut(c, cur(c)).locking = NIL;
     r.map(|_| ())
 }
 fn release(c: &mut Ctx, m: Value) -> Result<(), Esc> {
@@ -1307,7 +1324,7 @@ fn mutex_sleep(c: &mut Ctx, m: Value, t: Value, token: Value) -> RV {
         let dur = if q.get(1) != NIL { Some(crate::builtins::process::time_interval(c, q.get(1))?) } else { None };
         let beg = unix_secs();
         release(c, q.get(0))?;
-        let r = sleep_wait(c, q.get(2), q.get(1), dur, q.get(0)).map(Value::bool);
+        let r = sleep_wait(c, q.slot(2), q.slot(1), dur, q.slot(0)).map(Value::bool);
         let (r, waited) = crate::vm::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
         let waited = waited?;
         if !r?.truthy() { return Ok(NIL); }
@@ -1327,15 +1344,15 @@ fn relock(c: &mut Ctx, m: Value) -> Result<bool, Esc> {
 }
 /// Mutex#sleep's wait with the lock released: until `token` is signalled, Thread#wakeup / #run, or
 /// the deadline (Ok(false)).  With a scheduler: its kernel_sleep (a signal calls its unblock).
-fn sleep_wait(c: &mut Ctx, token: Value, t: Value, dur: Option<f64>, ublocker: Value) -> Result<bool, Esc> {
-    let me = cur(c);
+// token / t / ublocker read from the caller's slots: other threads run during the wait
+fn sleep_wait(c: &mut Ctx, token: &crate::slots::Slot, t: &crate::slots::Slot, dur: Option<f64>, ublocker: &crate::slots::Slot) -> Result<bool, Esc> {
     let sch = scheduler_current(c);
-    if sch != NIL && token == NIL { funcall(c, sch, intern(b"kernel_sleep"), &[t], std::ptr::null())?; return Ok(true); }
-    th_mut(c, me).wake = false;
+    if sch != NIL && token.get() == NIL { funcall(c, sch, intern(b"kernel_sleep"), &[t.get()], std::ptr::null())?; return Ok(true); }
+    th_mut(c, cur(c)).wake = false;
     let deadline = dur.map(|d| Instant::now() + secs(d));
-    let hook = if sch != NIL { Hook::Sleep(t) } else { Hook::None };
-    let key = if token == NIL { None } else { Some(wkey(token)) };
-    block_on_by(c, hook, ublocker, |c| Ok((token != NIL && c.ary_get(token, 0).truthy()) || std::mem::take(&mut th_mut(c, me).wake)), key, deadline, true)
+    let hook = if sch != NIL { Hook::Sleep(t.get()) } else { Hook::None };
+    let key = if token.get() == NIL { None } else { Some(wkey(token.get())) };
+    block_on_by(c, hook, ublocker.get(), |c| Ok((token.get() != NIL && c.ary_get(token.get(), 0).truthy()) || std::mem::take(&mut th_mut(c, cur(c)).wake)), key, deadline, true)
 }
 fn mon_check_owner(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     if lk(c, s).owner != cur_fiber(c) { return err(c, c.vm().c_thread_error.get(), "current fiber not owner"); }
@@ -1398,7 +1415,7 @@ fn cv_wait_raw(c: &mut Ctx, cv: Value, timeout: Value, mutex: Value) -> Result<b
         p.set(3, w);
         let token = cv_token(c, p.get(3), true);
         p.set(4, token);
-        let r = sleep_wait(c, p.get(4), p.get(1), dur, p.get(2));
+        let r = sleep_wait(c, p.slot(4), p.slot(1), dur, p.slot(2));
         cv_untoken(c, p.get(3), p.get(4));
         r
     })
@@ -1501,48 +1518,57 @@ fn q_opts(c: &mut Ctx, a: &[Value]) -> Result<(bool, Option<Instant>), Esc> {
 /// SizedQueue pushers wait on this key, poppers on the queue's address (heap addresses are 8-aligned).
 fn space_key(q: Value) -> u64 { wkey(q) | 1 }
 fn q_closed_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_closed_queue_error.get(), "queue closed") }
+// the queue and the item parked: q_opts, the wait and the wakeups run Ruby code or other threads
 fn q_push(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if a.is_empty() { let mx = if qu(c, s).max == 0 { 1 } else { 2 }; return argc_err(c, 0, 1, mx); }
-    let q = qu(c, s);
-    let (mut nb, mut deadline) = (false, None);
-    if a.len() > 1 {
-        if q.max == 0 { return argc_err(c, a.len(), 1, 1); }
-        (nb, deadline) = q_opts(c, &a[1..])?;
-    }
-    if q.closed { return q_closed_err(c); }
-    if q.max > 0 && q_len(c, s) >= q.max {
-        if nb { return err(c, c.vm().c_thread_error.get(), "queue full"); }
-        qu_mut(c, s).waiting += 1;
-        let r = block_on_by(c, Hook::Block(s), s, |c| { let q = qu(c, s); Ok(q.closed || q_len(c, s) < q.max) }, Some(space_key(s)), deadline, true);
-        qu_mut(c, s).waiting -= 1;
-        if !r? { return Ok(NIL); }
-        if qu(c, s).closed { return q_closed_err(c); }
-    }
-    let items = qu(c, s).items;
-    c.ary_push(items, a[0]);
-    wake_one_on(c, s, 0)?;
-    Ok(s)
+    c.park(2, |c, pk| {
+        pk.set(0, s); pk.set(1, a.first().copied().unwrap_or(NIL));
+        if a.is_empty() { let mx = if qu(c, pk.get(0)).max == 0 { 1 } else { 2 }; return argc_err(c, 0, 1, mx); }
+        let q = qu(c, pk.get(0));
+        let (mut nb, mut deadline) = (false, None);
+        if a.len() > 1 {
+            if q.max == 0 { return argc_err(c, a.len(), 1, 1); }
+            (nb, deadline) = q_opts(c, &a[1..])?;
+        }
+        if q.closed { return q_closed_err(c); }
+        if q.max > 0 && q_len(c, pk.get(0)) >= q.max {
+            if nb { return err(c, c.vm().c_thread_error.get(), "queue full"); }
+            qu_mut(c, pk.get(0)).waiting += 1;
+            let r = block_on_by(c, Hook::Block(pk.get(0)), pk.get(0), |c| { let q = qu(c, pk.get(0)); Ok(q.closed || q_len(c, pk.get(0)) < q.max) }, Some(space_key(pk.get(0))), deadline, true);
+            qu_mut(c, pk.get(0)).waiting -= 1;
+            if !r? { return Ok(NIL); }
+            if qu(c, pk.get(0)).closed { return q_closed_err(c); }
+        }
+        let items = qu(c, pk.get(0)).items;
+        c.ary_push(items, pk.get(1));
+        wake_one_on(c, pk.get(0), 0)?;
+        Ok(pk.get(0))
+    })
 }
+// the queue parked: q_opts, the wait and the wakeups run Ruby code or other threads
 fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (nb, deadline) = q_opts(c, a)?;
-    if q_len(c, s) == 0 {
-        if nb { return err(c, c.vm().c_thread_error.get(), "queue empty"); }
-        if qu(c, s).closed { return Ok(NIL); }
-        qu_mut(c, s).waiting += 1;
-        let r = block_on_by(c, Hook::Block(s), s, |c| Ok(qu(c, s).closed || q_len(c, s) > 0), Some(wkey(s)), deadline, true);
-        qu_mut(c, s).waiting -= 1;
-        if !r? || q_len(c, s) == 0 { return Ok(NIL); }
-    }
-    // O(1): advance head; the dead prefix is dropped once it is the larger half
-    let RQueue { items, head, .. } = qu(c, s);
-    let v = c.ary_mut(items);
-    let x = std::mem::replace(&mut v[head], NIL);
-    let head = head + 1;
-    let head = if head == v.len() { v.clear(); 0 } else if head >= 64 && head * 2 >= v.len() { v.drain(..head); 0 } else { head };
-    let q = qu_mut(c, s);
-    q.head = head;
-    if q.max > 0 { wake_one_on(c, s, 1)?; }
-    Ok(x)
+    c.park(2, |c, pk| {
+        pk.set(0, s);
+        let (nb, deadline) = q_opts(c, a)?;
+        if q_len(c, pk.get(0)) == 0 {
+            if nb { return err(c, c.vm().c_thread_error.get(), "queue empty"); }
+            if qu(c, pk.get(0)).closed { return Ok(NIL); }
+            qu_mut(c, pk.get(0)).waiting += 1;
+            let r = block_on_by(c, Hook::Block(pk.get(0)), pk.get(0), |c| Ok(qu(c, pk.get(0)).closed || q_len(c, pk.get(0)) > 0), Some(wkey(pk.get(0))), deadline, true);
+            qu_mut(c, pk.get(0)).waiting -= 1;
+            if !r? || q_len(c, pk.get(0)) == 0 { return Ok(NIL); }
+        }
+        // O(1): advance head; the dead prefix is dropped once it is the larger half
+        let RQueue { items, head, .. } = qu(c, pk.get(0));
+        let v = c.ary_mut(items);
+        let x = std::mem::replace(&mut v[head], NIL);
+        let head = head + 1;
+        let head = if head == v.len() { v.clear(); 0 } else if head >= 64 && head * 2 >= v.len() { v.drain(..head); 0 } else { head };
+        let q = qu_mut(c, pk.get(0));
+        q.head = head;
+        // the item in a slot while a pusher is woken
+        if q.max > 0 { pk.set(1, x); wake_one_on(c, pk.get(0), 1)?; return Ok(pk.get(1)); }
+        Ok(x)
+    })
 }
 fn q_size(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(q_len(c, s) as i64)) }
 fn q_empty(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(q_len(c, s) == 0)) }

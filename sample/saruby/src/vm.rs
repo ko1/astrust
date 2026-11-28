@@ -528,6 +528,8 @@ pub struct Ctx {
     // copy of rt::REDEF, so that baked code tests it from the (noalias) context: rt::note_redefinition, fiber::leave
     pub redef: u64,
     pub tok: crate::heap::Token,   // makes this the heap token (heap.rs)
+    // feature precise: stack Blocks on no frame that a collection must visit (with_block_held)
+    pub held_blks: Vec<*const Block>,
 }
 
 /// What an entry node takes from its caller: in registers when the caller compiled the entry in
@@ -1539,17 +1541,9 @@ pub fn new_object(c: &mut Ctx, klass: Value) -> Value {
     let n = c.class(klass).ivar_names.len();
     c.alloc_with(klass, move || Body::Object(crate::ivbuf::IvBuf::filled(n)))
 }
-/// Feature precise: the caller's stack Block on a frame while the object is allocated (no frame visits it otherwise).
 #[cold]
 #[inline(never)]
-fn new_object_blk(c: &mut Ctx, klass: Value, cc: &CallCache, blk: *const Block) -> Value {
-    let pf = c.frame;
-    let mut fr = Frame::cfunc(pf, cc.me.get() as *const MethodEntry, blk);
-    c.frame = &mut fr;
-    let o = new_object(c, klass);
-    c.frame = pf;
-    o
-}
+fn new_object_held(c: &mut Ctx, klass: Value, blk: *const Block) -> Value { with_block_held(c, blk, |c| new_object(c, klass)) }
 
 pub fn object_id(v: Value) -> u64 {
     if v.is_fixnum() { return (v.as_fix() as u64).wrapping_mul(2).wrapping_add(1); }
@@ -2255,7 +2249,8 @@ fn cc_fast(c: &mut Ctx, cc: &CallCache, recv: Value, base: Stk, argc: u32, blk: 
                 let ni = unsafe { &*(cc.fast.get() as *const NewInfo) };
                 if argc == ni.init_argc {
                     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("site: new");
-                    let o = if crate::gc::PRECISE && !blk.is_null() { new_object_blk(c, ni.klass, cc, blk) } else { new_object(c, ni.klass) };
+                    // the caller's stack Block is on no frame until initialize's (feature precise: held for the collection)
+                    let o = if crate::gc::PRECISE && !blk.is_null() { new_object_held(c, ni.klass, blk) } else { new_object(c, ni.klass) };
                     base[0].set(o);   // self of initialize: keeps o alive and gives it back
                     c.call_me = ni.init_me; c.call_blk = blk;
                     let r = run_entry(c, ni.init_entry, base, argc);
@@ -3585,6 +3580,7 @@ fn visit_main_ctx<V: RootVisitor<Saruby>>(m: &mut V) {
             for b in [(*f).blk, (*f).self_blk()] { if let Some(b) = b.as_ref() { visit_block(m, b); } }
             f = (*f).prev;
         }
+        for &b in (*p).held_blks.iter() { if let Some(b) = b.as_ref() { visit_block(m, b); } }
     }
 }
 
@@ -3603,6 +3599,18 @@ pub fn visit_ctx<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, c: &mut Ctx) {
         for b in [fr.blk, fr.self_blk()] { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
         f = c.prev_frame(fr);
     }
+    for &b in c.held_blks.iter() { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
+}
+
+/// Feature precise: `f` runs with the caller's stack Block `blk` visited by collections, while it is on no
+/// frame (a trace hook before the callee's frame, an allocation for the callee).  Nothing in the default build.
+pub fn with_block_held<R>(c: &mut Ctx, blk: impl BlkArg, f: impl FnOnce(&mut Ctx) -> R) -> R {
+    let blk = blk.ptr();
+    if !crate::gc::PRECISE || blk.is_null() { return f(c); }
+    c.held_blks.push(blk);
+    let r = f(c);
+    c.held_blks.pop();
+    r
 }
 
 pub fn visit_class<V: EdgeVisitor<Saruby> + ?Sized>(m: &mut V, cd: &mut ClassData) {

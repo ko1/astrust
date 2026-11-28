@@ -172,7 +172,7 @@ impl FiberCtx {
             esc: EscKind::None, esc_val: NIL, esc_tag: 0, esc_tag_v: NIL, serial: 1 << 40, errinfo: NIL, last_match: NIL,
             native_limit, in_ensure: 0, cblk_kw: false, redef: crate::rt::redef_word(), call_me: std::ptr::null(), call_blk: std::ptr::null(),
             // SAFETY: a fiber's context runs only on its stack, while the one that switched to it is suspended in switch
-            tok: unsafe { crate::heap::Token::mint() },
+            tok: unsafe { crate::heap::Token::mint() }, held_blks: Vec::new(),
         });
         FiberCtx(NonNull::from(Box::leak(c)))
     }

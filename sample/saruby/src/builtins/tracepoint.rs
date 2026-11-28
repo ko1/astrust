@@ -324,7 +324,8 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
         if let Some(i) = c.iseq_ref(is) { a.path = i.info.file; a.line = i.info.line; end_line = i.info.end_line; }
         a.frame = 0; a.iseq = is as usize;
     }
-    if trace_mask() & call_ev != 0 { fire(c, a)?; }
+    // the caller's block held: the hook runs before the callee's frame holds it
+    if trace_mask() & call_ev != 0 { with_block_held(c, blk, |c| fire(c, a))?; }
     // the receiver again from its staged slot: the call hook may have moved it
     let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
     let pending = call_ev == EV_C_CALL && RAISE_PENDING.with(|p| p.replace(false)) && r.is_err() && c.esc == EscKind::Raise;
@@ -338,7 +339,7 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
             b.ev = ret_ev;
             b.ret = rv; b.self_ = sv;
             if call_ev == EV_C_CALL { if let Some(f) = ruby_frame(c) { b.line = f.line(); } } else if end_line != 0 { b.line = end_line; }
-            fire(c, b)?;
+            with_block_held(c, blk, |c| fire(c, b))?;
             Ok(p.get(0))
         })?;
         if r.is_ok() { r = Ok(rv); }
