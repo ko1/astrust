@@ -65,10 +65,14 @@ fn strio_parts(c: &mut Ctx, v: Value) -> Result<(Value, bool, bool), Esc> {
 fn obj_mut(c: &mut Ctx, v: Value) -> &mut RStrIO { c.data_mut::<RStrIO>(v).expect("a StringIO") }
 /// get_strio (StringIO(obj)): frozen check, type check, initialized.
 fn strio(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
-    check_frozen(c, v)?;
-    let (inner, _, _) = strio_parts(c, v)?;
-    if inner == NIL { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
-    Ok(*c.data::<SState>(inner).expect("strio state"))
+    // v parked: check_frozen may warn (a chilled String) and so collect
+    c.park(1, |c, q| {
+        q.set(0, v);
+        check_frozen(c, q.get(0))?;
+        let (inner, _, _) = strio_parts(c, q.get(0))?;
+        if inner == NIL { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
+        Ok(*c.data::<SState>(inner).expect("strio state"))
+    })
 }
 fn st_mut(c: &mut Ctx, v: Value) -> &mut SState {
     let inner = c.data::<RStrIO>(v).expect("a StringIO").inner;
@@ -80,14 +84,20 @@ fn mode_set(c: &mut Ctx, v: Value, bit: u32) -> bool {
     objbit && inner != NIL && c.data::<SState>(inner).is_some_and(|s| s.flags & bit != 0)
 }
 fn readable(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
-    let p = strio(c, v)?;
-    if !mode_set(c, v, FM_R) { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
-    Ok(p)
+    c.park(1, |c, q| {
+        q.set(0, v);
+        let p = strio(c, q.get(0))?;
+        if !mode_set(c, q.get(0), FM_R) { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
+        Ok(p)
+    })
 }
 fn writable(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
-    let p = strio(c, v)?;
-    if !mode_set(c, v, FM_W) { return err(c, c.vm().c_io_error.get(), "not opened for writing"); }
-    Ok(p)
+    c.park(1, |c, q| {
+        q.set(0, v);
+        let p = strio(c, q.get(0))?;
+        if !mode_set(c, q.get(0), FM_W) { return err(c, c.vm().c_io_error.get(), "not opened for writing"); }
+        Ok(p)
+    })
 }
 fn closed(c: &mut Ctx, v: Value) -> bool { !mode_set(c, v, FM_R) && !mode_set(c, v, FM_W) }
 fn check_modifiable(c: &mut Ctx, p: &SState) -> Result<(), Esc> {
@@ -368,9 +378,12 @@ cfa!(sio_getbyte, |c, _a, _b| {
 });
 /// strio_unget_bytes; `cp` None: the stream's own String (copied after it is resized).
 fn unget_bytes(c: &mut Ctx, slf: Value, cp: Option<&[u8]>, cl: usize) -> RV {
-    let p = *st_mut(c, slf);
+    c.park(1, |c, q| {
+    q.set(0, slf);
+    let pos0 = st_mut(c, q.get(0)).pos as usize;
+    room(c, pos0.saturating_add(cl))?;
+    let p = *st_mut(c, q.get(0));   // read again: room may collect
     let pos = p.pos as usize;
-    room(c, pos.saturating_add(cl))?;
     let r = c.str_modify(p.string)?;
     let len = r.b.len();
     let npos;
@@ -386,8 +399,9 @@ fn unget_bytes(c: &mut Ctx, slf: Value, cp: Option<&[u8]>, cl: usize) -> RV {
     }
     let src: Vec<u8> = match cp { Some(b) => b.to_vec(), None => r.b[..cl].to_vec() };
     r.b[npos..npos + cl].copy_from_slice(&src);
-    st_mut(c, slf).pos = npos as i64;
+    st_mut(c, q.get(0)).pos = npos as i64;
     Ok(NIL)
+    })
 }
 cfa!(sio_ungetc, |c, a, _b| {
     let p = readable(c, a.recv().v(c))?;
@@ -411,13 +425,16 @@ cfa!(sio_ungetc, |c, a, _b| {
         };
         return unget_bytes(c, a.recv().v(c), Some(&bs), bs.len());
     }
-    let mut s2 = expect_str(c, x.v(c))?;
+    let s2 = expect_str(c, x.v(c))?;
     if c.str_bytes(s2).is_empty() { return Ok(NIL); }
-    let ps = strio(c, a.recv().v(c))?.string;
-    let (enc, enc2) = (c.str_enc(ps), c.str_enc(s2));
-    if enc != enc2 && enc != ENC_BINARY { s2 = conv_enc(c, s2, enc2, enc); }
-    unget_string(c, a.recv().v(c), s2)?;
-    Ok(NIL)
+    c.park(1, |c, q| {
+        q.set(0, s2);
+        let ps = strio(c, a.recv().v(c))?.string;
+        let (enc, enc2) = (c.str_enc(ps), c.str_enc(q.get(0)));
+        if enc != enc2 && enc != ENC_BINARY { let n = conv_enc(c, q.get(0), enc2, enc); q.set(0, n); }
+        unget_string(c, a.recv().v(c), q.get(0))?;
+        Ok(NIL)
+    })
 });
 fn unget_string(c: &mut Ctx, slf: Value, s2: Value) -> RV {
     let cl = c.str_bytes(s2).len();
@@ -516,7 +533,7 @@ fn prepare_getline_args(c: &mut Ctx, a: crate::args::Args<'_>) -> Result<Getline
         let mut chomp = false;
         if let Some(h) = kw {
             let keys: Vec<Value> = c.hash_pairs(h.v(c)).into_iter().map(|p| p.0).collect();
-            for k in keys { if k != sym_value("chomp") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } }
+            if let Some(k) = keys.into_iter().find(|&k| k != sym_value("chomp")) { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); }
             if let Some(v) = crate::hash::hash_get_opt(c, h.v(c), sym_value("chomp"))? { if respect_chomp { chomp = v.truthy(); } }
         }
         Ok(GetlineArg { rs: q.get(1), limit, chomp })
@@ -630,8 +647,8 @@ cfa!(sio_readlines, |c, a, _b| {
         crate::gc::result_slot(c, |c, s| {
             let out = c.ary_new();
             s.set(out);
-            loop { let l = getline(c, a.recv(), &GetlineArg { rs: q.get(0), limit: arg.limit, chomp: arg.chomp })?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
-            Ok(crate::gc::kept(s, out))
+            loop { let l = getline(c, a.recv(), &GetlineArg { rs: q.get(0), limit: arg.limit, chomp: arg.chomp })?; if l == NIL { break; } c.ary_push(s.get(), l); }
+            Ok(s.get())
         })
     })
 });
@@ -644,7 +661,7 @@ fn read_impl(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args<'_>) -> RV {
         let mut has_buf = false;
         let mut binary = false;
         let len: i64;
-        if a.len() == 2 && a.arg(1).v(c) != NIL { let b = expect_str(c, a.arg(1).v(c))?; check_frozen(c, b)?; q.set(0, b); has_buf = true; }
+        if a.len() == 2 && a.arg(1).v(c) != NIL { let b = expect_str(c, a.arg(1).v(c))?; q.set(0, b); check_frozen(c, q.get(0))?; has_buf = true; }
         if !a.is_empty() && a.arg(0).v(c) != NIL {
             let l = num_to_long(c, a.arg(0).v(c))?;
             if l < 0 { return arg_err(c, format!("negative length {} given", l)); }
@@ -795,8 +812,7 @@ fn io_writev(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
         if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 {
             // the default build's machine-stack scan roots the pieces
             if PRECISE { return writev_each(c, io, pieces); }
-            for &x in pieces { io_write(c, io, x)?; }
-            return Ok(());
+            return c.park(1, |c, q| { q.set(0, io); for &x in pieces { io_write(c, q.get(0), x)?; } Ok(()) });
         }
     }
     funcall(c, io, intern(b"write"), pieces, nb())?;

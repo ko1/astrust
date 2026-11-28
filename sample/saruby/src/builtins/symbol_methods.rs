@@ -85,22 +85,22 @@ static TRUE_S: crate::heap::Global = crate::heap::Global::new();
 static FALSE_S: crate::heap::Global = crate::heap::Global::new();
 cfa!(special_to_s, |c, a, _b| { let s = a.recv().read(c); Ok(if s.v() == NIL { NIL_S.get(c) } else if s.v() == TRUE { TRUE_S.get(c) } else { FALSE_S.get(c) }) });
 cfa!(nil_inspect, |c, a, _b| Ok(c.str_new_enc(b"nil", ENC_ASCII)));
-pub fn init(c: &mut Ctx, k: Value) {
+pub fn init(c: &mut Ctx, _k: Value) {
     cfa_pairs!(sym_to_s, sym_name, sym_inspect, sym_to_proc, sym_eq, sym_to_sym, sym_length, sym_cmp, sym_upcase, sym_downcase, sym_capitalize, sym_swapcase, sym_succ, sym_aref, sym_start_with, sym_end_with, sym_match, sym_match_m, sym_match_p, sym_empty, sym_casecmp, sym_casecmp_p, sym_all, sym_encoding_m, special_to_s, nil_inspect);
     for (g, t) in [(&NIL_S, &b""[..]), (&TRUE_S, b"true"), (&FALSE_S, b"false")] { let v = c.str_new_enc(t, ENC_ASCII); obj_set_flags(v, crate::object::FL_FROZEN); g.set(c, v); }
     for kk in [c.vm().c_nil.get(), c.vm().c_true.get(), c.vm().c_false.get()] { define_cfunc(c, kk, "to_s", special_to_s, 0); }
     define_cfunc(c, c.vm().c_nil.get(), "inspect", nil_inspect, 0);
     // rb_undef_method(CLASS_OF(rb_cSymbol / rb_cNilClass / rb_cTrueClass / rb_cFalseClass), "new")
     let vmr = c.vm();
-    for kk in [k, vmr.c_nil.get(), vmr.c_true.get(), vmr.c_false.get()] { let sk = singleton_class(c, kk); define_method_me(c, sk, crate::symbol::s::new, new_me(crate::symbol::s::new, sk, VISI_PUBLIC, MKind::Undef)); }
-    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
-    d(c, "to_s", sym_to_s, 0); crate::builtins::object::alias_builtin(c, k, "id2name", "to_s"); d(c, "name", sym_name, 0); d(c, "inspect", sym_inspect, 0);
+    for kk in [crate::vm::vm().c_symbol.get(), vmr.c_nil.get(), vmr.c_true.get(), vmr.c_false.get()] { let sk = singleton_class(c, kk); define_method_me(c, sk, crate::symbol::s::new, new_me(crate::symbol::s::new, sk, VISI_PUBLIC, MKind::Undef)); }
+    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, crate::vm::vm().c_symbol.get(), n, f, a);
+    d(c, "to_s", sym_to_s, 0); crate::builtins::object::alias_builtin(c, crate::vm::vm().c_symbol.get(), "id2name", "to_s"); d(c, "name", sym_name, 0); d(c, "inspect", sym_inspect, 0);
     d(c, "to_proc", sym_to_proc, 0); d(c, "to_sym", sym_to_sym, 0); d(c, "length", sym_length, 0); d(c, "size", sym_length, 0);
     d(c, "<=>", sym_cmp, 1); d(c, "upcase", sym_upcase, -1); d(c, "downcase", sym_downcase, -1); d(c, "capitalize", sym_capitalize, -1);
     d(c, "swapcase", sym_swapcase, -1); d(c, "succ", sym_succ, 0); d(c, "next", sym_succ, 0); d(c, "[]", sym_aref, -1); d(c, "slice", sym_aref, -1);
     d(c, "start_with?", sym_start_with, -1); d(c, "end_with?", sym_end_with, -1); d(c, "=~", sym_match, 1); d(c, "match", sym_match_m, -1);
     d(c, "match?", sym_match_p, -1); d(c, "empty?", sym_empty, 0); d(c, "casecmp", sym_casecmp, 1); d(c, "casecmp?", sym_casecmp_p, 1);
-    d(c, "encoding", sym_encoding_m, 0); d(c, "==", sym_eq, 1); d(c, "===", sym_eq, 1); crate::builtins::object::alias_builtin(c, k, "intern", "to_sym");
-    define_singleton_cfunc(c, k, "all_symbols", sym_all, 0);
+    d(c, "encoding", sym_encoding_m, 0); d(c, "==", sym_eq, 1); d(c, "===", sym_eq, 1); crate::builtins::object::alias_builtin(c, crate::vm::vm().c_symbol.get(), "intern", "to_sym");
+    define_singleton_cfunc(c, crate::vm::vm().c_symbol.get(), "all_symbols", sym_all, 0);
     let _ = inspect_str;
 }

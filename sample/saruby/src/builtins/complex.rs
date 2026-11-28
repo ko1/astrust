@@ -65,13 +65,13 @@ fn f_mul(c: &mut Ctx, x: Value, y: Value) -> RV {
 }
 fn f_quo(c: &mut Ctx, x: Value, y: Value) -> RV {
     if is_integer(x) || is_rational(c, x) {
-        if is_float(y) { let f = to_f64(c, x)?; return Ok(c.float_new(f / float_val(y))); }
+        if is_float(y) { let d = float_val(y); let f = to_f64(c, x)?; return Ok(c.float_new(f / d)); }
         if is_integer(y) || is_rational(c, y) {
             // y parked: the Rational for x is allocated first
             return c.park(1, |c, p| { p.set(0, y); let xr = if is_integer(x) { rat_raw(c, x, Value::fix(1)) } else { x }; rat_div_v(c, xr, p.get(0)) });
         }
     }
-    if is_float(x) && (is_integer(y) || is_float(y) || is_rational(c, y)) { let f = to_f64(c, y)?; return Ok(c.float_new(float_val(x) / f)); }
+    if is_float(x) && (is_integer(y) || is_float(y) || is_rational(c, y)) { let fx = float_val(x); let f = to_f64(c, y)?; return Ok(c.float_new(fx / f)); }
     funcall(c, x, intern(b"quo"), &[y], nul())
 }
 fn f_fdiv(c: &mut Ctx, x: Value, y: Value) -> RV { funcall(c, x, intern(b"fdiv"), &[y], nul()) }
