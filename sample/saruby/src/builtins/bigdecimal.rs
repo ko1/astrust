@@ -1164,6 +1164,16 @@ fn get_exc(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_EXC, Value::fi
 fn get_round(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_ROUND, Value::fix(ROUND_HALF_UP as i64))?; Ok(num_to_long(c, v)? as u16) }
 fn get_limit(c: &mut Ctx) -> Result<usize, Esc> { let v = tl_get(c, K_LIMIT, Value::fix(0))?; Ok(num_to_long(c, v)? as usize) }
 fn env(c: &mut Ctx) -> Result<Env, Esc> { Ok(Env { exc: get_exc(c)?, round: get_round(c)?, limit: get_limit(c)? }) }
+/// env, with the Values the caller still needs parked meanwhile (the thread-local lookups run Ruby code and collect):
+/// each is refreshed from its slot.
+fn env_keep<const N: usize>(c: &mut Ctx, mut vs: [&mut Value; N]) -> Result<Env, Esc> {
+    c.park(N, |c, p| {
+        for (i, v) in vs.iter().enumerate() { p.set(i, **v); }
+        let e = env(c)?;
+        for (i, v) in vs.iter_mut().enumerate() { **v = p.get(i); }
+        Ok(e)
+    })
+}
 
 /// VpCheckException
 fn check_exception(c: &mut Ctx, p: &Real, always: bool, env: &Env) -> Result<(), Esc> {
@@ -1421,8 +1431,8 @@ fn coerce_relop(c: &mut Ctx, x: Value, y: Value, op: &str) -> RV {
 
 // ---- arithmetic ------------------------------------------------------------------------------
 
-fn addsub(c: &mut Ctx, s: Value, r: Value, prec: usize, op: i32) -> RV {
-    let env = env(c)?;
+fn addsub(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize, op: i32) -> RV {
+    let env = env_keep(c, [&mut s, &mut r])?;
     let mut a = slf(c, s)?;
     let mut b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
     if a.r.is_nan() { return check_get_v(c, a, &env); }
@@ -1453,8 +1463,8 @@ fn addsub(c: &mut Ctx, s: Value, r: Value, prec: usize, op: i32) -> RV {
     check_get(c, cr, &env)
 }
 
-fn mult_with_coerce(c: &mut Ctx, s: Value, r: Value, prec: usize) -> RV {
-    let env = env(c)?;
+fn mult_with_coerce(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize) -> RV {
+    let env = env_keep(c, [&mut s, &mut r])?;
     let a = slf(c, s)?;
     let b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
     let mut cr = vp!(c, Real::zw(1, (a.r.prec + b.r.prec) * BASE_FIG));
@@ -1697,11 +1707,14 @@ fn s_limit(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 fn s_double_fig(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(DOUBLE_FIG as i64)) }
 fn save_and_yield(c: &mut Ctx, key: &str, b: Blk) -> RV {
     let saved = tl_get(c, key, match key { K_ROUND => Value::fix(ROUND_HALF_UP as i64), _ => Value::fix(0) })?;
-    let r = yield_block(c, b, &[NIL]);
-    let (ek, ev) = (c.esc, c.esc_val);
-    tl_set(c, key, saved)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
+    // the saved setting is parked while the block runs and the setting is put back
+    c.park(1, |c, p| {
+        p.set(0, saved);
+        let r = yield_block(c, b, &[NIL]);
+        let (r, e) = crate::builtins::after_cleanup(c, r, false, |c, _| tl_set(c, key, p.get(0)).map(drop));
+        e?;
+        r
+    })
 }
 fn s_save_exception_mode(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV { save_and_yield(c, K_EXC, b) }
 fn s_save_rounding_mode(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV { save_and_yield(c, K_ROUND, b) }
@@ -1716,12 +1729,12 @@ fn s_interpret_loosely(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 
 /// rb_convert_to_BigDecimal; digs None is "omitted" (SIZE_MAX).
-fn convert(c: &mut Ctx, val: Value, digs: Option<usize>, raise: bool) -> RV {
+fn convert(c: &mut Ctx, mut val: Value, digs: Option<usize>, raise: bool) -> RV {
     if val == NIL || val == TRUE || val == FALSE {
         if raise { return type_err(c, format!("can't convert {} into BigDecimal", if val == NIL { "nil" } else if val == TRUE { "true" } else { "false" })); }
         return Ok(NIL);
     }
-    let env = env(c)?;
+    let env = env_keep(c, [&mut val])?;
     if let Some(r) = real_of(c, val) {
         if digs.is_none() { check_exception(c, &r, false, &env)?; return Ok(val); }
         return check_get(c, r, &env);
@@ -1799,8 +1812,8 @@ fn m_sub2(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let p = check_int
 fn m_mult2(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let p = check_int_precision(c, a[1])?; mult_with_coerce(c, s, a[0], p) }
 
 /// BigDecimal_div2(self, b, n)
-fn div2_value(c: &mut Ctx, s: Value, b: Value, n: Value) -> RV {
-    let env = env(c)?;
+fn div2_value(c: &mut Ctx, mut s: Value, mut b: Value, mut n: Value) -> RV {
+    let env = env_keep(c, [&mut s, &mut b, &mut n])?;
     if n == NIL {
         return match do_divmod(c, s, b, false, &env)? {
             Some((d, _)) => { check_exception(c, &d, false, &env)?; to_i_real(c, &d, &env) }
@@ -1825,17 +1838,20 @@ fn m_quo(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if n > 0 { return div2_value(c, s, a[0], a[1]); }
     m_divide(c, s, &a[..1], Blk::NONE)
 }
-fn m_mod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
-    match do_divmod(c, s, a[0], false, &env)? { Some((_, m)) => check_get(c, m, &env), None => coerce_bin(c, s, a[0], "%") }
+fn m_mod(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
+    let mut a0 = a[0];
+    let env = env_keep(c, [&mut s, &mut a0])?;
+    match do_divmod(c, s, a0, false, &env)? { Some((_, m)) => check_get(c, m, &env), None => coerce_bin(c, s, a0, "%") }
 }
-fn m_remainder(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
-    match do_divmod(c, s, a[0], true, &env)? { Some((_, m)) => check_get(c, m, &env), None => coerce_bin(c, s, a[0], "remainder") }
+fn m_remainder(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
+    let mut a0 = a[0];
+    let env = env_keep(c, [&mut s, &mut a0])?;
+    match do_divmod(c, s, a0, true, &env)? { Some((_, m)) => check_get(c, m, &env), None => coerce_bin(c, s, a0, "remainder") }
 }
-fn m_divmod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
-    match do_divmod(c, s, a[0], false, &env)? {
+fn m_divmod(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
+    let mut a0 = a[0];
+    let env = env_keep(c, [&mut s, &mut a0])?;
+    match do_divmod(c, s, a0, false, &env)? {
         Some((d, m)) => {
             // rb_assoc_new's arguments: gcc evaluates the second (mod) first
             let mv = check_get(c, m, &env)?;
@@ -1843,12 +1859,12 @@ fn m_divmod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
             let q = to_i_real(c, &d, &env)?;
             Ok(c.ary_new_from(&[q, mv]))
         }
-        None => coerce_bin(c, s, a[0], "divmod"),
+        None => coerce_bin(c, s, a0, "divmod"),
     }
 }
 
-fn cmp(c: &mut Ctx, s: Value, r: Value, op: u8) -> RV {
-    let env = env(c)?;
+fn cmp(c: &mut Ctx, mut s: Value, mut r: Value, op: u8) -> RV {
+    let env = env_keep(c, [&mut s, &mut r])?;
     let a = slf(c, s)?;
     let Some(b) = get_bd(c, r, get_coerce_prec(&a.r, 0), false, &env)? else {
         return match op {
@@ -1880,23 +1896,28 @@ fn m_ge(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { cmp(c, s, a[0], b'G
 
 fn m_zero_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(slf(c, s)?.r.is_zero())) }
 fn m_nonzero_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(if slf(c, s)?.r.is_zero() { NIL } else { s }) }
-fn m_coerce(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_coerce(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
+    let mut a0 = a[0];
+    let env = env_keep(c, [&mut s, &mut a0])?;
     let p = slf(c, s)?;
-    let b = get_bd_must(c, a[0], get_coerce_prec(&p.r, 0), &env)?;
-    let bv = check_get_v(c, b, &env)?;
-    Ok(c.ary_new_from(&[bv, s]))
+    // the receiver is parked: converting the argument allocates
+    c.park(1, |c, q| {
+        q.set(0, s);
+        let b = get_bd_must(c, a0, get_coerce_prec(&p.r, 0), &env)?;
+        let bv = check_get_v(c, b, &env)?;
+        Ok(c.ary_new_from(&[bv, q.get(0)]))
+    })
 }
 fn m_uplus(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(s) }
-fn m_neg(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_neg(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let a = slf(c, s)?.r;
     let mut r = vp!(c, Real::zw(1, a.prec * BASE_FIG));
     vp!(c, vp_asgn(&mut r, &a, -10, &env));
     check_get(c, r, &env)
 }
-fn m_abs(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_abs(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let a = slf(c, s)?.r;
     let mut r = vp!(c, Real::zw(1, a.prec * BASE_FIG));
     vp!(c, vp_asgn(&mut r, &a, 10, &env));
@@ -1908,22 +1929,22 @@ fn fix_real(a: &Real, env: &Env) -> VR<Real> {
     vp_active_round(&mut r, a, ROUND_DOWN, 0, env)?;
     Ok(r)
 }
-fn m_fix(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_fix(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let a = slf(c, s)?.r;
     let r = vp!(c, fix_real(&a, &env));
     check_get(c, r, &env)
 }
-fn m_frac(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_frac(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let a = slf(c, s)?.r;
     let mut r = vp!(c, Real::zw(1, (a.prec + 1) * BASE_FIG));
     vp!(c, vp_frac(&mut r, &a, &env));
     check_get(c, r, &env)
 }
-fn m_round(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+fn m_round(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 2)?;
-    let env = env(c)?;
+    let env = env_keep(c, [&mut s])?;
     let mut sw = env.round;
     let mut iloc = 0;
     let mut to_int = false;
@@ -1944,9 +1965,9 @@ fn m_round(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if to_int { check_exception(c, &r, false, &env)?; return to_i_real(c, &r, &env); }
     check_get(c, r, &env)
 }
-fn trunc_floor_ceil(c: &mut Ctx, s: Value, a: &[Value], mode: u16) -> RV {
+fn trunc_floor_ceil(c: &mut Ctx, mut s: Value, a: &[Value], mode: u16) -> RV {
     check_argc(c, a, 0, 1)?;
-    let env = env(c)?;
+    let env = env_keep(c, [&mut s])?;
     let iloc = if a.is_empty() { 0 } else { num2int(c, a[0])? };
     let x = slf(c, s)?.r;
     let mut r = vp!(c, Real::zw(1, (x.prec + 1) * BASE_FIG));
@@ -2006,9 +2027,9 @@ fn m_infinite_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     Ok(if r.is_pos_inf() { Value::fix(1) } else if r.is_neg_inf() { Value::fix(-1) } else { NIL })
 }
 fn m_finite_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let r = slf(c, s)?.r; Ok(Value::bool(!r.is_nan() && !r.is_inf())) }
-fn m_to_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let env = env(c)?; let r = slf(c, s)?.r; to_i_real(c, &r, &env) }
-fn m_to_f(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_to_i(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV { let env = env_keep(c, [&mut s])?; let r = slf(c, s)?.r; to_i_real(c, &r, &env) }
+fn m_to_f(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let r = slf(c, s)?.r;
     let neg = r.sign < 0;
     let (d, e, f) = vp_vtod(&r);
@@ -2023,8 +2044,8 @@ fn m_to_f(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     if d == 0.0 { return under(c); }
     Ok(c.float_new(d))
 }
-fn m_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_to_r(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let r = slf(c, s)?.r;
     check_exception(c, &r, true, &env)?;
     let power = vp_exponent10(&r);
@@ -2035,12 +2056,16 @@ fn m_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     if r.get_sign() < 0 { num = num.neg(); }
     let ten = BigInt::from_i64(10);
     let (n, d) = if dp < 0 { (num, ten.pow((-dp) as u64)) } else { (num.mul(&ten.pow(dp as u64)), BigInt::from_i64(1)) };
-    let (n, d) = (c.big_to_value(n), c.big_to_value(d));
-    let k = c.vm().m_kernel.get();
-    funcall(c, k, intern(b"Rational"), &[n, d], std::ptr::null())
+    // the numerator is parked while the denominator is made
+    c.park(1, |c, q| {
+        q.set(0, c.big_to_value(n));
+        let d = c.big_to_value(d);
+        let k = c.vm().m_kernel.get();
+        funcall(c, k, intern(b"Rational"), &[q.get(0), d], std::ptr::null())
+    })
 }
-fn m_decimal_shift(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let env = env(c)?;
+fn m_decimal_shift(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
+    let env = env_keep(c, [&mut s])?;
     let av = slf(c, s)?;
     let iv = to_integer(c, a[0])?;
     let mut shift = num_to_long(c, iv)? as isize;

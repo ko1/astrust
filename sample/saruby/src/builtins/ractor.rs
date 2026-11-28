@@ -565,17 +565,13 @@ fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
     let p = c.ary_get(st, 0);
     let args = c.ary_get(st, 1);
     let argv = c.ary(args).to_vec();
-    // a class ivar read node_ivar_get deferred may be the last thing the block did
-    let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
-    match res {
-        Ok(v) => finish(c, r, v, false),
-        Err(_) => {
-            let (ek, ev) = (c.esc, c.esc_val);
-            finish(c, r, if ek == EscKind::Raise { ev } else { NIL }, true);
-            c.esc = ek; c.esc_val = ev;
-        }
-    }
-    res
+    // the Ractor is parked while the block runs, and the result is read back after finishing (it runs hooks)
+    c.park(1, |c, q| {
+        q.set(0, r);
+        let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
+        let failed = res.is_err();
+        crate::builtins::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
+    })
 }
 /// ractor_notify_exit: ports close, monitors hear :exited / :aborted.
 fn finish(c: &mut Ctx, r: Value, v: Value, aborted: bool) {

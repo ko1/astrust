@@ -760,9 +760,7 @@ pub fn io_close_interrupt(c: &mut Ctx, io: Value) -> Result<(), Esc> {
 }
 /// wake_all while an exception may be on its way out.
 fn pass_on_all(c: &mut Ctx, key: u64) {
-    let (ek, ev) = (c.esc, c.esc_val);
-    if wake_all(c, key).is_err() { c.esc = EscKind::None; }
-    c.esc = ek; c.esc_val = ev;
+    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_all(c, key); Ok(()) });
 }
 fn fwaits(c: &mut Ctx) -> Value {
     let l = FWAITS.get(c);
@@ -832,9 +830,7 @@ fn wake_all_on(c: &mut Ctx, v: Value, tag: u64) -> Result<(), Esc> { if blop::ha
 fn wake_all(c: &mut Ctx, key: u64) -> Result<(), Esc> { if blop::notify(c, key) { run_unblocks_now(c)?; } Ok(()) }
 /// Hand a wake-up on `key` to the next waiter while an exception is on its way out.
 fn pass_on(c: &mut Ctx, key: u64) {
-    let (ek, ev) = (c.esc, c.esc_val);
-    if wake_one(c, key).is_err() { c.esc = EscKind::None; }
-    c.esc = ek; c.esc_val = ev;
+    let _ = crate::builtins::after_cleanup(c, Err(Esc), true, |c, _| { let _ = wake_one(c, key); Ok(()) });
 }
 /// Kernel#sleep with a scheduler: kernel_sleep(*args).
 pub fn sched_kernel_sleep(c: &mut Ctx, s: Value, args: &[Value]) -> Result<(), Esc> {
@@ -1023,7 +1019,14 @@ fn th_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         p.set(0, slf);
         let e = exception_setup(c, a)?;
         p.set(1, e);
-        if p.get(0) == cur(c) { return Err(raise_exc(c, p.get(1))); }
+        if p.get(0) == cur(c) {
+            if th(c, p.get(0)).masks == NIL { return Err(raise_exc(c, p.get(1))); }
+            // under a handle_interrupt mask: queued like another thread's, delivered when the mask allows (at its end)
+            enqueue_interrupt(c, p.get(0), p.get(1));
+            let me = cur(c);
+            check_interrupt_at(c, me, false)?;
+            return Ok(NIL);
+        }
         enqueue_interrupt(c, p.get(0), p.get(1));
         Ok(NIL)
     })
@@ -1112,14 +1115,19 @@ fn th_tv_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let k = key_sy
 fn th_tvs(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let h = tvars(c, slf)?; Ok(hash_keys(c, h)) }
 fn th_name(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(th(c, s).name) }
 fn th_set_name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = if a[0] == NIL { NIL } else {
-        let v = expect_str(c, a[0])?;
-        if c.str_bytes(v).contains(&0) { return arg_err(c, "string contains null byte"); }
-        let d = c.str_dup(v); crate::heap::obj_set_flags(d, crate::object::FL_FROZEN); d
-    };
-    thr(c, s)?;
-    th_mut(c, s).name = n;
-    Ok(a[0])
+    // slots: the thread, the argument, the frozen copy (the copy allocates)
+    c.park(3, |c, p| {
+        p.set(0, s); p.set(1, a[0]);
+        let n = if p.get(1) == NIL { NIL } else {
+            let v = expect_str(c, p.get(1))?;
+            if c.str_bytes(v).contains(&0) { return arg_err(c, "string contains null byte"); }
+            let d = c.str_dup(v); crate::heap::obj_set_flags(d, crate::object::FL_FROZEN); d
+        };
+        p.set(2, n);
+        thr(c, p.get(0))?;
+        th_mut(c, p.get(0)).name = p.get(2);
+        Ok(p.get(1))
+    })
 }
 fn th_report(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; let r = th(c, s).report; Ok(if r == UNDEF { Value::bool(REPORT_ALL.load(Relaxed)) } else { r }) }
 fn th_set_report(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { thr(c, s)?; th_mut(c, s).report = Value::bool(a[0].truthy()); Ok(a[0]) }
@@ -1286,17 +1294,20 @@ fn unix_secs() -> i64 { let mut t = sys::Timespec { sec: 0, nsec: 0 }; sys::cloc
 /// rb_mutex_sleep: whole seconds slept (by the clock), nil when the timeout passed. `token`: the
 /// ConditionVariable waiter whose signal also ends the sleep (nil: none).
 fn mutex_sleep(c: &mut Ctx, m: Value, t: Value, token: Value) -> RV {
-    let dur = if t != NIL { Some(crate::builtins::process::time_interval(c, t)?) } else { None };
-    let beg = unix_secs();
-    release(c, m)?;
-    let r = sleep_wait(c, token, t, dur, m);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let waited = relock(c, m)?;
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    if !r? { return Ok(NIL); }
-    // what arrived while re-locking (the sleep's own wait delivered the earlier ones)
-    if waited { let me = cur(c); check_interrupt(c, me)?; }
-    Ok(Value::fix(unix_secs() - beg))
+    // slots: the mutex, the timeout, the waiter token (the wait and the re-lock collect)
+    c.park(3, |c, q| {
+        q.set(0, m); q.set(1, t); q.set(2, token);
+        let dur = if q.get(1) != NIL { Some(crate::builtins::process::time_interval(c, q.get(1))?) } else { None };
+        let beg = unix_secs();
+        release(c, q.get(0))?;
+        let r = sleep_wait(c, q.get(2), q.get(1), dur, q.get(0)).map(Value::bool);
+        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let waited = waited?;
+        if !r?.truthy() { return Ok(NIL); }
+        // what arrived while re-locking (the sleep's own wait delivered the earlier ones)
+        if waited { let me = cur(c); check_interrupt(c, me)?; }
+        Ok(Value::fix(unix_secs() - beg))
+    })
 }
 /// mutex_lock_uninterruptible: interrupts wait until the lock is held again. true: it waited.
 fn relock(c: &mut Ctx, m: Value) -> Result<bool, Esc> {
@@ -1325,19 +1336,22 @@ fn mon_check_owner(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
 }
 /// Monitor#wait_for_cond(cond, timeout): fully release, wait on cond, re-enter with the old count.
 fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let count = lk(c, s).count;
-    let l = lk_mut(c, s);
-    l.owner = NIL; l.count = 0;
-    held_dec();
-    wake_one_on(c, s, 0)?;
-    let r = cv_wait_raw(c, a[0], a[1], s);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let waited = relock(c, s)?;
-    lk_mut(c, s).count = count;
-    if waited && r.is_ok() { let me = cur(c); check_interrupt(c, me)?; }
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r?;
-    Ok(TRUE)
+    // slots: the monitor, the condition variable, the timeout (the wait and the re-lock collect)
+    c.park(3, |c, q| {
+        q.set(0, s); q.set(1, a[0]); q.set(2, a[1]);
+        let count = lk(c, q.get(0)).count;
+        let l = lk_mut(c, q.get(0));
+        l.owner = NIL; l.count = 0;
+        held_dec();
+        wake_one_on(c, q.get(0), 0)?;
+        let r = cv_wait_raw(c, q.get(1), q.get(2), q.get(0)).map(Value::bool);
+        let (r, waited) = crate::builtins::after_cleanup(c, r, false, |c, _| relock(c, q.get(0)));
+        let waited = waited?;
+        lk_mut(c, q.get(0)).count = count;
+        if waited && r.is_ok() { let me = cur(c); check_interrupt(c, me)?; }
+        r?;
+        Ok(TRUE)
+    })
 }
 
 // ---- ConditionVariable ------------------------------------------------------------------------
@@ -1356,31 +1370,47 @@ fn cv_waiters(c: &mut Ctx, cv: Value) -> Value {
 }
 /// A waiter: [signalled, thread, sleeps natively] (a Mutex; else the object's #sleep, which a signal ends by Thread#wakeup).
 fn cv_token(c: &mut Ctx, w: Value, native: bool) -> Value {
-    let me = cur(c);
-    let token = c.ary_new_from(&[FALSE, me, Value::bool(native)]);
-    c.ary_push(w, token);
-    token
+    // the waiter list and the token are parked: each allocation may move them
+    c.park_low(2, |c, p| {
+        p.set(0, w);
+        let me = cur(c);
+        let token = c.ary_new_from(&[FALSE, me, Value::bool(native)]);
+        p.set(1, token);
+        c.ary_push(p.get(0), p.get(1));
+        p.get(1)
+    })
 }
 fn cv_untoken(c: &mut Ctx, w: Value, token: Value) { c.ary_mut(w).retain(|&x| x != token); }
 /// Monitor#wait_for_cond's wait (the monitor already released).
 fn cv_wait_raw(c: &mut Ctx, cv: Value, timeout: Value, mutex: Value) -> Result<bool, Esc> {
-    let dur = if timeout == NIL { None } else { Some(crate::builtins::process::time_interval(c, timeout)?) };
-    let w = cv_waiters(c, cv);
-    let token = cv_token(c, w, true);
-    let r = sleep_wait(c, token, timeout, dur, mutex);
-    cv_untoken(c, w, token);
-    r
+    // slots: 0 the condition variable, 1 the timeout, 2 the mutex, 3 the waiter list, 4 the token (the wait collects)
+    c.park(5, |c, p| {
+        p.set(0, cv); p.set(1, timeout); p.set(2, mutex);
+        let dur = if p.get(1) == NIL { None } else { Some(crate::builtins::process::time_interval(c, p.get(1))?) };
+        let w = cv_waiters(c, p.get(0));
+        p.set(3, w);
+        let token = cv_token(c, p.get(3), true);
+        p.set(4, token);
+        let r = sleep_wait(c, p.get(4), p.get(1), dur, p.get(2));
+        cv_untoken(c, p.get(3), p.get(4));
+        r
+    })
 }
 /// rb_condvar_wait: mutex.sleep(timeout) while queued as a waiter.
 fn cv_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
-    let (m, t) = (a[0], a.get(1).copied().unwrap_or(NIL));
-    let native = c.data::<RLock>(m).is_some_and(|l| !l.monitor);
-    let w = cv_waiters(c, s);
-    let token = cv_token(c, w, native);
-    let r = if native { mutex_sleep(c, m, t, token) } else { funcall(c, m, intern(b"sleep"), &[t], std::ptr::null()) };
-    cv_untoken(c, w, token);
-    r
+    // slots: 0 the condition variable, 1 the mutex, 2 the timeout, 3 the waiter list, 4 the token (the wait collects)
+    c.park(5, |c, p| {
+        p.set(0, s); p.set(1, a[0]); p.set(2, a.get(1).copied().unwrap_or(NIL));
+        let native = c.data::<RLock>(p.get(1)).is_some_and(|l| !l.monitor);
+        let w = cv_waiters(c, p.get(0));
+        p.set(3, w);
+        let token = cv_token(c, p.get(3), native);
+        p.set(4, token);
+        let r = if native { mutex_sleep(c, p.get(1), p.get(2), p.get(4)) } else { funcall(c, p.get(1), intern(b"sleep"), &[p.get(2)], std::ptr::null()) };
+        cv_untoken(c, p.get(3), p.get(4));
+        r
+    })
 }
 /// Wake a waiter (sync_wakeup): its token, and the thread itself when it sleeps in another object's #sleep.
 fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {

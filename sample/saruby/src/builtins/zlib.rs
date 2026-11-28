@@ -210,7 +210,16 @@ pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, k.deflate) || crate::builtins::inherits(c, klass, k.inflate) {
         let inf = crate::builtins::inherits(c, klass, k.inflate);
         let o = c.alloc(klass, Body::Data(Box::new(RZ { z: Some(Box::new(ZStream::new(inf))), reuse: NIL })));
-        if inf { let h = c.hash_new(); ivar_set_raw(c, o, intern(b"@dictionaries"), h); }
+        if inf {
+            // the object is parked while its dictionaries Hash is made
+            return c.park(2, |c, p| {
+                p.set(0, o);
+                let h = c.hash_new();
+                p.set(1, h);
+                ivar_set_raw(c, p.get(0), intern(b"@dictionaries"), p.get(1));
+                Ok(Some(p.get(0)))
+            });
+        }
         return Ok(Some(o));
     }
     if crate::builtins::inherits(c, klass, k.gzwriter) || crate::builtins::inherits(c, klass, k.gzreader) {
@@ -236,11 +245,15 @@ fn take_z(c: &mut Ctx, ov: Value) -> Result<Box<ZStream>, Esc> {
 fn put_z(c: &mut Ctx, ov: Value, z: Box<ZStream>) { if let Some(r) = c.data_mut::<RZ>(ov) { r.z = Some(z); } }
 /// Run `f` on the stream of `ov`; `ready` is get_zstream's check.
 fn with_z(c: &mut Ctx, ov: Value, ready: bool, f: impl FnOnce(&mut Ctx, &mut ZStream) -> RV) -> RV {
-    let mut z = take_z(c, ov)?;
-    if ready && !z.ready() { put_z(c, ov, z); return err(c, zk().error, "stream is not ready"); }
-    let r = f(c, &mut z);
-    put_z(c, ov, z);
-    r
+    // the stream object is read from its slot when the state is put back (f allocates)
+    c.park(1, |c, p| {
+        p.set(0, ov);
+        let mut z = take_z(c, ov)?;
+        if ready && !z.ready() { put_z(c, p.get(0), z); return err(c, zk().error, "stream is not ready"); }
+        let r = f(c, &mut z);
+        put_z(c, p.get(0), z);
+        r
+    })
 }
 
 // ---- zstream run ------------------------------------------------------------------------
@@ -495,9 +508,8 @@ fn def_s_deflate(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     let bytes = c.str_bytes(src).to_vec();
     let cx = RunCx { obj: NIL, blk, reuse: NIL };
     let r = zstream_run(c, &mut z, &bytes, Z_FINISH, cx).and_then(|_| detach_buffer(c, &mut z, cx));
-    let (ek, ev) = (c.esc, c.esc_val);
-    let e = zstream_end(c, &mut z);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
+    if r.is_err() { return r; }
     e?;
     r
 }
@@ -594,9 +606,8 @@ fn inf_s_inflate(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     let bytes = c.str_bytes(src).to_vec();
     let cx = RunCx { obj: NIL, blk, reuse: NIL };
     let r = zstream_run(c, &mut z, &bytes, Z_SYNC_FLUSH, cx).and_then(|_| zstream_run(c, &mut z, b"", Z_FINISH, cx)).and_then(|_| detach_buffer(c, &mut z, cx));
-    let (ek, ev) = (c.esc, c.esc_val);
-    let e = zstream_end(c, &mut z);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
+    if r.is_err() { return r; }
     e?;
     r
 }
@@ -1005,9 +1016,8 @@ fn gz_end(c: &mut Ctx, g: &mut GzCore, io: Value, orig_name: Value, comment: Val
     } else if g.finished() && g.z.flags & GZ_FOOTER_FINISHED == 0 {
         check_footer(c, g, io, NIL)
     } else { Ok(()) };
-    let (ek, ev) = (c.esc, c.esc_val);
-    let e = zstream_end(c, &mut g.z);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+    let (r, e) = crate::builtins::after_cleanup(c, r.map(|_| NIL), true, |c, _| zstream_end(c, &mut g.z));
+    if r.is_err() { return r.map(|_| ()); }
     e
 }
 /// gzfile_close: end, forget io, and io.close when asked.
@@ -1508,8 +1518,8 @@ fn gzr_gets_impl(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
 fn newstr_raw(c: &mut Ctx, b: Vec<u8>) -> RV { Ok(bin(c, b)) }
 fn gzr_gets(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let d = gzr_gets_impl(c, s, a)?;
-    if d != NIL { gvar_set(c, intern(b"$_"), d)?; }
-    Ok(d)
+    // the line is parked while $_ is set
+    c.park(1, |c, p| { p.set(0, d); if d != NIL { gvar_set(c, intern(b"$_"), p.get(0))?; } Ok(p.get(0)) })
 }
 fn gzr_readline(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
     let d = gzr_gets(c, s, a, b)?;
@@ -1518,13 +1528,33 @@ fn gzr_readline(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
 }
 fn gzr_each(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { let m = c.cur_method_name().unwrap_or(intern(b"each")); return crate::builtins::enumerator::enum_for(c, s, m, &[], NIL); }   // RETURN_ENUMERATOR(obj, 0, 0)
-    loop { let l = gzr_gets_impl(c, s, a)?; if l == NIL { break; } yield1(c, blk, l)?; }
-    Ok(s)
+    // slots: the reader, then the arguments (copies): the block collects
+    c.park(1 + a.len(), |c, p| {
+        p.set(0, s);
+        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+        loop {
+            let args: Vec<Value> = (1..=a.len()).map(|i| p.get(i)).collect();
+            let l = gzr_gets_impl(c, p.get(0), &args)?;
+            if l == NIL { break; }
+            yield1(c, blk, l)?;
+        }
+        Ok(p.get(0))
+    })
 }
 fn gzr_readlines(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let dst = c.ary_new();
-    loop { let l = gzr_gets_impl(c, s, a)?; if l == NIL { break; } c.ary_push(dst, l); }
-    Ok(dst)
+    // slots: the reader, the result, then the arguments (copies)
+    c.park(2 + a.len(), |c, p| {
+        p.set(0, s);
+        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        p.set(1, c.ary_new());
+        loop {
+            let args: Vec<Value> = (2..2 + a.len()).map(|i| p.get(i)).collect();
+            let l = gzr_gets_impl(c, p.get(0), &args)?;
+            if l == NIL { break; }
+            c.ary_push(p.get(1), l);
+        }
+        Ok(p.get(1))
+    })
 }
 fn gzr_external_encoding(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let e = with_gz(c, s, true, |_c, g| Ok(Value::fix(g.enc as i64)))?;
@@ -1569,7 +1599,7 @@ fn z_gzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         let data = g.z.buf.take().unwrap_or_default();
         Ok(bin(c, data))
     })();
-    if g.z.ready() { let (ek, ev) = (c.esc, c.esc_val); let _ = zstream_end(c, &mut g.z); if r.is_err() { c.esc = ek; c.esc_val = ev; } }
+    if g.z.ready() { return crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z)).0; }
     r
 }
 fn z_gunzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
@@ -1591,9 +1621,8 @@ fn z_gunzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         Ok(bin(c, data))
     })();
     g.z.flags |= FLAG_CLOSING;
-    let (ek, ev) = (c.esc, c.esc_val);
-    let e = zstream_end(c, &mut g.z);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+    let (r, e) = crate::builtins::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z));
+    if r.is_err() { return r; }
     e?;
     r
 }

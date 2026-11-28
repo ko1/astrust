@@ -915,9 +915,9 @@ fn k_float(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         }
         if v == NIL { return type_err(c, "can't convert nil into Float"); }
         if respond_to(c, v, s::to_f, true) {
+            let cn = class_name_for_err(c, v);   // before the call: v is stale after it
             let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
             if is_float(r) { return Ok(r); }
-            let cn = class_name_for_err(c, v);
             return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", cn, cn, class_name_for_err(c, r)));
         }
         type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))

@@ -1341,7 +1341,10 @@ fn close_io_r(c: &mut Ctx, slf: impl Rooted) -> RV {
 fn close_io_sched(c: &mut Ctx, slf: impl Rooted) -> RV {
     let s = sched_writer(c, slf.v(c));
     let hooked = if s != NIL { sched_flush(c, slf) } else { Ok(()) };
-    let failed = (c.esc, c.esc_val);
+    // the pending raise (esc_val) is parked for the rest of the close, which collects
+    let failed_esc = c.esc;
+    c.park(1, |c, q| {
+    q.set(0, c.esc_val);
     let io = io_mut(c, slf.v(c));
     let e = io_flush_one(io);
     io.closed = true;
@@ -1359,9 +1362,10 @@ fn close_io_sched(c: &mut Ctx, slf: impl Rooted) -> RV {
     let io = io_mut(c, slf.v(c));
     let pid = std::mem::take(&mut io.pid);
     if pid > 0 { crate::builtins::process::reap_child(c, pid)?; }
-    if hooked.is_err() { c.esc = failed.0; c.esc_val = failed.1; return hooked.map(|_| NIL); }
+    if hooked.is_err() { c.esc = failed_esc; c.esc_val = q.get(0); return hooked.map(|_| NIL); }
     if let Some(e) = e { return Err(raise_errno(c, e, "")); }
     Ok(NIL)
+    })
 }
 /// close with converters: the writeconv's closing bytes go out first; its error is raised after the close.
 #[cold]
