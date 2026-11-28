@@ -1335,13 +1335,17 @@ cfa!(s_upto, |c, a, blk| { a.check_argc(c, 1, 2)?;
     }
     let mut cur = c.str_bytes(a.recv().v(c)).to_vec();
     if cur.len() > lb.len() || cur > lb { return Ok(a.recv().v(c)); }
+    // rb_str_upto_each: stop at end.succ (so "".upto("") is empty), and when the current string becomes empty
+    let after_end = succ_enc(&lb, c.str_enc(a.recv().v(c)));
     loop {
+        if cur == after_end { break; }
         if excl && cur == lb { break; }
         let s2 = c.str_new_like(a.recv().v(c), cur.clone());
         yield1(c, blk, s2)?;
-        if cur == lb || cur.len() > lb.len() { break; }
+        if !excl && cur == lb { break; }
         cur = succ_enc(&cur, c.str_enc(a.recv().v(c)));
-        if cur.len() > lb.len() { break; }
+        if excl && cur == lb { break; }
+        if cur.len() > lb.len() || cur.is_empty() { break; }
     }
     Ok(a.recv().v(c))
 });
