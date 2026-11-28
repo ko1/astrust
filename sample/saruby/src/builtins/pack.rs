@@ -36,8 +36,15 @@ fn unknown_directive<T>(c: &mut Ctx, mode: &str, ty: u8, fmt: &[u8]) -> Result<T
     arg_err(c, format!("unknown {} directive '{}' in '{}'", mode, t, f))
 }
 
+/// The format must be ASCII compatible (CRuby: rb_enc_check_ascii_compat on the format).
+fn format_ascii_compat(c: &mut Ctx, fv: Value) -> Result<(), Esc> {
+    let e = c.str_enc(fv);
+    if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
+    Ok(())
+}
+
 /// One directive: (type, natint, explicit endian, len, star).  len is None when no count was given.
-struct Dir { ty: u8, natint: bool, endian: u8, len: Option<usize>, star: bool, at_end: bool }
+struct Dir { ty: u8, natint: bool, endian: u8, len: Option<usize>, star: bool, at_end: bool, align: bool }
 
 /// Next directive at `*p`, or None at the end.  Blanks and `#` comments are skipped.
 fn next_dir(c: &mut Ctx, f: &[u8], p: &mut usize) -> Result<Option<Dir>, Esc> {
@@ -47,6 +54,24 @@ fn next_dir(c: &mut Ctx, f: &[u8], p: &mut usize) -> Result<Option<Dir>, Esc> {
         if is_space(ty) { continue; }
         if ty == b'#' { while *p < f.len() && f[*p] != b'\n' { *p += 1; } if *p < f.len() { *p += 1; } continue; }
         let (mut natint, mut endian) = (false, 0u8);
+        if (ty == b'x' || ty == b'@') && *p < f.len() && f[*p] == b'!' {
+            // x!N / @!N: align to a multiple of N
+            *p += 1;
+            if *p >= f.len() { return arg_err(c, "missing alignment"); }
+            let n = if f[*p].is_ascii_digit() {
+                let st = *p; while *p < f.len() && f[*p].is_ascii_digit() { *p += 1; }
+                match std::str::from_utf8(&f[st..*p]).unwrap().parse::<u64>() { Ok(n) if n > 0 && n <= i64::MAX as u64 => n as usize, _ => return err(c, c.vm().c_range_error.get(), "invalid alignment") }
+            } else {
+                // a type letter: align to its size
+                let t = f[*p];
+                let mut n = match t { b'c' | b'C' => 1, b's' | b'S' | b'n' | b'v' => 2, b'i' | b'I' | b'l' | b'L' | b'N' | b'V' | b'f' | b'F' | b'e' | b'g' => 4,
+                    b'q' | b'Q' | b'j' | b'J' | b'd' | b'D' | b'E' | b'G' | b'p' | b'P' => 8, _ => return unknown_directive(c, "alignment", t, f) };
+                *p += 1;
+                if (t == b'l' || t == b'L') && *p < f.len() && (f[*p] == b'_' || f[*p] == b'!') { n = 8; *p += 1; }
+                n
+            };
+            return Ok(Some(Dir { ty, natint, endian, len: Some(n), star: false, at_end: false, align: true }));
+        }
         while *p < f.len() {
             match f[*p] {
                 b'_' | b'!' => {
@@ -71,7 +96,7 @@ fn next_dir(c: &mut Ctx, f: &[u8], p: &mut usize) -> Result<Option<Dir>, Esc> {
                 _ => return err(c, c.vm().c_range_error.get(), "pack length too big"),
             }
         }
-        return Ok(Some(Dir { ty, natint, endian, len, star, at_end }));
+        return Ok(Some(Dir { ty, natint, endian, len, star, at_end, align: false }));
     }
 }
 
@@ -181,7 +206,7 @@ fn reserve_more(c: &mut Ctx, res: &mut Vec<u8>, add: usize) -> Result<(), Esc> {
 /// unpack's trailing nils for a count beyond the data: the Array limits first (rb_ary_store).
 fn nil_fill(c: &mut Ctx, ary: Value, avail: usize, extra: usize) -> Result<(), Esc> {
     let req = avail.saturating_add(extra);
-    if req - 1 >= (i64::MAX / 8) as usize { return err(c, c.vm().c_index_error.get(), format!("index {} too big", req - 1)); }
+    if req >= (i64::MAX / 8) as usize { return arg_err(c, " size too big"); }   // master: ARY_MAX_SIZE is checked before rb_ary_store
     if req > 1 << 31 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     for _ in 0..extra { c.ary_push(ary, NIL); }
     Ok(())
@@ -194,6 +219,7 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
     let (n, buffer) = one_kw(c, a, "buffer")?;
     if n != 1 { return argc_err(c, n, 1, 1); }
     let fv = expect_str(c, a.arg(0).v(c))?;
+    format_ascii_compat(c, fv)?;
     let fmt = c.str_bytes(fv).to_vec();
     // slot 0: the buffer String, 1: the associated Strings Array, 2: the result
     c.park(3, |c, q| {
@@ -274,6 +300,7 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
                 let v = nextfrom!(); let f = to_float(c, v)?;
                 res.extend_from_slice(&if ty == b'G' { f.to_be_bytes() } else { f.to_le_bytes() });
             },
+            b'x' | b'@' if d.align => { let r = res.len() % len; if r != 0 { let add = len - r; reserve_more(c, &mut res, add)?; res.resize(res.len() + add, 0); } }
             b'x' => { reserve_more(c, &mut res, len)?; res.resize(res.len() + len, 0) }
             b'X' => { if res.len() < len { return arg_err(c, "X outside of string"); } res.truncate(res.len() - len); }
             b'@' => { if len >= res.len() { let add = len - res.len(); reserve_more(c, &mut res, add)?; res.resize(len, 0); } else { res.truncate(len); } }
@@ -370,10 +397,11 @@ fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
     let (n, off) = one_kw(c, a, "offset")?;
     if n != 1 { return argc_err(c, n, 1, 1); }
     let fv = expect_str(c, a.arg(0).v(c))?;
+    format_ascii_compat(c, fv)?;
     let fmt = c.str_bytes(fv).to_vec();
-    let offset = match off { Some(v) => num_to_long(c, v)?, None => 0 };
+    let mut offset = match off { Some(v) => num_to_long(c, v)?, None => 0 };
     let b = c.str_bytes(str.v(c)).to_vec();
-    if offset < 0 { return arg_err(c, "offset can't be negative"); }
+    if offset < 0 { offset += b.len() as i64; if offset < 0 { return arg_err(c, "offset outside of string"); } }
     if offset as usize > b.len() { return arg_err(c, "offset outside of string"); }
     let mode = if one { Mode::One } else if !blk.is_null() { Mode::Block } else { Mode::Array };
     let ary = if mode == Mode::Array { c.ary_new() } else { NIL };
@@ -560,6 +588,12 @@ fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
                 }
                 out.extend_from_slice(&b[ss..send]);
                 let v = c.str_from_vec_enc(out, crate::object::ENC_BINARY); push!(v);
+            }
+            b'x' | b'@' if d.align => {
+                let r = s % len;
+                let ns = if r == 0 { s } else { s.saturating_add(len - r) };
+                if ns > send { return arg_err(c, if ty == b'x' { "x outside of string" } else { "@ outside of string" }); }
+                s = ns;
             }
             b'@' => { if len > send { return arg_err(c, "@ outside of string"); } s = len; }
             b'X' => { if len > s { return arg_err(c, "X outside of string"); } s -= len; }

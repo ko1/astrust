@@ -127,8 +127,15 @@ ARGF = Class.new(Object) {
     gets(*args, **kw) or raise EOFError, "end of file reached"
   end
 
+  # a limit of 0 would make gets return "" forever
+  def __chk_limit(args, meth)
+    lim = args.size == 2 ? args[1] : (args.size == 1 && !args[0].nil? && !args[0].is_a?(String) ? args[0] : nil)
+    raise ArgumentError, "invalid limit: 0 for #{meth}" if !lim.nil? && lim.respond_to?(:to_int) && lim.to_int == 0
+  end
+
   def each_line(*args, **kw, &blk)
     return to_enum(:each_line, *args, **kw) unless blk
+    __chk_limit(args, "each_line")
     return @io.public_send(:each_line, *args, **kw, &blk) if __next && __generic
     while (line = gets(*args, **kw))
       yield line
@@ -138,6 +145,7 @@ ARGF = Class.new(Object) {
   alias each each_line
 
   def readlines(*args, **kw)
+    __chk_limit(args, "readlines")
     return @io.public_send(:readlines, *args, **kw) if __next && __generic
     lines = []
     while (line = gets(*args, **kw))

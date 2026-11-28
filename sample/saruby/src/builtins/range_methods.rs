@@ -52,7 +52,8 @@ fn range_each_r(c: &mut Ctx, slf: impl Rooted, mut f: impl FnMut(&mut Ctx, Value
         let excl = excl && e.is_fixnum() || (is_float(e) && excl && float_val(e).fract() == 0.0);
         loop {
             if let Some(l) = last { if if excl { i >= l } else { i > l } { break; } }
-            if !f(c, Value::fix(i))? { break; }
+            let v = if Value::fixable(i) { Value::fix(i) } else { c.int_from_i64(i) };   // an endless walk passes 2**62
+            if !f(c, v)? { break; }
             i += 1;
         }
         return Ok(());
@@ -395,6 +396,8 @@ cfa!(r_first, |c, a, blk| { if a.len() > 1 { return argc_err(c, a.len(), 1, 1); 
     let n = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size (or size too big)"); }
     if n >= 1 << 60 { return arg_err(c, "array size too big"); }
+    // CRuby allocates the n-slot Array first; a size no heap can hold fails there (not by walking the Range)
+    if n > 1 << 31 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     c.park(1, |c, p| {
         p.set(0, c.ary_new());
         if n == 0 { return Ok(p.get(0)); }
@@ -467,7 +470,7 @@ cfa!(r_max, |c, a, blk| {
     if !blk.is_null() || !a.is_empty() {
         if a.len() > 1 && !blk.is_null() { return crate::builtins::enum_native::call_enumerable(c, slf.v(c), "max", &a.vals(c), blk); }   // rb_call_super
         a.check_argc(c, 0, 1)?;
-        if let Some(n) = a.get(0) { if n.v(c) != NIL { let nn = crate::builtins::numeric_methods::num_to_long(c, n.v(c))?; if nn < 0 { return arg_err(c, "negative array size (or size too big)"); } if nn >= 1 << 60 { return arg_err(c, "array size too big"); } } }
+        if let Some(n) = a.get(0) { if n.v(c) != NIL { let nn = crate::builtins::numeric_methods::num_to_long(c, n.v(c))?; if nn < 0 { return arg_err(c, "negative array size (or size too big)"); } if nn >= 1 << 60 { return arg_err(c, "array size too big"); } if nn > 1 << 31 && blk.is_null() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); } } }
         let (b, e, x) = c.range_parts(slf.v(c));
         if blk.is_null() && e.is_fixnum() && (b == NIL || b.is_fixnum()) {
             let n = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?;
@@ -606,8 +609,11 @@ cfa!(r_step, |c, a, blk| {
         return Ok(slf.v(c));
     }
     if b_num && st_num && (is_float(b) || is_float(e) || is_float(stv(c))) {
-        let (Some(beg), Some(unit)) = (c.num_to_f64(b), c.num_to_f64(stv(c))) else { return type_err(c, "no implicit conversion to float"); };
-        let end = if e == NIL { if unit < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else { match c.num_to_f64(e) { Some(v) => v, None => return type_err(c, "no implicit conversion to float") } };
+        // rb_num2dbl: a Rational / other Numeric goes through to_f
+        let beg = match c.num_to_f64(b) { Some(v) => v, None => crate::builtins::numeric_methods::to_f(c, b)? };
+        let unit = match c.num_to_f64(stv(c)) { Some(v) => v, None => crate::builtins::numeric_methods::to_f(c, stv(c))? };
+        let e = rd(c).1;   // the end again: to_f above may have moved it
+        let end = if e == NIL { if unit < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else { match c.num_to_f64(e) { Some(v) => v, None => crate::builtins::numeric_methods::to_f(c, e)? } };
         let n = crate::builtins::numeric_methods::float_step_size(beg, end, unit, x);
         if unit.is_infinite() { if n != 0.0 { let v = c.float_new(beg); yield1(c, blk, v)?; } }
         else {

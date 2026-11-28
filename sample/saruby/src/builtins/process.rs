@@ -582,7 +582,7 @@ fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if !v.is_heap() || is_string(v) || !respond_to(c, v, intern(b"to_hash"), true) { return Ok(None); }
     let h = funcall(c, v, intern(b"to_hash"), &[], std::ptr::null())?;
     if h == NIL { return Ok(None); }
-    if !is_hash(h) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", k, k, class_path(c, real_class_of(c, h)))); }
+    if !is_hash(h) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", k, k, class_path(c, real_class_of(c, h)))); }
     Ok(Some(h))
 }
 /// Split spawn-style arguments into (env, command words, options) as rb_exec_getargs: the options first.
@@ -880,7 +880,7 @@ fn name_arg(c: &mut Ctx, v: Value) -> Result<Option<Vec<u8>>, Esc> {
     if !v.is_heap() || !respond_to(c, v, intern(b"to_str"), true) { return Ok(None); }
     let s = funcall(c, v, intern(b"to_str"), &[], std::ptr::null())?;
     if s == NIL { return Ok(None); }
-    if !is_string(s) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
+    if !is_string(s) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
     Ok(Some(c.str_bytes(s).to_vec()))
 }
 fn rlimit_resource(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
@@ -893,7 +893,7 @@ fn rlimit_resource(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
 fn rlim_num(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
     let v = if is_integer(v) { v } else if v.is_heap() && !is_float(v) && respond_to(c, v, intern(b"to_int"), true) {
         let r = funcall(c, v, intern(b"to_int"), &[], std::ptr::null())?;
-        if !is_integer(r) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", k, k, class_path(c, real_class_of(c, r)))); }
+        if !is_integer(r) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_path(c, real_class_of(c, r)))); }
         r
     } else { return Ok(num_to_long(c, v)? as u64) };
     if v.is_fixnum() { return Ok(v.as_fix() as u64); }

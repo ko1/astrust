@@ -288,7 +288,7 @@ fn to_int(c: &mut Ctx, v: Value) -> RV {
         let r = funcall(c, v, s::to_int, &[], nb())?;
         if is_integer(r) { return Ok(r); }
         let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", k, k, class_name_for_err(c, r)));
+        return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_name_for_err(c, r)));
     }
     type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, v)))
 }
@@ -1080,7 +1080,7 @@ fn to_io(c: &mut Ctx, v: Value) -> RV {
         let r = funcall(c, v, to_io, &[], nb())?;
         if crate::builtins::io::is_io(c, r) { return Ok(r); }
         let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} to IO ({}#to_io gives {})", k, k, class_name_for_err(c, r)));
+        return type_err(c, format!("can't convert {} into IO ({}#to_io gives {})", k, k, class_name_for_err(c, r)));
     }
     type_err(c, format!("no implicit conversion of {} into IO", class_name_for_err(c, v)))
 }

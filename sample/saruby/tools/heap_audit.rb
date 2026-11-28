@@ -75,6 +75,39 @@ files.each do |f|
   end
 end
 
+# the `*_loop` functions baked code calls through inline_iter.rs iter_loop run inside the block's frame, which
+# resets sp at every step: a park / park_low / rooted in their own body overlaps the block's slots (Hash#each and
+# Array#inject broke that way, 2026-11-28).  The list is read from the match in iter_loop.
+ii = File.read(File.join(ROOT, 'src/inline_iter.rs'))
+iter_body = ii[/pub fn iter_loop\b.*?^\}/m] or abort 'heap_audit: iter_loop not found in src/inline_iter.rs'
+loop_fns = iter_body.scan(/\b\w+::(\w+_loop)\(/).flatten.uniq
+bad << 'src/inline_iter.rs: no *_loop function found in iter_loop' if loop_fns.empty?
+# a Rust source with comments, string and char literals blanked (line numbers kept) for brace matching
+blank = ->(raw) { strip(raw).gsub(/"(?:[^"\\\n]|\\.)*"/, '""').gsub(/'(?:\\.|[^'\\\n])'/, "''") }
+loop_fns.each do |name|
+  found = false
+  files.each do |f|
+    next unless f.end_with?('.rs')
+    raw = File.read(f)
+    next unless raw =~ /\bfn\s+#{name}\b/
+    found = true
+    src = blank.(raw)
+    st = src.index(/\bfn\s+#{name}\b/); i = src.index('{', st)
+    j = i; d = 0
+    while (ch = src[j])
+      d += 1 if ch == '{'
+      d -= 1 if ch == '}'
+      j += 1
+      break if d == 0
+    end
+    src[i...j].scan(/\b(?:park|park_low|rooted)\s*\(/) do
+      line = src[0...(i + $~.begin(0))].count("\n") + 1
+      bad << "#{f.sub(ROOT + '/', '')}:#{line}: park inside a baked iterator loop (#{name})"
+    end
+  end
+  bad << "src/inline_iter.rs: baked iterator loop #{name} has no definition" unless found
+end
+
 # heap-owned types (Body payloads, RData impls, Block, MethodEntry, and what their definitions name, transitively):
 # a Value in a Cell / RefCell there could be written through `&` without the barrier (docs/gc_moving.md 14.6, B2)
 defs = Hash.new { |h, k| h[k] = [] }

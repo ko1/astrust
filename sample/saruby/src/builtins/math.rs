@@ -17,7 +17,7 @@ pub fn num_to_dbl(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     let r = funcall(c, v, crate::symbol::s::to_f, &[], std::ptr::null())?;
     if let Some(f) = c.num_to_f64(r).filter(|_| crate::object::is_float(r)) { return Ok(f); }
     let cls = class_name_for_err(c, v);
-    type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", cls, cls, class_name_for_err(c, r)))
+    type_err(c, format!("can't convert {} into Float ({}#to_f gives {})", cls, cls, class_name_for_err(c, r)))
 }
 pub fn domain_err<T>(c: &mut Ctx, nm: &str) -> Result<T, Esc> { err(c, c.vm().c_math_domain_error.get(), format!("Numerical argument is out of domain - {}", nm)) }
 /// get_double_rshift: a huge positive Bignum as (its top bits as a double, the bits shifted out)

@@ -286,7 +286,7 @@ cfa!(sio_copy, |c, a, _b| {
         if c.data::<RStrIO>(r).is_none() {
             let from = crate::builtins::kernel::class_name_for_err(c, orig.v(c));
             if r == NIL && !(orig.v(c).is_heap() && respond_to(c, orig.v(c), intern(b"to_strio"), true)) { return type_err(c, format!("no implicit conversion of {} into StringIO", from)); }
-            return type_err(c, format!("can't convert {} to StringIO ({}#to_strio gives {})", class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, r))));
+            return type_err(c, format!("can't convert {} into StringIO ({}#to_strio gives {})", class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, r))));
         }
         // the conversion's result is parked
         return crate::args::rooted(c, r, |c, rr| sio_copy_from(c, a.recv(), rr));

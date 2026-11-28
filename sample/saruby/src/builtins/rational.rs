@@ -719,7 +719,7 @@ fn conv_arg(c: &mut Ctx, v: Value, raise: bool) -> Result<Option<Value>, Esc> {
                 };
                 if is_rational(c, r) { return Ok(Some(r)); }
                 let cn = class_name_for_err(c, q.get(0));
-                return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
+                return type_err(c, format!("can't convert {} into Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
             }
             if respond_to(c, q.get(0), s::to_int, true) {
                 // rb_check_to_int: an exception from to_int means "not an Integer"
@@ -768,7 +768,7 @@ pub fn convert_rational(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) 
                 let r = funcall(c, p.get(0), intern(b"to_r"), &[], std::ptr::null())?;
                 if is_rational(c, r) { return Ok(r); }
                 let cn = class_name_for_err(c, p.get(0));
-                return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
+                return type_err(c, format!("can't convert {} into Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
             }
             return type_err(c, format!("can't convert {} into Rational", class_name_for_err(c, p.get(0))));
         }
