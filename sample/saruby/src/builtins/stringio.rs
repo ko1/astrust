@@ -475,47 +475,52 @@ fn check_string_type(c: &mut Ctx, v: Value) -> RV {
     if v.is_heap() && respond_to(c, v, s::to_str, true) { return expect_str(c, v); }
     Ok(NIL)
 }
-fn prepare_getline_args(c: &mut Ctx, p: &SState, a: &[Value]) -> Result<GetlineArg, Esc> {
-    let kw = kw_arg(c, a);
-    let pos: &[Value] = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 0, 2)?;
-    let rs_g = gvar_get_rs(c)?;
-    let mut limit = -1;
-    let respect_chomp = pos.is_empty() || pos[0] != NIL;
-    let mut rs = rs_g;
-    match pos.len() {
-        1 => {
-            rs = pos[0];
-            if rs != NIL && !is_string(rs) {
-                let t = check_string_type(c, rs)?;
-                if t == NIL { limit = num_to_long(c, rs)?; rs = rs_g; } else { rs = t; }
+fn prepare_getline_args(c: &mut Ctx, a: crate::args::Args<'_>) -> Result<GetlineArg, Esc> {
+    let (pos, kw) = a.kw_split(c);
+    pos.check_argc(c, 0, 2)?;
+    // slots: $/ and the separator being chosen (each conversion may collect; the arguments are read from their slots)
+    c.park(2, |c, q| {
+        let rs_g = gvar_get_rs(c)?;
+        q.set(0, rs_g);
+        q.set(1, rs_g);
+        let mut limit = -1;
+        let respect_chomp = pos.is_empty() || pos.arg(0).v(c) != NIL;
+        match pos.len() {
+            1 => {
+                q.set(1, pos.arg(0).v(c));
+                if q.get(1) != NIL && !is_string(q.get(1)) {
+                    let t = check_string_type(c, pos.arg(0).v(c))?;
+                    if t == NIL { limit = num_to_long(c, pos.arg(0).v(c))?; q.set(1, q.get(0)); } else { q.set(1, t); }
+                }
+            }
+            2 => {
+                q.set(1, pos.arg(0).v(c));
+                if q.get(1) != NIL { let r = expect_str(c, pos.arg(0).v(c))?; q.set(1, r); }
+                if pos.arg(1).v(c) != NIL { limit = num_to_long(c, pos.arg(1).v(c))?; }
+            }
+            _ => {}
+        }
+        let p = *st_mut(c, a.recv().v(c));
+        if p.string != NIL && q.get(1) != NIL {
+            let enc_rs = c.str_enc(q.get(1));
+            let enc_io = enc_or_default(get_enc(c, &p));
+            if enc_rs != enc_io && (!is_7bit(c, q.get(1)) || (!c.str_bytes(q.get(1)).is_empty() && !en::ascii_compat(enc_io))) {
+                if q.get(1) == q.get(0) {
+                    let n = match en::code_to_bytes(enc_io, b'\n' as u32) { Some(b) => c.str_from_vec_enc(b, enc_io), None => c.str_new_enc(b"\n", enc_io) };
+                    q.set(1, n);
+                } else {
+                    return arg_err(c, format!("encoding mismatch: {} IO with {} RS", en::enc_name(enc_io), en::enc_name(enc_rs)));
+                }
             }
         }
-        2 => {
-            rs = pos[0];
-            if rs != NIL { rs = expect_str(c, rs)?; }
-            if pos[1] != NIL { limit = num_to_long(c, pos[1])?; }
+        let mut chomp = false;
+        if let Some(h) = kw {
+            let keys: Vec<Value> = c.hash_pairs(h.v(c)).into_iter().map(|p| p.0).collect();
+            for k in keys { if k != sym_value("chomp") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } }
+            if let Some(v) = crate::hash::hash_get_opt(c, h.v(c), sym_value("chomp"))? { if respect_chomp { chomp = v.truthy(); } }
         }
-        _ => {}
-    }
-    if p.string != NIL && rs != NIL {
-        let enc_rs = c.str_enc(rs);
-        let enc_io = enc_or_default(get_enc(c, p));
-        if enc_rs != enc_io && (!is_7bit(c, rs) || (!c.str_bytes(rs).is_empty() && !en::ascii_compat(enc_io))) {
-            if rs == rs_g {
-                rs = match en::code_to_bytes(enc_io, b'\n' as u32) { Some(b) => c.str_from_vec_enc(b, enc_io), None => c.str_new_enc(b"\n", enc_io) };
-            } else {
-                return arg_err(c, format!("encoding mismatch: {} IO with {} RS", en::enc_name(enc_io), en::enc_name(enc_rs)));
-            }
-        }
-    }
-    let mut chomp = false;
-    if let Some(h) = kw {
-        let keys: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).collect();
-        for k in keys { if k != sym_value("chomp") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } }
-        if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("chomp"))? { if respect_chomp { chomp = v.truthy(); } }
-    }
-    Ok(GetlineArg { rs, limit, chomp })
+        Ok(GetlineArg { rs: q.get(1), limit, chomp })
+    })
 }
 fn gvar_get_rs(c: &mut Ctx) -> RV { crate::builtins::kernel::gvar_get(c, intern(b"$/")) }
 fn chomp_newline_width(b: &[u8], s: usize, e: usize) -> usize {
@@ -588,7 +593,7 @@ fn getline(c: &mut Ctx, slf: impl Rooted, arg: &GetlineArg) -> RV {
 fn set_last_line(c: &mut Ctx, v: Value) -> Result<(), Esc> { crate::builtins::kernel::gvar_set(c, intern(b"$_"), v)?; Ok(()) }
 cfa!(sio_gets, |c, a, _b| {
     let p = readable(c, a.recv().v(c))?;
-    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
+    let arg = prepare_getline_args(c, a)?;
     if arg.limit == 0 {
         if p.string == NIL { return Ok(NIL); }
         let e = enc_or_default(get_enc(c, &p));
@@ -605,7 +610,7 @@ cfa!(sio_readline, |c, a, _b| {
 cfa!(sio_each, |c, a, blk| {
     let p = readable(c, a.recv().v(c))?;
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
-    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
+    let arg = prepare_getline_args(c, a)?;
     if arg.limit == 0 { return arg_err(c, "invalid limit: 0 for each_line"); }
     // the separator String is parked: each line and the block allocate
     c.park(1, |c, q| {
@@ -617,7 +622,7 @@ cfa!(sio_each, |c, a, blk| {
 });
 cfa!(sio_readlines, |c, a, _b| {
     let p = readable(c, a.recv().v(c))?;
-    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
+    let arg = prepare_getline_args(c, a)?;
     if arg.limit == 0 { return arg_err(c, "invalid limit: 0 for readlines"); }
     // the separator String is parked first: the result Array and each line allocate
     c.park(1, |c, q| {

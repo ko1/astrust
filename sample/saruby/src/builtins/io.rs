@@ -2088,19 +2088,31 @@ cfa!(io_s_new, |c, a, blk| {
 /// Kernel#open: a file, "|command", or anything with #to_open.
 fn k_open(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    if !is_string(a[0]) && respond_to(c, a[0], intern(b"to_open"), true) {
-        let r = funcall_kw(c, a[0], intern(b"to_open"), &a[1..], std::ptr::null(), kw_given(c))?;
-        return if blk.is_null() { Ok(r) } else { yield1(c, blk, r) };
-    }
-    // rb_f_open: FilePathValue first (an Integer is not an fd here)
-    if !is_string(a[0]) { path_arg(c, a[0])?; }
-    open_with_block(c, c.vm().c_file.get(), a, blk)
+    // the arguments are copies: parked, and read again after each call that may collect
+    c.park(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        let rest = |q: &crate::gc::Park<'_>| -> Vec<Value> { (1..a.len()).map(|i| q.get(i)).collect() };
+        if !is_string(q.get(0)) && respond_to(c, q.get(0), intern(b"to_open"), true) {
+            let kw = kw_given(c);
+            let r = funcall_kw(c, q.get(0), intern(b"to_open"), &rest(&q), std::ptr::null(), kw)?;
+            return if blk.is_null() { Ok(r) } else { yield1(c, blk, r) };
+        }
+        // rb_f_open: FilePathValue first (an Integer is not an fd here)
+        if !is_string(q.get(0)) { path_arg(c, q.get(0))?; }
+        let all: Vec<Value> = (0..a.len()).map(|i| q.get(i)).collect();
+        open_with_block(c, c.vm().c_file.get(), &all, blk)
+    })
 }
 fn io_s_sysopen(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 3)?;
-    let p = path_arg(c, a[0])?;
-    let om = parse_mode(c, &a[1..], None)?;
-    Ok(Value::fix(sysopen(c, &p, &om)? as i64))
+    // the mode arguments are parked: converting the path may collect
+    c.park(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        let p = path_arg(c, q.get(0))?;
+        let rest: Vec<Value> = (1..a.len()).map(|i| q.get(i)).collect();
+        let om = parse_mode(c, &rest, None)?;
+        Ok(Value::fix(sysopen(c, &p, &om)? as i64))
+    })
 }
 cfa!(io_s_pipe, |c, a, blk| {
     let (np, has_kw) = kw_info(c, a);
@@ -2259,7 +2271,9 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     let ms = select_timeout(c, a.get(3))?;
     // q0 = the result [r, w, e]; q1 = the three lists; `who` keeps (list, index), re-read after the wait as
     // select_internal does (the IOs were in a Vec across to_io and the wait)
-    c.park(2, |c, q| {
+    // q2..q4 = the argument lists (the argument slice is a copy)
+    c.park(5, |c, q| {
+        for k in 0..3 { q.set(2 + k, a.get(k).copied().unwrap_or(NIL)); }
         let res = c.ary_new_from(&[NIL, NIL, NIL]);
         q.set(0, res);
         for k in 0..3 { let o = c.ary_new(); c.ary_mut(q.get(0))[k] = o; }
@@ -2270,7 +2284,7 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
         let mut who: Vec<(usize, usize)> = vec![];
         let mut ready_now = false;
         for k in 0..3 {
-            let Some(&l) = a.get(k) else { continue };
+            let l = q.get(2 + k);
             if l == NIL { continue; }
             if !is_array(l) { let cn = class_name_for_err(c, l); return type_err(c, format!("wrong argument type {} (expected Array)", cn)); }
             c.ary_mut(q.get(1))[k] = l;
@@ -2296,21 +2310,22 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     })
 }
 /// IO.read-style helpers: open path, run f, close.
-fn with_file<R>(c: &mut Ctx, klass: Value, path: Value, om: OpenMode, f: impl FnOnce(&mut Ctx, Value) -> Result<R, Esc>) -> Result<R, Esc> {
+fn with_file(c: &mut Ctx, klass: Value, path: Value, om: OpenMode, f: impl FnOnce(&mut Ctx, Value) -> RV) -> RV {
     let p = path_arg(c, path)?;
-    // the File in a slot (a park only under feature precise): setup, f and close may collect
-    crate::gc::result_slot(c, |c, q| {
+    // slot 0: the File; slot 1: f's result, or the saved raise value (closing may collect)
+    c.park(2, |c, q| {
         let fd = sysopen(c, &p, &om)?;
         let k = if klass == c.vm().c_io.get() { c.vm().c_file.get() } else { klass };
         let io = new_io(c, k, -1, p.as_bytes(), true, true);
-        q.set(io);
-        setup_io(c, io, fd, Some(&p), &om)?;
-        let r = f(c, crate::gc::kept(q, io));
-        let (ek, ev) = (c.esc, c.esc_val);
-        let cr = close_io(c, crate::gc::kept(q, io));
-        if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
+        q.set(0, io);
+        setup_io(c, q.get(0), fd, Some(&p), &om)?;
+        let r = f(c, q.get(0));
+        let ek = c.esc;
+        match r { Ok(v) => q.set(1, v), Err(_) => q.set(1, c.esc_val) }
+        let cr = close_io(c, q.get(0));
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(1); return r; }
         cr?;
-        r
+        Ok(q.get(1))
     })
 }
 /// A trailing Hash as the options (RB_SCAN_ARGS_LAST_HASH_KEYWORDS: open_args:).
@@ -2412,77 +2427,83 @@ cfa!(io_s_binwrite, |c, a, _b| io_s_write_impl(c, a, true));
 /// IO.copy_stream (copy_stream_body / copy_stream_fallback; files opened here are closed as by copy_stream_finalize).
 fn io_s_copy_stream(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 2, 4)?;
-    let len = match a.get(2) { Some(&l) if l != NIL => num_to_long(c, l)?, _ => -1 };
-    let off = match a.get(3) { Some(&o) if o != NIL => num_to_long(c, o)?, _ => -1 };
-    let mut opened = [NIL, NIL];
-    let r = copy_stream_body(c, a[0], a[1], len, off, &mut opened);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let mut cr = Ok(NIL);
-    for v in opened { if v != NIL { let x = close_io(c, v); if cr.is_ok() { cr = x; } } }
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
-    cr?;
-    r
+    // slots: 0 src, 1 dst, 2 src IO (nil: duck-typed), 3 dst IO, 4 buffer, 5 / 6 the files opened here,
+    // 7 the result or the saved raise value, 8 length, 9 offset (each read from its slot when its turn comes)
+    c.park(10, |c, q| {
+        q.set(0, a[0]); q.set(1, a[1]);
+        q.set(8, a.get(2).copied().unwrap_or(NIL)); q.set(9, a.get(3).copied().unwrap_or(NIL));
+        let len = if q.get(8) != NIL { num_to_long(c, q.get(8))? } else { -1 };
+        let off = if q.get(9) != NIL { num_to_long(c, q.get(9))? } else { -1 };
+        let r = copy_stream_body(c, &q, len, off);
+        let ek = c.esc;
+        match r { Ok(v) => q.set(7, v), Err(_) => q.set(7, c.esc_val) }
+        let mut cr = Ok(NIL);
+        for i in 5..7 { if q.get(i) != NIL { let x = close_io(c, q.get(i)); if cr.is_ok() { cr = x; } } }
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(7); return r; }
+        cr?;
+        Ok(q.get(7))
+    })
 }
-fn copy_stream_body(c: &mut Ctx, src: Value, dst: Value, mut len: i64, mut off: i64, opened: &mut [Value; 2]) -> RV {
+fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off: i64) -> RV {
     // an IO, a path or a to_path object is a stream (#to_io first); anything else is duck-typed
-    let side = |c: &mut Ctx, v: Value, w: bool, opened: &mut [Value; 2]| -> Result<Option<Value>, Esc> {
-        if !(is_io(c, v) || is_string(v) || respond_to(c, v, intern(b"to_path"), true)) { return Ok(None); }
-        let io = match check_io(c, v)? {
+    let side = |c: &mut Ctx, w: bool| -> Result<(), Esc> {
+        let v = q.get(w as usize);
+        if !(is_io(c, v) || is_string(v) || respond_to(c, v, intern(b"to_path"), true)) { return Ok(()); }
+        let io = match check_io(c, q.get(w as usize))? {
             Some(t) => t,
             None => {
-                let p = path_arg(c, v)?;
+                let p = path_arg(c, q.get(w as usize))?;
                 let om = OpenMode::new(if w { sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_NOCTTY } else { sys::O_NOCTTY }, true);
                 let fd = sysopen(c, &p, &om)?;
                 let io = new_io(c, c.vm().c_file.get(), fd, p.as_bytes(), !w, w);
-                opened[w as usize] = io;
+                q.set(5 + w as usize, io);
                 io
             }
         };
-        if w { check_open(c, io, true)?; } else { byte_readable(c, io)?; }
-        Ok(Some(io))
+        q.set(2 + w as usize, io);
+        if w { check_open(c, q.get(3), true)?; } else { byte_readable(c, q.get(2))?; }
+        Ok(())
     };
-    let s_io = side(c, src, false, opened)?;
-    let d_io = side(c, dst, true, opened)?;
-    if let Some(d) = d_io { io_binmode(c, d, &[], Blk::NONE)?; }
+    side(c, false)?;
+    side(c, true)?;
+    if q.get(3) != NIL { io_binmode(c, q.get(3), &[], Blk::NONE)?; }
     let mut total = 0i64;
-    if let Some(s) = s_io { if off < 0 {
-        let io = io_mut(c, s);
+    if q.get(2) != NIL && off < 0 {
+        let io = io_mut(c, q.get(2));
         let mut n = io.rbuf.len() - io.rpos;
         if n > 0 {
             if len >= 0 && (len as usize) < n { n = len as usize; }
             let b = io.rbuf[io.rpos..io.rpos + n].to_vec(); io.rpos += n;
             let sv = c.str_new_enc(&b, ENC_BINARY);
-            match d_io { Some(d) => { io_write(c, d, &[sv], Blk::NONE)?; } None => { funcall(c, dst, intern(b"write"), &[sv], std::ptr::null())?; } }
+            if q.get(3) != NIL { io_write(c, q.get(3), &[sv], Blk::NONE)?; } else { funcall(c, q.get(1), intern(b"write"), &[sv], std::ptr::null())?; }
             total += n as i64;
             if len >= 0 { len -= n as i64; }
         }
-    } }
-    if let Some(d) = d_io { let io = io_mut(c, d); if out_fd(io) == 1 { out_flush(); } if io_flush_one(io).is_some() { return err(c, c.vm().c_io_error.get(), "flush failed"); } }
+    }
+    if q.get(3) != NIL { let io = io_mut(c, q.get(3)); if out_fd(io) == 1 { out_flush(); } if io_flush_one(io).is_some() { return err(c, c.vm().c_io_error.get(), "flush failed"); } }
     if len == 0 { return Ok(Value::fix(total)); }
-    if s_io.is_none() && off >= 0 { return arg_err(c, "cannot specify src_offset for non-IO"); }
+    if q.get(2) == NIL && off >= 0 { return arg_err(c, "cannot specify src_offset for non-IO"); }
     // 16 KiB chunks; a duck-typed source gets readpartial(len, buf) or read(len, buf)
-    let partial = s_io.is_some() || respond_to(c, src, intern(b"readpartial"), true);
+    let partial = q.get(2) != NIL || respond_to(c, q.get(0), intern(b"readpartial"), true);
     let meth = intern(if partial { b"readpartial" } else { b"read" });
     let buf = c.str_new_enc(b"", ENC_BINARY);
+    q.set(4, buf);
     let rest0 = len;
     let mut rest = len;
     loop {
         // rest == 0 only (CRuby: a source that overshoots gets a negative length)
         let l = if rest0 < 0 { 16384 } else if rest == 0 { break } else { rest.min(16384) };
-        let r = match s_io {
-            Some(s) if off >= 0 => {
-                let fd = io_mut(c, s).fd;
-                let mut v = vec![0u8; l as usize];
-                let k = sys::pread(fd, &mut v, off);
-                if k < 0 { let (e, p) = (sys::errno(), spath_of(c, s)); return Err(raise_errno_at(c, e, "", &p)); }
-                if k == 0 { break; }
-                v.truncate(k as usize); off += k as i64;
-                c.rstring_mut(buf).set_bytes(v.into());
-                Ok(buf)
-            }
-            Some(s) => io_readpartial(c, s, &[Value::fix(l), buf], Blk::NONE),
-            None => funcall(c, src, meth, &[Value::fix(l), buf], std::ptr::null()),
-        };
+        let r = if q.get(2) != NIL && off >= 0 {
+            let fd = io_mut(c, q.get(2)).fd;
+            let mut v = vec![0u8; l as usize];
+            let k = sys::pread(fd, &mut v, off);
+            if k < 0 { let (e, p) = (sys::errno(), spath_of(c, q.get(2))); return Err(raise_errno_at(c, e, "", &p)); }
+            if k == 0 { break; }
+            v.truncate(k as usize); off += k as i64;
+            c.rstring_mut(q.get(4)).set_bytes(v.into());
+            Ok(q.get(4))
+        } else if q.get(2) != NIL { io_readpartial(c, q.get(2), &[Value::fix(l), q.get(4)], Blk::NONE) }
+        else { funcall(c, q.get(0), meth, &[Value::fix(l), q.get(4)], std::ptr::null()) };
         match r {
             Ok(v) => { if !partial && v == NIL { break; } }
             Err(e) => {
@@ -2491,12 +2512,13 @@ fn copy_stream_body(c: &mut Ctx, src: Value, dst: Value, mut len: i64, mut off: 
             }
         }
         // both streams: written directly (CRuby's nogvl copy does not call #write)
-        let w = match (s_io, d_io) { (Some(_), Some(d)) => io_write(c, d, &[buf], Blk::NONE)?, _ => funcall(c, d_io.unwrap_or(dst), intern(b"write"), &[buf], std::ptr::null())? };
+        let w = if q.get(2) != NIL && q.get(3) != NIL { io_write(c, q.get(3), &[q.get(4)], Blk::NONE)? }
+            else { let d = if q.get(3) != NIL { q.get(3) } else { q.get(1) }; funcall(c, d, intern(b"write"), &[q.get(4)], std::ptr::null())? };
         let w = num_to_long(c, w)?;
         total += w; rest -= w;
-        if !partial && c.str_bytes(buf).is_empty() { break; }
+        if !partial && c.str_bytes(q.get(4)).is_empty() { break; }
     }
-    if let Some(d) = d_io { let io = io_mut(c, d); if out_fd(io) == 1 { out_flush(); } io_flush_one(io); }
+    if q.get(3) != NIL { let io = io_mut(c, q.get(3)); if out_fd(io) == 1 { out_flush(); } io_flush_one(io); }
     Ok(Value::fix(total))
 }
 /// rb_io_check_io: `v` if an IO, else its #to_io (nil when it has none or answers nil).

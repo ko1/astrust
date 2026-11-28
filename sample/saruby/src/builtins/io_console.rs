@@ -451,6 +451,8 @@ fn s_console(c: &mut Ctx, klass: Value, a: &[Value], _b: Blk) -> RV {
         con = io::new_io(c, klass, fd, b"/dev/tty", true, true);
         if let Some(i) = c.data_mut::<RIo>(con) { i.sync = true; i.has_path = true; }
         ivar_set_raw(c, holder, console_sym(), con);
+        // re-read from the holder (its root): setting the ivar may collect
+        con = ivar_get(c, holder, console_sym());
     }
     if let Some(s) = sym { return funcall(c, con, intern(b"send"), &[&[s][..], &a[1..]].concat(), Blk::NONE); }
     Ok(con)

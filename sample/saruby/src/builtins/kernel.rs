@@ -416,6 +416,13 @@ fn k_sprintf(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
 
 /// Kernel#warn (warning.rb + rb_warn_m).
 fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
+    // the arguments are copies: parked first, and read from their slots at each use
+    c.park(args.len().max(1), |c, q| {
+        for (i, &a) in args.iter().enumerate() { q.set(i, a); }
+        k_warn_in(c, slf, args, &q)
+    })
+}
+fn k_warn_in(c: &mut Ctx, slf: Value, args: &[Value], q: &crate::gc::Park<'_>) -> RV {
     let (args, kw) = match kw_arg(c, args) { Some(h) => (&args[..args.len() - 1], Some(h)), None => (args, None) };
     let (mut uplevel, mut cat) = (NIL, NIL);
     if let Some(h) = kw {
@@ -442,10 +449,10 @@ fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
         if lev < 0 { return arg_err(c, format!("negative level ({})", lev)); }
         loc = Some(crate::vm::backtrace_locs_uplevel(c, 1 + lev as usize).and_then(|v| v.into_iter().next()));
     }
-    let single = args.len() == 1 && uplevel == NIL && is_string(args[0]) && c.str_bytes(args[0]).last() == Some(&b'\n');
-    let out = if single { c.str_bytes(args[0]).to_vec() } else {
+    let single = args.len() == 1 && uplevel == NIL && is_string(q.get(0)) && c.str_bytes(q.get(0)).last() == Some(&b'\n');
+    let out = if single { c.str_bytes(q.get(0)).to_vec() } else {
         let mut pre = match &loc { None => vec![], Some(None) => b"warning: ".to_vec(), Some(Some(l)) => format!("{}:{}: warning: ", l.file, l.line).into_bytes() };
-        pre.extend(puts_bytes(c, args)?);
+        for i in 0..args.len() { puts_one(c, q.get(i), &mut pre)?; }
         pre
     };
     if slf == c.vm().m_warning.get() { return stderr_write(c, &out).map(|_| NIL); }
