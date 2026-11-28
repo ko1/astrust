@@ -228,11 +228,13 @@ fn fmt_hex_float(f: f64, prec: Option<usize>, upper: bool, alt: bool) -> String 
 
 // ---- format ---------------------------------------------------------------------------------
 
-/// The format's arguments in a parked Array (`q`: 0 the arguments, 1 the caller's Array or nil, 2 the named-arguments
-/// Hash or nil, 3 the value being formatted): every conversion may collect.
+/// The format's arguments, parked (`q`: 0 nil, or an Array of them when there are more than ARGS_PARKED, 1 the caller's
+/// Array or nil, 2 the named-arguments Hash or nil, 3 the value being formatted, 4 the format, 5.. the arguments):
+/// every conversion may collect.
 struct Args<'p, 's> { q: &'p crate::gc::Park<'s>, n: usize, next: usize, posarg: i64 }
+const ARGS_PARKED: usize = 64;
 impl Args<'_, '_> {
-    fn get(&self, c: &Ctx, i: usize) -> Option<Value> { if i < self.n { Some(c.ary_get(self.q.get(0), i)) } else { None } }
+    fn get(&self, c: &Ctx, i: usize) -> Option<Value> { if i < self.n { Some(nth_arg(c, self.q, i)) } else { None } }
     /// format_args_check (4.0.10): String#%'s Array must not be resized while formatting.
     fn check(&self, c: &mut Ctx) -> Result<(), Esc> {
         if self.q.get(1) != NIL && c.ary_len(self.q.get(1)) != self.n { return err(c, c.vm().c_runtime_error.get(), "array modified during formatting"); }
@@ -260,7 +262,7 @@ impl Args<'_, '_> {
         self.posarg = -2;
         if self.q.get(2) != NIL { return Ok(self.q.get(2)); }
         if self.n != 1 { return arg_err(c, "one hash required"); }
-        let a = c.ary_get(self.q.get(0), 0);
+        let a = nth_arg(c, self.q, 0);
         let h = if is_hash(a) { a } else if a.is_heap() && respond_to(c, a, intern(b"to_hash"), true) { funcall(c, a, intern(b"to_hash"), &[], std::ptr::null())? } else { NIL };
         if !is_hash(h) { return arg_err(c, "one hash required"); }
         self.q.set(2, h);
@@ -297,21 +299,25 @@ fn float_arg(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
 pub fn format(c: &mut Ctx, fmtv: Value, args: &[Value]) -> RV { format_ary(c, fmtv, args, NIL) }
 /// rb_str_format_ary: `ary` (or nil) is the Array `args` were taken from.
 pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
-    // q4: the format String; the arguments copied into an Array (built before any collection)
-    c.park(5, |c, q| {
+    // the arguments in the park's own slots (no Array: sprintf allocates only its result); a long list in an Array
+    let n = args.len();
+    let k = if n > ARGS_PARKED { 0 } else { n };
+    c.park(5 + k, |c, q| {
         q.set(4, fmtv); q.set(1, ary);
-        q.set(0, c.ary_new_from(args));
-        format_parked(c, &q)
+        if k < n { q.set(0, c.ary_new_from(args)); } else { for (i, &v) in args.iter().enumerate() { q.set(5 + i, v); } }
+        format_parked(c, &q, n)
     })
 }
-fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>) -> RV {
+/// Argument i of a format, from its park.
+fn nth_arg(c: &Ctx, q: &crate::gc::Park<'_>, i: usize) -> Value { if q.get(0) != NIL { c.ary_get(q.get(0), i) } else { q.get(5 + i) } }
+fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>, n: usize) -> RV {
     use crate::builtins::encoding as en;
     let fmts = expect_str(c, q.get(4))?;
     let (fenc, fmt) = { let r = c.rstring(fmts); (r.enc(), r.b.to_vec()) };
     if !en::ascii_compat(fenc) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", en::enc_name(fenc))); }
     let mut out: Vec<u8> = Vec::with_capacity(fmt.len() + 16);
     let mut renc = fenc;
-    let mut st = Args { q, n: c.ary_len(q.get(0)), next: 0, posarg: 0 };
+    let mut st = Args { q, n, next: 0, posarg: 0 };
     let mut i = 0;
     while i < fmt.len() {
         let ch = fmt[i];
@@ -371,9 +377,11 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>) -> RV {
                             let d = crate::hash::hash_default_value(c, h, key)?;
                             if d == NIL {
                                 let m = c.str_new_enc(&[b"key", label, b" not found"].concat(), fenc);
+                                // the default ran Ruby code: the Hash read again from its slot (q2)
                                 let e2 = funcall(c, c.vm().c_key_error.get(), intern(b"new"), &[m], std::ptr::null())?;
-                                ivar_set_raw(c, e2, crate::symbol::s::key, key); ivar_set_raw(c, e2, crate::symbol::s::receiver, h);
-                                return Err(raise_exc(c, e2));
+                                q.set(3, e2);
+                                ivar_set_raw(c, q.get(3), crate::symbol::s::key, key); ivar_set_raw(c, q.get(3), crate::symbol::s::receiver, q.get(2));
+                                return Err(raise_exc(c, q.get(3)));
                             }
                             d
                         }
@@ -533,7 +541,7 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>) -> RV {
         }
     }
     st.check(c)?;
-    if st.posarg >= 0 && st.next < st.n && !(st.n == 1 && is_hash(c.ary_get(q.get(0), 0))) {
+    if st.posarg >= 0 && st.next < st.n && !(st.n == 1 && is_hash(nth_arg(c, q, 0))) {
         if c.vm().verbose.get() == TRUE {
             let loc = backtrace_lines(c, 0).first().map(|l| l.split(":in ").next().unwrap_or("").to_string()).unwrap_or_default();
             let m = c.str_new(format!("{}: warning: too many arguments for format string\n", loc).as_bytes());
