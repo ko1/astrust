@@ -104,7 +104,7 @@ pub fn check_array(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         if is_array(r) { return Ok(Some(r)); }
         if r == NIL { return Ok(None); }
         let cls = class_path(c, real_class_of(c, v));
-        return type_err(c, format!("can't convert {} to Array ({}#to_ary gives {})", cls, cls, class_path(c, real_class_of(c, r))));
+        return type_err(c, format!("can't convert {} into Array ({}#to_ary gives {})", cls, cls, class_path(c, real_class_of(c, r))));
     }
     Ok(None)
 }

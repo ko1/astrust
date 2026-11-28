@@ -403,7 +403,7 @@ fn event_of(c: &mut Ctx, v: impl Rooted) -> Result<u32, Esc> {
         let cn = crate::builtins::kernel::class_name_for_err(c, v.v(c));
         if !respond_to(c, v.v(c), intern(b"to_sym"), true) { return type_err(c, format!("no implicit conversion of {} into Symbol", cn)); }
         let r = funcall(c, v.v(c), intern(b"to_sym"), &[], std::ptr::null())?;
-        if !r.is_sym() { return type_err(c, format!("can't convert {} to Symbol ({}#to_sym gives {})", cn, cn, crate::builtins::kernel::class_name_for_err(c, r))); }
+        if !r.is_sym() { return type_err(c, format!("can't convert {} into Symbol ({}#to_sym gives {})", cn, cn, crate::builtins::kernel::class_name_for_err(c, r))); }
         r
     };
     let n = sym_str(s.as_sym());
