@@ -78,17 +78,3 @@ pub mod socket_consts;
 
 pub use boot::{alloc_data, boot, dup_data, inherits, lazy_const, lazy_consts};
 
-/// `f` (a cleanup that may allocate) runs while the pending raise (`esc` / `esc_val`) and the result `r` of the
-/// guarded code sit in slots; afterwards `r` is returned read from its slot, and when `r` is an Err its raise
-/// state is put back, unless `f` failed too and `r_wins` is false (the later error then stands).  The copies a
-/// Rust local would hold go stale when `f` collects.  `f` is given the guarded code's value (the result, or the
-/// raised exception) as it is when `f` starts.
-pub fn after_cleanup<T>(c: &mut crate::vm::Ctx, r: crate::vm::RV, r_wins: bool, f: impl FnOnce(&mut crate::vm::Ctx, crate::value::Value) -> Result<T, crate::vm::Esc>) -> (crate::vm::RV, Result<T, crate::vm::Esc>) {
-    let ek = c.esc;
-    c.park_low(1, |c, q| {
-        q.set(0, match &r { Ok(v) => *v, Err(_) => c.esc_val });
-        let t = f(c, q.get(0));
-        let r = match r { Ok(_) => Ok(q.get(0)), Err(e) => { if r_wins || t.is_ok() { c.esc = ek; c.esc_val = q.get(0); } Err(e) } };
-        (r, t)
-    })
-}

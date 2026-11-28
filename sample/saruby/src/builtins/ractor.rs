@@ -572,7 +572,7 @@ fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
         q.set(0, r);
         let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
         let failed = res.is_err();
-        crate::builtins::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
+        crate::vm::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
     })
 }
 /// ractor_notify_exit: ports close, monitors hear :exited / :aborted.

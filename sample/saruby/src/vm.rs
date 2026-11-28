@@ -1609,25 +1609,42 @@ pub fn user_set_backtrace(c: &Ctx, e: Value) -> bool {
         None => false,
     }
 }
-/// setup_exception's set_backtrace call: the Locations stay, a failure inside is dropped.
-/// The escape state saved by with_esc_saved: its Values (esc_val, esc_tag_v, errinfo) in park slots.
+/// The escape state saved by with_esc_saved: its Values (esc_val, esc_tag_v, errinfo) in park slots, and one
+/// slot for the caller (keep / kept).
 pub struct EscSaved<'p, 's> { q: &'p crate::gc::Park<'s>, kind: EscKind, tag: u64 }
 impl EscSaved<'_, '_> {
     /// Put the saved esc / esc_val / esc_tag / esc_tag_v / errinfo back, read from their slots.
     pub fn restore(&self, c: &mut Ctx) { c.esc = self.kind; c.esc_val = self.q.get(0); c.esc_tag = self.tag; c.esc_tag_v = self.q.get(1); c.errinfo = self.q.get(2); }
     pub fn kind(&self) -> EscKind { self.kind }
     pub fn val(&self) -> Value { self.q.get(0) }
+    /// A Value of the caller's held across `f` (read back with kept).
+    pub fn keep(&self, v: Value) { self.q.set(3, v) }
+    pub fn kept(&self) -> Value { self.q.get(3) }
 }
 /// Save the escape state for `f`, which may run Ruby code and collect, and restore it with `s.restore(c)`:
-/// a tuple copy of c.esc_val / esc_tag_v / errinfo would be stale after the collection.
+/// a tuple copy of c.esc_val / esc_tag_v / errinfo would be stale after the collection.  The one helper for
+/// this; after_cleanup is its ensure-shaped form.
 pub fn with_esc_saved<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &EscSaved) -> R) -> R {
-    c.park_low(3, |c, q| {
+    c.park_low(4, |c, q| {
         q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo);
         let s = EscSaved { q: &q, kind: c.esc, tag: c.esc_tag };
         f(c, &s)
     })
 }
+/// `f` (a cleanup that may allocate) runs while the escape state and the result `r` of the guarded code sit in
+/// slots (with_esc_saved); afterwards `r` is returned read from its slot, and when `r` is an Err its escape state
+/// is put back, unless `f` failed too and `r_wins` is false (the later error then stands).  `f` is given the
+/// guarded code's value (the result, or the raised exception) as it is when `f` starts.
+pub fn after_cleanup<T>(c: &mut Ctx, r: RV, r_wins: bool, f: impl FnOnce(&mut Ctx, Value) -> Result<T, Esc>) -> (RV, Result<T, Esc>) {
+    with_esc_saved(c, |c, sv| {
+        sv.keep(match &r { Ok(v) => *v, Err(_) => sv.val() });
+        let t = f(c, sv.kept());
+        let r = match r { Ok(_) => Ok(sv.kept()), Err(e) => { if r_wins || t.is_ok() { sv.restore(c); } Err(e) } };
+        (r, t)
+    })
+}
 
+/// setup_exception's set_backtrace call: the Locations stay, a failure inside is dropped.
 // the exception parked (locs / lines and the call allocate)
 #[cold]
 #[inline(never)]
