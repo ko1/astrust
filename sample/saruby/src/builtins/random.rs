@@ -14,6 +14,8 @@ use crate::object::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::{Args, Fixed, Rooted};
+use crate::{cfa, cfa_pairs};
 
 const N: usize = 624;
 const M: usize = 397;
@@ -140,28 +142,29 @@ fn rand_init_default(c: &mut Ctx, mt: &mut Mt) -> Value {
 
 // ---- draws (rnd = Some(generator) or None for a duck-typed object using #bytes) ------------
 
-fn obj_bytes(c: &mut Ctx, ob: Value, n: usize) -> Result<Vec<u8>, Esc> {
-    let v = funcall_public(c, ob, intern(b"bytes"), &[Value::fix(n as i64)], std::ptr::null())?;
+fn obj_bytes(c: &mut Ctx, ob: impl Rooted, n: usize) -> Result<Vec<u8>, Esc> {
+    let v = funcall_public(c, ob.v(c), intern(b"bytes"), &[Value::fix(n as i64)], std::ptr::null())?;
     if !is_string(v) { return type_err(c, format!("wrong argument type {} (expected String)", class_name_for_err(c, v))); }
     let b = c.str_bytes(v).to_vec();
     if b.len() < n { return err(c, c.vm().c_range_error.get(), format!("random data too short {}", b.len())); }
     if b.len() > n { return err(c, c.vm().c_range_error.get(), format!("random data too long {}", b.len())); }
     Ok(b)
 }
-fn int32(c: &mut Ctx, ob: Value, rnd: Option<Value>) -> Result<u32, Esc> {
-    match rnd { Some(r) => Ok(rr(c, r).mt.genrand_int32()), None => { let b = obj_bytes(c, ob, 4)?; Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) } }
+// the generator is looked up from `ob` at each draw (get_rnd): a Value kept across #bytes / allocations would go stale
+fn int32(c: &mut Ctx, ob: impl Rooted) -> Result<u32, Esc> {
+    match get_rnd(c, ob.v(c)) { Some(r) => Ok(rr(c, r).mt.genrand_int32()), None => { let b = obj_bytes(c, ob, 4)?; Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) } }
 }
-fn random_real(c: &mut Ctx, ob: Value, rnd: Option<Value>, excl: bool) -> Result<f64, Esc> {
-    let (a, b) = match rnd {
+fn random_real(c: &mut Ctx, ob: impl Rooted, excl: bool) -> Result<f64, Esc> {
+    let (a, b) = match get_rnd(c, ob.v(c)) {
         Some(r) => { let m = &mut rr(c, r).mt; (m.genrand_int32(), m.genrand_int32()) }
         None => { let x = obj_bytes(c, ob, 8)?; (u32::from_le_bytes([x[0], x[1], x[2], x[3]]), u32::from_le_bytes([x[4], x[5], x[6], x[7]])) }
     };
     Ok(if excl { pair_to_real_excl(a, b) } else { pair_to_real_incl(a, b) })
 }
 fn make_mask(mut x: u64) -> u64 { x |= x >> 1; x |= x >> 2; x |= x >> 4; x |= x >> 8; x |= x >> 16; x |= x >> 32; x }
-fn limited_rand(c: &mut Ctx, ob: Value, rnd: Option<Value>, limit: u64) -> Result<u64, Esc> {
+fn limited_rand(c: &mut Ctx, ob: impl Rooted, limit: u64) -> Result<u64, Esc> {
     if limit == 0 { return Ok(0); }
-    if rnd.is_none() {
+    let Some(r) = get_rnd(c, ob.v(c)) else {
         let w = 64 - limit.leading_zeros();
         let n = if w > 32 { 8 } else { 4 };
         let mask = if w >= 64 { u64::MAX } else { !(u64::MAX << w) };
@@ -177,8 +180,8 @@ fn limited_rand(c: &mut Ctx, ob: Value, rnd: Option<Value>, limit: u64) -> Resul
             bits = if w >= 64 { 0 } else { bits >> w }; rest = if w >= 64 { 0 } else { rest >> w };
             if val <= limit { return Ok(val); }
         }
-    }
-    Ok(limited_rand_mt(&mut rr(c, rnd.unwrap()).mt, limit))
+    };
+    Ok(limited_rand_mt(&mut rr(c, r).mt, limit))
 }
 fn limited_rand_mt(mt: &mut Mt, limit: u64) -> u64 {
     if limit == 0 { return 0; }
@@ -198,10 +201,10 @@ fn limited_rand_mt(mt: &mut Mt, limit: u64) -> u64 {
     }
     loop { let v = mt.genrand_int32() as u64 & mask; if v <= limit { return v; } }
 }
-fn limited_big_rand(c: &mut Ctx, ob: Value, rnd: Option<Value>, limit: &BigInt) -> RV {
+fn limited_big_rand(c: &mut Ctx, ob: impl Rooted, limit: &BigInt) -> RV {
     let lim = &limit.mag;
     let len = lim.len();
-    if rnd.is_none() {
+    if get_rnd(c, ob.v(c)).is_none() {
         // MS-word-first draws from #bytes
         let nlz = lim[len - 1].leading_zeros();
         let mask = u32::MAX >> nlz;
@@ -223,7 +226,7 @@ fn limited_big_rand(c: &mut Ctx, ob: Value, rnd: Option<Value>, limit: &BigInt) 
             mask = if mask != 0 { u32::MAX } else { make_mask(l as u64) as u32 };
             let mut r = 0;
             if mask != 0 {
-                r = int32(c, ob, rnd)? & mask;
+                r = int32(c, ob)? & mask;
                 if boundary { if l < r { continue 'retry; } if r < l { boundary = false; } }
             }
             out[i] = r;
@@ -244,12 +247,12 @@ pub fn ulong_limited(c: &mut Ctx, ob: Value, limit: u64) -> Result<u64, Esc> {
     Ok(r as u64)
 }
 
-fn rand_int(c: &mut Ctx, ob: Value, rnd: Option<Value>, vmax: Value, restrictive: bool) -> Result<Option<Value>, Esc> {
+fn rand_int(c: &mut Ctx, ob: impl Rooted, vmax: Value, restrictive: bool) -> Result<Option<Value>, Esc> {
     if vmax.is_fixnum() {
         let mut max = vmax.as_fix();
         if max == 0 { return Ok(None); }
         if max < 0 { if restrictive { return Ok(None); } max = -max; }
-        let r = limited_rand(c, ob, rnd, (max - 1) as u64)?;
+        let r = limited_rand(c, ob, (max - 1) as u64)?;
         return Ok(Some(c.int_from_i128(r as i128)));
     }
     let mut b = c.to_big(vmax);
@@ -258,10 +261,10 @@ fn rand_int(c: &mut Ctx, ob: Value, rnd: Option<Value>, vmax: Value, restrictive
     let b = b.sub(&BigInt::from_i64(1));
     if let Some(m) = b.to_i64() { if Value::fixable(m) {
         if m == -1 { return Ok(None); }
-        let r = limited_rand(c, ob, rnd, m as u64)?;
+        let r = limited_rand(c, ob, m as u64)?;
         return Ok(Some(c.int_from_i128(r as i128)));
     } }
-    Ok(Some(limited_big_rand(c, ob, rnd, &b)?))
+    Ok(Some(limited_big_rand(c, ob, &b)?))
 }
 
 fn domain_error<T>(c: &mut Ctx) -> Result<T, Esc> {
@@ -290,20 +293,22 @@ fn check_to_float(c: &mut Ctx, v: Value) -> Result<Option<f64>, Esc> {
 
 enum Draw { Val(Value), False }
 
-fn rand_range(c: &mut Ctx, ob: Value, rnd: Option<Value>, range: Value) -> Result<Draw, Esc> {
-    if !is_range(range) { return Ok(Draw::False); }
-    let (beg, end, excl) = c.range(range);
+fn rand_range(c: &mut Ctx, ob: impl Rooted, range: impl Rooted) -> Result<Draw, Esc> {
+    if !is_range(range.v(c)) { return Ok(Draw::False); }
+    let (beg, end, excl) = c.range(range.v(c));
+    // slots: begin, end, end - begin, the draw
+    c.park(4, |c, q| {
+    q.set(0, beg); q.set(1, end);
     if beg == NIL || end == NIL { return domain_error(c); }
-    if !respond_to(c, end, s::minus, true) { return Ok(Draw::False); }
-    let vmax = funcall(c, end, s::minus, &[beg], std::ptr::null())?;
-    let mut v = NIL;
-    let iv = if is_float(vmax) { None } else { check_to_int(c, vmax)? };
+    if !respond_to(c, q.get(1), s::minus, true) { return Ok(Draw::False); }
+    q.set(2, funcall(c, q.get(1), s::minus, &[q.get(0)], std::ptr::null())?);
+    let iv = if is_float(q.get(2)) { None } else { check_to_int(c, q.get(2))? };
     if let Some(vm_) = iv {
         let mut vmax = vm_; let mut excl = excl;
         loop {
             if vmax.is_fixnum() {
                 let max = vmax.as_fix() - excl as i64;
-                if max >= 0 { let r = limited_rand(c, ob, rnd, max as u64)?; v = c.int_from_i128(r as i128); }
+                if max >= 0 { let r = limited_rand(c, ob, max as u64)?; q.set(3, c.int_from_i128(r as i128)); }
                 break;
             }
             let b = c.to_big(vmax);
@@ -311,188 +316,194 @@ fn rand_range(c: &mut Ctx, ob: Value, rnd: Option<Value>, range: Value) -> Resul
                 let b = if excl { b.sub(&BigInt::from_i64(1)) } else { b };
                 let bv = c.big_to_value(b.clone());
                 if bv.is_fixnum() { vmax = bv; excl = false; continue; }
-                v = limited_big_rand(c, ob, rnd, &b)?;
+                q.set(3, limited_big_rand(c, ob, &b)?);
             }
             break;
         }
-    } else if let Some(mut max) = check_to_float(c, vmax)? {
+    } else if let Some(mut max) = check_to_float(c, q.get(2))? {
         let (mut scale, mut mid) = (1.0, 0.5);
         if max.is_infinite() {
-            let bf = match check_to_float(c, beg)? { Some(f) => f, None => return type_err(c, "can't convert into Float") };
-            let ef = match check_to_float(c, end)? { Some(f) => f, None => return type_err(c, "can't convert into Float") };
+            let bf = match check_to_float(c, q.get(0))? { Some(f) => f, None => return type_err(c, "can't convert into Float") };
+            let ef = match check_to_float(c, q.get(1))? { Some(f) => f, None => return type_err(c, "can't convert into Float") };
             let min = float_value(c, bf)? / 2.0;
             max = float_value(c, ef)? / 2.0;
             scale = 2.0; mid = max + min; max -= min;
         } else if max.is_nan() { return domain_error(c); }
         if max > 0.0 {
-            let r = random_real(c, ob, rnd, excl)?;
+            let r = random_real(c, ob, excl)?;
             if scale > 1.0 { return Ok(Draw::Val(c.float_new((r - 0.5) * max * scale + mid))); }
-            v = c.float_new(r * max);
-        } else if max == 0.0 && !excl { v = c.float_new(0.0); }
+            q.set(3, c.float_new(r * max));
+        } else if max == 0.0 && !excl { q.set(3, c.float_new(0.0)); }
     }
-    if beg.is_fixnum() && v.is_fixnum() { return Ok(Draw::Val(c.int_from_i64(beg.as_fix() + v.as_fix()))); }
-    if v == NIL { return Ok(Draw::Val(NIL)); }
-    if is_bignum(v) { return Ok(Draw::Val(funcall(c, v, s::plus, &[beg], std::ptr::null())?)); }
-    if is_float(v) { if let Some(f) = check_to_float(c, beg)? { return Ok(Draw::Val(c.float_new(float_val(v) + f))); } }
-    Ok(Draw::Val(funcall(c, beg, s::plus, &[v], std::ptr::null())?))
+    if q.get(0).is_fixnum() && q.get(3).is_fixnum() { return Ok(Draw::Val(c.int_from_i64(q.get(0).as_fix() + q.get(3).as_fix()))); }
+    if q.get(3) == NIL { return Ok(Draw::Val(NIL)); }
+    if is_bignum(q.get(3)) { return Ok(Draw::Val(funcall(c, q.get(3), s::plus, &[q.get(0)], std::ptr::null())?)); }
+    if is_float(q.get(3)) { if let Some(f) = check_to_float(c, q.get(0))? { return Ok(Draw::Val(c.float_new(float_val(q.get(3)) + f))); } }
+    Ok(Draw::Val(funcall(c, q.get(0), s::plus, &[q.get(3)], std::ptr::null())?))
+    })
 }
 
-fn rand_random(c: &mut Ctx, ob: Value, rnd: Option<Value>, a: &[Value]) -> Result<Draw, Esc> {
-    check_argc(c, a, 0, 1)?;
-    if a.is_empty() { let r = random_real(c, ob, rnd, true)?; return Ok(Draw::Val(c.float_new(r))); }
-    let vmax = a[0];
-    if vmax == NIL { return Ok(Draw::Val(NIL)); }
-    if !is_float(vmax) {
-        if let Some(v) = check_to_int(c, vmax)? { return Ok(Draw::Val(rand_int(c, ob, rnd, v, true)?.unwrap_or(NIL))); }
+fn rand_random(c: &mut Ctx, ob: impl Rooted, a: Args) -> Result<Draw, Esc> {
+    a.check_argc(c, 0, 1)?;
+    if a.is_empty() { let r = random_real(c, ob, true)?; return Ok(Draw::Val(c.float_new(r))); }
+    let vmax = a.arg(0);
+    if vmax.v(c) == NIL { return Ok(Draw::Val(NIL)); }
+    if !is_float(vmax.v(c)) {
+        if let Some(v) = check_to_int(c, vmax.v(c))? { return Ok(Draw::Val(rand_int(c, ob, v, true)?.unwrap_or(NIL))); }
     }
-    if let Some(f) = check_to_float(c, vmax)? {
+    if let Some(f) = check_to_float(c, vmax.v(c))? {
         let max = float_value(c, f)?;
         if max < 0.0 { return Ok(Draw::Val(NIL)); }
-        let mut r = random_real(c, ob, rnd, true)?;
+        let mut r = random_real(c, ob, true)?;
         if max > 0.0 { r *= max; }
         return Ok(Draw::Val(c.float_new(r)));
     }
-    rand_range(c, ob, rnd, vmax)
+    rand_range(c, ob, vmax)
 }
 fn invalid_argument<T>(c: &mut Ctx, v: Value) -> Result<T, Esc> {
     let s = funcall(c, v, s::to_s, &[], std::ptr::null())?;
     let st = if is_string(s) { String::from_utf8_lossy(c.str_bytes(s)).into_owned() } else { String::new() };
     arg_err(c, format!("invalid argument - {}", st))
 }
-fn check_random_number(c: &mut Ctx, d: Draw, a: &[Value]) -> RV {
+fn check_random_number(c: &mut Ctx, d: Draw, a: Args) -> RV {
     match d {
-        Draw::False => { crate::builtins::numeric_methods::num_to_long(c, a[0])?; Ok(NIL) }
-        Draw::Val(v) if v == NIL => invalid_argument(c, a.first().copied().unwrap_or(NIL)),
+        Draw::False => { crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?; Ok(NIL) }
+        Draw::Val(v) if v == NIL => invalid_argument(c, a.get(0).map_or(NIL, |x| x.v(c))),
         Draw::Val(v) => Ok(v),
     }
 }
 
-fn r_rand(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let rnd = get_rnd(c, s);
-    let d = rand_random(c, s, rnd, a)?;
+cfa!(r_rand, |c, a, _b| {
+    let d = rand_random(c, a.recv(), a)?;
     check_random_number(c, d, a)
-}
-fn r_random_number(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let rnd = get_rnd(c, s);
-    match rand_random(c, s, rnd, a)? {
-        Draw::Val(v) if v == NIL => { let r = random_real(c, s, rnd, true)?; Ok(c.float_new(r)) }
+});
+cfa!(r_random_number, |c, a, _b| {
+    match rand_random(c, a.recv(), a)? {
+        Draw::Val(v) if v == NIL => { let r = random_real(c, a.recv(), true)?; Ok(c.float_new(r)) }
         Draw::Val(v) => Ok(v),
-        Draw::False => invalid_argument(c, a[0]),
+        Draw::False => invalid_argument(c, a.arg(0).v(c)),
     }
-}
+});
 /// Kernel#rand
-pub fn rand_value(c: &mut Ctx, vmax: Value) -> RV {
-    let rnd = Some(default_rnd(c));
-    if vmax != NIL {
-        if let Draw::Val(v) = rand_range(c, NIL, rnd, vmax)? { return Ok(v); }
-        let vi = if is_float(vmax) {
-            let f = float_val(vmax);
+pub fn rand_value(c: &mut Ctx, vmax: Value) -> RV { crate::args::rooted(c, vmax, |c, vx| rand_value_r(c, vx)) }
+fn rand_value_r(c: &mut Ctx, vmax: impl Rooted) -> RV {
+    let ob = Fixed::imm(NIL);
+    if vmax.v(c) != NIL {
+        if let Draw::Val(v) = rand_range(c, ob, vmax)? { return Ok(v); }
+        let vi = if is_float(vmax.v(c)) {
+            let f = float_val(vmax.v(c));
             if !f.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
             crate::builtins::numeric_methods::f64_to_int(c, f)
-        } else { crate::builtins::numeric_methods::to_integer(c, vmax)? };
-        if vi != Value::fix(0) { if let Some(v) = rand_int(c, NIL, rnd, vi, false)? { return Ok(v); } }
+        } else { crate::builtins::numeric_methods::to_integer(c, vmax.v(c))? };
+        if vi != Value::fix(0) { if let Some(v) = rand_int(c, ob, vi, false)? { return Ok(v); } }
     }
-    let r = random_real(c, NIL, rnd, true)?;
+    let r = random_real(c, ob, true)?;
     Ok(c.float_new(r))
 }
-fn k_rand(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; rand_value(c, a.first().copied().unwrap_or(NIL)) }
-fn k_srand(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let seed = if a.is_empty() { make_seed_value(c, fill_random_words(4)) } else { crate::builtins::numeric_methods::to_integer(c, a[0])? };
+cfa!(k_rand, |c, a, _b| { a.check_argc(c, 0, 1)?; match a.get(0) { Some(x) => rand_value_r(c, x), None => rand_value_r(c, Fixed::imm(NIL)) } });
+cfa!(k_srand, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let seed = if a.is_empty() { make_seed_value(c, fill_random_words(4)) } else { crate::builtins::numeric_methods::to_integer(c, a.arg(0).v(c))? };
     let d = default_rnd(c);
     let old = rr(c, d).seed;
     rand_init(c, d, seed);
     rr(c, d).seed = seed;
     Ok(old)
-}
+});
 
-fn bytes_of(c: &mut Ctx, r: Value, n: Value) -> RV {
-    let n = crate::builtins::numeric_methods::num_to_long(c, n)?;
+fn bytes_of(c: &mut Ctx, ob: impl Rooted, n: impl Rooted) -> RV {
+    let n = crate::builtins::numeric_methods::num_to_long(c, n.v(c))?;
     if n < 0 { return arg_err(c, format!("negative string size (or size too big)")); }
     let mut out = Vec::new();
     if n == i64::MAX { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); }
     if out.try_reserve_exact(n as usize).is_err() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
+    let r = get_rnd(c, ob.v(c)).expect("a Random");
     let mt = &mut rr(c, r).mt;
     let mut left = n as usize;
     while left > 0 { let mut x = mt.genrand_int32(); for _ in 0..left.min(4) { out.push(x as u8); x >>= 8; } left -= left.min(4); }
     Ok(c.str_from_vec_enc(out, ENC_BINARY))
 }
-fn r_bytes(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let Some(r) = get_rnd(c, s) else { return type_err(c, "wrong argument type") };
-    bytes_of(c, r, a[0])
-}
-fn r_init(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if is_frozen(s) { let ins = inspect_str(c, s)?; return err(c, c.vm().c_frozen_error.get(), format!("can't modify frozen Random: {}", ins)); }
-    if c.data::<RRandom>(s).is_none() { return type_err(c, "undefined random interface") }
+cfa!(r_bytes, |c, a, _b| {
+    if get_rnd(c, a.recv().v(c)).is_none() { return type_err(c, "wrong argument type"); }
+    bytes_of(c, a.recv(), a.arg(0))
+});
+cfa!(r_init, |c, a, _b| {
+    let s = a.recv();
+    a.check_argc(c, 0, 1)?;
+    if is_frozen(s.v(c)) { let ins = inspect_str(c, s.v(c))?; return err(c, c.vm().c_frozen_error.get(), format!("can't modify frozen Random: {}", ins)); }
+    if c.data::<RRandom>(s.v(c)).is_none() { return type_err(c, "undefined random interface") }
     if a.is_empty() {
         let mut mt = Mt::new(); let sd = rand_init_default(c, &mut mt);
-        let r = rr(c, s); r.mt = mt; r.seed = sd;
+        let r = rr(c, s.v(c)); r.mt = mt; r.seed = sd;
     } else {
-        let sd = crate::builtins::numeric_methods::to_integer(c, a[0])?;
+        let sd = crate::builtins::numeric_methods::to_integer(c, a.arg(0).v(c))?;
         // to_int may have run Ruby code: check the receiver again
-        if c.data::<RRandom>(s).is_none() { return type_err(c, "undefined random interface") }
-        rand_init(c, s, sd); rr(c, s).seed = sd;
+        if c.data::<RRandom>(s.v(c)).is_none() { return type_err(c, "undefined random interface") }
+        rand_init(c, s.v(c), sd); rr(c, s.v(c)).seed = sd;
     }
-    Ok(s)
-}
-fn r_seed(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.data::<RRandom>(s).map(|r| r.seed).unwrap_or(NIL)) }
-fn r_eq(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
+    Ok(s.v(c))
+});
+cfa!(r_seed, |c, a, _b| Ok(c.data::<RRandom>(a.recv().v(c)).map(|r| r.seed).unwrap_or(NIL)));
+cfa!(r_eq, |c, a, _b| {
+    let (s, o) = (a.recv().v(c), a.arg(0).v(c));
     if real_class_of(c, s) != real_class_of(c, o) { return Ok(FALSE); }
     let (Some(x), Some(y)) = (c.data::<RRandom>(s), c.data::<RRandom>(o)) else { return Ok(FALSE) };
     if x.mt.state != y.mt.state || x.mt.next != y.mt.next || x.mt.left != y.mt.left { return Ok(FALSE); }
     Ok(Value::bool(icmp_eq(c, x.seed, y.seed)))
-}
+});
 fn icmp_eq(c: &Ctx, a: Value, b: Value) -> bool { is_integer(a) && is_integer(b) && c.to_big(a) == c.to_big(b) }
-fn r_init_copy(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if let Some((r, others)) = c.data_mut_and::<RRandom>(s) {
-        if let Some(o) = others.data::<RRandom>(a[0]) { r.mt = o.mt.clone(); r.seed = o.seed; }
+cfa!(r_init_copy, |c, a, _b| {
+    let (sv, ov) = (a.recv().v(c), a.arg(0).v(c));
+    if let Some((r, others)) = c.data_mut_and::<RRandom>(sv) {
+        if let Some(o) = others.data::<RRandom>(ov) { r.mt = o.mt.clone(); r.seed = o.seed; }
     }
-    Ok(s)
-}
-fn r_state(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let w = rr(c, s).mt.state.to_vec();
+    Ok(a.recv().v(c))
+});
+cfa!(r_state, |c, a, _b| {
+    let w = rr(c, a.recv().v(c)).mt.state.to_vec();
     Ok(c.big_to_value(BigInt::from_words(false, &w)))
-}
-fn r_left(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(rr(c, s).mt.left as i64)) }
-/// rand_mt_dump: [state, left, seed]
-fn r_mdump(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
-    let st = r_state(c, s, &[], b)?;
-    let l = r_left(c, s, &[], b)?;
-    let sd = rr(c, s).seed;
+});
+cfa!(r_left, |c, a, _b| Ok(Value::fix(rr(c, a.recv().v(c)).mt.left as i64)));
+// rand_mt_dump: [state, left, seed]
+cfa!(r_mdump, |c, a, b| {
+    let st = r_state(c, a.recv().v(c), &[], b)?;
+    let l = r_left(c, a.recv().v(c), &[], b)?;
+    let sd = rr(c, a.recv().v(c)).seed;
     Ok(c.ary_from_vec(vec![st, l, sd]))
-}
-fn r_mload(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let d = a[0];
-    check_frozen(c, s)?;
-    if !is_array(d) { return type_err(c, format!("wrong argument type {} (expected Array)", class_name_for_err(c, d))); }
-    let n = c.ary_len(d);
+});
+cfa!(r_mload, |c, a, _b| {
+    let (s, d) = (a.recv(), a.arg(0));
+    check_frozen(c, s.v(c))?;
+    if !is_array(d.v(c)) { return type_err(c, format!("wrong argument type {} (expected Array)", class_name_for_err(c, d.v(c)))); }
+    let n = c.ary_len(d.v(c));
     if !(1..=3).contains(&n) { return arg_err(c, "wrong dump data"); }
-    let state = c.ary_get(d, 0);
-    let left = if n >= 2 { c.ary_get(d, 1) } else { Value::fix(1) };
-    let seed = if n >= 3 { c.ary_get(d, 2) } else { Value::fix(0) };
+    let state = c.ary_get(d.v(c), 0);
+    let left = if n >= 2 { c.ary_get(d.v(c), 1) } else { Value::fix(1) };
+    // the seed is read up front (as CRuby does) and parked across num_to_long / to_int
+    c.park(1, |c, q| {
+    q.set(0, if n >= 3 { c.ary_get(d.v(c), 2) } else { Value::fix(0) });
     let big = c.to_big(state);
     let x = crate::builtins::numeric_methods::num_to_long(c, left)?;
     if !(0..=N as i64).contains(&x) { return arg_err(c, "wrong value"); }
-    let seed = check_to_int(c, seed)?.unwrap_or(Value::fix(0));
-    let r = rr(c, s);
+    let seed = check_to_int(c, q.get(0))?.unwrap_or(Value::fix(0));
+    let r = rr(c, s.v(c));
     for (i, w) in r.mt.state.iter_mut().enumerate() { *w = big.mag.get(i).copied().unwrap_or(0); }
     r.mt.left = x as i32;
     r.mt.next = N - x as usize + 1;
     r.seed = seed;
-    Ok(s)
-}
-fn s_new_seed(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(make_seed_value(c, fill_random_words(4))) }
-fn s_seed(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let d = default_rnd(c); Ok(rr(c, d).seed) }
-fn s_bytes(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { bytes_of(c, default_rnd(c), a[0]) }
-fn s_urandom(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = crate::builtins::numeric_methods::num_to_long(c, a[0])?;
+    Ok(s.v(c))
+    })
+});
+cfa!(s_new_seed, |c, a, _b| Ok(make_seed_value(c, fill_random_words(4))));
+cfa!(s_seed, |c, a, _b| { let d = default_rnd(c); Ok(rr(c, d).seed) });
+cfa!(s_bytes, |c, a, _b| bytes_of(c, Fixed::imm(NIL), a.arg(0)));
+cfa!(s_urandom, |c, a, _b| {
+    let n = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative string size (or size too big)"); }
     let w = fill_random_words((n as usize + 3) / 4);
     let b: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).take(n as usize).collect();
     Ok(c.str_from_vec_enc(b, ENC_BINARY))
-}
+});
 
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, c.vm().c_random.get()) {
@@ -511,6 +522,7 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 
 /// Boot: defines Random; returns (Random, the default generator).
 pub fn init(c: &mut Ctx) -> (Value, Value) {
+    cfa_pairs!(r_rand, r_random_number, k_rand, k_srand, r_bytes, r_init, r_seed, r_eq, r_init_copy, r_state, r_left, r_mdump, r_mload, s_new_seed, s_seed, s_bytes, s_urandom);
     let vmr = c.vm();
     let base = new_class(c, vmr.c_object.get());
     class_set_alloc(c, base, AllocKind::None);
@@ -549,6 +561,7 @@ pub fn init(c: &mut Ctx) -> (Value, Value) {
     // top word > 1: at least 2**96, a bignum
     let sd = c.alloc(vmr.c_integer.get(), Body::Bignum(Box::new(BigInt::from_words(false, &w))));
     crate::heap::obj_set_flags(sd, FL_FROZEN);
-    let d = c.alloc_with(r, move || Body::Data(Box::new(RRandom { mt, seed: sd })));
+    // the seed parked: the allocation of the generator may collect before its body is made
+    let d = c.park_low(1, |c, p| { p.set(0, sd); c.alloc_with(r, move || Body::Data(Box::new(RRandom { mt, seed: p.get(0) }))) });
     (r, d)
 }
