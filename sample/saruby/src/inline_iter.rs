@@ -113,7 +113,7 @@ pub fn iter_loop(c: &mut Ctx, it: u32, r0s: &Slot, a: &[Value], st: &Slot, y: &m
         IT_UPTO => nm::int_upto_loop(c, r0, a[0], 1, y),
         IT_DOWNTO => nm::int_upto_loop(c, r0, a[0], -1, y),
         IT_STEP => nm::num_step_loop(c, r0, a[0], a[1], y),
-        IT_RANGE_EACH => rm::r_each_loop(c, r0, y),
+        IT_RANGE_EACH => rm::r_each_loop(c, r0s, y),
         IT_RANGE_MAP => en::en_map_range_loop(c, r0, st, y),
         IT_ARY_EACH => Some(am::a_each_loop(c, r0s, y)),
         IT_ARY_MAP => Some(am::a_map_loop(c, r0s, st, y)),
