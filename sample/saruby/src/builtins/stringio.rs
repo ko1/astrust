@@ -14,6 +14,8 @@ use crate::heap::no_legacy_str::*;
 use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
+use crate::{cfa, cfa_pairs};
+use crate::args::Rooted;
 use crate::vm::*;
 use crate::gc::PRECISE;
 
@@ -152,11 +154,11 @@ fn new_state(c: &mut Ctx) -> Value {
 
 // ---- construction -----------------------------------------------------------------------------
 
-fn sio_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (inner, _, _) = strio_parts(c, slf)?;
-    if inner == NIL { let n = new_state(c); obj_mut(c, slf).inner = n; }
-    strio_init(c, slf, a)
-}
+cfa!(sio_initialize, |c, a, _b| {
+    let (inner, _, _) = strio_parts(c, a.recv().v(c))?;
+    if inner == NIL { let n = new_state(c); obj_mut(c, a.recv().v(c)).inner = n; }
+    strio_init(c, a.recv(), a)
+});
 /// detect_bom: (encoding, BOM length)
 fn detect_bom(b: &[u8]) -> Option<(u8, i64)> {
     let f = |n: &str| en::find_enc(n.as_bytes());
@@ -179,20 +181,21 @@ fn set_encoding_by_bom(c: &mut Ctx, slf: Value) -> Option<u8> {
     st_mut(c, slf).enc = found.map(|x| x.0);
     found.map(|x| x.0)
 }
-fn strio_init(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
-    let kw = kw_arg(c, a);
-    let pos: &[Value] = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 0, 2)?;
-    let mut string = pos.first().copied().unwrap_or(NIL);
-    let vmode = pos.get(1).copied().unwrap_or(NIL);
-    let om = crate::builtins::io::parse_mode(c, &[vmode], kw)?;
-    let mode_given = vmode != NIL || match kw { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("mode"))?.is_some_and(|m| m != NIL), None => false };
+fn strio_init(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args<'_>) -> RV {
+    let (pos, kw) = a.kw_split(c);
+    pos.check_argc(c, 0, 2)?;
+    // the arguments are read from their slots where used (parse_mode and the lookups collect)
+    let vmode_nil = pos.len() < 2 || pos.arg(1).v(c) == NIL;
+    let vmode = if pos.len() > 1 { pos.arg(1).v(c) } else { NIL };
+    let om = crate::builtins::io::parse_mode(c, &[vmode], kw.map(|k| k.v(c)))?;
+    let mode_given = !vmode_nil || match kw { Some(h) => crate::hash::hash_get_opt(c, h.v(c), sym_value("mode"))?.is_some_and(|m| m != NIL), None => false };
     let acc = om.flags & 3;
     let mut flags = if acc == 0 { FM_R } else if acc == 1 { FM_W } else { FM_RW };
     if om.flags & 0o2000 != 0 { flags |= FM_APPEND; }
     if om.flags & 0o1000 != 0 { flags |= FM_TRUNC; }
     if om.bom { flags |= FM_BOM; }
     let conv_enc = match om.encs { Some((e, _)) => e, None if om.bin => Some(ENC_BINARY), None => en::default_internal().filter(|&i| i != en::default_external()) };
+    let mut string = if pos.is_empty() { NIL } else { pos.arg(0).v(c) };
     if string != NIL { string = expect_str(c, string)?; }
     else if pos.is_empty() { string = c.str_new_enc(b"", en::default_external()); }
     if string != NIL && is_frozen(string) {
@@ -200,156 +203,169 @@ fn strio_init(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     } else if !mode_given { flags |= FM_W; }
     if string != NIL && flags & FM_TRUNC != 0 { c.str_modify(string)?.b.clear(); }
     let enc = if pos.len() == 1 && string != NIL { Some(c.str_enc(string)) } else { conv_enc };
-    *st_mut(c, slf) = SState { string, enc, pos: 0, lineno: 0, flags };
-    if flags & FM_BOM != 0 { set_encoding_by_bom(c, slf); }
-    let o = obj_mut(c, slf);
+    *st_mut(c, slf.v(c)) = SState { string, enc, pos: 0, lineno: 0, flags };
+    if flags & FM_BOM != 0 { set_encoding_by_bom(c, slf.v(c)); }
+    let o = obj_mut(c, slf.v(c));
     o.rd = flags & FM_R != 0; o.wr = flags & FM_W != 0;
-    Ok(slf)
+    Ok(slf.v(c))
 }
-fn class_new(c: &mut Ctx, klass: Value, a: &[Value]) -> RV {
+fn class_new(c: &mut Ctx, klass: Value, a: crate::args::Args<'_>) -> RV {
     let o = crate::builtins::object::alloc_instance(c, klass)?;
-    funcall_kw(c, o, s::initialize, a, nb(), kw_arg(c, a).is_some())?;
-    Ok(o)
+    // the new object is parked across #initialize; the arguments are read from their slots after the allocation
+    crate::args::rooted(c, o, |c, r| {
+        let v = a.vals(c);
+        funcall_kw(c, r.v(c), s::initialize, &v, nb(), kw_arg(c, &v).is_some())?;
+        Ok(r.v(c))
+    })
 }
-fn sio_s_new(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
+cfa!(sio_s_new, |c, a, blk| {
     if !blk.is_null() {
-        let n = class_path(c, slf);
+        let n = class_path(c, a.recv().v(c));
         let loc = backtrace_lines(c, 0).first().map(|l| l.split(":in ").next().unwrap_or("").to_string()).unwrap_or_default();
         crate::builtins::kernel::warning_write(c, format!("{}: warning: {}::new() does not take block; use {}::open() instead\n", loc, n, n).as_bytes())?;
     }
-    class_new(c, slf, a)
-}
-fn sio_s_open(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let o = class_new(c, slf, a)?;
+    class_new(c, a.recv().v(c), a)
+});
+cfa!(sio_s_open, |c, a, blk| {
+    let o = class_new(c, a.recv().v(c), a)?;
     if blk.is_null() { return Ok(o); }
-    let r = yield1(c, blk, o);
-    // strio_finalize (rb_ensure)
-    if let Ok(_) = strio(c, o) { let p = st_mut(c, o); p.string = NIL; p.flags &= !FM_RW; }
-    r
-}
+    // the object (0) and the block's result (1) are parked: the block runs Ruby
+    c.park(2, |c, q| {
+        q.set(0, o);
+        let r = yield1(c, blk, q.get(0));
+        if let Ok(v) = r { q.set(1, v); }
+        // strio_finalize (rb_ensure)
+        if let Ok(_) = strio(c, q.get(0)) { let p = st_mut(c, q.get(0)); p.string = NIL; p.flags &= !FM_RW; }
+        match r { Ok(_) => Ok(q.get(1)), Err(e) => Err(e) }
+    })
+});
 
 // ---- trivial / state ----------------------------------------------------------------------------
 
-fn sio_false(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(FALSE) }
-fn sio_nil(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(NIL) }
-fn sio_self(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(slf) }
-fn sio_zero(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(Value::fix(0)) }
-fn sio_first(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(a[0]) }
-fn sio_true(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(TRUE) }
-fn sio_fcntl(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    strio(c, slf)?;
+cfa!(sio_false, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(FALSE) });
+cfa!(sio_nil, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(NIL) });
+cfa!(sio_self, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(_a.recv().v(c)) });
+cfa!(sio_zero, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::fix(0)) });
+cfa!(sio_first, |c, a, _b| { strio(c, a.recv().v(c))?; Ok(a.arg(0).v(c)) });
+cfa!(sio_true, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(TRUE) });
+cfa!(sio_fcntl, |c, _a, _b| {
+    strio(c, _a.recv().v(c))?;
     err(c, c.vm().c_not_impl_error.get(), "fcntl() function is unimplemented on this machine")
-}
-fn sio_string(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(strio(c, slf)?.string) }
-fn sio_set_string(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    strio(c, slf)?;
-    st_mut(c, slf).flags &= !FM_RW;
-    let s2 = expect_str(c, a[0])?;
-    let p = st_mut(c, slf);
+});
+cfa!(sio_string, |c, _a, _b| Ok(strio(c, _a.recv().v(c))?.string));
+cfa!(sio_set_string, |c, a, _b| {
+    strio(c, a.recv().v(c))?;
+    st_mut(c, a.recv().v(c)).flags &= !FM_RW;
+    let s2 = expect_str(c, a.arg(0).v(c))?;
+    let p = st_mut(c, a.recv().v(c));
     p.flags = if is_frozen(s2) { FM_R } else { FM_RW };
     p.pos = 0; p.lineno = 0; p.string = s2;
     Ok(s2)
-}
-fn sio_close(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; let o = obj_mut(c, slf); o.rd = false; o.wr = false; Ok(NIL) }
-fn sio_close_read(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = strio(c, slf)?;
+});
+cfa!(sio_close, |c, _a, _b| { strio(c, _a.recv().v(c))?; let o = obj_mut(c, _a.recv().v(c)); o.rd = false; o.wr = false; Ok(NIL) });
+cfa!(sio_close_read, |c, _a, _b| {
+    let p = strio(c, _a.recv().v(c))?;
     if p.flags & FM_R == 0 { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for reading"); }
-    obj_mut(c, slf).rd = false; Ok(NIL)
-}
-fn sio_close_write(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = strio(c, slf)?;
+    obj_mut(c, _a.recv().v(c)).rd = false; Ok(NIL)
+});
+cfa!(sio_close_write, |c, _a, _b| {
+    let p = strio(c, _a.recv().v(c))?;
     if p.flags & FM_W == 0 { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for writing"); }
-    obj_mut(c, slf).wr = false; Ok(NIL)
-}
-fn sio_closed(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(Value::bool(closed(c, slf))) }
-fn sio_closed_read(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(Value::bool(!mode_set(c, slf, FM_R))) }
-fn sio_closed_write(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; Ok(Value::bool(!mode_set(c, slf, FM_W))) }
+    obj_mut(c, _a.recv().v(c)).wr = false; Ok(NIL)
+});
+cfa!(sio_closed, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(closed(c, _a.recv().v(c)))) });
+cfa!(sio_closed_read, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_R))) });
+cfa!(sio_closed_write, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_W))) });
 /// strio_to_read: readable and not at the end.
 fn to_read(c: &mut Ctx, slf: Value) -> Result<Option<SState>, Esc> { let p = readable(c, slf)?; Ok(if eos(c, &p) { None } else { Some(p) }) }
-fn sio_eof(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(to_read(c, slf)?.is_none())) }
-fn sio_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut orig = a[0];
-    if c.data::<RStrIO>(orig).is_none() {
-        let r = if orig.is_heap() && respond_to(c, orig, intern(b"to_strio"), true) { funcall(c, orig, intern(b"to_strio"), &[], nb())? } else { NIL };
+cfa!(sio_eof, |c, _a, _b| Ok(Value::bool(to_read(c, _a.recv().v(c))?.is_none())));
+cfa!(sio_copy, |c, a, _b| {
+    let orig = a.arg(0);
+    if c.data::<RStrIO>(orig.v(c)).is_none() {
+        let r = if orig.v(c).is_heap() && respond_to(c, orig.v(c), intern(b"to_strio"), true) { funcall(c, orig.v(c), intern(b"to_strio"), &[], nb())? } else { NIL };
         if c.data::<RStrIO>(r).is_none() {
-            let from = crate::builtins::kernel::class_name_for_err(c, orig);
-            if r == NIL && !(orig.is_heap() && respond_to(c, orig, intern(b"to_strio"), true)) { return type_err(c, format!("no implicit conversion of {} into StringIO", from)); }
-            return type_err(c, format!("can't convert {} to StringIO ({}#to_strio gives {})", class_path(c, real_class_of(c, orig)), class_path(c, real_class_of(c, orig)), class_path(c, real_class_of(c, r))));
+            let from = crate::builtins::kernel::class_name_for_err(c, orig.v(c));
+            if r == NIL && !(orig.v(c).is_heap() && respond_to(c, orig.v(c), intern(b"to_strio"), true)) { return type_err(c, format!("no implicit conversion of {} into StringIO", from)); }
+            return type_err(c, format!("can't convert {} to StringIO ({}#to_strio gives {})", class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, orig.v(c))), class_path(c, real_class_of(c, r))));
         }
-        orig = r;
+        // the conversion's result is parked
+        return crate::args::rooted(c, r, |c, rr| sio_copy_from(c, a.recv(), rr));
     }
-    if orig == slf { return Ok(slf); }
-    strio(c, orig)?;
-    strio_parts(c, slf)?;
-    let (inner, rd, wr) = strio_parts(c, orig)?;
-    let o = obj_mut(c, slf);
+    sio_copy_from(c, a.recv(), orig)
+});
+fn sio_copy_from(c: &mut Ctx, slf: impl Rooted, orig: impl Rooted) -> RV {
+    if orig.v(c) == slf.v(c) { return Ok(slf.v(c)); }
+    strio(c, orig.v(c))?;
+    strio_parts(c, slf.v(c))?;
+    let (inner, rd, wr) = strio_parts(c, orig.v(c))?;
+    let o = obj_mut(c, slf.v(c));
     o.inner = inner; o.rd = rd; o.wr = wr;
-    Ok(slf)
+    Ok(slf.v(c))
 }
-fn sio_lineno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(strio(c, slf)?.lineno)) }
-fn sio_set_lineno(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { strio(c, slf)?; let n = num_to_long(c, a[0])?; st_mut(c, slf).lineno = n; Ok(a[0]) }
-fn sio_binmode(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = strio(c, slf)?;
-    st_mut(c, slf).enc = Some(ENC_BINARY);
-    if mode_set(c, slf, FM_W) && p.string != NIL { c.rstring_mut(p.string).set_enc(ENC_BINARY); }
-    Ok(slf)
-}
-fn sio_reopen(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    check_frozen(c, slf)?;
-    if a.len() == 1 && !is_string(a[0]) { return sio_copy(c, slf, a, b); }
-    strio(c, slf)?;
-    strio_init(c, slf, a)
-}
-fn sio_pos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(strio(c, slf)?.pos)) }
-fn sio_set_pos(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    strio(c, slf)?;
-    let p = num_to_long(c, a[0])?;
+cfa!(sio_lineno, |c, _a, _b| Ok(Value::fix(strio(c, _a.recv().v(c))?.lineno)));
+cfa!(sio_set_lineno, |c, a, _b| { strio(c, a.recv().v(c))?; let n = num_to_long(c, a.arg(0).v(c))?; st_mut(c, a.recv().v(c)).lineno = n; Ok(a.arg(0).v(c)) });
+cfa!(sio_binmode, |c, _a, _b| {
+    let p = strio(c, _a.recv().v(c))?;
+    st_mut(c, _a.recv().v(c)).enc = Some(ENC_BINARY);
+    if mode_set(c, _a.recv().v(c), FM_W) && p.string != NIL { c.rstring_mut(p.string).set_enc(ENC_BINARY); }
+    Ok(_a.recv().v(c))
+});
+cfa!(sio_reopen, |c, a, b| {
+    check_frozen(c, a.recv().v(c))?;
+    if a.len() == 1 && !is_string(a.arg(0).v(c)) { return sio_copy(c, a.recv().v(c), &a.vals(c), b); }
+    strio(c, a.recv().v(c))?;
+    strio_init(c, a.recv(), a)
+});
+cfa!(sio_pos, |c, _a, _b| Ok(Value::fix(strio(c, _a.recv().v(c))?.pos)));
+cfa!(sio_set_pos, |c, a, _b| {
+    strio(c, a.recv().v(c))?;
+    let p = num_to_long(c, a.arg(0).v(c))?;
     if p < 0 { return error_inval(c, None); }
-    st_mut(c, slf).pos = p;
-    Ok(a[0])
-}
-fn sio_rewind(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { strio(c, slf)?; let p = st_mut(c, slf); p.pos = 0; p.lineno = 0; Ok(Value::fix(0)) }
-fn sio_seek(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    strio(c, slf)?;
-    check_argc(c, a, 1, 2)?;
-    let amount = num_to_long(c, a[0])?;
-    if closed(c, slf) { return err(c, c.vm().c_io_error.get(), "closed stream"); }
-    let whence = match a.get(1) { Some(&w) if w != NIL => num_to_long(c, w)?, _ => 0 };
-    let p = strio(c, slf)?;
+    st_mut(c, a.recv().v(c)).pos = p;
+    Ok(a.arg(0).v(c))
+});
+cfa!(sio_rewind, |c, _a, _b| { strio(c, _a.recv().v(c))?; let p = st_mut(c, _a.recv().v(c)); p.pos = 0; p.lineno = 0; Ok(Value::fix(0)) });
+cfa!(sio_seek, |c, a, _b| {
+    strio(c, a.recv().v(c))?;
+    a.check_argc(c, 1, 2)?;
+    let amount = num_to_long(c, a.arg(0).v(c))?;
+    if closed(c, a.recv().v(c)) { return err(c, c.vm().c_io_error.get(), "closed stream"); }
+    let whence = match a.get(1) { Some(w) if w.v(c) != NIL => num_to_long(c, w.v(c))?, _ => 0 };
+    let p = strio(c, a.recv().v(c))?;
     let offset = match whence { 0 => 0, 1 => p.pos, 2 => slen(c, &p), _ => return error_inval(c, Some("invalid whence")) };
     if amount > i64::MAX - offset || amount + offset < 0 { return error_inval(c, None); }
-    st_mut(c, slf).pos = amount + offset;
+    st_mut(c, a.recv().v(c)).pos = amount + offset;
     Ok(Value::fix(0))
-}
+});
 
 // ---- reading --------------------------------------------------------------------------------
 
-fn sio_each_byte(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_byte"), a, NIL); }
-    while let Some(p) = to_read(c, slf)? {
+cfa!(sio_each_byte, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &a.vals(c), NIL); }
+    while let Some(p) = to_read(c, a.recv().v(c))? {
         let x = c.str_bytes(p.string)[p.pos as usize];
-        st_mut(c, slf).pos += 1;
+        st_mut(c, a.recv().v(c)).pos += 1;
         yield1(c, blk, Value::fix(x as i64))?;
     }
-    Ok(slf)
-}
-fn sio_getc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
+    Ok(a.recv().v(c))
+});
+cfa!(sio_getc, |c, _a, _b| {
+    let p = readable(c, _a.recv().v(c))?;
     if eos(c, &p) { return Ok(NIL); }
     let enc = enc_or_default(get_enc(c, &p));
     let b = c.str_bytes(p.string);
     let l = en::mbclen(enc, b, p.pos as usize).min(b.len() - p.pos as usize).max(1);
     let ch = b[p.pos as usize..p.pos as usize + l].to_vec();
-    st_mut(c, slf).pos += l as i64;
+    st_mut(c, _a.recv().v(c)).pos += l as i64;
     Ok(c.str_from_vec_enc(ch, enc))
-}
-fn sio_getbyte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
+});
+cfa!(sio_getbyte, |c, _a, _b| {
+    let p = readable(c, _a.recv().v(c))?;
     if eos(c, &p) { return Ok(NIL); }
     let x = c.str_bytes(p.string)[p.pos as usize];
-    st_mut(c, slf).pos += 1;
+    st_mut(c, _a.recv().v(c)).pos += 1;
     Ok(Value::fix(x as i64))
-}
+});
 /// strio_unget_bytes; `cp` None: the stream's own String (copied after it is resized).
 fn unget_bytes(c: &mut Ctx, slf: Value, cp: Option<&[u8]>, cl: usize) -> RV {
     let p = *st_mut(c, slf);
@@ -373,15 +389,16 @@ fn unget_bytes(c: &mut Ctx, slf: Value, cp: Option<&[u8]>, cl: usize) -> RV {
     st_mut(c, slf).pos = npos as i64;
     Ok(NIL)
 }
-fn sio_ungetc(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
+cfa!(sio_ungetc, |c, a, _b| {
+    let p = readable(c, a.recv().v(c))?;
     check_modifiable(c, &p)?;
-    if p.string == NIL || a[0] == NIL { return Ok(NIL); }
-    let x = a[0];
-    if x.is_fixnum() || (x.is_heap() && matches!(c.body_of(x), Body::Bignum(_))) {
-        let cc = num_to_long(c, x)?;
+    if p.string == NIL || a.arg(0).v(c) == NIL { return Ok(NIL); }
+    let x = a.arg(0);
+    if x.v(c).is_fixnum() || (x.v(c).is_heap() && matches!(c.body_of(x.v(c)), Body::Bignum(_))) {
+        let cc = num_to_long(c, x.v(c))?;
         if cc < i32::MIN as i64 || cc > i32::MAX as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'int'", cc, if cc < 0 { "small" } else { "big" })); }
-        let enc = c.str_enc(p.string);
+        let ps = strio(c, a.recv().v(c))?.string;   // read again: to_int may collect
+        let enc = c.str_enc(ps);
         let cp = cc as u32;
         // rb_enc_codelen + rb_enc_mbcput (UTF-8's 0xfe / 0xff are one byte), rb_enc_uint_chr's error otherwise
         let wide = !en::is_single_byte(enc) && en::kind(enc) != en::EK::Utf8;
@@ -392,15 +409,16 @@ fn sio_ungetc(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             };
             return err(c, c.vm().c_range_error.get(), m);
         };
-        return unget_bytes(c, slf, Some(&bs), bs.len());
+        return unget_bytes(c, a.recv().v(c), Some(&bs), bs.len());
     }
-    let mut s2 = expect_str(c, x)?;
+    let mut s2 = expect_str(c, x.v(c))?;
     if c.str_bytes(s2).is_empty() { return Ok(NIL); }
-    let (enc, enc2) = (c.str_enc(p.string), c.str_enc(s2));
+    let ps = strio(c, a.recv().v(c))?.string;
+    let (enc, enc2) = (c.str_enc(ps), c.str_enc(s2));
     if enc != enc2 && enc != ENC_BINARY { s2 = conv_enc(c, s2, enc2, enc); }
-    unget_string(c, slf, s2)?;
+    unget_string(c, a.recv().v(c), s2)?;
     Ok(NIL)
-}
+});
 fn unget_string(c: &mut Ctx, slf: Value, s2: Value) -> RV {
     let cl = c.str_bytes(s2).len();
     if cl == 0 { return Ok(NIL); }
@@ -408,48 +426,48 @@ fn unget_string(c: &mut Ctx, slf: Value, s2: Value) -> RV {
     let b = c.str_bytes(s2).to_vec();
     unget_bytes(c, slf, Some(&b), cl)
 }
-fn sio_ungetbyte(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
+cfa!(sio_ungetbyte, |c, a, _b| {
+    let p = readable(c, a.recv().v(c))?;
     check_modifiable(c, &p)?;
-    if p.string == NIL || a[0] == NIL { return Ok(NIL); }
-    let x = a[0];
-    if x.is_fixnum() || (x.is_heap() && matches!(c.body_of(x), Body::Bignum(_))) {
-        let v = funcall(c, x, intern(b"&"), &[Value::fix(0xff)], nb())?;
+    if p.string == NIL || a.arg(0).v(c) == NIL { return Ok(NIL); }
+    let x = a.arg(0);
+    if x.v(c).is_fixnum() || (x.v(c).is_heap() && matches!(c.body_of(x.v(c)), Body::Bignum(_))) {
+        let v = funcall(c, x.v(c), intern(b"&"), &[Value::fix(0xff)], nb())?;
         let b = (num_to_long(c, v)? & 0xff) as u8;
-        return unget_bytes(c, slf, Some(&[b]), 1);
+        return unget_bytes(c, a.recv().v(c), Some(&[b]), 1);
     }
-    let s2 = expect_str(c, x)?;
-    unget_string(c, slf, s2)
-}
-fn sio_readchar(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = funcall(c, slf, intern(b"getc"), &[], nb())?;
+    let s2 = expect_str(c, x.v(c))?;
+    unget_string(c, a.recv().v(c), s2)
+});
+cfa!(sio_readchar, |c, _a, _b| {
+    let r = funcall(c, _a.recv().v(c), intern(b"getc"), &[], nb())?;
     if r == NIL { return eof_error(c); }
     Ok(r)
-}
-fn sio_readbyte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = funcall(c, slf, intern(b"getbyte"), &[], nb())?;
+});
+cfa!(sio_readbyte, |c, _a, _b| {
+    let r = funcall(c, _a.recv().v(c), intern(b"getbyte"), &[], nb())?;
     if r == NIL { return eof_error(c); }
     Ok(r)
-}
-fn sio_each_char(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_char"), a, NIL); }
-    loop { let ch = sio_getc(c, slf, &[], nb())?; if ch == NIL { break; } yield1(c, blk, ch)?; }
-    Ok(slf)
-}
-fn sio_each_codepoint(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_codepoint"), a, NIL); }
-    let p = readable(c, slf)?;
+});
+cfa!(sio_each_char, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &a.vals(c), NIL); }
+    loop { let ch = sio_getc(c, a.recv().v(c), &[], nb())?; if ch == NIL { break; } yield1(c, blk, ch)?; }
+    Ok(a.recv().v(c))
+});
+cfa!(sio_each_codepoint, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_codepoint"), &a.vals(c), NIL); }
+    let p = readable(c, a.recv().v(c))?;
     let enc = enc_or_default(get_enc(c, &p));
-    while let Some(p) = to_read(c, slf)? {
+    while let Some(p) = to_read(c, a.recv().v(c))? {
         let b = c.str_bytes(p.string);
         let i = p.pos as usize;
         let Some(n) = en::precise_len(enc, b, i) else { return arg_err(c, format!("invalid byte sequence in {}", en::enc_name(enc))) };
         let cp = en::char_code(enc, &b[i..i + n]);
-        st_mut(c, slf).pos += n as i64;
+        st_mut(c, a.recv().v(c)).pos += n as i64;
         yield1(c, blk, Value::fix(cp as i64))?;
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 
 struct GetlineArg { rs: Value, limit: i64, chomp: bool }
 fn check_string_type(c: &mut Ctx, v: Value) -> RV {
@@ -505,8 +523,8 @@ fn chomp_newline_width(b: &[u8], s: usize, e: usize) -> usize {
     0
 }
 /// strio_getline
-fn getline(c: &mut Ctx, slf: Value, arg: &GetlineArg) -> RV {
-    let p = *st_mut(c, slf);
+fn getline(c: &mut Ctx, slf: impl Rooted, arg: &GetlineArg) -> RV {
+    let p = *st_mut(c, slf.v(c));
     if p.string == NIL || p.pos >= slen(c, &p) { return Ok(NIL); }
     let enc = enc_or_default(get_enc(c, &p));
     let b = c.str_bytes(p.string).to_vec();
@@ -562,187 +580,207 @@ fn getline(c: &mut Ctx, slf: Value, arg: &GetlineArg) -> RV {
             str = substr(c, &p, p.pos, (e - s - w) as i64, enc);
         }
     }
-    let m = st_mut(c, slf);
+    let m = st_mut(c, slf.v(c));
     m.pos = e as i64;
     m.lineno += 1;
     Ok(str)
 }
 fn set_last_line(c: &mut Ctx, v: Value) -> Result<(), Esc> { crate::builtins::kernel::gvar_set(c, intern(b"$_"), v)?; Ok(()) }
-fn sio_gets(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
-    let arg = prepare_getline_args(c, &p, a)?;
+cfa!(sio_gets, |c, a, _b| {
+    let p = readable(c, a.recv().v(c))?;
+    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
     if arg.limit == 0 {
         if p.string == NIL { return Ok(NIL); }
         let e = enc_or_default(get_enc(c, &p));
         return Ok(c.str_new_enc(b"", e));
     }
-    let r = getline(c, slf, &arg)?;
-    set_last_line(c, r)?;
-    Ok(r)
-}
-fn sio_readline(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let r = funcall_kw(c, slf, intern(b"gets"), a, nb(), kw_arg(c, a).is_some())?;
+    let r = getline(c, a.recv(), &arg)?;
+    crate::args::rooted(c, r, |c, rr| { set_last_line(c, rr.v(c))?; Ok(rr.v(c)) })
+});
+cfa!(sio_readline, |c, a, _b| {
+    let r = funcall_kw(c, a.recv().v(c), intern(b"gets"), &a.vals(c), nb(), kw_arg(c, &a.vals(c)).is_some())?;
     if r == NIL { return eof_error(c); }
     Ok(r)
-}
-fn sio_each(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let p = readable(c, slf)?;
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_line"), a, NIL); }
-    let arg = prepare_getline_args(c, &p, a)?;
+});
+cfa!(sio_each, |c, a, blk| {
+    let p = readable(c, a.recv().v(c))?;
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
+    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
     if arg.limit == 0 { return arg_err(c, "invalid limit: 0 for each_line"); }
-    loop { let l = getline(c, slf, &arg)?; if l == NIL { break; } yield1(c, blk, l)?; }
-    Ok(slf)
-}
-fn sio_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = readable(c, slf)?;
-    let arg = prepare_getline_args(c, &p, a)?;
+    // the separator String is parked: each line and the block allocate
+    c.park(1, |c, q| {
+        q.set(0, arg.rs);
+        loop { let l = getline(c, a.recv(), &GetlineArg { rs: q.get(0), limit: arg.limit, chomp: arg.chomp })?; if l == NIL { break; } yield1(c, blk, l)?; }
+        Ok(())
+    })?;
+    Ok(a.recv().v(c))
+});
+cfa!(sio_readlines, |c, a, _b| {
+    let p = readable(c, a.recv().v(c))?;
+    let arg = prepare_getline_args(c, &p, &a.vals(c))?;
     if arg.limit == 0 { return arg_err(c, "invalid limit: 0 for readlines"); }
-    crate::gc::result_slot(c, |c, s| {
-        let out = c.ary_new();
-        s.set(out);
-        loop { let l = getline(c, slf, &arg)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
-        Ok(crate::gc::kept(s, out))
+    // the separator String is parked first: the result Array and each line allocate
+    c.park(1, |c, q| {
+        q.set(0, arg.rs);
+        crate::gc::result_slot(c, |c, s| {
+            let out = c.ary_new();
+            s.set(out);
+            loop { let l = getline(c, a.recv(), &GetlineArg { rs: q.get(0), limit: arg.limit, chomp: arg.chomp })?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
+            Ok(crate::gc::kept(s, out))
+        })
+    })
+});
+/// strio_read
+fn read_impl(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args<'_>) -> RV {
+    readable(c, slf.v(c))?;
+    if a.len() > 2 { return argc_err(c, a.len(), 0, 2); }
+    // the buffer String (expect_str may have made it) is parked and the state is read again after each conversion
+    c.park(1, |c, q| {
+        let mut has_buf = false;
+        let mut binary = false;
+        let len: i64;
+        if a.len() == 2 && a.arg(1).v(c) != NIL { let b = expect_str(c, a.arg(1).v(c))?; check_frozen(c, b)?; q.set(0, b); has_buf = true; }
+        if !a.is_empty() && a.arg(0).v(c) != NIL {
+            let l = num_to_long(c, a.arg(0).v(c))?;
+            if l < 0 { return arg_err(c, format!("negative length {} given", l)); }
+            let p = strio(c, slf.v(c))?;
+            if eos(c, &p) {
+                if has_buf { c.rstring_mut(q.get(0)).b.clear(); }
+                return Ok(if l > 0 { NIL } else { c.str_new_enc(b"", ENC_BINARY) });
+            }
+            len = l; binary = true;
+        } else {
+            let p = strio(c, slf.v(c))?;
+            if p.string == NIL { return Ok(NIL); }
+            let total = slen(c, &p);
+            if total <= p.pos {
+                let enc = get_enc(c, &p);
+                let r = if !has_buf { c.str_new_enc(b"", ENC_BINARY) } else { c.rstring_mut(q.get(0)).b.clear(); q.get(0) };
+                if let Some(e) = enc { c.rstring_mut(r).set_enc(e); }
+                return Ok(r);
+            }
+            len = total - p.pos;
+        }
+        let p = strio(c, slf.v(c))?;
+        let r = if !has_buf {
+            let enc = if binary { ENC_BINARY } else { enc_or_default(get_enc(c, &p)) };
+            substr(c, &p, p.pos, len, enc)
+        } else {
+            let rest = slen(c, &p) - p.pos;
+            let l = len.min(rest).max(0) as usize;
+            let data = c.str_bytes(p.string)[p.pos as usize..p.pos as usize + l].to_vec();
+            let se = c.str_enc(p.string);
+            let r = c.rstring_mut(q.get(0));
+            r.set_bytes(data.into());
+            if !binary { r.set_enc(se); }
+            q.get(0)
+        };
+        let n = c.str_bytes(r).len() as i64;
+        st_mut(c, slf.v(c)).pos += n;
+        Ok(r)
     })
 }
-/// strio_read
-fn read_impl(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
-    let p = readable(c, slf)?;
-    let mut buf = NIL;
-    let mut binary = false;
-    let len: i64;
-    if a.len() > 2 { return argc_err(c, a.len(), 0, 2); }
-    if a.len() == 2 && a[1] != NIL { buf = expect_str(c, a[1])?; check_frozen(c, buf)?; }
-    if !a.is_empty() && a[0] != NIL {
-        let l = num_to_long(c, a[0])?;
-        if l < 0 { return arg_err(c, format!("negative length {} given", l)); }
-        let p = strio(c, slf)?;
-        if eos(c, &p) {
-            if buf != NIL { c.rstring_mut(buf).b.clear(); }
-            return Ok(if l > 0 { NIL } else { c.str_new_enc(b"", ENC_BINARY) });
-        }
-        len = l; binary = true;
-    } else {
-        if p.string == NIL { return Ok(NIL); }
-        let total = slen(c, &p);
-        if total <= p.pos {
-            let enc = get_enc(c, &p);
-            let r = if buf == NIL { c.str_new_enc(b"", ENC_BINARY) } else { c.rstring_mut(buf).b.clear(); buf };
-            if let Some(e) = enc { c.rstring_mut(r).set_enc(e); }
-            return Ok(r);
-        }
-        len = total - p.pos;
-    }
-    let p = strio(c, slf)?;
-    let r = if buf == NIL {
-        let enc = if binary { ENC_BINARY } else { enc_or_default(get_enc(c, &p)) };
-        substr(c, &p, p.pos, len, enc)
-    } else {
-        let rest = slen(c, &p) - p.pos;
-        let l = len.min(rest).max(0) as usize;
-        let data = c.str_bytes(p.string)[p.pos as usize..p.pos as usize + l].to_vec();
-        let se = c.str_enc(p.string);
-        let r = c.rstring_mut(buf);
-        r.set_bytes(data.into());
-        if !binary { r.set_enc(se); }
-        buf
-    };
-    let n = c.str_bytes(r).len() as i64;
-    st_mut(c, slf).pos += n;
-    Ok(r)
-}
-fn sio_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { read_impl(c, slf, a) }
-fn sio_pread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 3)?;
-    let len = num_to_long(c, a[0])?;
-    let off = num_to_long(c, a[1])?;
-    let buf = a.get(2).copied().unwrap_or(NIL);
-    if len < 0 { let s2 = inspect_str(c, a[0])?; return arg_err(c, format!("negative string size (or size too big): {}", s2)); }
-    if len == 0 { return Ok(if buf == NIL { c.str_new_enc(b"", ENC_BINARY) } else { buf }); }
-    if off < 0 { let s2 = inspect_str(c, a[1])?; return error_inval(c, Some(&format!("pread: Invalid offset argument: {}", s2))); }
-    let p = readable(c, slf)?;
+cfa!(sio_read, |c, a, _b| read_impl(c, a.recv(), a));
+cfa!(sio_pread, |c, a, _b| {
+    a.check_argc(c, 2, 3)?;
+    let len = num_to_long(c, a.arg(0).v(c))?;
+    let off = num_to_long(c, a.arg(1).v(c))?;
+    let has_buf = a.get(2).is_some_and(|b| b.v(c) != NIL);
+    if len < 0 { let s2 = inspect_str(c, a.arg(0).v(c))?; return arg_err(c, format!("negative string size (or size too big): {}", s2)); }
+    if len == 0 { return Ok(if !has_buf { c.str_new_enc(b"", ENC_BINARY) } else { a.arg(2).v(c) }); }
+    if off < 0 { let s2 = inspect_str(c, a.arg(1).v(c))?; return error_inval(c, Some(&format!("pread: Invalid offset argument: {}", s2))); }
+    let p = readable(c, a.recv().v(c))?;
     if outside(c, &p, off) { return eof_error(c); }
-    if buf == NIL { return Ok(substr(c, &p, off, len, ENC_BINARY)); }
-    let buf = expect_str(c, buf)?;
-    let l = len.min(slen(c, &p) - off) as usize;
-    let data = c.str_bytes(p.string)[off as usize..off as usize + l].to_vec();
-    let r = c.str_modify(buf)?;
-    r.set_bytes(data.into()); r.set_enc(ENC_BINARY);
-    Ok(buf)
-}
-fn sio_sysread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let r = funcall_kw(c, slf, intern(b"read"), a, nb(), kw_arg(c, a).is_some())?;
+    if !has_buf { return Ok(substr(c, &p, off, len, ENC_BINARY)); }
+    let buf = expect_str(c, a.arg(2).v(c))?;
+    // buf is parked and the state read again: nothing below allocates, but the checks above did
+    crate::args::rooted(c, buf, |c, bufr| {
+        let p = strio(c, a.recv().v(c))?;
+        let l = len.min(slen(c, &p) - off) as usize;
+        let data = c.str_bytes(p.string)[off as usize..off as usize + l].to_vec();
+        let r = c.str_modify(bufr.v(c))?;
+        r.set_bytes(data.into()); r.set_enc(ENC_BINARY);
+        Ok(bufr.v(c))
+    })
+});
+cfa!(sio_sysread, |c, a, _b| {
+    let r = funcall_kw(c, a.recv().v(c), intern(b"read"), &a.vals(c), nb(), kw_arg(c, &a.vals(c)).is_some())?;
     if r == NIL { return eof_error(c); }
     Ok(r)
-}
-fn sio_read_nonblock(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    let pos: &[Value] = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 1, 2)?;
-    let r = read_impl(c, slf, pos)?;
+});
+cfa!(sio_read_nonblock, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
+    pos.check_argc(c, 1, 2)?;
+    let r = read_impl(c, a.recv(), pos)?;
     if r == NIL {
-        if let Some(h) = kw { if crate::hash::hash_get_opt(c, h, sym_value("exception"))? == Some(FALSE) { return Ok(NIL); } }
+        if let Some(h) = kw { if crate::hash::hash_get_opt(c, h.v(c), sym_value("exception"))? == Some(FALSE) { return Ok(NIL); } }
         return eof_error(c);
     }
     Ok(r)
-}
+});
 
 // ---- writing --------------------------------------------------------------------------------
 
 /// strio_write
-fn write_one(c: &mut Ctx, slf: Value, x: Value) -> Result<i64, Esc> {
-    let p = writable(c, slf)?;
-    let mut s2 = if is_string(x) { x } else { crate::rt::srb_tostr(c, x)? };
-    let Some(enc) = get_enc(c, &p) else { return Ok(0) };
-    let enc2 = c.str_enc(s2);
-    if enc != enc2 && enc != ENC_BINARY && enc != ENC_ASCII {
-        let conv = conv_enc(c, s2, enc2, enc);
-        if conv == s2 && enc2 != ENC_BINARY && enc2 != ENC_ASCII && !(is_7bit(c, s2) && en::ascii_compat(enc)) {
-            return Err(en::compat_error(c, enc, enc2));
+fn write_one(c: &mut Ctx, slf: impl Rooted, x: impl Rooted) -> Result<i64, Esc> {
+    writable(c, slf.v(c))?;
+    let s0 = if is_string(x.v(c)) { x.v(c) } else { crate::rt::srb_tostr(c, x.v(c))? };
+    // the String to write (s2) is parked and the state is read again after it: srb_tostr / conv_enc collect
+    crate::args::rooted(c, s0, |c, s2| {
+        let p = strio(c, slf.v(c))?;
+        let Some(enc) = get_enc(c, &p) else { return Ok(0) };
+        let enc2 = c.str_enc(s2.v(c));
+        if enc != enc2 && enc != ENC_BINARY && enc != ENC_ASCII {
+            let conv = conv_enc(c, s2.v(c), enc2, enc);
+            if conv == s2.v(c) && enc2 != ENC_BINARY && enc2 != ENC_ASCII && !(is_7bit(c, s2.v(c)) && en::ascii_compat(enc)) {
+                return Err(en::compat_error(c, enc, enc2));
+            }
+            s2.set(conv);
         }
-        s2 = conv;
-    }
-    let data = c.str_bytes(s2).to_vec();
-    let len = data.len();
-    if len == 0 { return Ok(0); }
-    check_modifiable(c, &p)?;
-    let olen = slen(c, &p);
-    if p.flags & FM_APPEND != 0 { st_mut(c, slf).pos = olen; }
-    let pos = st_mut(c, slf).pos;
-    if pos == olen {
-        let de = if enc == ENC_BINARY || enc2 == ENC_BINARY { enc } else { c.str_enc(s2) };
-        cat_enc(c, p.string, &data, de)?;
-    } else {
-        room(c, (pos as usize).saturating_add(len))?;
-        let r = c.str_modify(p.string)?;
-        let pu = pos as usize;
-        if pu + len > r.b.len() { r.b.resize(pu + len, 0); }
-        r.b[pu..pu + len].copy_from_slice(&data);
-    }
-    st_mut(c, slf).pos += len as i64;
-    Ok(len as i64)
+        let data = c.str_bytes(s2.v(c)).to_vec();
+        let len = data.len();
+        if len == 0 { return Ok(0); }
+        let p = strio(c, slf.v(c))?;
+        check_modifiable(c, &p)?;
+        let olen = slen(c, &p);
+        if p.flags & FM_APPEND != 0 { st_mut(c, slf.v(c)).pos = olen; }
+        let pos = st_mut(c, slf.v(c)).pos;
+        if pos == olen {
+            let de = if enc == ENC_BINARY || enc2 == ENC_BINARY { enc } else { c.str_enc(s2.v(c)) };
+            cat_enc(c, p.string, &data, de)?;
+        } else {
+            room(c, (pos as usize).saturating_add(len))?;
+            let r = c.str_modify(p.string)?;
+            let pu = pos as usize;
+            if pu + len > r.b.len() { r.b.resize(pu + len, 0); }
+            r.b[pu..pu + len].copy_from_slice(&data);
+        }
+        st_mut(c, slf.v(c)).pos += len as i64;
+        Ok(len as i64)
+    })
 }
-fn sio_write(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(sio_write, |c, a, _b| {
     let mut n = 0;
-    for &x in a { n += write_one(c, slf, x)?; }
+    for i in 0..a.len() { n += write_one(c, a.recv(), a.arg(i))?; }
     Ok(Value::fix(n))
-}
-fn sio_putc(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = writable(c, slf)?;
+});
+cfa!(sio_putc, |c, a, _b| {
+    let p = writable(c, a.recv().v(c))?;
     check_modifiable(c, &p)?;
-    let ch = a[0];
-    let s2 = if is_string(ch) {
-        if p.string == NIL { return Ok(ch); }
-        let f = c.chars_of(ch).into_iter().next().unwrap_or_default();
-        let e = c.str_enc(ch);
+    let ch = a.arg(0);
+    let s2 = if is_string(ch.v(c)) {
+        if p.string == NIL { return Ok(ch.v(c)); }
+        let f = c.chars_of(ch.v(c)).into_iter().next().unwrap_or_default();
+        let e = c.str_enc(ch.v(c));
         c.str_new_enc(&f, e)
     } else {
-        let n = num_to_long(c, ch)? as u8;
-        if p.string == NIL { return Ok(ch); }
+        let n = num_to_long(c, ch.v(c))? as u8;
+        if p.string == NIL { return Ok(ch.v(c)); }
         c.str_new_enc(&[n], ENC_BINARY)
     };
-    write_one(c, slf, s2)?;
-    Ok(ch)
-}
+    crate::args::rooted(c, s2, |c, r| write_one(c, a.recv(), r))?;
+    Ok(ch.v(c))
+});
 /// rb_io_write: `io.write(str)`.
 fn io_write(c: &mut Ctx, io: Value, s2: Value) -> RV { funcall(c, io, intern(b"write"), &[s2], nb()) }
 /// rb_io_writev for a non-IO: one write call, or one per piece when #write takes one argument.
@@ -763,9 +801,11 @@ fn io_writev(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
 #[cold]
 #[inline(never)]
 fn writev_each(c: &mut Ctx, io: Value, pieces: &[Value]) -> Result<(), Esc> {
-    c.park(pieces.len(), |c, q| {
-        for (i, &x) in pieces.iter().enumerate() { q.set(i, x); }
-        for i in 0..pieces.len() { io_write(c, io, q.get(i))?; }
+    // the stream and the pieces parked: each #write may collect
+    c.park(1 + pieces.len(), |c, q| {
+        q.set(0, io);
+        for (i, &x) in pieces.iter().enumerate() { q.set(1 + i, x); }
+        for i in 0..pieces.len() { io_write(c, q.get(0), q.get(1 + i))?; }
         Ok(())
     })
 }
@@ -774,93 +814,101 @@ fn ends_with_newline(c: &Ctx, s2: Value) -> bool {
     let (b, e) = (c.str_bytes(s2), c.str_enc(s2));
     match en::code_to_bytes(e, b'\n' as u32) { Some(nl) if !en::ascii_compat(e) => b.ends_with(&nl), _ => b.last() == Some(&b'\n') }
 }
-fn puts_one(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> {
-    let mut line = check_string_type(c, x)?;
+fn puts_one(c: &mut Ctx, io: impl Rooted, x: impl Rooted) -> Result<(), Esc> {
+    use crate::args::rooted;
+    let line = check_string_type(c, x.v(c))?;
     if line == NIL {
-        if let Some(ary) = crate::array::check_array(c, x)? {
-            if !crate::builtins::kernel::rec_enter(c, ary, s::puts)? { let r = c.str_new(b"[...]"); return if PRECISE { puts_new_line(c, io, r) } else { puts_one(c, io, r) }; }
-            let n = c.ary_len(ary);
-            let mut res = Ok(());
-            for i in 0..n { let e = c.ary_get(ary, i); res = puts_one(c, io, e); if res.is_err() { break; } }
-            crate::builtins::kernel::rec_leave(c, ary, s::puts);
-            return res;
+        if let Some(ary) = crate::array::check_array(c, x.v(c))? {
+            return rooted(c, ary, |c, ar| {
+                if !crate::builtins::kernel::rec_enter(c, ar.v(c), s::puts)? { let r = c.str_new(b"[...]"); return rooted(c, r, |c, rr| puts_one(c, io, rr)); }
+                let n = c.ary_len(ar.v(c));
+                let mut res = Ok(());
+                for i in 0..n { let e = c.ary_get(ar.v(c), i); res = rooted(c, e, |c, er| puts_one(c, io, er)); if res.is_err() { break; } }
+                crate::builtins::kernel::rec_leave(c, ar.v(c), s::puts);
+                res
+            });
         }
-        line = crate::rt::srb_tostr(c, x)?;
+        let line = crate::rt::srb_tostr(c, x.v(c))?;
+        return rooted(c, line, |c, lr| puts_line(c, io, lr));
     }
-    // a line #to_str / #to_s made: only the machine-stack scan of the default build would root it
-    if PRECISE && line != x { return puts_new_line(c, io, line); }
-    if c.str_bytes(line).is_empty() || !ends_with_newline(c, line) { let rs = default_rs(c); io_writev(c, io, &[line, rs]) } else { io_writev(c, io, &[line]) }
+    rooted(c, line, |c, lr| puts_line(c, io, lr))
 }
 /// puts_one of a line #to_str / #to_s made: parked while the newline is made.
 #[cold]
 #[inline(never)]
-fn puts_new_line(c: &mut Ctx, io: Value, line: Value) -> Result<(), Esc> {
-    c.park(2, |c, q| {
-        q.set(0, line);
-        if c.str_bytes(line).is_empty() || !ends_with_newline(c, line) { q.set(1, default_rs(c)); io_writev(c, io, &[q.get(0), q.get(1)]) } else { io_writev(c, io, &[line]) }
+/// The line (parked) and its newline written to `io`.
+fn puts_line(c: &mut Ctx, io: impl Rooted, line: impl Rooted) -> Result<(), Esc> {
+    if c.str_bytes(line.v(c)).is_empty() || !ends_with_newline(c, line.v(c)) { let rs = default_rs(c); io_writev(c, io.v(c), &[line.v(c), rs]) } else { io_writev(c, io.v(c), &[line.v(c)]) }
+}
+cfa!(sio_puts, |c, a, _b| {
+    if a.is_empty() { let rs = default_rs(c); io_write(c, a.recv().v(c), rs)?; return Ok(NIL); }
+    for i in 0..a.len() { puts_one(c, a.recv(), a.arg(i))?; }
+    Ok(NIL)
+});
+cfa!(sio_print, |c, a, _b| {
+    // $, (0), $\ (1) and $_ (2, when no argument is given) are parked: the lookups and each write may collect
+    c.park(3, |c, q| {
+        if a.is_empty() { let l = crate::builtins::kernel::gvar_get(c, intern(b"$_"))?; q.set(2, l); }
+        let fs = crate::builtins::kernel::gvar_get(c, intern(b"$,"))?;
+        q.set(0, fs);
+        let n = if a.is_empty() { 1 } else { a.len() };
+        for i in 0..n {
+            if i > 0 && q.get(0) != NIL { io_write(c, a.recv().v(c), q.get(0))?; }
+            let x = if a.is_empty() { q.get(2) } else { a.arg(i).v(c) };
+            io_write(c, a.recv().v(c), x)?;
+        }
+        let ors = crate::builtins::kernel::gvar_get(c, intern(b"$\\"))?;
+        q.set(1, ors);
+        if q.get(1) != NIL { io_write(c, a.recv().v(c), q.get(1))?; }
+        Ok(NIL)
     })
-}
-fn sio_puts(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if a.is_empty() { let rs = default_rs(c); io_write(c, slf, rs)?; return Ok(NIL); }
-    for &x in a { puts_one(c, slf, x)?; }
-    Ok(NIL)
-}
-fn sio_print(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let line;
-    let args: &[Value] = if a.is_empty() { line = [crate::builtins::kernel::gvar_get(c, intern(b"$_"))?]; &line } else { a };
-    let fs = crate::builtins::kernel::gvar_get(c, intern(b"$,"))?;
-    for (i, &x) in args.iter().enumerate() {
-        if i > 0 && fs != NIL { io_write(c, slf, fs)?; }
-        io_write(c, slf, x)?;
-    }
-    let ors = crate::builtins::kernel::gvar_get(c, intern(b"$\\"))?;
-    if ors != NIL { io_write(c, slf, ors)?; }
-    Ok(NIL)
-}
-fn sio_printf(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(sio_printf, |c, a, _b| {
     if a.is_empty() { return arg_err(c, "too few arguments"); }
-    let s2 = crate::builtins::sprintf::format(c, a[0], &a[1..])?;
-    io_write(c, slf, s2)?;
+    let s2 = crate::builtins::sprintf::format(c, a.arg(0).v(c), &a.from(1).vals(c))?;
+    io_write(c, a.recv().v(c), s2)?;
     Ok(NIL)
-}
-fn sio_addstr(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_write(c, slf, a[0])?; Ok(slf) }
-fn sio_syswrite(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_write(c, slf, a[0]) }
-fn sio_write_nonblock(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let pos: &[Value] = if kw_arg(c, a).is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 1, 1)?;
-    io_write(c, slf, pos[0])
-}
-fn sio_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let p = strio(c, slf)?; Ok(Value::fix(slen(c, &p))) }
+});
+cfa!(sio_addstr, |c, a, _b| { io_write(c, a.recv().v(c), a.arg(0).v(c))?; Ok(a.recv().v(c)) });
+cfa!(sio_syswrite, |c, a, _b| io_write(c, a.recv().v(c), a.arg(0).v(c)));
+cfa!(sio_write_nonblock, |c, a, _b| {
+    let (pos, _) = a.kw_split(c);
+    pos.check_argc(c, 1, 1)?;
+    io_write(c, a.recv().v(c), pos.arg(0).v(c))
+});
+cfa!(sio_size, |c, _a, _b| { let p = strio(c, _a.recv().v(c))?; Ok(Value::fix(slen(c, &p))) });
 /// NoMemoryError for a buffer CRuby's malloc would refuse (> 1 TiB).
 fn room(c: &mut Ctx, n: usize) -> Result<(), Esc> {
     if n >= i64::MAX as usize { return arg_err(c, "string size too big"); }
     if n > 1usize << 40 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     Ok(())
 }
-fn sio_truncate(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = writable(c, slf)?;
-    let l = num_to_long(c, a[0])?;
+cfa!(sio_truncate, |c, a, _b| {
+    writable(c, a.recv().v(c))?;
+    let l = num_to_long(c, a.arg(0).v(c))?;
     if l < 0 { return error_inval(c, Some("negative length")); }
-    if p.string == NIL { return Ok(FALSE); }
+    // the stream's String is read again: to_int may collect
+    let ps = strio(c, a.recv().v(c))?.string;
+    if ps == NIL { return Ok(FALSE); }
     room(c, l as usize)?;
-    c.str_modify(p.string)?.b.resize(l as usize, 0);
+    c.str_modify(ps)?.b.resize(l as usize, 0);
     Ok(Value::fix(0))
-}
-fn sio_external_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = strio(c, slf)?;
+});
+cfa!(sio_external_encoding, |c, _a, _b| {
+    let p = strio(c, _a.recv().v(c))?;
     Ok(match get_enc(c, &p) { Some(e) => en::encoding_value(c, e), None => NIL })
-}
-fn sio_internal_encoding(_c: &mut Ctx, _slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(NIL) }
-fn sio_set_encoding(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let p = strio(c, slf)?;
-    let pos: &[Value] = if kw_arg(c, a).is_some() { &a[..a.len() - 1] } else { a };
-    check_argc(c, pos, 1, 2)?;
-    let ext = pos[0];
-    let enc = if ext == NIL { Some(en::default_external()) } else {
-        match en::to_enc_opt(c, ext)? {
+});
+cfa!(sio_internal_encoding, |_c, _a, _b| Ok(NIL));
+cfa!(sio_set_encoding, |c, a, _b| {
+    strio(c, a.recv().v(c))?;
+    let (pos, _) = a.kw_split(c);
+    pos.check_argc(c, 1, 2)?;
+    let ext = pos.arg(0);
+    let enc = if ext.v(c) == NIL { Some(en::default_external()) } else {
+        match en::to_enc_opt(c, ext.v(c))? {
             Ok(e) => Some(e),
             Err(_) => {
-                let es = expect_str(c, ext)?;
+                let es = expect_str(c, ext.v(c))?;
                 let mut m = b"r:".to_vec(); m.extend_from_slice(c.str_bytes(es));
                 let ms = c.str_new(&m);
                 let om = crate::builtins::io::parse_mode(c, &[ms], None)?;
@@ -868,29 +916,36 @@ fn sio_set_encoding(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             }
         }
     };
-    st_mut(c, slf).enc = enc;
-    if let Some(e) = enc { if p.string != NIL && mode_set(c, slf, FM_W) && !is_frozen(p.string) && crate::heap::obj_flags(p.string) & crate::object::FL_CHILLED_ANY == 0 { c.rstring_mut(p.string).set_enc(e); } }
-    Ok(slf)
-}
-fn sio_set_encoding_by_bom(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    strio(c, slf)?;
-    Ok(match set_encoding_by_bom(c, slf) { Some(e) => en::encoding_value(c, e), None => NIL })
-}
+    st_mut(c, a.recv().v(c)).enc = enc;
+    // the stream's String is read again from the state (the conversions above collect)
+    let ps = strio(c, a.recv().v(c))?.string;
+    if let Some(e) = enc { if ps != NIL && mode_set(c, a.recv().v(c), FM_W) && !is_frozen(ps) && crate::heap::obj_flags(ps) & crate::object::FL_CHILLED_ANY == 0 { c.rstring_mut(ps).set_enc(e); } }
+    Ok(a.recv().v(c))
+});
+cfa!(sio_set_encoding_by_bom, |c, _a, _b| {
+    strio(c, _a.recv().v(c))?;
+    Ok(match set_encoding_by_bom(c, _a.recv().v(c)) { Some(e) => en::encoding_value(c, e), None => NIL })
+});
 
 // ---- io/console's generic_readable methods ------------------------------------------------------
 
-fn gr_getch(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { funcall(c, slf, intern(b"getc"), a, nb()) }
-fn gr_getpass(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if let Some(&pr) = a.first() { if pr != NIL { let s2 = expect_str(c, pr)?; io_write(c, slf, s2)?; } }
-    if respond_to(c, slf, intern(b"flush"), false) { funcall(c, slf, intern(b"flush"), &[], nb())?; }
-    let r = funcall(c, slf, intern(b"gets"), &[], nb());
-    let rs = default_rs(c);
-    io_write(c, slf, rs)?;
-    let r = r?;
-    if r != NIL { funcall(c, r, intern(b"chomp!"), &[rs], nb())?; }
-    Ok(r)
-}
+cfa!(gr_getch, |c, a, _b| funcall(c, a.recv().v(c), intern(b"getc"), &a.vals(c), nb()));
+cfa!(gr_getpass, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    if let Some(pr) = a.get(0) { if pr.v(c) != NIL { let s2 = expect_str(c, pr.v(c))?; io_write(c, a.recv().v(c), s2)?; } }
+    if respond_to(c, a.recv().v(c), intern(b"flush"), false) { funcall(c, a.recv().v(c), intern(b"flush"), &[], nb())?; }
+    let r = funcall(c, a.recv().v(c), intern(b"gets"), &[], nb());
+    // the line (0) and the newline (1) are parked across the writes
+    c.park(2, |c, q| {
+        if let Ok(v) = r { q.set(0, v); }
+        let rs = default_rs(c);
+        q.set(1, rs);
+        io_write(c, a.recv().v(c), q.get(1))?;
+        r?;
+        if q.get(0) != NIL { funcall(c, q.get(0), intern(b"chomp!"), &[q.get(1)], nb())?; }
+        Ok(q.get(0))
+    })
+});
 /// The part of io/console that is not about terminals.
 pub fn init_console(c: &mut Ctx) {
     let io = c.vm().c_io.get();
@@ -904,6 +959,7 @@ pub fn init_once(c: &mut Ctx) { if !DONE.swap(true, std::sync::atomic::Ordering:
 static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn init(c: &mut Ctx) {
+    cfa_pairs!(sio_initialize, sio_s_new, sio_s_open, sio_false, sio_nil, sio_self, sio_zero, sio_first, sio_true, sio_fcntl, sio_string, sio_set_string, sio_close, sio_close_read, sio_close_write, sio_closed, sio_closed_read, sio_closed_write, sio_eof, sio_copy, sio_lineno, sio_set_lineno, sio_binmode, sio_reopen, sio_pos, sio_set_pos, sio_rewind, sio_each_byte, sio_getc, sio_getbyte, sio_ungetc, sio_ungetbyte, sio_readchar, sio_readbyte, sio_each_char, sio_each_codepoint, sio_gets, sio_readline, sio_each, sio_readlines, sio_read, sio_sysread, sio_putc, sio_printf, sio_addstr, sio_syswrite, sio_size, sio_truncate, sio_external_encoding, sio_internal_encoding, sio_set_encoding_by_bom, gr_getch, sio_seek, sio_pread, sio_write, sio_puts, sio_print, sio_write_nonblock, sio_read_nonblock, sio_set_encoding, gr_getpass);
     let vmr = c.vm();
     let k = define_class(c, "StringIO", vmr.c_object.get());
     class_set_alloc(c, k, AllocKind::None);
