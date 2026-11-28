@@ -450,16 +450,18 @@ pub fn size(c: &mut Ctx, _slf: Value, en: REnum) -> RV {
 }
 
 /// inspect_enumerator for a Lazy: a chain prints its root, then one "#<Lazy: ...:stage(args)>" per stage.
-pub fn inspect(c: &mut Ctx, slf: Value, en: REnum) -> RV {
-    let cls = class_path(c, real_class_of(c, slf));
+pub fn inspect(c: &mut Ctx, slf: impl Rooted, en: REnum) -> RV {
+    let cls = class_path(c, real_class_of(c, slf.v(c)));
     if en.lz & LZ_UNINIT != 0 { return Ok(c.str_new(format!("#<{}: uninitialized>", cls).as_bytes())); }
-    if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new(format!("#<{}: ...>", cls).as_bytes())); }
-    let r = inspect_body(c, slf, en, &cls);
-    rec_leave(c, slf, s::inspect);
+    if !rec_enter(c, slf.v(c), s::inspect)? { return Ok(c.str_new(format!("#<{}: ...>", cls).as_bytes())); }
+    let r = inspect_body(c, slf, &cls);
+    rec_leave(c, slf.v(c), s::inspect);
     r
 }
-fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
-    let ri = inspect_value(c, en.recv)?;
+/// The enumerator's state read again from its root after each #inspect.
+fn inspect_body(c: &mut Ctx, slf: impl Rooted, cls: &str) -> RV {
+    let ri = inspect_value(c, renum(c, slf.v(c)).recv)?;
+    let en = renum(c, slf.v(c));
     let mut out = Vec::new();
     if en.lz & LZ_DUP != 0 {
         // the copy's receiver is the chain's Generator
@@ -468,7 +470,7 @@ fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
         out.push(b'>');
         return Ok(c.str_new(&out));
     }
-    if en.procs == NIL || real_class_of(c, en.recv) != real_class_of(c, slf) {
+    if en.procs == NIL || real_class_of(c, en.recv) != real_class_of(c, slf.v(c)) {
         out.extend_from_slice(format!("#<{}: ", cls).as_bytes());
         out.extend_from_slice(c.str_bytes(ri));
         if en.procs == NIL {
@@ -479,9 +481,9 @@ fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
     } else {
         out.extend_from_slice(c.str_bytes(ri));
     }
-    let procs = en.procs;
-    for i in 0..if procs == NIL { 0 } else { c.ary_len(procs) } {
-        let e = entry(c, c.ary_get(procs, i));
+    let n = { let procs = renum(c, slf.v(c)).procs; if procs == NIL { 0 } else { c.ary_len(procs) } };
+    for i in 0..n {
+        let e = entry(c, c.ary_get(renum(c, slf.v(c)).procs, i));
         let mut o = format!("#<{}: ", cls).into_bytes();
         o.append(&mut out);
         o.push(b':');
@@ -573,12 +575,13 @@ cfa!(lazy_drop, |c, a, blk| {
     let args = c.ary_new_from(&a.first_n(1).vals(c));
     add(c, a.recv(), Kind::Drop, blk, a.arg(0).v(c), args, "drop")
 });
-fn lazy_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let memo = match a.first() { Some(&m) if m != NIL => m, _ => Value::fix(0) };
-    let args = c.ary_new_from(&[memo]);
-    crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::WithIndex, blk, memo, args, "with_index"))
-}
+cfa!(lazy_with_index, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let memo = |c: &Ctx| match a.get(0) { Some(m) if m.v(c) != NIL => m.v(c), _ => Value::fix(0) };
+    let args = c.ary_new_from(&[memo(c)]);
+    // memo read again after the Array is made
+    add(c, a.recv(), Kind::WithIndex, blk, memo(c), args, "with_index")
+});
 // lazy_each_with_index (4.0.10): with_index(0) without a block, the eager super with one.
 cfa!(lazy_each_with_index, |c, _a, blk| {
     if !blk.is_null() { return lazy_super_call(c, _a.recv().v(c), intern(b"each_with_index"), &[], blk); }
@@ -664,7 +667,7 @@ cfa!(en_chain, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
-    cfa_pairs!(lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
+    cfa_pairs!(lazy_with_index, lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
                lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain);
     define_cfunc(c, enumerable, "lazy", en_lazy, 0);
     define_singleton_cfunc(c, c.vm().m_internal.get(), "__chain", en_chain, 1);

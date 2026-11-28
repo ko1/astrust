@@ -454,7 +454,7 @@ pub fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
 cfa!(e_inspect, |c, a, blk| {
     let slf = a.recv();
     let en = renum(c, slf.v(c));
-    if en.procs != NIL || en.lz & crate::builtins::lazy::LZ_ANY != 0 { return crate::builtins::lazy::inspect(c, slf.v(c), en); }
+    if en.procs != NIL || en.lz & crate::builtins::lazy::LZ_ANY != 0 { return crate::builtins::lazy::inspect(c, slf, en); }
     if let Some((b, _, _, x)) = en.arith {
         if is_range(en.recv) {
             let rs = inspect_str(c, en.recv)?;
