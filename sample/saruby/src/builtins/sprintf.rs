@@ -393,7 +393,7 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>, n: usize) -> RV {
                 b'*' => {
                     if flags & FWIDTH != 0 { return arg_err(c, "width given twice"); }
                     i += 1;
-                    let wv = aster(c, &fmt, &mut i, &mut st)?;
+                    let wv = aster(c, &fmt, &mut i, &mut st, "width")?;
                     let w = crate::builtins::numeric_methods::num_to_int32(c, wv)?;
                     if w < 0 { flags |= FMINUS; width = -w; if width > i32::MAX as i64 { return arg_err(c, "width too big"); } } else { width = w; }
                     flags |= FWIDTH;
@@ -404,7 +404,7 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>, n: usize) -> RV {
                     i += 1;
                     if i < fmt.len() && fmt[i] == b'*' {
                         i += 1;
-                        let pv = aster(c, &fmt, &mut i, &mut st)?;
+                        let pv = aster(c, &fmt, &mut i, &mut st, "prec")?;
                         let p = crate::builtins::numeric_methods::num_to_int32(c, pv)?;
                         if p < 0 { flags &= !FPREC; } else { prec = p; }
                     } else {
@@ -593,11 +593,17 @@ fn raise_bytes(c: &mut Ctx, klass: Value, msg: &[u8], enc: u8) -> Esc {
 }
 
 /// `*` or `*N$` argument.
-fn aster(c: &mut Ctx, fmt: &[u8], i: &mut usize, st: &mut Args) -> RV {
+fn aster(c: &mut Ctx, fmt: &[u8], i: &mut usize, st: &mut Args, what: &str) -> RV {
+    // GETASTER / GETNUM: the digits are read (overflowing an int is "<what> too big"), then `$` names an argument
     let s0 = *i; let mut j = *i;
-    while j < fmt.len() && fmt[j].is_ascii_digit() { j += 1; }
-    if j > s0 && j < fmt.len() && fmt[j] == b'$' {
-        let n: i64 = std::str::from_utf8(&fmt[s0..j]).unwrap().parse().unwrap_or(0);
+    let mut n: i64 = 0;
+    while j < fmt.len() && fmt[j].is_ascii_digit() {
+        n = n * 10 + (fmt[j] - b'0') as i64;
+        if n > i32::MAX as i64 { return arg_err(c, format!("{} too big", what)); }
+        j += 1;
+    }
+    if j >= fmt.len() { return arg_err(c, "malformed format string - %*[0-9]"); }
+    if j > s0 && fmt[j] == b'$' {
         *i = j + 1;
         return st.pos_arg(c, n);
     }
