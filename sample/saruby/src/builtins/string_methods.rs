@@ -201,8 +201,9 @@ cfa!(s_s_new, |c, a, blk| {
     // the new String parked; the arguments read after its allocation
     crate::args::rooted(c, o, |c, o| { let kw = kw_arg(c, &a.vals(c)).is_some(); funcall_kw(c, o.get(), s::initialize, &a.vals(c), blk, kw)?; Ok(o.get()) })
 });
-cfa!(#[inline] s_length, |c, a, b_| Ok(Value::fix(c.str_char_len(a.recv().v(c)) as i64)));
-cfa!(#[inline] s_bytesize, |c, a, b_| Ok(Value::fix(c.str_bytes(a.recv().v(c)).len() as i64)));
+// by value: inline_builtin calls these three on a value, and their bodies cannot collect
+cfn!(#[inline] s_length, |c, slf, a, b_| Ok(Value::fix(c.str_char_len(slf) as i64)));
+cfn!(#[inline] s_bytesize, |c, slf, a, b_| Ok(Value::fix(c.str_bytes(slf).len() as i64)));
 cfa!(s_plus, |c, a, b_| {
     let o = expect_str(c, a.arg(0).v(c))?;
     let enc = compat(c, a.recv().v(c), o)?;
@@ -1288,7 +1289,7 @@ fn justify(c: &mut Ctx, slf: Value, a: &[Value], mode: u8) -> RV {
 cfa!(s_ljust, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'l'));
 cfa!(s_rjust, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'r'));
 cfa!(s_center, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'c'));
-cfa!(#[inline] s_empty, |c, a, b_| Ok(Value::bool(c.str_bytes(a.recv().v(c)).is_empty())));
+cfn!(#[inline] s_empty, |c, slf, a, b_| Ok(Value::bool(c.str_bytes(slf).is_empty())));
 cfa!(s_replace, |c, a, b_| { let o = expect_str(c, a.arg(0).v(c))?; let nb = c.str_bytes(o).to_vec(); let e = c.str_enc(o); let r = c.str_modify(a.recv().v(c))?; r.set_bytes(nb.into()); r.set_enc(e); Ok(a.recv().v(c)) });
 cfa!(s_clear, |c, a, b_| { c.str_modify(a.recv().v(c))?.b.clear(); Ok(a.recv().v(c)) });
 cfa!(s_insert, |c, a, b_| {
@@ -2060,7 +2061,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_aset, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(s_aset, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
