@@ -868,10 +868,11 @@ fn includes_by_eql(c: &mut Ctx, ary: Value, x: Value) -> Result<bool, Esc> {
 const SMALL_ARRAY_LEN: usize = 16;
 // the Hash parked while the elements' #hash / #eql? run (o is the caller's)
 fn ary_set_hash(c: &mut Ctx, o: Value) -> RV {
-    c.park(1, |c, q| {
+    c.park(2, |c, q| {
+        q.set(1, o);
         q.set(0, c.hash_new());
         let mut i = 0;
-        while i < c.ary_len(o) { let x = c.ary_get(o, i); hash_add_new(c, q.get(0), x, x)?; i += 1; }
+        while i < c.ary_len(q.get(1)) { let x = c.ary_get(q.get(1), i); hash_add_new(c, q.get(0), x, x)?; i += 1; }
         Ok(q.get(0))
     })
 }
@@ -1583,30 +1584,38 @@ fn random_kw_n(c: &mut Ctx, a: &[Value], maxpos: usize) -> RV {
 }
 cfa!(a_shuffle, |c, a, blk| {
     let gen = random_kw(c, &a.vals(c))?;
-    let v = c.ary(a.recv().v(c)).to_vec();
-    let out = c.ary_from_vec(v);   // a #rand of gen may run Ruby: keep the elements in a Ruby Array
-    // CRuby's order: i from len down to 1, j = rand(i), swap(i - 1, j)
-    let mut i = c.ary_len(out);
-    while i > 0 {
-        let j = crate::builtins::random::ulong_limited(c, gen, i as u64 - 1)? as usize;
-        i -= 1;
-        c.ary_mut(out).swap(i, j);
-    }
-    Ok(out)
+    // parked: 0 the generator, 1 the result (a #rand of gen may run Ruby: the elements are kept in a Ruby Array)
+    c.park(2, |c, q| {
+        q.set(0, gen);
+        let v = c.ary(a.recv().v(c)).to_vec();
+        q.set(1, c.ary_from_vec(v));
+        // CRuby's order: i from len down to 1, j = rand(i), swap(i - 1, j)
+        let mut i = c.ary_len(q.get(1));
+        while i > 0 {
+            let j = crate::builtins::random::ulong_limited(c, q.get(0), i as u64 - 1)? as usize;
+            i -= 1;
+            c.ary_mut(q.get(1)).swap(i, j);
+        }
+        Ok(q.get(1))
+    })
 });
 // in place as CRuby's: a #rand that changes the Array's length is an error
 cfa!(a_shuffle_b, |c, a, blk| {
     let gen = random_kw(c, &a.vals(c))?;
-    c.ary_modify(a.recv().v(c))?;
-    let len = c.ary_len(a.recv().v(c));
-    let mut i = len;
-    while i > 1 {
-        let j = crate::builtins::random::ulong_limited(c, gen, i as u64 - 1)? as usize;
-        if c.ary_len(a.recv().v(c)) != len { return err(c, c.vm().c_runtime_error.get(), "modified during shuffle"); }
-        i -= 1;
-        c.ary_mut(a.recv().v(c)).swap(i, j);
-    }
-    Ok(a.recv().v(c))
+    // the generator parked across its #rand
+    c.park(1, |c, q| {
+        q.set(0, gen);
+        c.ary_modify(a.recv().v(c))?;
+        let len = c.ary_len(a.recv().v(c));
+        let mut i = len;
+        while i > 1 {
+            let j = crate::builtins::random::ulong_limited(c, q.get(0), i as u64 - 1)? as usize;
+            if c.ary_len(a.recv().v(c)) != len { return err(c, c.vm().c_runtime_error.get(), "modified during shuffle"); }
+            i -= 1;
+            c.ary_mut(a.recv().v(c)).swap(i, j);
+        }
+        Ok(a.recv().v(c))
+    })
 });
 /// rb_ary_cycle_size.
 pub fn ary_cycle_size(c: &mut Ctx, ary: Value, args: Value) -> RV {
