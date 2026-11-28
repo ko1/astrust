@@ -309,49 +309,52 @@ fn splice_enc(c: &mut Ctx, slf: Value, bs: usize, be: usize, val: Value, enc: u8
     r.set_enc(enc);
     Ok(())
 }
-cfn!(s_aset, |c, slf, a, b_| {
-    check_argc(c, a, 2, 3)?;
-    let val = *a.last().unwrap();
-    if regexp::is_regexp(c, a[0]) {
-        // rb_str_subpat_set: the match is checked before val is converted
-        let m = regexp::search(c, a[0], slf, 0, true)?;
+cfa!(s_aset, |c, a, b_| {
+    a.check_argc(c, 2, 3)?;
+    let vi = a.len() - 1;
+    if regexp::is_regexp(c, a.arg(0).v(c)) {
+        // rb_str_subpat_set: the match is checked before a.arg(vi).v(c) is converted
+        let m = regexp::search(c, a.arg(0).v(c), a.recv().v(c), 0, true)?;
         if m == NIL { return err(c, c.vm().c_index_error.get(), "regexp not matched"); }
-        let ng = regexp::rmatch(c, m).unwrap().groups.len() as i64;
+        // the MatchData parked: the group's #to_int and the value's #to_str run
+        return crate::args::rooted(c, m, |c, m| {
+        let ng = regexp::rmatch(c, m.get()).unwrap().groups.len() as i64;
         let g = if a.len() == 2 { 0 }
-            else if a[1].is_sym() || is_string(a[1]) { crate::builtins::regexp_methods::group_index(c, m, a[1])?.unwrap_or(0) as i64 }
+            else if a.arg(1).v(c).is_sym() || is_string(a.arg(1).v(c)) { crate::builtins::regexp_methods::group_index(c, m.get(), a.arg(1).v(c))?.unwrap_or(0) as i64 }
             else {
-                let g = num_to_long(c, a[1])?;
+                let g = num_to_long(c, a.arg(1).v(c))?;
                 if g >= ng || (g < 0 && -g >= ng) { return err(c, c.vm().c_index_error.get(), format!("index {} out of regexp", g)); }
                 if g < 0 { g + ng } else { g }
             };
-        let (bs, be) = match regexp::rmatch(c, m).unwrap().groups[g as usize] { Some(x) => x, None => return err(c, c.vm().c_index_error.get(), format!("regexp group {} not matched", g)) };
-        let val = expect_str(c, val)?;
-        if be > c.str_len(slf) { return err(c, c.vm().c_runtime_error.get(), "string modified"); }
-        let enc = compat(c, slf, val)?;
-        splice_enc(c, slf, bs, be, val, enc)?;
-        return Ok(val);
+        let (bs, be) = match regexp::rmatch(c, m.get()).unwrap().groups[g as usize] { Some(x) => x, None => return err(c, c.vm().c_index_error.get(), format!("regexp group {} not matched", g)) };
+        let sv = expect_str(c, a.arg(vi).v(c))?;
+        if be > c.str_len(a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "string modified"); }
+        let enc = compat(c, a.recv().v(c), sv)?;
+        splice_enc(c, a.recv().v(c), bs, be, sv, enc)?;
+        Ok(sv)
+        });
     }
     if a.len() == 3 {
-        let (st, ln) = (num_to_long(c, a[0])?, num_to_long(c, a[1])?);
-        str_update(c, slf, st, ln, val)?;
-        return Ok(val);
+        let (st, ln) = (num_to_long(c, a.arg(0).v(c))?, num_to_long(c, a.arg(1).v(c))?);
+        str_update(c, a.recv().v(c), st, ln, a.arg(vi).v(c))?;
+        return Ok(a.arg(vi).v(c));
     }
-    if is_string(a[0]) {
-        compat(c, slf, a[0])?;
-        let p = match find_on_boundary(c, slf, a[0], 0) { Some(p) => p, None => return err(c, c.vm().c_index_error.get(), "string not matched") };
-        let beg = byte_to_char(c, slf, p) as i64;
-        let ln = c.str_char_len(a[0]) as i64;
-        str_update(c, slf, beg, ln, val)?;
-        return Ok(val);
+    if is_string(a.arg(0).v(c)) {
+        compat(c, a.recv().v(c), a.arg(0).v(c))?;
+        let p = match find_on_boundary(c, a.recv().v(c), a.arg(0).v(c), 0) { Some(p) => p, None => return err(c, c.vm().c_index_error.get(), "string not matched") };
+        let beg = byte_to_char(c, a.recv().v(c), p) as i64;
+        let ln = c.str_char_len(a.arg(0).v(c)) as i64;
+        str_update(c, a.recv().v(c), beg, ln, a.arg(vi).v(c))?;
+        return Ok(a.arg(vi).v(c));
     }
-    if is_range(a[0]) {
-        let n = c.str_char_len(slf) as i64;
-        if let Some((st, ln)) = crate::range::range_beg_len(c, a[0], n, 2)? { str_update(c, slf, st, ln, val)?; }
-        return Ok(val);
+    if is_range(a.arg(0).v(c)) {
+        let n = c.str_char_len(a.recv().v(c)) as i64;
+        if let Some((st, ln)) = crate::range::range_beg_len(c, a.arg(0).v(c), n, 2)? { str_update(c, a.recv().v(c), st, ln, a.arg(vi).v(c))?; }
+        return Ok(a.arg(vi).v(c));
     }
-    let i = num_to_long(c, a[0])?;
-    str_update(c, slf, i, 1, val)?;
-    Ok(val)
+    let i = num_to_long(c, a.arg(0).v(c))?;
+    str_update(c, a.recv().v(c), i, 1, a.arg(vi).v(c))?;
+    Ok(a.arg(vi).v(c))
 });
 cfa!(s_concat, |c, a, b_| {
     let slf = a.recv();
@@ -783,73 +786,62 @@ cfa!(s_each_line, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
     s_lines(c, a.recv().v(c), &a.vals(c), blk)
 });
-cfn!(s_split, |c, slf, a, blk| {
-    check_argc(c, a, 0, 2)?;
-    let limit = if a.len() > 1 { num_to_long(c, a[1])? } else { 0 };
+cfa!(s_split, |c, a, blk| {
+    let slf = a.recv();
+    a.check_argc(c, 0, 2)?;
+    let limit = if a.len() > 1 { num_to_long(c, a.arg(1).v(c))? } else { 0 };
     if limit > i32::MAX as i64 || limit < i32::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'int'", limit, if limit > 0 { "big" } else { "small" })); }
     if limit == 1 {
-        let arr = if c.str_bytes(slf).is_empty() { c.ary_new() } else { let d = c.str_copy(slf); c.ary_from_vec(vec![d]) };
-        if !blk.is_null() { if c.ary_len(arr) > 0 { let x = c.ary_get(arr, 0); yield1(c, blk, x)?; } return Ok(slf); }
+        let arr = if c.str_bytes(slf.v(c)).is_empty() { c.ary_new() } else { let d = c.str_copy(slf.v(c)); c.ary_from_vec(vec![d]) };
+        if !blk.is_null() { if c.ary_len(arr) > 0 { let x = c.ary_get(arr, 0); yield1(c, blk, x)?; } return Ok(slf.v(c)); }
         return Ok(arr);
     }
     // the pattern ($; warns) is settled before an empty receiver returns
-    let pat = if a.is_empty() || a[0] == NIL {
+    let pat = if a.is_empty() || a.arg(0).v(c) == NIL {
         let fs = gvar_get(c, intern(b"$;"))?;
         if fs == NIL { c.str_new(b" ") } else { warn_deprecated(c, "$; is set to non-nil value")?; fs }
-    } else { a[0] };
+    } else { a.arg(0).v(c) };
     let pat = get_pat_v(c, pat)?;
-    if c.str_bytes(slf).is_empty() {
-        if a.first().is_some_and(|&p| split_searches(c, p)) { crate::builtins::svar::set_last_match(c, NIL); }   // the one search fails
-        return Ok(if blk.is_null() { c.ary_new() } else { slf });
+    let pat_str = is_string(pat);
+    if c.str_bytes(slf.v(c)).is_empty() {
+        if a.get(0).is_some_and(|p| split_searches(c, p.v(c))) { crate::builtins::svar::set_last_match(c, NIL); }   // the one search fails
+        return Ok(if blk.is_null() { c.ary_new() } else { slf.v(c) });
     }
     let mut out: Vec<Vec<u8>> = vec![];
     if is_string(pat) { check_valid(c, pat)?; }
-    check_valid(c, slf)?;
-    let default_pat = a.is_empty() || a[0] == NIL;
-    if is_string(pat) && !(default_pat && c.str_bytes(pat) == b" ") { compat(c, slf, pat)?; }
+    check_valid(c, slf.v(c))?;
+    let default_pat = a.is_empty() || a.arg(0).v(c) == NIL;
+    if is_string(pat) && !(default_pat && c.str_bytes(pat) == b" ") { compat(c, slf.v(c), pat)?; }
     // " " in an ASCII-compatible encoding is the one-space pattern without decoding it
     let awk = is_string(pat) && (c.str_bytes(pat) == b" " && (default_pat || crate::builtins::encoding::ascii_compat(c.str_enc(pat))) || { let cs = codes_of(c, pat); cs.len() == 1 && cs[0].0 == 32 });
-    let re = if is_string(pat) { NIL } else { regexp::to_regexp(c, pat)? };
-    let md = if re != NIL { regexp::prepare_valid(c, re, slf)? } else { crate::regex_engine::Enc::UTF8 };
+    let re = if pat_str { NIL } else { regexp::to_regexp(c, pat)? };
+    let md = if re != NIL { regexp::prepare_valid(c, re, slf.v(c))? } else { crate::regex_engine::Enc::UTF8 };
     let sp = |x: u8| matches!(x, 9..=13 | 32);
-    if awk && c.str_enc(slf) <= ENC_ASCII && limit == 0 && blk.is_null() {
+    if awk && c.str_enc(slf.v(c)) <= ENC_ASCII && limit == 0 && blk.is_null() {
         // the common call: build the result directly (short pieces need no malloc)
         // the pieces are allocated while scanning, so scan a copy (on the stack when short)
-        let src = ByteSnap::new(c.str_bytes(slf));
-        let (v, enc): (&[u8], u8) = (&src, c.str_enc(slf));
+        let src = ByteSnap::new(c.str_bytes(slf.v(c)));
+        let (v, enc): (&[u8], u8) = (&src, c.str_enc(slf.v(c)));
         let n = v.len();
-        if !crate::gc::PRECISE {
+        // the result parked while its pieces are made
+        return c.park(1, |c, sa| {
             let arr = c.ary_new();
+            sa.set(0, arr);
             let mut k = 0;
             while k < n && sp(v[k]) { k += 1; }
             while k < n {
                 let st = k;
                 while k < n && !sp(v[k]) { k += 1; }
                 let piece = c.str_new_enc(&v[st..k], enc);
-                c.ary_push(arr, piece);
+                c.ary_push(sa.get(0), piece);
                 while k < n && sp(v[k]) { k += 1; }
             }
-            return Ok(arr);
-        }
-        // feature precise: the result parked while its pieces are made (the default build's stack scan roots it)
-        return crate::gc::result_slot(c, |c, sa| {
-            let arr = c.ary_new();
-            sa.set(arr);
-            let mut k = 0;
-            while k < n && sp(v[k]) { k += 1; }
-            while k < n {
-                let st = k;
-                while k < n && !sp(v[k]) { k += 1; }
-                let piece = c.str_new_enc(&v[st..k], enc);
-                c.ary_push(crate::gc::kept(sa, arr), piece);
-                while k < n && sp(v[k]) { k += 1; }
-            }
-            Ok(crate::gc::kept(sa, arr))
+            Ok(sa.get(0))
         });
     }
     // from here to the end of the scan nothing takes the context
-    let v = c.str_bytes(slf);
-    if awk && c.str_enc(slf) <= ENC_ASCII {
+    let v = c.str_bytes(slf.v(c));
+    if awk && c.str_enc(slf.v(c)) <= ENC_ASCII {
         // UTF-8 / binary / US-ASCII: whitespace bytes are whitespace characters
         let n = v.len();
         let mut k = 0;
@@ -865,7 +857,7 @@ cfn!(s_split, |c, slf, a, blk| {
         }
     } else if awk {
         // awk mode: split on ASCII whitespace characters (code units for wide encodings)
-        let cs = codes_of(c, slf);
+        let cs = codes_of(c, slf.v(c));
         let sp = |x: u32| matches!(x, 9..=13 | 32);
         let mut k = 0;
         while k < cs.len() && sp(cs[k].0) { k += 1; }
@@ -878,14 +870,14 @@ cfn!(s_split, |c, slf, a, blk| {
             while k < cs.len() && sp(cs[k].0) { k += 1; }
             if k >= cs.len() && en < v.len() { out.push(vec![]); }
         }
-    } else if is_string(pat) {
+    } else if pat_str {
         let p = c.str_bytes(pat);
         if p.is_empty() {
-            for ch in c.chars_of(slf) { if limit > 0 && out.len() as i64 == limit - 1 { break; } out.push(ch); }
+            for ch in c.chars_of(slf.v(c)) { if limit > 0 && out.len() as i64 == limit - 1 { break; } out.push(ch); }
             let used: usize = out.iter().map(|x| x.len()).sum();
             if used < v.len() && limit > 0 { out.push(v[used..].to_vec()); } else if used == v.len() && limit != 0 { out.push(vec![]); }
         } else {
-            let enc = c.str_enc(slf);
+            let enc = c.str_enc(slf.v(c));
             let mb = mb_heads(enc);
             let mut i = 0;
             loop {
@@ -920,26 +912,24 @@ cfn!(s_split, |c, slf, a, blk| {
             if limit > 0 { cnt += 1; if limit <= cnt { stop = Some(g); break; } }
         }
         if len > 0 && (limit != 0 || len > beg) { out.push(v[beg..].to_vec()); }
-        if split_searches(c, re) { let m = match stop { Some(g) => regexp::match_new(c, re, slf, g), None => NIL }; crate::builtins::svar::set_last_match(c, m); }
+        if split_searches(c, re) { let m = match stop { Some(g) => regexp::match_new(c, re, slf.v(c), g), None => NIL }; crate::builtins::svar::set_last_match(c, m); }
     }
     if limit == 0 { while out.last().map(|x| x.is_empty()).unwrap_or(false) { out.pop(); } }
-    let arr = c.ary_of_strs(out, c.str_enc(slf));
+    let arr = c.ary_of_strs(out, c.str_enc(slf.v(c)));
     if !blk.is_null() {
-        // the default build's machine-stack scan roots arr: its loop as it was
-        if crate::gc::PRECISE { return split_yield(c, slf, arr, blk); }
-        let (n, len) = (c.ary_len(arr), c.str_len(slf)); for i in 0..n { yield1(c, blk, c.ary_get(arr, i))?; str_mod_check(c, slf, len)?; } return Ok(slf);
+        return split_yield(c, slf, arr, blk);
     }
     Ok(arr)
 });
 /// String#split with a block under feature precise: each piece of `arr` (parked: only this call holds it) to the block.
 #[cold]
 #[inline(never)]
-fn split_yield(c: &mut Ctx, slf: Value, arr: Value, blk: Blk) -> RV {
+fn split_yield(c: &mut Ctx, slf: impl Rooted, arr: Value, blk: Blk) -> RV {
     c.park(1, |c, q| {
         q.set(0, arr);
-        let (n, len) = (c.ary_len(arr), c.str_len(slf));
-        for i in 0..n { let x = c.ary_get(q.get(0), i); yield1(c, blk, x)?; str_mod_check(c, slf, len)?; }
-        Ok(slf)
+        let (n, len) = (c.ary_len(arr), c.str_len(slf.v(c)));
+        for i in 0..n { let x = c.ary_get(q.get(0), i); yield1(c, blk, x)?; str_mod_check(c, slf.v(c), len)?; }
+        Ok(slf.v(c))
     })
 }
 
@@ -2070,7 +2060,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(s_aset, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
