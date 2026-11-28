@@ -452,8 +452,11 @@ pub fn ask_respond_to(c: &mut Ctx, v: Value, rt: *const MethodEntry, mid: Sym) -
     let ar = crate::builtins::proc::method_arity(c, rt);
     if ar > 2 { return arg_err(c, format!("respond_to? must accept 1 or 2 arguments (requires {})", ar)); }
     if ar == 1 {
-        respond_to_arity1_warn(c, v, rt, mid)?;
-        return Ok(funcall(c, v, s::respond_to_p, &[Value::sym(mid)], std::ptr::null())?.truthy());
+        // v parked across the warning (it allocates)
+        return crate::args::rooted(c, v, |c, v| {
+            respond_to_arity1_warn(c, v.get(), rt, mid)?;
+            Ok(funcall(c, v.get(), s::respond_to_p, &[Value::sym(mid)], std::ptr::null())?.truthy())
+        });
     }
     Ok(funcall(c, v, s::respond_to_p, &[Value::sym(mid), TRUE], std::ptr::null())?.truthy())
 }

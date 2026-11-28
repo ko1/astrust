@@ -728,23 +728,26 @@ cfa!(exc_full_message, |c, a, _b| {
 fn exc_s_to_tty(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(stderr_tty())) }
 
 // NameError / NoMethodError / KeyError / FrozenError / StopIteration / SystemExit / etc.
-fn name_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
-    ivar_set_raw(c, slf, s::mesg, pos.first().copied().unwrap_or(NIL));
-    ivar_set_raw(c, slf, s::name, pos.get(1).copied().unwrap_or(NIL));
+cfa!(name_err_init, |c, a, _b| {
+    let kw = a.kw(c);
+    let pos = if kw.is_some() { a.first_n(a.len() - 1) } else { a };
+    let slf = a.recv();
+    // each value read from its slot at its store: ary_new / alloc and the keyword lookup collect
+    ivar_set_raw(c, slf.v(c), s::mesg, pos.get(0).map_or(NIL, |x| x.v(c)));
+    ivar_set_raw(c, slf.v(c), s::name, pos.get(1).map_or(NIL, |x| x.v(c)));
     let nme = c.vm().c_no_method_error.get();
-    if real_class_of(c, slf) == nme || is_kind_of(c, slf, nme) {
-        let args = match pos.get(2) { Some(&x) => x, None => c.ary_new() };
-        ivar_set_raw(c, slf, intern(b"args"), args);
-        if pos.get(3).is_some_and(|p| p.truthy()) { crate::heap::obj_set_flags(slf, crate::object::FL_PRIVATE_CALL); }
+    if real_class_of(c, slf.v(c)) == nme || is_kind_of(c, slf.v(c), nme) {
+        let args = match pos.get(2) { Some(x) => x.v(c), None => c.ary_new() };
+        ivar_set_raw(c, slf.v(c), intern(b"args"), args);
+        if pos.get(3).is_some_and(|p| p.v(c).truthy()) { crate::heap::obj_set_flags(slf.v(c), crate::object::FL_PRIVATE_CALL); }
     }
     if let Some(h) = kw {
-        if let Some(r) = crate::hash::hash_get_opt(c, h, sym_value("receiver"))? { ivar_set_raw(c, slf, s::receiver, r); ivar_set_raw(c, slf, intern(b"__has_recv"), TRUE); }
+        if let Some(r) = crate::hash::hash_get_opt(c, h.v(c), sym_value("receiver"))? { ivar_set_raw(c, slf.v(c), s::receiver, r); ivar_set_raw(c, slf.v(c), intern(b"__has_recv"), TRUE); }
     }
     let is = ruby_level_iseq(c);
-    if !is.is_null() { let at = c.alloc(c.vm().c_object.get(), Body::Data(Box::new(LvAt(is)))); ivar_set_raw(c, slf, intern(b"__lv_at"), at); }
+    if !is.is_null() { let at = c.alloc(c.vm().c_object.get(), Body::Data(Box::new(LvAt(is)))); ivar_set_raw(c, slf.v(c), intern(b"__lv_at"), at); }
     Ok(NIL)
-}
+});
 fn name_err_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::name)) }
 
 /// The iseq of the Ruby-level frame a NameError was made in (CRuby keeps it at NameError.new).
@@ -904,7 +907,7 @@ cfa!(syscallerr_init, |c, a, _b| {
 fn syscallerr_errno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::errno)) }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(exc_full_message, syntax_err_detailed_message, syscallerr_init);
+    cfa_pairs!(name_err_init, exc_full_message, syntax_err_detailed_message, syscallerr_init);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);

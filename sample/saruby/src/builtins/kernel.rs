@@ -224,10 +224,14 @@ pub fn rec_outer(c: &mut Ctx) -> RV {
     let loc = crate::builtins::thread::current_locals(c)?;
     let key = Value::sym(intern(b"__recursive_key__"));
     if let Some(h) = hash_get_opt(c, loc, key)? { if is_hash(h) { return Ok(h); } }
-    let h = ident_hash(c);
-    for t in [&b"nonzero?"[..], b"hash", b"==", b"join", b"inspect"] { let l = ident_hash(c); hash_set(c, h, Value::sym(intern(t)), l)?; }
-    hash_set(c, loc, key, h)?;
-    Ok(h)
+    // q0 the thread's locals, q1 the new table: each per-tag Hash allocates
+    c.park(2, |c, q| {
+        q.set(0, loc);
+        q.set(1, ident_hash(c));
+        for t in [&b"nonzero?"[..], b"hash", b"==", b"join", b"inspect"] { let l = ident_hash(c); hash_set(c, q.get(1), Value::sym(intern(t)), l)?; }
+        hash_set(c, q.get(0), key, q.get(1))?;
+        Ok(q.get(1))
+    })
 }
 /// recursive_list_access
 fn rec_list(c: &mut Ctx, tag: Sym) -> RV {

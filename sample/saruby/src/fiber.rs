@@ -15,6 +15,7 @@ use crate::heap::Global;
 use crate::stack::*;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 const VSTACK: usize = (1 << 18) + FRAME;   // the last FRAME slots cannot start a frame
@@ -450,15 +451,16 @@ pub fn locals(c: &mut Ctx, f: Value) -> Value {
 /// The main thread's running fiber while a green thread runs (the scheduler's), else the current one.
 pub fn main_thread_fiber(c: &Ctx) -> Value { if THREAD_ROOT.get(c) == MAIN_ROOT.get(c) { CUR.get(c) } else { SCHED.get(c) } }
 fn f_resume(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { resume_kw(c, slf, UNDEF, a, false) }
-fn f_transfer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let v = pass_args(c, slf, a); transfer_kw(c, slf, v, false) }
+// the fiber read from its slot after the arguments' Array is made
+crate::cfa!(f_transfer, |c, a, _b| { let v = pass_args(c, a.recv().v(c), &a.vals(c)); transfer_kw(c, a.recv().v(c), v, false) });
 fn f_s_yield(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let v = args_value(c, a); fiber_yield(c, v) }
 fn f_alive(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(!fd(c, slf).done)) }
 fn f_s_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(CUR.get(c)) }
-/// Fiber#raise: resume a yielding fiber (transfer to a transferring one) raising there.
-fn f_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let e = crate::builtins::kernel::exception_setup(c, a)?;
-    raise_in(c, slf, e)
-}
+// Fiber#raise: resume a yielding fiber (transfer to a transferring one) raising there.
+crate::cfa!(f_raise, |c, a, _b| {
+    let e = crate::builtins::kernel::exception_setup(c, &a.vals(c))?;
+    raise_in(c, a.recv().v(c), e)
+});
 /// CRuby fiber_raise: a fiber that resumed another passes it on to that one.
 fn raise_in(c: &mut Ctx, f: Value, e: Value) -> RV {
     if f == CUR.get(c) { return received(c, (e, true)); }
@@ -608,6 +610,7 @@ pub fn init(c: &mut Ctx) {
     define_singleton_cfunc(c, k, "yield", f_s_yield, -1);
     define_singleton_cfunc(c, k, "current", f_s_current, 0);
     define_cfunc(c, k, "resume", f_resume, -1);
+    crate::cfa_pairs!(f_transfer, f_raise);
     define_cfunc(c, k, "transfer", f_transfer, -1);
     define_cfunc(c, k, "raise", f_raise, -1);
     define_cfunc(c, k, "kill", f_kill, 0);
