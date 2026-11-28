@@ -1307,7 +1307,10 @@ pub fn const_set_here(c: &mut Ctx, klass: Value, name: Sym, val: Value) -> Resul
         if let Some(prev) = c.class(klass).const_loc_of(name) {
             msg.push_str(&format!("{}warning: previous definition of {} was here\n", at(Some(prev)), sym_str(name)));
         }
-        crate::builtins::kernel::warning_write(c, msg.as_bytes())?;
+        // the value rooted across Warning.warn
+        let v = crate::args::rooted(c, val, |c, v| { crate::builtins::kernel::warning_write(c, msg.as_bytes())?; Ok(v.get()) })?;
+        const_set_at(c, klass, name, v, loc);
+        return call_const_added(c, klass, name);
     }
     const_set_at(c, klass, name, val, loc);
     call_const_added(c, klass, name)
