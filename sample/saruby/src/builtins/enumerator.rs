@@ -149,7 +149,7 @@ pub fn enum_each_with(c: &mut Ctx, e: Value, blk: Blk) -> RV { crate::args::root
 pub fn enum_each_with_r(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     let en = renum(c, e.v(c));
     if en.procs != NIL || en.lz & (crate::builtins::lazy::LZ_GEN | crate::builtins::lazy::LZ_UNINIT) != 0 {
-        return crate::builtins::lazy::each_with(c, e.v(c), en, blk);
+        return crate::builtins::lazy::each_with(c, e, en, blk);
     }
     if let Some((b, en_, st, excl)) = en.arith {
         if b.is_fixnum() && en_.is_fixnum() && st.is_fixnum() && crate::rt::redef(crate::rt::R_INT_EQ | crate::rt::R_INT_LT | crate::rt::R_INT_GE | crate::rt::R_INT_COERCE) {

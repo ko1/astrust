@@ -67,19 +67,20 @@ const ST_LIVE: usize = 3;
 fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) } }
 
 /// Lazy#each and #next: a chain, or Lazy.new's block per element of its receiver.
-pub fn each_with(c: &mut Ctx, e: Value, en: REnum, blk: Blk) -> RV {
+pub fn each_with(c: &mut Ctx, e: impl Rooted, en: REnum, blk: Blk) -> RV {
     if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
-    if blk.is_null() { return Ok(e); }
-    if en.procs != NIL { return run_chain(c, en, blk); }
-    // Generator#each of Lazy.new: the block gets a Yielder and each element of recv.each(*args)
+    if blk.is_null() { return Ok(e.v(c)); }
+    if en.procs != NIL { return run_chain(c, e, blk); }
+    // Generator#each of Lazy.new: the block gets a Yielder and each element of recv.each(*args); the state read
+    // again after each allocation
     let p = block_to_proc(c, blk)?;
     let k = c.vm().c_yielder.get();
     let y = c.alloc(k, Body::Data(Box::new(RYielder { blk: p })));
-    let d = c.ary_new_from(&[en.gen, y]);
+    let d = c.ary_new_from(&[renum(c, e.v(c)).gen, y]);
     let b = Block::cfunc(c, lz_new_i, d);
+    let en = renum(c, e.v(c));
     let args = c.ary(en.args).to_vec();
     funcall_flags(c, en.recv, s::each, &args, &b, CF_FCALL)?;
-    std::hint::black_box(en.args);
     Ok(NIL)
 }
 fn lz_new_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
@@ -97,21 +98,25 @@ fn precheck(c: &Ctx, procs: Value) -> bool {
 }
 fn stateful(k: Kind) -> bool { matches!(k, Kind::Take | Kind::Drop | Kind::DropWhile | Kind::Uniq | Kind::UniqIter | Kind::Zip | Kind::ZipArrays | Kind::WithIndex) }
 
-fn run_chain(c: &mut Ctx, en: REnum, blk: Blk) -> RV {
-    let procs = en.procs;
+fn run_chain(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
+    let procs = renum(c, e.v(c)).procs;
     if !precheck(c, procs) { return Ok(NIL); }
     let n = c.ary_len(procs);
     let memos = if (0..n).any(|i| stateful(entry(c, c.ary_get(procs, i)).kind)) { c.ary_from_vec(vec![NIL; n]) } else { NIL };
     let fib = crate::fiber::current(c);
-    let st = c.ary_new_from(&[procs, memos, fib, TRUE]);
-    let b = Block::cfunc_for(c, lz_yielder, st, blk);
-    // rb_block_call(root, :each): the root is a Lazy without stages
-    let r = funcall(c, en.recv, s::each, &[], &b);
-    c.ary_mut(st)[ST_LIVE] = FALSE;
-    match r {
-        Ok(_) => Ok(NIL),
-        Err(x) => { if c.esc == EscKind::Throw && c.esc_tag_v == st { c.esc = EscKind::None; return Ok(NIL); } Err(x) }
-    }
+    // the procs read again: the memos Array allocated
+    let st = c.ary_new_from(&[renum(c, e.v(c)).procs, memos, fib, TRUE]);
+    // the run state parked: read again after the iteration
+    crate::args::rooted(c, st, |c, st| {
+        let b = Block::cfunc_for(c, lz_yielder, st.get(), blk);
+        // rb_block_call(root, :each): the root is a Lazy without stages
+        let r = funcall(c, renum(c, e.v(c)).recv, s::each, &[], &b);
+        c.ary_mut(st.get())[ST_LIVE] = FALSE;
+        match r {
+            Ok(_) => Ok(NIL),
+            Err(x) => { if c.esc == EscKind::Throw && c.esc_tag_v == st.get() { c.esc = EscKind::None; return Ok(NIL); } Err(x) }
+        }
+    })
 }
 
 /// lazy_init_yielder: one element of root.each.
