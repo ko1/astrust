@@ -8,6 +8,8 @@ use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::heap::obj_set_klass;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::string::*;
@@ -292,33 +294,33 @@ fn syntax_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 /// syntax_suggest's SyntaxError#detailed_message(highlight: true, syntax_suggest: true, **kwargs), in a module
 /// prepended to SyntaxError at boot as the default gem's core_ext; the search itself is loaded on the first use.
 static SS_MOD: crate::heap::Global = crate::heap::Global::new();
-fn syntax_err_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    if crate::builtins::syntax_suggest::disabled() { return super_from_ss(c, slf, a, b, kw.is_some()); }
+cfa!(syntax_err_detailed_message, |c, a, b| {
+    let kw = a.kw(c);
+    if crate::builtins::syntax_suggest::disabled() { return super_from_ss(c, a.recv().v(c), &a.vals(c), b, kw.is_some()); }
     // `super` passes highlight:, syntax_suggest: and the rest as keywords
     // parked: 0 the keywords Hash, 1 highlight:, 2 the message (path and annotate may collect)
     c.park(3, |c, q| {
     let h = c.hash_new();
     q.set(0, h);
-    if let Some(k) = kw { crate::hash::hash_each(c, k, |c, x, v| crate::hash::hash_set(c, h, x, v))?; }
-    let highlight = match crate::hash::hash_get_opt(c, h, sym_value("highlight"))? { Some(v) => v, None => { crate::hash::hash_set(c, h, sym_value("highlight"), TRUE)?; TRUE } };
+    if let Some(k) = kw { crate::hash::hash_each(c, k.v(c), |c, x, v| crate::hash::hash_set(c, q.get(0), x, v))?; }
+    let highlight = match crate::hash::hash_get_opt(c, q.get(0), sym_value("highlight"))? { Some(v) => v, None => { crate::hash::hash_set(c, q.get(0), sym_value("highlight"), TRUE)?; TRUE } };
     q.set(1, highlight);
-    let ss = match crate::hash::hash_get_opt(c, h, sym_value("syntax_suggest"))? { Some(v) => v, None => { crate::hash::hash_set(c, h, sym_value("syntax_suggest"), TRUE)?; TRUE } };
+    let ss = match crate::hash::hash_get_opt(c, q.get(0), sym_value("syntax_suggest"))? { Some(v) => v, None => { crate::hash::hash_set(c, q.get(0), sym_value("syntax_suggest"), TRUE)?; TRUE } }.truthy();
     let saved = (c.errinfo, c.esc_tag, c.esc_tag_v);
     // its `rescue => e` returns `message`, still nil when `super` raised
-    let msg = match super_from_ss(c, slf, &[q.get(0)], b, true) {
+    let msg = match super_from_ss(c, a.recv().v(c), &[q.get(0)], b, true) {
         Ok(m) => m,
         Err(e) if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) => { let _ = e; c.esc = EscKind::None; (c.errinfo, c.esc_tag, c.esc_tag_v) = saved; return Ok(NIL); }
         Err(e) => return Err(e),
     };
     q.set(2, msg);
-    if !ss.truthy() { return Ok(msg); }
-    let path = funcall(c, slf, intern(b"path"), &[], std::ptr::null())?;
+    if !ss { return Ok(msg); }
+    let path = funcall(c, a.recv().v(c), intern(b"path"), &[], std::ptr::null())?;
     let msg = q.get(2);
     if path == NIL || !is_string(msg) { return Ok(msg); }
     crate::builtins::syntax_suggest::annotate(c, path, q.get(1).truthy(), msg)
     })
-}
+});
 /// `super` from the prepended module's #detailed_message.
 fn super_from_ss(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, kw: bool) -> RV {
     let mid = s::detailed_message;
@@ -392,12 +394,13 @@ pub fn exc_locations(c: &mut Ctx, slf: Value) -> Value { exc_backtrace_locations
 fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let locs = ivar_get(c, slf, intern(b"__bt_locs"));
     if locs != NIL { return Ok(locs); }
-    let bt = exc_bt(c, slf);
-    if bt == NIL || ivar_get(c, slf, intern(b"__bt_set")) == TRUE { return Ok(NIL); }
-    // the result, the lines and their node ids parked while each Location is made
-    c.park(3, |c, p| {
+    // the result, the lines, their node ids and the exception parked while the lines and each Location are made
+    c.park(4, |c, p| {
+        p.set(3, slf);
+        let bt = exc_bt(c, slf);
+        if bt == NIL || ivar_get(c, p.get(3), intern(b"__bt_set")) == TRUE { return Ok(NIL); }
         p.set(1, bt);
-        p.set(2, ivar_get(c, slf, intern(b"__bt_nids")));
+        p.set(2, ivar_get(c, p.get(3), intern(b"__bt_nids")));
         p.set(0, c.ary_new());
         let mut i = 0;
         while let Some(&l) = c.ary(p.get(1)).get(i) {
@@ -411,7 +414,7 @@ fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV
             else { c.ary_push(p.get(0), l); }
             i += 1;
         }
-        ivar_set_raw(c, slf, intern(b"__bt_locs"), p.get(0));
+        ivar_set_raw(c, p.get(3), intern(b"__bt_locs"), p.get(0));
         Ok(p.get(0))
     })
 }
@@ -852,47 +855,54 @@ fn syserr_eqq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let e = funcall(c, slf, intern(b"const_get"), &[Value::sym(intern(b"Errno"))], std::ptr::null())?;
     Ok(Value::bool(if num.is_fixnum() { num == e } else { crate::builtins::array_methods::rb_eq(c, num, e)? }))
 }
-fn syscallerr_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    // syserr_initialize
-    let k = real_class_of(c, slf);
-    let (mut mesg, mut error, func);
+cfa!(syscallerr_init, |c, a, _b| {
+    // syserr_initialize; the message / errno / func arguments by their slots, a class's Errno constant in a park slot
+    let k = real_class_of(c, a.recv().v(c));
+    c.park(1, |c, q| {
+    let (mut mesg, mut error, func): (Option<&crate::slots::Slot>, Option<&crate::slots::Slot>, Option<&crate::slots::Slot>);
+    let sl = a.slots();
     if k == c.vm().c_system_call_error.get() {
-        check_argc(c, a, 1, 3)?;
-        (mesg, error, func) = (a[0], a.get(1).copied().unwrap_or(NIL), a.get(2).copied().unwrap_or(NIL));
-        if a.len() == 1 && mesg.is_fixnum() { error = mesg; mesg = NIL; }
-        if error != NIL {
+        a.check_argc(c, 1, 3)?;
+        (mesg, error, func) = (sl.first(), sl.get(1), sl.get(2));
+        if sl.len() == 1 && sl[0].get().is_fixnum() { error = mesg; mesg = None; }
+        if let Some(e) = error.filter(|e| e.get() != NIL) {
             // a known errno turns the instance into Errno::X
-            let n = crate::builtins::numeric_methods::num_to_long(c, error)?;
-            if errno_message(n).is_some() { let ek = errno_class(c, n); obj_set_klass(slf, ek); }
+            let n = crate::builtins::numeric_methods::num_to_long(c, e.get())?;
+            if errno_message(n).is_some() { let ek = errno_class(c, n); obj_set_klass(a.recv().v(c), ek); }
         }
     } else {
-        check_argc(c, a, 0, 2)?;
-        (mesg, func) = (a.first().copied().unwrap_or(NIL), a.get(1).copied().unwrap_or(NIL));
-        error = NIL;
-        for &kk in ancestors(c, k).iter() { if let Some(v) = const_get_at(c, kk, intern(b"Errno")) { error = v; break; } }
+        a.check_argc(c, 0, 2)?;
+        (mesg, func) = (sl.first(), sl.get(1));
+        error = None;
+        for &kk in ancestors(c, k).iter() { if let Some(v) = const_get_at(c, kk, intern(b"Errno")) { q.set(0, v); error = Some(q.slot(0)); break; } }
     }
-    let msg = if error == NIL { "unknown error".to_string() } else { let n = crate::builtins::numeric_methods::num_to_long(c, error)?; errno_text(Value::fix(n)) };
+    let ev = |e: Option<&crate::slots::Slot>| e.map_or(NIL, |x| x.get());
+    let msg = if ev(error) == NIL { "unknown error".to_string() } else { let n = crate::builtins::numeric_methods::num_to_long(c, ev(error))?; errno_text(Value::fix(n)) };
     // the strerror text in the locale; a non-ASCII func / mesg brings its encoding (rb_str_catf)
     let mut msg = msg.into_bytes();
     let mut enc = crate::builtins::encoding::locale_enc();
-    if mesg != NIL {
-        let s = expect_str(c, mesg)?;
-        if func != NIL {
-            let f = crate::rt::srb_tostr(c, func)?;
+    if ev(mesg) != NIL {
+        // #to_str's bytes are copied before func's #to_s runs
+        let s = expect_str(c, ev(mesg))?;
+        let (sb, se) = (c.str_bytes(s).to_vec(), c.str_enc(s));
+        if ev(func) != NIL {
+            let f = crate::rt::srb_tostr(c, ev(func))?;
             msg.extend_from_slice(b" @ "); msg.extend_from_slice(c.str_bytes(f));
             enc = crate::builtins::io::errno_msg_enc(c.str_bytes(f), c.str_enc(f));
         }
-        msg.extend_from_slice(b" - "); msg.extend_from_slice(c.str_bytes(s));
-        if !is_ascii(c.str_bytes(s)) || !crate::builtins::encoding::ascii_compat(c.str_enc(s)) { enc = c.str_enc(s); }
+        msg.extend_from_slice(b" - "); msg.extend_from_slice(&sb);
+        if !is_ascii(&sb) || !crate::builtins::encoding::ascii_compat(se) { enc = se; }
     }
     let m = c.str_new_enc(&msg, enc);
-    ivar_set_raw(c, slf, s::mesg, m);
-    ivar_set_raw(c, slf, s::errno, error);
+    ivar_set_raw(c, a.recv().v(c), s::mesg, m);
+    ivar_set_raw(c, a.recv().v(c), s::errno, ev(error));
     Ok(NIL)
-}
+    })
+});
 fn syscallerr_errno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::errno)) }
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(syntax_err_detailed_message, syscallerr_init);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);

@@ -755,8 +755,11 @@ impl Loader<'_> {
             b'[' => {
                 let n = self.len(c)?;
                 let v = c.ary_new();
+                // the Array from its entry in the object table (its root) after each element is read
+                let at = c.ary_len(self.objs.get());
                 self.entry(c, v);
-                for _ in 0..n { let x = self.object(c)?; c.ary_push(v, x); }
+                for _ in 0..n { let x = self.object(c)?; let v = c.ary_get(self.objs.get(), at); c.ary_push(v, x); }
+                let v = c.ary_get(self.objs.get(), at);
                 self.leave(c, v, partial)?
             }
             b'{' | b'}' => return self.hash(c, partial, t, false),

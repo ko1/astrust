@@ -381,7 +381,9 @@ impl<V: RootVisitor<Saruby>> RootVisitor<Saruby> for AmbiguousOnly<'_, V> { fn v
 #[inline(never)]
 fn forget(p: NonNull<RObj>) {
     // the flags are read here, not passed: finalize then tests them in memory (one instruction)
+    #[cfg(all(feature = "gc-copy", feature = "gc_check"))] FORGETTING.set(true);
     let (addr, flags) = (p.as_ptr() as usize, obj_flags(<Saruby as GcLang>::from_object(p)));
+    #[cfg(all(feature = "gc-copy", feature = "gc_check"))] FORGETTING.set(false);
     let vm = crate::vm::vm();
     if flags & FL_EXIVAR != 0 { vm.gen_ivars.borrow_mut().remove(&addr); }
     if flags & FL_TRACED != 0 { crate::builtins::objspace::forget(addr); }
@@ -574,6 +576,9 @@ pub fn precise_all() -> bool { false }
 // ---- value stacks (docs/gc_moving.md 12.2) ----------------------------------------------------
 
 thread_local! { static COLLECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+// gc_check: `forget` reads a dead object's flags (the use-time check is off there)
+#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+thread_local! { static FORGETTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 /// A collection is marking (not an ObjectSpace walk of the roots): RData visits may clear stacks.
 pub fn collecting() -> bool { COLLECTING.get() }
@@ -604,7 +609,7 @@ pub fn visit_slots<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, live: &[crate::sl
 #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
 #[inline]
 pub fn live(v: Value, what: &'static str) {
-    if !v.is_heap() || v == poison_klass() || COLLECTING.get() { return; }
+    if !v.is_heap() || v == poison_klass() || COLLECTING.get() || FORGETTING.get() { return; }
     if heap(&mut Scope).backend().is_stale(v.ptr()) { not_live(v, what); }
 }
 #[cfg(all(feature = "gc-copy", feature = "gc_check"))]

@@ -18,6 +18,8 @@ use crate::builtins::io_conv::{self as cv, CErr};
 use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
+use crate::{cfa, cfa_pairs};
+use crate::args::Rooted;
 use crate::vm::*;
 use crate::gc::{kept, result_slot};
 use std::os::unix::ffi::OsStrExt;
@@ -177,10 +179,10 @@ fn check_open(c: &mut Ctx, v: Value, want_w: bool) -> Result<(), Esc> {
 /// The open stream behind `v` (IOError when closed / uninitialized).
 pub fn get_io(c: &mut Ctx, v: Value) -> Result<&mut RIo, Esc> { check_open(c, v, false)?; Ok(io_mut(c, v)) }
 #[inline]
-fn readable(c: &mut Ctx, v: Value) -> Result<&mut RIo, Esc> { readable_check(c, v)?; Ok(io_mut(c, v)) }
+fn readable(c: &mut Ctx, v: impl Rooted) -> Result<&mut RIo, Esc> { readable_check(c, v)?; Ok(io_mut(c, v.v(c))) }
 /// readable for a byte-oriented read (rb_io_check_byte_readable).
 #[inline]
-fn readable_bytes(c: &mut Ctx, v: Value) -> Result<&mut RIo, Esc> { readable_check_b::<true>(c, v)?; Ok(io_mut(c, v)) }
+fn readable_bytes(c: &mut Ctx, v: impl Rooted) -> Result<&mut RIo, Esc> { readable_check_b::<true>(c, v)?; Ok(io_mut(c, v.v(c))) }
 /// An open readable stream, without waiting for data.
 #[inline]
 fn readable_nowait(c: &mut Ctx, v: Value) -> Result<&mut RIo, Esc> {
@@ -192,14 +194,14 @@ fn readable_nowait(c: &mut Ctx, v: Value) -> Result<&mut RIo, Esc> {
     Ok(io_mut(c, v))
 }
 #[inline]
-fn readable_check(c: &mut Ctx, v: Value) -> Result<(), Esc> { readable_check_b::<false>(c, v) }
+fn readable_check(c: &mut Ctx, v: impl Rooted) -> Result<(), Esc> { readable_check_b::<false>(c, v) }
 const BYTE_READ_MSG: &str = "byte oriented read for character buffered IO";
 #[inline]
-fn readable_check_b<const BYTES: bool>(c: &mut Ctx, v: Value) -> Result<(), Esc> {
-    let io = readable_nowait(c, v)?;
+fn readable_check_b<const BYTES: bool>(c: &mut Ctx, v: impl Rooted) -> Result<(), Esc> {
+    let io = readable_nowait(c, v.v(c))?;
     if BYTES && cv::char_pending(io) { return Err(io_error(c, BYTE_READ_MSG)); }
     let (empty, fd) = (io.rpos >= io.rbuf.len() && !io.data && !cv::char_pending(io), io.fd);
-    if empty && (crate::builtins::thread::active(c) || io_timeout(c, v).is_some()) { coop_fill(c, v, fd)?; }
+    if empty && (crate::builtins::thread::active(c) || io_timeout(c, v.v(c)).is_some()) { coop_fill(c, v, fd)?; }
     Ok(())
 }
 // ---- IO#timeout: kept as a hidden ivar; looked up only once some IO has one -------------------
@@ -218,43 +220,43 @@ pub fn timeout_error_class(c: &mut Ctx) -> Value {
 }
 /// IO#timeout as set (nil: none).
 pub fn io_timeout_value(c: &Ctx, v: Value) -> Value { if TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed) { ivar_get(c, v, timeout_sym()) } else { NIL } }
-fn io_get_timeout(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { get_io(c, slf)?; Ok(if TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed) { ivar_get(c, slf, timeout_sym()) } else { NIL }) }
-fn io_set_timeout(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let t = a[0];
-    if t != NIL {
-        if !is_kind_of(c, t, c.vm().c_numeric.get()) { return type_err(c, format!("can't convert {} into time interval", class_name_for_err(c, t))); }
-        let f = crate::builtins::numeric_methods::to_f(c, t)?;
+cfa!(io_get_timeout, |c, _a, _b| { get_io(c, _a.recv().v(c))?; Ok(if TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed) { ivar_get(c, _a.recv().v(c), timeout_sym()) } else { NIL }) });
+cfa!(io_set_timeout, |c, a, _b| {
+    let t = a.arg(0);
+    if t.v(c) != NIL {
+        if !is_kind_of(c, t.v(c), c.vm().c_numeric.get()) { return type_err(c, format!("can't convert {} into time interval", class_name_for_err(c, t.v(c)))); }
+        let f = crate::builtins::numeric_methods::to_f(c, t.v(c))?;
         if f < 0.0 { return arg_err(c, "time interval must not be negative"); }
         TIMEOUTS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    get_io(c, slf)?;
-    if t != NIL || TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed) {
-        let ns = if t == NIL { NIL } else { let f = crate::builtins::numeric_methods::to_f(c, t)?; Value::fix((f.min(1e9) * 1e9) as i64) };
-        ivar_set_raw(c, slf, timeout_sym(), t);
-        ivar_set_raw(c, slf, intern(b"__io_timeout_ns"), ns);
+    get_io(c, a.recv().v(c))?;
+    if t.v(c) != NIL || TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed) {
+        let ns = if t.v(c) == NIL { NIL } else { let f = crate::builtins::numeric_methods::to_f(c, t.v(c))?; Value::fix((f.min(1e9) * 1e9) as i64) };
+        ivar_set_raw(c, a.recv().v(c), timeout_sym(), t.v(c));
+        ivar_set_raw(c, a.recv().v(c), intern(b"__io_timeout_ns"), ns);
     }
-    Ok(t)
-}
+    Ok(t.v(c))
+});
 thread_local! { static SPARE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) }; }
 /// With other threads running, an empty read buffer is filled by a READ blop: this thread parks,
 /// the engine reads when the fd is ready, and the bytes are appended to rbuf.
-fn coop_fill(c: &mut Ctx, v: Value, fd: i32) -> Result<(), Esc> {
-    if crate::builtins::thread::schedulers_set() && sched_reads(c) && io_mut(c, v).rpos >= io_mut(c, v).rbuf.len() { return sched_fill(c, v); }
+fn coop_fill(c: &mut Ctx, v: impl Rooted, fd: i32) -> Result<(), Esc> {
+    if crate::builtins::thread::schedulers_set() && sched_reads(c) && io_mut(c, v.v(c)).rpos >= io_mut(c, v.v(c)).rbuf.len() { return sched_fill(c, v); }
     if fd_ready(fd, sys::POLLIN) { return Ok(()); }   // fill reads it now
-    if let Some(t) = io_timeout(c, v) {
-        let tv = io_timeout_value(c, v);
-        if wait_one(c, v, fd, sys::POLLIN, Some(std::time::Instant::now() + t), tv)?.is_none() {
+    if let Some(t) = io_timeout(c, v.v(c)) {
+        let tv = io_timeout_value(c, v.v(c));
+        if wait_one(c, v.v(c), fd, sys::POLLIN, Some(std::time::Instant::now() + t), tv)?.is_none() {
             let k = timeout_error_class(c);
             return err(c, k, "Blocking operation timed out!");
         }
-        return check_open(c, v, false);
+        return check_open(c, v.v(c), false);
     }
     let s = crate::builtins::thread::scheduler_current(c);
     if s != NIL {
         // a non-blocking fiber: its scheduler's io_wait (rb_io_wait_readable), then the fill reads
-        let tv = io_timeout_value(c, v);
-        crate::builtins::thread::sched_io_wait(c, s, v, sys::POLLIN, tv)?;
-        return check_open(c, v, false);
+        let tv = io_timeout_value(c, v.v(c));
+        crate::builtins::thread::sched_io_wait(c, s, v.v(c), sys::POLLIN, tv)?;
+        return check_open(c, v.v(c), false);
     }
     if fd == 0 { out_flush(); }
     let mut buf = SPARE.with(|s| std::mem::take(&mut *s.borrow_mut()));
@@ -265,8 +267,8 @@ fn coop_fill(c: &mut Ctx, v: Value, fd: i32) -> Result<(), Esc> {
         if n >= 0 { Some(Ok(n as usize)) } else { match sys::errno() { sys::EAGAIN | sys::EINTR => None, e => Some(Err(e)) } }
     } else { None };
     let (buf, r) = match first { Some(r) => (buf, r), None => crate::builtins::thread::read_op(c, fd, buf)? };
-    let r = check_open(c, v, false).map(|_| {
-        let io = io_mut(c, v);
+    let r = check_open(c, v.v(c), false).map(|_| {
+        let io = io_mut(c, v.v(c));
         match r {
             Ok(n) => { if io.rpos >= io.rbuf.len() { io.rbuf.clear(); io.rpos = 0; } io.rbuf.extend_from_slice(&buf[..n]); }
             Err(e) => io.rerr = e,
@@ -286,23 +288,27 @@ fn sched_reads(c: &Ctx) -> bool {
 /// Fill the read buffer through the scheduler's io_read(io, buffer, 0, 0); after a zero read the fill
 /// finds the end itself, a negative result is the errno of the read.
 #[cold]
-fn sched_fill(c: &mut Ctx, v: Value) -> Result<(), Esc> {
-    let s = crate::builtins::thread::scheduler_current(c);
-    let cap = { let io = io_mut(c, v); if io.rcap == 0 { io.rcap = if cv::need_readconv(io) { 128 * 1024 } else { 8192 }; } io.rcap as usize };
+fn sched_fill(c: &mut Ctx, v: impl Rooted) -> Result<(), Esc> {
+    let cap = { let io = io_mut(c, v.v(c)); if io.rcap == 0 { io.rcap = if cv::need_readconv(io) { 128 * 1024 } else { 8192 }; } io.rcap as usize };
     let (n, bytes) = loop {
         let b = crate::builtins::io_buffer::new_locked(c, vec![0u8; cap], false)?;
-        let r = funcall(c, s, intern(b"io_read"), &[v, b, Value::fix(0), Value::fix(0)], std::ptr::null());
-        let bytes = crate::builtins::io_buffer::take_locked(c, b);
+        // the buffer is parked across the call; the scheduler is read again at each use
+        let (r, bytes) = crate::args::rooted(c, b, |c, br| {
+            let s = crate::builtins::thread::scheduler_current(c);
+            let r = funcall(c, s, intern(b"io_read"), &[v.v(c), br.v(c), Value::fix(0), Value::fix(0)], std::ptr::null());
+            Ok((r, crate::builtins::io_buffer::take_locked(c, br.v(c))))
+        })?;
         let r = r?;
-        check_open(c, v, false)?;
+        check_open(c, v.v(c), false)?;
         let n = if r.is_fixnum() { r.as_fix() } else { 0 };
         // EAGAIN: wait in io_wait and ask io_read again (io_fillbuf's retry)
         if n != -sys::EAGAIN && n != -sys::EINTR { break (n, bytes); }
-        let tv = io_timeout_value(c, v);
-        crate::builtins::thread::sched_io_wait(c, s, v, sys::POLLIN, tv)?;
-        check_open(c, v, false)?;
+        let tv = io_timeout_value(c, v.v(c));
+        let s = crate::builtins::thread::scheduler_current(c);
+        crate::builtins::thread::sched_io_wait(c, s, v.v(c), sys::POLLIN, tv)?;
+        check_open(c, v.v(c), false)?;
     };
-    let io = io_mut(c, v);
+    let io = io_mut(c, v.v(c));
     if n > 0 {
         if io.rpos >= io.rbuf.len() { io.rbuf.clear(); io.rpos = 0; }
         io.rbuf.extend_from_slice(&bytes[..(n as usize).min(bytes.len())]);
@@ -311,22 +317,28 @@ fn sched_fill(c: &mut Ctx, v: Value) -> Result<(), Esc> {
 }
 /// Write `io_v`'s buffered bytes through the scheduler's io_write(io, buffer, 0, 0) (rb_io_write_memory).
 #[cold]
-fn sched_flush(c: &mut Ctx, s: Value, io_v: Value) -> Result<(), Esc> {
+fn sched_flush(c: &mut Ctx, io_v: impl Rooted) -> Result<(), Esc> {
     loop {
-        let b = { let io = io_mut(c, io_v); if io.wbuf.is_empty() { return Ok(()); } io.wbuf.clone() };
+        let b = { let io = io_mut(c, io_v.v(c)); if io.wbuf.is_empty() { return Ok(()); } io.wbuf.clone() };
         let buf = crate::builtins::io_buffer::new_locked(c, b, true)?;
-        let r = funcall(c, s, intern(b"io_write"), &[io_v, buf, Value::fix(0), Value::fix(0)], std::ptr::null());
-        crate::builtins::io_buffer::take_locked(c, buf);
+        // the buffer is parked across the call; the scheduler is read again at each use
+        let r = crate::args::rooted(c, buf, |c, br| {
+            let s = crate::builtins::thread::scheduler_current(c);
+            let r = funcall(c, s, intern(b"io_write"), &[io_v.v(c), br.v(c), Value::fix(0), Value::fix(0)], std::ptr::null());
+            crate::builtins::io_buffer::take_locked(c, br.v(c));
+            Ok(r)
+        })?;
         let r = r?;
-        check_open(c, io_v, true)?;
+        check_open(c, io_v.v(c), true)?;
         let n = if r.is_fixnum() { r.as_fix() } else { 0 };
         if n == -sys::EAGAIN || n == -sys::EINTR {
-            let tv = io_timeout_value(c, io_v);
-            crate::builtins::thread::sched_io_wait(c, s, io_v, sys::POLLOUT, tv)?;
-            check_open(c, io_v, true)?;
+            let tv = io_timeout_value(c, io_v.v(c));
+            let s = crate::builtins::thread::scheduler_current(c);
+            crate::builtins::thread::sched_io_wait(c, s, io_v.v(c), sys::POLLOUT, tv)?;
+            check_open(c, io_v.v(c), true)?;
             continue;
         }
-        let io = io_mut(c, io_v);
+        let io = io_mut(c, io_v.v(c));
         if n < 0 { io.wbuf.clear(); return Err(raise_errno(c, -n, "")); }
         if n == 0 { return Ok(()); }
         io.wbuf.drain(..(n as usize).min(io.wbuf.len()));
@@ -360,33 +372,33 @@ fn buffer_write(io: &mut RIo, b: &[u8], coop: bool) -> Option<i64> {
 }
 /// Flush with other threads running while the fd is not writable (a full pipe would block them all).
 #[cold]
-fn coop_flush(c: &mut Ctx, io_v: Value) -> Result<(), Esc> {
+fn coop_flush(c: &mut Ctx, io_v: impl Rooted) -> Result<(), Esc> {
     if crate::builtins::thread::schedulers_set() {
-        let s = sched_writer(c, io_v);
-        if s != NIL { return sched_flush(c, s, io_v); }
+        let s = sched_writer(c, io_v.v(c));
+        if s != NIL { return sched_flush(c, io_v); }
     }
     loop {
-        let fd = { let io = io_mut(c, io_v); if io.wbuf.is_empty() { return Ok(()); } out_fd(io) };
+        let fd = { let io = io_mut(c, io_v.v(c)); if io.wbuf.is_empty() { return Ok(()); } out_fd(io) };
         // POLLOUT on a pipe promises PIPE_BUF bytes, so a write of that much does not block
         let s = crate::builtins::thread::scheduler_current(c);
         if s != NIL && !fd_ready(fd, sys::POLLOUT) {
-            let tv = io_timeout_value(c, io_v);
-            crate::builtins::thread::sched_io_wait(c, s, io_v, sys::POLLOUT, tv)?;
-            check_open(c, io_v, true)?;
+            let tv = io_timeout_value(c, io_v.v(c));
+            crate::builtins::thread::sched_io_wait(c, s, io_v.v(c), sys::POLLOUT, tv)?;
+            check_open(c, io_v.v(c), true)?;
             continue;
         }
         let w = if fd_ready(fd, sys::POLLOUT) {
-            let io = io_mut(c, io_v);
+            let io = io_mut(c, io_v.v(c));
             let n = io.wbuf.len().min(4096);
             let w = sys::write(fd, &io.wbuf[..n]);
             if w < 0 { Err(sys::errno()) } else { Ok(w as usize) }
         } else {
             // a WRITE blop: the engine writes once the fd is writable
-            let chunk = { let io = io_mut(c, io_v); io.wbuf[..io.wbuf.len().min(4096)].to_vec() };
+            let chunk = { let io = io_mut(c, io_v.v(c)); io.wbuf[..io.wbuf.len().min(4096)].to_vec() };
             crate::builtins::thread::write_op(c, fd, chunk)?
         };
-        check_open(c, io_v, true)?;
-        let io = io_mut(c, io_v);
+        check_open(c, io_v.v(c), true)?;
+        let io = io_mut(c, io_v.v(c));
         match w {
             Ok(w) => { io.wbuf.drain(..w.min(io.wbuf.len())); }
             Err(e) if e == sys::EINTR || e == sys::EAGAIN => {}
@@ -405,7 +417,7 @@ pub fn io_write_bytes(c: &mut Ctx, io_v: Value, b: &[u8]) -> Result<(), Esc> {
     // one payload lookup on the common path
     let coop = crate::builtins::thread::active(c);
     let e = match c.data_mut::<RIo>(io_v) { Some(io) if writable(io) => match buffer_write(io, b, coop) { None => return out_check(c), e => e }, _ => None };
-    if e == Some(FLUSH_COOP) { return coop_flush(c, io_v); }
+    if e == Some(FLUSH_COOP) { return crate::args::rooted(c, io_v, |c, r| coop_flush(c, r)); }
     Err(write_err(c, io_v, e))
 }
 /// Whether writes to `io` are converted (NEED_WRITECONV).
@@ -434,44 +446,44 @@ fn rep_opts(c: &mut Ctx, io_v: Value) -> crate::builtins::transcode::Opts {
     crate::builtins::transcode::Opts { replace, fallback: None }
 }
 /// `sv` converted for writing to `io_v` (do_writeconv); None: written as it is.
-fn write_conv(c: &mut Ctx, io_v: Value, sv: Value) -> Result<Option<Vec<u8>>, Esc> {
-    if !rio(c, io_v).is_some_and(wconv) { return Ok(None); }
+fn write_conv(c: &mut Ctx, io_v: impl Rooted, sv: impl Rooted) -> Result<Option<Vec<u8>>, Esc> {
+    if !rio(c, io_v.v(c)).is_some_and(wconv) { return Ok(None); }
     write_conv_slow(c, io_v, sv)
 }
 #[cold]
-fn write_conv_slow(c: &mut Ctx, io_v: Value, sv: Value) -> Result<Option<Vec<u8>>, Esc> {
-    check_open(c, io_v, true)?;
-    if let Err(e) = cv::make_writeconv(io_mut(c, io_v)) { return Err(conv_err(c, io_v, e, true)); }
-    let se = c.str_enc(sv);
-    let (common, pre, wc) = match cv::write_plan(io_mut(c, io_v), se) {
+fn write_conv_slow(c: &mut Ctx, io_v: impl Rooted, sv: impl Rooted) -> Result<Option<Vec<u8>>, Esc> {
+    check_open(c, io_v.v(c), true)?;
+    if let Err(e) = cv::make_writeconv(io_mut(c, io_v.v(c))) { return Err(conv_err(c, io_v.v(c), e, true)); }
+    let se = c.str_enc(sv.v(c));
+    let (common, pre, wc) = match cv::write_plan(io_mut(c, io_v.v(c)), se) {
         Ok(p) => p,
         Err(()) => return arg_err(c, format!("ASCII incompatible string written for text mode IO without encoding conversion: {}", crate::builtins::encoding::enc_name(se))),
     };
     let mut out = None;
     if let Some(dn) = common {
-        let o = rep_opts(c, io_v);
-        out = crate::builtins::transcode::str_encode(c, sv, dn, pre, &o)?;
+        let o = rep_opts(c, io_v.v(c));
+        out = crate::builtins::transcode::str_encode(c, sv.v(c), dn, pre, &o)?;
     }
     if wc {
-        let b = match out { Some(b) => b, None => c.str_bytes(sv).to_vec() };
-        out = match cv::writeconv_convert(io_mut(c, io_v), &b) { Ok(v) => Some(v), Err(e) => return Err(conv_err(c, io_v, e, true)) };
+        let b = match out { Some(b) => b, None => c.str_bytes(sv.v(c)).to_vec() };
+        out = match cv::writeconv_convert(io_mut(c, io_v.v(c)), &b) { Ok(v) => Some(v), Err(e) => return Err(conv_err(c, io_v.v(c), e, true)) };
     }
     Ok(out)
 }
 /// Write String `sv` without copying it out first; its byte count.
-fn io_write_str(c: &mut Ctx, io_v: Value, sv: Value) -> Result<usize, Esc> {
-    if let Some(b) = write_conv(c, io_v, sv)? { io_write_bytes(c, io_v, &b)?; return Ok(b.len()); }
+fn io_write_str(c: &mut Ctx, io_v: impl Rooted, sv: impl Rooted + crate::args::RawRead) -> Result<usize, Esc> {
+    if let Some(b) = write_conv(c, io_v, sv)? { io_write_bytes(c, io_v.v(c), &b)?; return Ok(b.len()); }
     let coop = crate::builtins::thread::active(c);
-    let e = match c.data_mut_and::<RIo>(io_v) {
+    let e = match c.data_mut_and::<RIo>(io_v.v(c)) {
         Some((io, o)) if writable(io) => {
-            let b = o.str_bytes(sv).unwrap_or(&[]);   // sv is a String, never the IO
+            let b = o.str_bytes(sv.raw()).unwrap_or(&[]);   // sv is a String, never the IO
             let n = b.len();
             match buffer_write(io, b, coop) { None => { out_check(c)?; return Ok(n) } Some(FLUSH_COOP) => Err(n), e => Ok(e) }
         }
         _ => Ok(None),
     };
     let e = match e { Ok(e) => e, Err(n) => { coop_flush(c, io_v)?; return Ok(n); } };
-    Err(write_err(c, io_v, e))
+    Err(write_err(c, io_v.v(c), e))
 }
 
 pub(crate) fn fill(io: &mut RIo) -> bool {
@@ -500,11 +512,11 @@ fn unread(io: &mut RIo, mut b: Vec<u8>) {
 /// Run read op `f` on `v`; while other threads exist, a fill that would block undoes `f`
 /// (it hands back what it consumed), waits for the fd with the others running, and runs `f` again.
 /// `BYTES`: a byte-oriented read (refused while converted characters are pending).
-fn coop_read<T, const BYTES: bool>(c: &mut Ctx, v: Value, mut f: impl FnMut(&mut RIo) -> (T, Vec<u8>)) -> Result<T, Esc> {
+fn coop_read<T, const BYTES: bool>(c: &mut Ctx, v: impl Rooted, mut f: impl FnMut(&mut RIo) -> (T, Vec<u8>)) -> Result<T, Esc> {
     loop {
-        let coop = crate::builtins::thread::active(c) || io_timeout(c, v).is_some();
+        let coop = crate::builtins::thread::active(c) || io_timeout(c, v.v(c)).is_some();
         readable_check_b::<BYTES>(c, v)?;
-        let io = io_mut(c, v);
+        let io = io_mut(c, v.v(c));
         io.coop = coop; io.wouldblock = false;
         let (r, used) = f(io);
         io.coop = false;
@@ -513,7 +525,7 @@ fn coop_read<T, const BYTES: bool>(c: &mut Ctx, v: Value, mut f: impl FnMut(&mut
         let fd = io.fd;
         // what `f` consumed is given back after the wait; a timeout drops it, as CRuby's read does
         coop_fill(c, v, fd)?;
-        unread(io_mut(c, v), used);
+        unread(io_mut(c, v.v(c)), used);
     }
 }
 fn find_sub(h: &[u8], n: &[u8]) -> Option<usize> { if n.len() == 1 { h.iter().position(|&b| b == n[0]) } else { h.windows(n.len()).position(|w| w == n) } }
@@ -560,20 +572,24 @@ fn read_all(io: &mut RIo) -> Vec<u8> {
 /// io_read_encoding.
 fn enc_of(io: &RIo) -> u8 { io.enc.unwrap_or_else(crate::builtins::encoding::default_external) }
 
-fn io_write(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(io_write, |c, a, _b| {
     crate::builtins::thread::blocking_point(c)?;
-    if a.len() > 1 && !rio(c, slf).is_some_and(wconv) {
+    if a.len() > 1 && !rio(c, a.recv().v(c)).is_some_and(wconv) {
         let mut out = vec![];
-        for &x in a { let sv = crate::rt::srb_tostr(c, x)?; out.extend_from_slice(c.str_bytes(sv)); }
-        io_write_bytes(c, slf, &out)?;
+        for i in 0..a.len() { let sv = crate::rt::srb_tostr(c, a.arg(i).v(c))?; out.extend_from_slice(c.str_bytes(sv)); }
+        io_write_bytes(c, a.recv().v(c), &out)?;
         return Ok(Value::fix(out.len() as i64));
     }
     // io_write: an empty String is not written (the stream is not checked); io_writev checks it first
-    if a.is_empty() { check_open(c, slf, true)?; return Ok(Value::fix(0)); }
+    if a.is_empty() { check_open(c, a.recv().v(c), true)?; return Ok(Value::fix(0)); }
     let mut n = 0;
-    for &x in a { let sv = crate::rt::srb_tostr(c, x)?; if c.str_bytes(sv).is_empty() && a.len() == 1 { return Ok(Value::fix(0)); } n += io_write_str(c, slf, sv)?; }
+    for i in 0..a.len() {
+        let sv = crate::rt::srb_tostr(c, a.arg(i).v(c))?;
+        if c.str_bytes(sv).is_empty() && a.len() == 1 { return Ok(Value::fix(0)); }
+        n += crate::args::rooted(c, sv, |c, svr| io_write_str(c, a.recv(), svr))?;
+    }
     Ok(Value::fix(n as i64))
-}
+});
 
 // ---- output through an overridden #write (rb_io_write / rb_io_writev) ----
 // Until a method named write / puts / putc is defined on an IO class, a singleton of an IO or a module,
@@ -600,28 +616,24 @@ fn dyn_write_slow(c: &Ctx, io: Value) -> bool {
 /// rb_io_writev: `io.write(*a)`, or one call per argument to a #write that takes exactly one.
 pub fn writev_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
     let w = intern(b"write");
-    if a.len() > 1 {
-        let me = lookup_method(c, class_of(io), w);
-        if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 {
-            if io != c.vm().stderr.get() && c.vm().verbose.get().truthy() {
-                let k = class_of(io);
-                let who = if c.class(k).is_singleton { inspect_str(c, io)? + "." } else { crate::vm::class_path(c, k) + "#" };
-                gvar_warn(c, &format!("{}write is outdated interface which accepts just one argument", who), true)?;
+    // the stream and the pieces (a Rust array of the caller's) parked: the warning and each #write may collect
+    c.park(1 + a.len(), |c, q| {
+        q.set(0, io);
+        for (i, &x) in a.iter().enumerate() { q.set(1 + i, x); }
+        if a.len() > 1 {
+            let me = lookup_method(c, class_of(q.get(0)), w);
+            if !me.is_null() && crate::builtins::proc::method_arity(c, me) == 1 {
+                if q.get(0) != c.vm().stderr.get() && c.vm().verbose.get().truthy() {
+                    let k = class_of(q.get(0));
+                    let who = if c.class(k).is_singleton { inspect_str(c, q.get(0))? + "." } else { crate::vm::class_path(c, k) + "#" };
+                    gvar_warn(c, &format!("{}write is outdated interface which accepts just one argument", who), true)?;
+                }
+                for i in 0..a.len() { funcall(c, q.get(0), w, &[q.get(1 + i)], std::ptr::null())?; }
+                return Ok(());
             }
-            return write_each(c, io, a);
         }
-    }
-    funcall(c, io, w, a, std::ptr::null())?;
-    Ok(())
-}
-/// One `io.write(x)` per piece; the pieces (a Rust array of the caller's) parked, as each #write may collect.
-#[cold]
-#[inline(never)]
-fn write_each(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
-    let w = intern(b"write");
-    c.park(a.len(), |c, q| {
-        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
-        for i in 0..a.len() { funcall(c, io, w, &[q.get(i)], std::ptr::null())?; }
+        let all: Vec<Value> = (0..a.len()).map(|i| q.get(1 + i)).collect();
+        funcall(c, q.get(0), w, &all, std::ptr::null())?;
         Ok(())
     })
 }
@@ -629,169 +641,208 @@ fn write_each(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
 #[inline(never)]
 pub fn puts_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
     if a.is_empty() { let rs = c.str_new_enc(b"\n", ENC_ASCII); return writev_dyn(c, io, &[rs]); }
-    for &x in a {
-        let line = if is_string(x) { x } else {
-            if let Some(ary) = crate::array::check_array(c, x)? {
-                if !rec_enter(c, ary, s::puts)? { let l = c.str_new(b"[...]"); puts_dyn(c, io, &[l])?; continue; }
-                // each element on its own (io_puts_ary): an empty Array writes nothing
-                let mut i = 0;
-                let r = loop { if i >= c.ary_len(ary) { break Ok(()); } let e = c.ary_get(ary, i); if let Err(e) = puts_dyn(c, io, &[e]) { break Err(e); } i += 1; };
-                rec_leave(c, ary, s::puts);
-                r?; continue;
-            }
-            to_s_value(c, x)?
-        };
-        // slots (parks under feature precise): the line (to_s may have made it), the newline
-        result_slot(c, |c, s0| result_slot(c, |c, s1| {
-            s0.set(line);
-            let rs = c.str_new_enc(b"\n", ENC_ASCII);
-            s1.set(rs);
-            let (line, rs) = (kept(s0, line), kept(s1, rs));
-            if c.str_bytes(line).is_empty() { writev_dyn(c, io, &[rs]) }
-            else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, io, &[line]) }
-            else { writev_dyn(c, io, &[line, rs]) }
-        }))?;
-    }
-    Ok(())
+    // the stream, the objects (the caller's Rust array) and the current Array parked: each step may collect
+    let n = a.len();
+    c.park(n + 2, |c, q| {
+        q.set(0, io);
+        for (i, &x) in a.iter().enumerate() { q.set(1 + i, x); }
+        for k in 0..n {
+            let x = q.get(1 + k);
+            let line = if is_string(x) { x } else {
+                if let Some(ary) = crate::array::check_array(c, x)? {
+                    q.set(n + 1, ary);
+                    if !rec_enter(c, q.get(n + 1), s::puts)? { let l = c.str_new(b"[...]"); puts_dyn(c, q.get(0), &[l])?; continue; }
+                    // each element on its own (io_puts_ary): an empty Array writes nothing
+                    let mut i = 0;
+                    let r = loop { if i >= c.ary_len(q.get(n + 1)) { break Ok(()); } let e = c.ary_get(q.get(n + 1), i); if let Err(e) = puts_dyn(c, q.get(0), &[e]) { break Err(e); } i += 1; };
+                    rec_leave(c, q.get(n + 1), s::puts);
+                    r?; continue;
+                }
+                to_s_value(c, x)?
+            };
+            // slots (parks under feature precise): the line (to_s may have made it), the newline
+            result_slot(c, |c, s0| result_slot(c, |c, s1| {
+                s0.set(line);
+                let rs = c.str_new_enc(b"\n", ENC_ASCII);
+                s1.set(rs);
+                let (line, rs) = (kept(s0, line), kept(s1, rs));
+                if c.str_bytes(line).is_empty() { writev_dyn(c, q.get(0), &[rs]) }
+                else if ends_with_newline(c.str_bytes(line), c.str_enc(line)) { writev_dyn(c, q.get(0), &[line]) }
+                else { writev_dyn(c, q.get(0), &[line, rs]) }
+            }))?;
+        }
+        Ok(())
+    })
 }
 /// rb_io_print with a dispatched #write: the objects go to #write as they are.
 #[inline(never)]
 pub fn print_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
-    let (fs, ors) = (global_get("$,"), global_get("$\\"));
     let last;
     let a = if a.is_empty() { last = [crate::builtins::svar::last_line(c)]; &last[..] } else { a };
-    if a.len() > 1 && fs != NIL { print_fs_warn(c)?; }
-    let w = intern(b"write");
-    for (i, &x) in a.iter().enumerate() {
-        if i > 0 && fs != NIL { funcall(c, io, w, &[fs], std::ptr::null())?; }
-        funcall(c, io, w, &[x], std::ptr::null())?;
-    }
-    if ors != NIL { funcall(c, io, w, &[ors], std::ptr::null())?; }
-    Ok(())
+    let n = a.len();
+    // the stream and the objects parked (the warning and each #write may collect); $, and $\ are read where used
+    c.park(n + 3, |c, q| {
+        q.set(0, io);
+        for (i, &x) in a.iter().enumerate() { q.set(1 + i, x); }
+        q.set(n + 1, global_get("$,")); q.set(n + 2, global_get("$\\"));
+        if n > 1 && q.get(n + 1) != NIL { print_fs_warn(c)?; }
+        let w = intern(b"write");
+        for i in 0..n {
+            if i > 0 && q.get(n + 1) != NIL { funcall(c, q.get(0), w, &[q.get(n + 1)], std::ptr::null())?; }
+            funcall(c, q.get(0), w, &[q.get(1 + i)], std::ptr::null())?;
+        }
+        if q.get(n + 2) != NIL { funcall(c, q.get(0), w, &[q.get(n + 2)], std::ptr::null())?; }
+        Ok(())
+    })
 }
 #[cold]
 fn print_fs_warn(c: &mut Ctx) -> Result<(), Esc> { crate::builtins::kernel::warn_deprecated(c, "$, is set to non-nil value") }
 
-fn io_puts(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(io_puts, |c, a, _b| {
     crate::builtins::thread::blocking_point(c)?;
-    if out_redef() && dyn_write_slow(c, slf) { puts_dyn(c, slf, a)?; return Ok(NIL); }
-    if rio(c, slf).is_some_and(wconv) {
+    if out_redef() && dyn_write_slow(c, a.recv().v(c)) { puts_dyn(c, a.recv().v(c), &a.vals(c))?; return Ok(NIL); }
+    if rio(c, a.recv().v(c)).is_some_and(wconv) {
         // each line and its newline are converted on their own (rb_io_puts -> rb_io_writev)
-        for &x in a { puts_conv(c, slf, x)?; }
-        if a.is_empty() { let rs = c.str_new_enc(b"\n", ENC_ASCII); io_write_str(c, slf, rs)?; }
+        for i in 0..a.len() { puts_conv(c, a.recv(), a.arg(i))?; }
+        if a.is_empty() { let rs = c.str_new_enc(b"\n", ENC_ASCII); crate::args::rooted(c, rs, |c, r| io_write_str(c, a.recv(), r))?; }
         return Ok(NIL);
     }
-    let out = puts_bytes(c, a)?; io_write_bytes(c, slf, &out)?; Ok(NIL)
-}
-fn puts_conv(c: &mut Ctx, slf: Value, x: Value) -> Result<(), Esc> {
-    let line = if is_string(x) { x } else if is_array(x) {
-        if !rec_enter(c, x, s::puts)? { let l = c.str_new(b"[...]"); return puts_conv(c, slf, l); }
-        let n = c.ary_len(x);
-        for i in 0..n { let y = c.ary_get(x, i); let r = puts_conv(c, slf, y); if r.is_err() { rec_leave(c, x, s::puts); return r; } }
-        rec_leave(c, x, s::puts);
+    let out = puts_bytes(c, &a.vals(c))?; io_write_bytes(c, a.recv().v(c), &out)?; Ok(NIL)
+});
+fn puts_conv(c: &mut Ctx, slf: impl Rooted, x: impl Rooted) -> Result<(), Esc> {
+    use crate::args::rooted;
+    let line = if is_string(x.v(c)) { x.v(c) } else if is_array(x.v(c)) {
+        if !rec_enter(c, x.v(c), s::puts)? { let l = c.str_new(b"[...]"); return rooted(c, l, |c, lr| puts_conv(c, slf, lr)); }
+        let n = c.ary_len(x.v(c));
+        for i in 0..n { let y = c.ary_get(x.v(c), i); let r = rooted(c, y, |c, yr| puts_conv(c, slf, yr)); if r.is_err() { rec_leave(c, x.v(c), s::puts); return r; } }
+        rec_leave(c, x.v(c), s::puts);
         return Ok(());
     } else {
-        if let Some(a) = crate::array::check_array(c, x)? { return puts_conv(c, slf, a); }
-        to_s_value(c, x)?
+        if let Some(a) = crate::array::check_array(c, x.v(c))? { return rooted(c, a, |c, ar| puts_conv(c, slf, ar)); }
+        to_s_value(c, x.v(c))?
     };
-    if !c.str_bytes(line).is_empty() { io_write_str(c, slf, line)?; }
-    if !ends_with_newline(c.str_bytes(line), c.str_enc(line)) { let rs = c.str_new_enc(b"\n", ENC_ASCII); io_write_str(c, slf, rs)?; }
-    Ok(())
+    rooted(c, line, |c, lr| {
+        if !c.str_bytes(lr.v(c)).is_empty() { io_write_str(c, slf, lr)?; }
+        if !ends_with_newline(c.str_bytes(lr.v(c)), c.str_enc(lr.v(c))) { let rs = c.str_new_enc(b"\n", ENC_ASCII); rooted(c, rs, |c, rr| io_write_str(c, slf, rr))?; }
+        Ok(())
+    })
 }
 /// $, or $\ has been set non-nil (IO#print looks them up only then)
 pub static OUTPUT_SEPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn io_print(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(io_print, |c, a, _b| {
+    use crate::args::rooted;
     crate::builtins::thread::blocking_point(c)?;
-    let (fs, ors) = if OUTPUT_SEPS.load(std::sync::atomic::Ordering::Relaxed) { (global_get("$,"), global_get("$\\")) } else { (NIL, NIL) };
-    let last;
-    let a = if a.is_empty() { last = [crate::builtins::svar::last_line(c)]; &last[..] } else { a };
-    if out_redef() && dyn_write_slow(c, slf) { print_dyn(c, slf, a)?; return Ok(NIL); }
-    if a.len() > 1 && fs != NIL { print_fs_warn(c)?; }
-    if fs == NIL && ors == NIL && !rio(c, slf).is_some_and(wconv) {
-        let mut out = vec![];
-        for &x in a { let sv = crate::rt::srb_tostr(c, x)?; out.extend_from_slice(c.str_bytes(sv)); }
-        io_write_bytes(c, slf, &out)?; return Ok(NIL);
-    }
-    for (i, &x) in a.iter().enumerate() {
-        if i > 0 && fs != NIL { let f = crate::rt::srb_tostr(c, fs)?; io_write_str(c, slf, f)?; }
-        let sv = crate::rt::srb_tostr(c, x)?; io_write_str(c, slf, sv)?;
-    }
-    if ors != NIL { let r = crate::rt::srb_tostr(c, ors)?; io_write_str(c, slf, r)?; }
-    Ok(NIL)
-}
-fn io_ltlt(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    if out_redef() { return ltlt_slow(c, slf, a, b); }
-    io_write(c, slf, a, b)?; Ok(slf)
-}
-#[cold]
-#[inline(never)]
-fn ltlt_slow(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    if dyn_write_slow(c, slf) { write_dyn(c, slf, a[0])?; } else { io_write(c, slf, a, b)?; }
-    Ok(slf)
-}
+    let seps = OUTPUT_SEPS.load(std::sync::atomic::Ordering::Relaxed);
+    // $, and $\ (slots 0, 1) and $_ when no argument is given (2) are parked: srb_tostr may collect
+    c.park(3, |c, q| {
+        if seps { q.set(0, global_get("$,")); q.set(1, global_get("$\\")); } else { q.set(0, NIL); q.set(1, NIL); }
+        q.set(2, if a.is_empty() { crate::builtins::svar::last_line(c) } else { NIL });
+        let n = if a.is_empty() { 1 } else { a.len() };
+        let arg = |c: &Ctx, i: usize| if a.is_empty() { q.get(2) } else { a.arg(i).v(c) };
+        let recv = a.recv();
+        if out_redef() && dyn_write_slow(c, recv.v(c)) { let all: Vec<Value> = (0..n).map(|i| arg(c, i)).collect(); print_dyn(c, recv.v(c), &all)?; return Ok(NIL); }
+        if n > 1 && q.get(0) != NIL { print_fs_warn(c)?; }
+        if q.get(0) == NIL && q.get(1) == NIL && !rio(c, recv.v(c)).is_some_and(wconv) {
+            let mut out = vec![];
+            for i in 0..n { let sv = crate::rt::srb_tostr(c, arg(c, i))?; out.extend_from_slice(c.str_bytes(sv)); }
+            io_write_bytes(c, recv.v(c), &out)?; return Ok(NIL);
+        }
+        for i in 0..n {
+            if i > 0 && q.get(0) != NIL { let f = crate::rt::srb_tostr(c, q.get(0))?; rooted(c, f, |c, fr| io_write_str(c, recv, fr))?; }
+            let sv = crate::rt::srb_tostr(c, arg(c, i))?; rooted(c, sv, |c, svr| io_write_str(c, recv, svr))?;
+        }
+        if q.get(1) != NIL { let r = crate::rt::srb_tostr(c, q.get(1))?; rooted(c, r, |c, rr| io_write_str(c, recv, rr))?; }
+        Ok(NIL)
+    })
+});
+cfa!(io_ltlt, |c, a, b| {
+    if out_redef() { return ltlt_slow(c, a.recv().v(c), &a.vals(c), b); }
+    io_write(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c))
+});
+cfa!(#[cold] #[inline(never)] ltlt_slow, |c, a, b| {
+    if dyn_write_slow(c, a.recv().v(c)) { write_dyn(c, a.recv().v(c), a.arg(0).v(c))?; } else { io_write(c, a.recv().v(c), &a.vals(c), b)?; }
+    Ok(a.recv().v(c))
+});
 /// rb_io_write: `io.write(x)`.
 #[cold]
 #[inline(never)]
 fn write_dyn(c: &mut Ctx, io: Value, x: Value) -> Result<(), Esc> { funcall(c, io, intern(b"write"), &[x], std::ptr::null()).map(|_| ()) }
-fn io_printf(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(io_printf, |c, a, _b| {
     if a.is_empty() { return Ok(NIL); }
-    let s2 = crate::builtins::sprintf::format(c, a[0], &a[1..])?;
-    if out_redef() && dyn_write_slow(c, slf) { write_dyn(c, slf, s2)?; return Ok(NIL); }
-    io_write_str(c, slf, s2)?; Ok(NIL)
-}
-fn io_putc(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let ch = if is_string(a[0]) {
-        let (sb, e) = (c.str_bytes(a[0]), c.str_enc(a[0]));
+    let s2 = crate::builtins::sprintf::format(c, a.arg(0).v(c), &a.from(1).vals(c))?;
+    if out_redef() && dyn_write_slow(c, a.recv().v(c)) { write_dyn(c, a.recv().v(c), s2)?; return Ok(NIL); }
+    crate::args::rooted(c, s2, |c, r| io_write_str(c, a.recv(), r))?; Ok(NIL)
+});
+cfa!(io_putc, |c, a, _b| {
+    let ch = if is_string(a.arg(0).v(c)) {
+        let (sb, e) = (c.str_bytes(a.arg(0).v(c)), c.str_enc(a.arg(0).v(c)));
         let l = if sb.is_empty() { 0 } else { enc_char_len(sb, 0, e).min(sb.len()) };
         let v = sb[..l].to_vec();
-        c.str_new_like(a[0], v)
-    } else { let b = num_to_long(c, a[0])? as u8; c.str_new_enc(&[b], ENC_BINARY) };
-    funcall(c, slf, intern(b"write"), &[ch], std::ptr::null())?;
-    Ok(a[0])
-}
-fn io_flush(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    get_io(c, slf)?;
+        c.str_new_like(a.arg(0).v(c), v)
+    } else { let b = num_to_long(c, a.arg(0).v(c))? as u8; c.str_new_enc(&[b], ENC_BINARY) };
+    funcall(c, a.recv().v(c), intern(b"write"), &[ch], std::ptr::null())?;
+    Ok(a.arg(0).v(c))
+});
+cfa!(io_flush, |c, _a, _b| {
+    get_io(c, _a.recv().v(c))?;
     if crate::builtins::thread::schedulers_set() {
-        let s = sched_writer(c, slf);
-        if s != NIL { sched_flush(c, s, slf)?; return Ok(slf); }
+        let s = sched_writer(c, _a.recv().v(c));
+        if s != NIL { sched_flush(c, _a.recv())?; return Ok(_a.recv().v(c)); }
     }
-    let io = get_io(c, slf)?;
+    let io = get_io(c, _a.recv().v(c))?;
     if out_fd(io) == 1 { out_flush(); } else if let Some(e) = flush_keep(io) { return Err(raise_errno(c, e, "")); }
-    Ok(slf)
-}
-fn io_fsync(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { io_flush(c, slf, a, b)?; let io = get_io(c, slf)?; sys::fsync(out_fd(io)); Ok(Value::fix(0)) }
-fn io_sync(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::bool(io.sync || out_fd(io) == 2)) }
-fn io_set_sync(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
-    io.sync = a[0].truthy();
+    Ok(_a.recv().v(c))
+});
+cfa!(io_fsync, |c, a, b| { io_flush(c, a.recv().v(c), &a.vals(c), b)?; let io = get_io(c, a.recv().v(c))?; sys::fsync(out_fd(io)); Ok(Value::fix(0)) });
+cfa!(io_sync, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(io.sync || out_fd(io) == 2)) });
+cfa!(io_set_sync, |c, a, _b| {
+    let io = get_io(c, a.recv().v(c))?;
+    io.sync = a.arg(0).raw().truthy();
     if out_fd(io) == 1 { STDOUT_SYNC.store(io.sync, std::sync::atomic::Ordering::Relaxed); if io.sync { out_flush(); } } else if io.sync { io_flush_one(io); }
-    Ok(a[0])
-}
+    Ok(a.arg(0).v(c))
+});
 
 /// gets-style arguments: the separator (its bytes and encoding; `dflt`: it is $/), limit, chomp:.
 struct LineArgs { sep: Option<Vec<u8>>, limit: Option<usize>, chomp: bool, senc: u8, dflt: bool }
+/// For callers that hold only a Rust array: it is staged first (the parse below collects).
 fn line_args(c: &mut Ctx, a: &[Value]) -> Result<LineArgs, Esc> {
+    c.park(a.len(), |c, p| { for (i, &x) in a.iter().enumerate() { p.set(i, x); } line_args_s(c, p.slots(a.len())) })
+}
+fn line_args_s(c: &mut Ctx, a: &[crate::slots::Slot]) -> Result<LineArgs, Esc> {
     let mut sep: Option<Vec<u8>> = Some(b"\n".to_vec()); let mut chomp = false; let mut limit = None; let mut senc = ENC_ASCII; let mut dflt = false;
-    let (pos, kw) = kw_split(c, a);
-    if let Some(l) = kw { if let Some(v) = crate::hash::hash_get_opt(c, l, sym_value("chomp"))? { chomp = v.truthy(); } }
-    if pos.len() > 2 { return argc_err(c, pos.len(), 0, 2); }
-    let set_limit = |c: &mut Ctx, x: Value| -> Result<Option<usize>, Esc> { let n = num_to_long(c, x)?; Ok(if n < 0 { None } else { Some(n as usize) }) };
-    match pos.len() {
+    let (np, has_kw) = { let v: Vec<Value> = a.iter().map(|x| x.get()).collect(); let (pos, kw) = kw_split(c, &v); (pos.len(), kw.is_some()) };
+    if has_kw { if let Some(v) = crate::hash::hash_get_opt(c, a[np].get(), sym_value("chomp"))? { chomp = v.truthy(); } }
+    if np > 2 { return argc_err(c, np, 0, 2); }
+    let set_limit = |c: &mut Ctx, x: &crate::slots::Slot| -> Result<Option<usize>, Esc> { let n = num_to_long(c, x.get())?; Ok(if n < 0 { None } else { Some(n as usize) }) };
+    match np {
         1 => {
-            let x = pos[0];
+            let x = &a[0];
             // prepare_getline_args: a String (to_str) is the separator, anything else the limit
-            let sv = if x == NIL || x.is_fixnum() { None } else { crate::builtins::env::check_str(c, x)? };
-            if x == NIL { sep = None; } else if let Some(sv) = sv { sep = Some(c.str_bytes(sv).to_vec()); senc = c.str_enc(sv); }
+            let sv = if x.get() == NIL || x.get().is_fixnum() { None } else { crate::builtins::env::check_str(c, x.get())? };
+            if x.get() == NIL { sep = None; } else if let Some(sv) = sv { sep = Some(c.str_bytes(sv).to_vec()); senc = c.str_enc(sv); }
             else {
                 limit = set_limit(c, x)?;
                 let rs = global_get("$/"); dflt = true;
                 if rs == NIL { sep = None; } else if is_string(rs) { sep = Some(c.str_bytes(rs).to_vec()); senc = c.str_enc(rs); }
             }
         }
-        2 => { let x = pos[0]; if x == NIL { sep = None; } else { let sv = expect_str(c, x)?; sep = Some(c.str_bytes(sv).to_vec()); senc = c.str_enc(sv); } if pos[1] != NIL { limit = set_limit(c, pos[1])?; } }
+        2 => { let x = &a[0]; if x.get() == NIL { sep = None; } else { let sv = expect_str(c, x.get())?; sep = Some(c.str_bytes(sv).to_vec()); senc = c.str_enc(sv); } if a[1].get() != NIL { limit = set_limit(c, &a[1])?; } }
         _ => { let rs = global_get("$/"); dflt = true; if rs == NIL { sep = None; } else if is_string(rs) { sep = Some(c.str_bytes(rs).to_vec()); senc = c.str_enc(rs); } }
     }
     Ok(LineArgs { sep, limit, chomp, senc, dflt })
+}
+/// How many positional arguments `a` has, and whether a keyword Hash follows them (it is then `a.arg(n)`).
+fn kw_info(c: &mut Ctx, a: crate::args::Args<'_>) -> (usize, bool) { let v = a.vals(c); let (pos, kw) = kw_split(c, &v); (pos.len(), kw.is_some()) }
+/// The tail of encoding_set for a String / Encoding `v1` (a slot).
+fn encoding_set_str(c: &mut Ctx, v1: Option<&crate::slots::Slot>, opt: Option<&crate::slots::Slot>, base: u32) -> Result<(Encs, EcOpts), Esc> {
+    let v = v1.map_or(NIL, |x| x.get());
+    if is_string(v) && crate::builtins::encoding::ascii_compat(c.str_enc(v)) {
+        let b = c.str_bytes(v).to_vec();
+        let e = parse_mode_enc(c, &b)?.0;
+        return Ok((e, prepare_ecopts(c, opt, base)?));
+    }
+    let e = find_encoding(c, v)?;
+    Ok((ext_int_to_encs(e, IntEnc::Default, false), (base, None)))
 }
 /// Next line as bytes (lineno counted, chomped as asked).
 fn gets_raw(io: &mut RIo, la: &LineArgs) -> Option<Vec<u8>> {
@@ -806,16 +857,16 @@ fn gets_raw(io: &mut RIo, la: &LineArgs) -> Option<Vec<u8>> {
     Some(l)
 }
 /// One line read from `slf` as a String (nil at EOF), and the stream's lineno after it.
-fn gets_value(c: &mut Ctx, slf: Value, la: &LineArgs) -> Result<(Value, i64), Esc> {
-    let (conv, enc) = match rio(c, slf) { Some(io) => (cv::need_readconv(io), enc_of(io)), None => (false, ENC_UTF8) };
+fn gets_value(c: &mut Ctx, slf: impl Rooted, la: &LineArgs) -> Result<(Value, i64), Esc> {
+    let (conv, enc) = match rio(c, slf.v(c)) { Some(io) => (cv::need_readconv(io), enc_of(io)), None => (false, ENC_UTF8) };
     let fixed;
     let la = match &la.sep { Some(s) if la.senc != enc && rs_mismatch(s, enc) => { fixed = rs_for(c, la, enc)?; &fixed } _ => la };
     if conv { return gets_src::<cv::Conv>(c, slf, la); }
     if la.limit.is_some() || la.sep.as_deref() != Some(b"\n") || !crate::builtins::encoding::ascii_compat(enc) { return gets_src::<cv::Raw>(c, slf, la); }
     let l = coop_read::<_, false>(c, slf, |io| (gets_raw(io, la), vec![]))?;
-    let io = io_mut(c, slf);
+    let io = io_mut(c, slf.v(c));
     let (enc, lineno) = (enc_of(io), io.lineno);
-    if io.rerr != 0 { return Err(fillbuf_err(c, slf)); }
+    if io.rerr != 0 { return Err(fillbuf_err(c, slf.v(c))); }
     Ok((match l { Some(l) => c.str_from_vec_enc(l, enc), None => NIL }, lineno))
 }
 #[cold]
@@ -834,24 +885,24 @@ fn rs_for(c: &mut Ctx, la: &LineArgs, enc: u8) -> Result<LineArgs, Esc> {
 }
 /// Run read step `f` on source `S`; a step that would block (other threads running) hands back
 /// what it took, waits for the fd and runs again.  Other stops come back as they are.
-fn src_run<S: cv::Src, T>(c: &mut Ctx, v: Value, mut f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<Result<T, CErr>, Esc> {
+fn src_run<S: cv::Src, T>(c: &mut Ctx, v: impl Rooted, mut f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<Result<T, CErr>, Esc> {
     loop {
-        let coop = crate::builtins::thread::active(c) || io_timeout(c, v).is_some();
+        let coop = crate::builtins::thread::active(c) || io_timeout(c, v.v(c)).is_some();
         let io = readable(c, v)?;
         io.coop = coop; io.wouldblock = false;
         let r = f(io);
         io.coop = false; io.wouldblock = false;
         match r {
-            Err(CErr::Block(b)) => { let fd = io.fd; coop_fill(c, v, fd)?; S::unget(io_mut(c, v), &b); }
+            Err(CErr::Block(b)) => { let fd = io.fd; coop_fill(c, v, fd)?; S::unget(io_mut(c, v.v(c)), &b); }
             r => return Ok(r),
         }
     }
 }
-fn conv_run<T>(c: &mut Ctx, v: Value, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<Result<T, CErr>, Esc> { src_run::<cv::Conv, T>(c, v, f) }
-fn src_read<S: cv::Src, T>(c: &mut Ctx, v: Value, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<T, Esc> {
-    match src_run::<S, T>(c, v, f)? { Ok(x) => Ok(x), Err(e) => Err(conv_err(c, v, e, false)) }
+fn conv_run<T>(c: &mut Ctx, v: impl Rooted, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<Result<T, CErr>, Esc> { src_run::<cv::Conv, T>(c, v, f) }
+fn src_read<S: cv::Src, T>(c: &mut Ctx, v: impl Rooted, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<T, Esc> {
+    match src_run::<S, T>(c, v, f)? { Ok(x) => Ok(x), Err(e) => Err(conv_err(c, v.v(c), e, false)) }
 }
-fn conv_read<T>(c: &mut Ctx, v: Value, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<T, Esc> { src_read::<cv::Conv, T>(c, v, f) }
+fn conv_read<T>(c: &mut Ctx, v: impl Rooted, f: impl FnMut(&mut RIo) -> Result<T, CErr>) -> Result<T, Esc> { src_read::<cv::Conv, T>(c, v, f) }
 /// A gets separator in the read encoding `enc` (rb_io_getline_0's rs handling).
 fn conv_sep(c: &mut Ctx, sep: &[u8], senc: u8, enc: u8) -> Result<cv::Sep, Esc> {
     use crate::builtins::encoding as en;
@@ -868,59 +919,64 @@ fn conv_sep(c: &mut Ctx, sep: &[u8], senc: u8, enc: u8) -> Result<cv::Sep, Esc> 
     }
 }
 /// rb_io_getline_0's general branch (with or without the read converter).
-fn gets_src<S: cv::Src>(c: &mut Ctx, slf: Value, la: &LineArgs) -> Result<(Value, i64), Esc> {
+fn gets_src<S: cv::Src>(c: &mut Ctx, slf: impl Rooted, la: &LineArgs) -> Result<(Value, i64), Esc> {
     let (sep, limit, chomp, senc) = (&la.sep, &la.limit, &la.chomp, &la.senc);
-    let enc = cv::read_enc(readable_nowait(c, slf)?);
-    if *limit == Some(0) { return Ok((c.str_new_enc(b"", enc), io_mut(c, slf).lineno)); }
+    let enc = cv::read_enc(readable_nowait(c, slf.v(c))?);
+    if *limit == Some(0) { return Ok((c.str_new_enc(b"", enc), io_mut(c, slf.v(c)).lineno)); }
     let rs = match sep { None => cv::Sep::None, Some(b) => conv_sep(c, b, *senc, enc)? };
     let all = sep.is_none() && limit.is_none();
     let r = src_read::<S, _>(c, slf, |io| if all { S::read_all(io).map(|v| if v.is_empty() { None } else { Some((v, false)) }) } else { cv::getline::<S>(io, &rs, *limit, *chomp) })?;
-    let io = io_mut(c, slf);
+    let io = io_mut(c, slf.v(c));
     if let Some((_, false)) = r { io.lineno += 1; }
     let lineno = io.lineno;
-    if io.rerr != 0 { return Err(fillbuf_err(c, slf)); }
+    if io.rerr != 0 { return Err(fillbuf_err(c, slf.v(c))); }
     Ok((match r { Some((l, _)) => c.str_from_vec_enc(l, enc), None => NIL }, lineno))
 }
-fn io_gets(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let la = line_args(c, a)?;
-    let (v, lineno) = gets_value(c, slf, &la)?;
+cfa!(io_gets, |c, a, _b| {
+    let la = line_args_s(c, a.slots())?;
+    let (v, lineno) = gets_value(c, a.recv(), &la)?;
     if v != NIL { global_set("$.", Value::fix(lineno)); }
-    crate::builtins::svar::set_last_line(c, v);
-    Ok(v)
-}
+    // v is parked: set_last_line may collect
+    crate::args::rooted(c, v, |c, r| { crate::builtins::svar::set_last_line(c, r.v(c)); Ok(r.v(c)) })
+});
 fn eof_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_eof_error.get(), "end of file reached") }
-fn io_readline(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let v = io_gets(c, slf, a, b)?;
+cfa!(io_readline, |c, a, b| {
+    let v = io_gets(c, a.recv().v(c), &a.vals(c), b)?;
     if v == NIL { return eof_err(c); }
     Ok(v)
-}
-fn io_each_line(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_line"), a, NIL); }
-    each_line_impl(c, slf, a, blk, false)
-}
+});
+cfa!(io_each_line, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
+    each_line_impl(c, a.recv(), &a.vals(c), blk, false)
+});
 /// last_line: IO.foreach reads with rb_io_gets_internal, so $_ is each line and nil at the end.
-fn each_line_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, last_line: bool) -> RV {
+fn each_line_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk, last_line: bool) -> RV {
     let la = line_args(c, a)?;
     if la.limit == Some(0) { return arg_err(c, "invalid limit: 0 for each_line"); }
     loop {
         let (l, lineno) = gets_value(c, slf, &la)?;
-        if last_line { crate::builtins::svar::set_last_line(c, l); }
-        if l == NIL { break; }
-        global_set("$.", Value::fix(lineno));
-        yield1(c, blk, l)?;
+        // l is parked: set_last_line and the block may collect
+        let more = crate::args::rooted(c, l, |c, lr| {
+            if last_line { crate::builtins::svar::set_last_line(c, lr.v(c)); }
+            if lr.v(c) == NIL { return Ok(false); }
+            global_set("$.", Value::fix(lineno));
+            yield1(c, blk, lr.v(c))?;
+            Ok(true)
+        })?;
+        if !more { break; }
     }
-    Ok(slf)
+    Ok(slf.v(c))
 }
-fn io_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let la = line_args(c, a)?;
+cfa!(io_readlines, |c, a, _b| {
+    let la = line_args_s(c, a.slots())?;
     if la.limit == Some(0) { return arg_err(c, "invalid limit: 0 for readlines"); }
     crate::gc::result_slot(c, |c, s| {
         let out = c.ary_new();
         s.set(out);
-        loop { let (l, _) = gets_value(c, slf, &la)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
+        loop { let (l, _) = gets_value(c, a.recv(), &la)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
         Ok(crate::gc::kept(s, out))
     })
-}
+});
 /// Store `v` into the caller's buffer string (read(n, buf) forms).
 /// An outbuf is emptied when a read returns nil at EOF.
 fn clear_outbuf(c: &mut Ctx, buf: Option<Value>) -> Result<(), Esc> {
@@ -933,13 +989,13 @@ pub fn into_outbuf(c: &mut Ctx, buf: Option<Value>, v: Vec<u8>, enc: u8) -> RV {
         _ => Ok(c.str_from_vec_enc(v, enc)),
     }
 }
-fn io_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
+cfa!(io_read, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
     // the length is converted before the stream is looked at (CRuby's order; to_int may run Ruby code)
-    let n = match a.first() { Some(&n) if n != NIL => { let n = num_to_long(c, n)?; if n < 0 { return arg_err(c, format!("negative length {} given", n)); } Some(n as usize) } _ => None };
-    if n == Some(0) { byte_readable(c, slf)?; return into_outbuf(c, a.get(1).copied(), vec![], ENC_BINARY); }
+    let n = match a.get(0) { Some(n) if n.v(c) != NIL => { let n = num_to_long(c, n.v(c))?; if n < 0 { return arg_err(c, format!("negative length {} given", n)); } Some(n as usize) } _ => None };
+    if n == Some(0) { byte_readable(c, a.recv().v(c))?; return into_outbuf(c, a.get(1).map(|x| x.v(c)), vec![], ENC_BINARY); }
     if let Some(n) = n {
-        let v = coop_read::<_, true>(c, slf, |io| {
+        let v = coop_read::<_, true>(c, a.recv(), |io| {
             let mut v = vec![];
             // io_bufread: with nothing buffered the bytes are read straight into the result
             if io.rpos >= io.rbuf.len() && !io.data && !io.eof {
@@ -956,39 +1012,44 @@ fn io_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             if io.wouldblock { (vec![], v) } else { (v, vec![]) }
         })?;
         if v.is_empty() && n > 0 {
-            let io = io_mut(c, slf);
+            let io = io_mut(c, a.recv().v(c));
             if io.rerr != 0 { let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
-            if let Some(&b) = a.get(1) { if b != NIL { let b = expect_str(c, b)?; check_frozen(c, b)?; c.rstring_mut(b).b.clear(); } }
+            if let Some(b) = a.get(1) { if b.v(c) != NIL { let b = expect_str(c, b.v(c))?; check_frozen(c, b)?; c.rstring_mut(b).b.clear(); } }
             return Ok(NIL);
         }
-        return into_outbuf(c, a.get(1).copied(), v, ENC_BINARY);
+        return into_outbuf(c, a.get(1).map(|x| x.v(c)), v, ENC_BINARY);
     }
-    let v = coop_read::<_, false>(c, slf, |io| {
+    let v = coop_read::<_, false>(c, a.recv(), |io| {
         if cv::need_readconv(io) { return (None, vec![]); }
         let v = read_all(io);
         if io.wouldblock { (Some(vec![]), v) } else { (Some(v), vec![]) }
     })?;
-    let Some(v) = v else { return read_all_conv(c, slf, a.get(1).copied()) };
-    let io = io_mut(c, slf);
+    let Some(v) = v else { return read_all_conv(c, a.recv(), a.get(1)) };
+    let io = io_mut(c, a.recv().v(c));
     if io.rerr != 0 { let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
     let enc = enc_of(io);
     let sv = c.str_from_vec_enc(v, enc);
     match a.get(1) {
-        Some(&b) if b != NIL => { let b = expect_str(c, b)?; check_frozen(c, b)?; let (nb, ne) = (c.str_bytes(sv).to_vec(), c.str_enc(sv)); let r = c.rstring_mut(b); r.set_bytes(nb.into()); r.set_enc(ne); Ok(b) }
+        // sv is parked: expect_str may collect
+        Some(b) if b.v(c) != NIL => crate::args::rooted(c, sv, |c, svr| {
+            let b = expect_str(c, b.v(c))?; check_frozen(c, b)?;
+            let (nb, ne) = (c.str_bytes(svr.v(c)).to_vec(), c.str_enc(svr.v(c)));
+            let r = c.rstring_mut(b); r.set_bytes(nb.into()); r.set_enc(ne); Ok(b)
+        }),
         _ => Ok(sv),
     }
-}
+});
 /// read_all with NEED_READCONV; what was converted before an error is left in the outbuf.
-fn read_all_conv(c: &mut Ctx, slf: Value, buf: Option<Value>) -> RV {
+fn read_all_conv(c: &mut Ctx, slf: impl Rooted, buf: Option<crate::args::Arg<'_>>) -> RV {
     let r = conv_run(c, slf, cv::read_all)?;
-    let enc = cv::read_enc(rio(c, slf).expect("an IO"));
+    let enc = cv::read_enc(rio(c, slf.v(c)).expect("an IO"));
     let (v, e) = match r { Ok(v) => (v, None), Err(CErr::Exc(v)) => (v, Some(CErr::Exc(vec![]))), Err(e) => (vec![], Some(e)) };
-    if rio(c, slf).is_some_and(|io| io.rerr != 0) { let io = io_mut(c, slf); let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
+    if rio(c, slf.v(c)).is_some_and(|io| io.rerr != 0) { let io = io_mut(c, slf.v(c)); let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
     let out = match buf {
-        Some(b) if b != NIL => { let b = expect_str(c, b)?; check_frozen(c, b)?; let r = c.rstring_mut(b); r.set_bytes(v.into()); r.set_enc(enc); b }
+        Some(b) if b.v(c) != NIL => { let b = expect_str(c, b.v(c))?; check_frozen(c, b)?; let r = c.rstring_mut(b); r.set_bytes(v.into()); r.set_enc(enc); b }
         _ => c.str_from_vec_enc(v, enc),
     };
-    match e { None => Ok(out), Some(e) => Err(conv_err(c, slf, e, false)) }
+    match e { None => Ok(out), Some(e) => Err(conv_err(c, slf.v(c), e, false)) }
 }
 /// rb_io_check_byte_readable: no converted characters may be pending.
 /// byte_readable's check when converted characters are pending (the open / readable checks follow).
@@ -999,20 +1060,20 @@ fn byte_readable(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     if cv::char_pending(io) { return Err(io_error(c, BYTE_READ_MSG)); }
     Ok(())
 }
-fn io_readpartial(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let n = num_to_long(c, a[0])?;
+cfa!(io_readpartial, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, format!("negative length {} given", n)); }
-    let io = readable_bytes(c, slf)?;
-    if n == 0 { return into_outbuf(c, a.get(1).copied(), vec![], ENC_BINARY); }
+    let io = readable_bytes(c, a.recv())?;
+    if n == 0 { return into_outbuf(c, a.get(1).map(|x| x.v(c)), vec![], ENC_BINARY); }
     if let Some(r) = read_unbuffered(io, n as usize) {
-        return match r { Ok(v) if v.is_empty() => { clear_outbuf(c, a.get(1).copied())?; eof_err(c) } Ok(v) => into_outbuf(c, a.get(1).copied(), v, ENC_BINARY), Err(e) => Err(raise_errno(c, e, "")) };
+        return match r { Ok(v) if v.is_empty() => { clear_outbuf(c, a.get(1).map(|x| x.v(c)))?; eof_err(c) } Ok(v) => into_outbuf(c, a.get(1).map(|x| x.v(c)), v, ENC_BINARY), Err(e) => Err(raise_errno(c, e, "")) };
     }
-    if !fill(io) { clear_outbuf(c, a.get(1).copied())?; return eof_err(c); }
+    if !fill(io) { clear_outbuf(c, a.get(1).map(|x| x.v(c)))?; return eof_err(c); }
     let take = (n as usize).min(io.rbuf.len() - io.rpos);
     let v = io.rbuf[io.rpos..io.rpos + take].to_vec(); io.rpos += take;
-    into_outbuf(c, a.get(1).copied(), v, ENC_BINARY)
-}
+    into_outbuf(c, a.get(1).map(|x| x.v(c)), v, ENC_BINARY)
+});
 /// With nothing buffered, read up to n bytes straight from the fd (CRuby's io_getpartial; no 64 KiB fill).
 fn read_unbuffered(io: &mut RIo, n: usize) -> Option<Result<Vec<u8>, i64>> {
     if io.rpos < io.rbuf.len() || io.data || io.eof { return None; }
@@ -1034,17 +1095,17 @@ fn wait_error(c: &mut Ctx, name: &str, msg: &str) -> Esc {
     ivar_set_raw(c, e, s::errno, Value::fix(11));
     raise_exc(c, e)
 }
-fn io_read_nonblock(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let (pos, kw) = kw_split(c, a);
-    if pos.len() > 2 { return argc_err(c, pos.len(), 1, 2); }
-    let exc = exception_opt(c, kw)?;
-    let n = match pos.first() { Some(&n) => num_to_long(c, n)?, None => return argc_err(c, 0, 1, 2) };
+cfa!(io_read_nonblock, |c, a, b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np > 2 { return argc_err(c, np, 1, 2); }
+    let exc = exception_opt(c, if has_kw { Some(a.arg(np).v(c)) } else { None })?;
+    let n = if np > 0 { num_to_long(c, a.arg(0).v(c))? } else { return argc_err(c, 0, 1, 2) };
     if n < 0 { return arg_err(c, format!("negative length {} given", n)); }
     // no wait for other threads here: this read must not block
-    check_open(c, slf, false)?;
-    if !io_mut(c, slf).readable { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
-    if n == 0 { return into_outbuf(c, pos.get(1).copied(), vec![], ENC_BINARY); }
-    let io = io_mut(c, slf);
+    check_open(c, a.recv().v(c), false)?;
+    if !io_mut(c, a.recv().v(c)).readable { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
+    if n == 0 { return into_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)), vec![], ENC_BINARY); }
+    let io = io_mut(c, a.recv().v(c));
     if cv::char_pending(io) { return Err(io_error(c, BYTE_READ_MSG)); }
     if !io.wbuf.is_empty() { io_flush_one(io); }
     // rb_io_set_nonblock: the descriptor stays non-blocking
@@ -1054,26 +1115,26 @@ fn io_read_nonblock(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         return Err(wait_error(c, "EAGAINWaitReadable", "read would block"));
     }
     {
-        let io = io_mut(c, slf);
+        let io = io_mut(c, a.recv().v(c));
         if let Some(r) = read_unbuffered(io, n as usize) {
             return match r {
-                Ok(v) if v.is_empty() => { clear_outbuf(c, pos.get(1).copied())?; if !exc { Ok(NIL) } else { eof_err(c) } }
-                Ok(v) => into_outbuf(c, pos.get(1).copied(), v, ENC_BINARY),
+                Ok(v) if v.is_empty() => { clear_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)))?; if !exc { Ok(NIL) } else { eof_err(c) } }
+                Ok(v) => into_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)), v, ENC_BINARY),
                 Err(e) if e == sys::EAGAIN => if !exc { Ok(sym_value("wait_readable")) } else { Err(wait_error(c, "EAGAINWaitReadable", "read would block")) },
                 Err(e) => Err(raise_errno(c, e, "")),
             };
         }
     }
-    if !fill(io_mut(c, slf)) { if !exc { clear_outbuf(c, pos.get(1).copied())?; return Ok(NIL); } return eof_err(c); }
-    io_readpartial(c, slf, &pos, b)
-}
-fn io_write_nonblock(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (a, kw) = kw_split(c, a);
-    if a.len() != 1 { return argc_err(c, a.len(), 1, 1); }
-    let exc = exception_opt(c, kw)?;
-    let sv = crate::rt::srb_tostr(c, a[0])?;
-    check_open(c, slf, true)?;
-    let io = io_mut(c, slf);
+    if !fill(io_mut(c, a.recv().v(c))) { if !exc { clear_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)))?; return Ok(NIL); } return eof_err(c); }
+    io_readpartial(c, a.recv().v(c), &a.first_n(np).vals(c), b)
+});
+cfa!(io_write_nonblock, |c, a, _b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np != 1 { return argc_err(c, np, 1, 1); }
+    let exc = exception_opt(c, if has_kw { Some(a.arg(np).v(c)) } else { None })?;
+    let sv = crate::rt::srb_tostr(c, a.arg(0).v(c))?;
+    check_open(c, a.recv().v(c), true)?;
+    let io = io_mut(c, a.recv().v(c));
     io_flush_one(io);
     if !io.rbuf.is_empty() { discard_rbuf(io); }
     let fd = out_fd(io);
@@ -1091,79 +1152,86 @@ fn io_write_nonblock(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         return Err(raise_errno(c, e, ""));
     }
     Ok(Value::fix(n as i64))
-}
-fn io_sysread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let n = num_to_long(c, a[0])?;
+});
+cfa!(io_sysread, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, format!("negative length {} given", n)); }
-    // io_setstrbuf: the buffer is checked first and kept as is for a zero length
-    let buf = match a.get(1) { Some(&b) if b != NIL => { let b = expect_str(c, b)?; c.str_modify(b)?; Some(b) } _ => None };
-    if n == 0 { return Ok(buf.unwrap_or_else(|| c.str_new_enc(b"", ENC_BINARY))); }
-    no_char_pending(c, slf)?;
-    let io = readable_nowait(c, slf)?;
-    if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "sysread for buffered IO"); }
-    let fd = io.fd;
-    if crate::builtins::thread::active(c) { let tv = io_timeout_value(c, slf); wait_one(c, slf, fd, sys::POLLIN, None, tv)?; check_open(c, slf, false)?; }
-    let mut v = vec![0u8; n as usize];
-    match sys::read_fd(fd, &mut v) {
-        Ok(0) => { clear_outbuf(c, buf)?; eof_err(c) }
-        Ok(k) => { v.truncate(k); into_outbuf(c, buf, v, ENC_BINARY) }
-        Err(e) => Err(raise_errno(c, e, "")),
-    }
-}
-fn io_syswrite(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let sv = crate::rt::srb_tostr(c, a[0])?;
-    check_open(c, slf, true)?;
-    let io = io_mut(c, slf);
-    let fd = out_fd(io);
-    if fd == 1 { out_flush(); }
-    // rb_io_check_writable gives unread bytes back; a pending write buffer stays (with a warning)
-    if !io.rbuf.is_empty() { discard_rbuf(io); }
-    if !io.wbuf.is_empty() { enc_warn(c, "syswrite for buffered IO")?; }
-    // one write(2) on a non-blocking fd: the count may be short (rb_io_write_memory)
-    if sys::fcntl(fd, sys::F_GETFL, 0) & sys::O_NONBLOCK != 0 {
-        loop {
-            let n = sys::write(fd, c.str_bytes(sv));
-            if n >= 0 { return Ok(Value::fix(n as i64)); }
-            let e = sys::errno();
-            if e != sys::EINTR { return Err(raise_errno(c, e, "")); }
+    // io_setstrbuf: the buffer is checked first and kept as is for a zero length; it is parked (to_str may have made it)
+    let buf = match a.get(1) { Some(b) if b.v(c) != NIL => { let b = expect_str(c, b.v(c))?; c.str_modify(b)?; Some(b) } _ => None };
+    c.park(1, |c, q| {
+        if let Some(b) = buf { q.set(0, b); }
+        let bufv = || if buf.is_some() { Some(q.get(0)) } else { None };
+        if n == 0 { return match bufv() { Some(b) => Ok(b), None => Ok(c.str_new_enc(b"", ENC_BINARY)) }; }
+        no_char_pending(c, a.recv().v(c))?;
+        let io = readable_nowait(c, a.recv().v(c))?;
+        if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "sysread for buffered IO"); }
+        let fd = io.fd;
+        if crate::builtins::thread::active(c) { let tv = io_timeout_value(c, a.recv().v(c)); wait_one(c, a.recv().v(c), fd, sys::POLLIN, None, tv)?; check_open(c, a.recv().v(c), false)?; }
+        let mut v = vec![0u8; n as usize];
+        match sys::read_fd(fd, &mut v) {
+            Ok(0) => { clear_outbuf(c, bufv())?; eof_err(c) }
+            Ok(k) => { v.truncate(k); into_outbuf(c, bufv(), v, ENC_BINARY) }
+            Err(e) => Err(raise_errno(c, e, "")),
         }
-    }
-    match sys::write_fd(fd, c.str_bytes(sv)) { Ok(()) => Ok(Value::fix(c.str_bytes(sv).len() as i64)), Err(e) => Err(raise_errno(c, e, "")) }
-}
-fn io_pread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 3)?;
-    let n = num_to_long(c, a[0])?; let off = num_to_long(c, a[1])?;
+    })
+});
+cfa!(io_syswrite, |c, a, _b| {
+    let sv = crate::rt::srb_tostr(c, a.arg(0).v(c))?;
+    check_open(c, a.recv().v(c), true)?;
+    // sv is parked: the warning below may collect
+    crate::args::rooted(c, sv, |c, svr| {
+        let io = io_mut(c, a.recv().v(c));
+        let fd = out_fd(io);
+        if fd == 1 { out_flush(); }
+        // rb_io_check_writable gives unread bytes back; a pending write buffer stays (with a warning)
+        if !io.rbuf.is_empty() { discard_rbuf(io); }
+        if !io.wbuf.is_empty() { enc_warn(c, "syswrite for buffered IO")?; }
+        // one write(2) on a non-blocking fd: the count may be short (rb_io_write_memory)
+        if sys::fcntl(fd, sys::F_GETFL, 0) & sys::O_NONBLOCK != 0 {
+            loop {
+                let n = sys::write(fd, c.str_bytes(svr.v(c)));
+                if n >= 0 { return Ok(Value::fix(n as i64)); }
+                let e = sys::errno();
+                if e != sys::EINTR { return Err(raise_errno(c, e, "")); }
+            }
+        }
+        match sys::write_fd(fd, c.str_bytes(svr.v(c))) { Ok(()) => Ok(Value::fix(c.str_bytes(svr.v(c)).len() as i64)), Err(e) => Err(raise_errno(c, e, "")) }
+    })
+});
+cfa!(io_pread, |c, a, _b| {
+    a.check_argc(c, 2, 3)?;
+    let n = num_to_long(c, a.arg(0).v(c))?; let off = num_to_long(c, a.arg(1).v(c))?;
     if n < 0 { return arg_err(c, "negative string size (or size too big)"); }
     let n = n as usize;
-    let io = get_io(c, slf)?;
+    let io = get_io(c, a.recv().v(c))?;
     if !io.readable { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
     // pending writes reach the file first; a zero-length read leaves the buffer alone
     io_flush_one(io);
     let fd = io.fd;
-    if n == 0 { if let Some(&b) = a.get(2) { return Ok(b); } }
+    if n == 0 { if let Some(b) = a.get(2) { return Ok(b.v(c)); } }
     let mut v = vec![0u8; n];
     let k = sys::pread(fd, &mut v, off);
     if k < 0 { return Err(raise_errno(c, sys::errno(), "")); }
-    if k == 0 && n > 0 { clear_outbuf(c, a.get(2).copied())?; return eof_err(c); }
+    if k == 0 && n > 0 { clear_outbuf(c, a.get(2).map(|x| x.v(c)))?; return eof_err(c); }
     v.truncate(k as usize);
-    into_outbuf(c, a.get(2).copied(), v, ENC_BINARY)
-}
-fn io_pwrite(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let sv = crate::rt::srb_tostr(c, a[0])?; let off = num_to_long(c, a[1])?;
-    let io = get_io(c, slf)?;
+    into_outbuf(c, a.get(2).map(|x| x.v(c)), v, ENC_BINARY)
+});
+cfa!(io_pwrite, |c, a, _b| {
+    let sv = crate::rt::srb_tostr(c, a.arg(0).v(c))?; let off = num_to_long(c, a.arg(1).v(c))?;
+    let io = get_io(c, a.recv().v(c))?;
     if !io.writable { return err(c, c.vm().c_io_error.get(), "not opened for writing"); }
     io_flush_one(io);
     let fd = out_fd(io);
     let k = sys::pwrite(fd, c.str_bytes(sv), off);
     if k < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(Value::fix(k as i64))
-}
-fn io_getc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = readable(c, slf)?;
+});
+cfa!(io_getc, |c, _a, _b| {
+    let io = readable(c, _a.recv())?;
     if cv::need_readconv(io) {
-        let ch = conv_read(c, slf, cv::getc)?;
-        let enc = cv::read_enc(io_mut(c, slf));
+        let ch = conv_read(c, _a.recv(), cv::getc)?;
+        let enc = cv::read_enc(io_mut(c, _a.recv().v(c)));
         return Ok(match ch { Some(v) => c.str_from_vec_enc(v, enc), None => NIL });
     }
     let enc = enc_of(io);
@@ -1171,33 +1239,33 @@ fn io_getc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         if b < 0x80 && crate::builtins::encoding::ascii_compat(enc) { io.rpos += 1; return Ok(c.str_new_enc(&[b], enc)); }
     }
     let mut carry = 0;
-    let ch = if crate::builtins::thread::active(c) || io_timeout(c, slf).is_some() {
-        src_read::<cv::Raw, _>(c, slf, |io| cv::getc_raw(io, &mut carry))?
+    let ch = if crate::builtins::thread::active(c) || io_timeout(c, _a.recv().v(c)).is_some() {
+        src_read::<cv::Raw, _>(c, _a.recv(), |io| cv::getc_raw(io, &mut carry))?
     } else {
         // nothing else can run: a fill blocks in read(2) and never hands back
-        match cv::getc_raw(readable(c, slf)?, &mut carry) { Ok(ch) => ch, Err(e) => return Err(conv_err(c, slf, e, false)) }
+        match cv::getc_raw(readable(c, _a.recv())?, &mut carry) { Ok(ch) => ch, Err(e) => return Err(conv_err(c, _a.recv().v(c), e, false)) }
     };
-    let enc = enc_of(io_mut(c, slf));
+    let enc = enc_of(io_mut(c, _a.recv().v(c)));
     Ok(match ch { Some(v) => c.str_from_vec_enc(v, enc), None => NIL })
-}
-fn io_readchar(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { let v = io_getc(c, slf, a, b)?; if v == NIL { return eof_err(c); } Ok(v) }
-fn io_getbyte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = readable_bytes(c, slf)?;
+});
+cfa!(io_readchar, |c, a, b| { let v = io_getc(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
+cfa!(io_getbyte, |c, _a, _b| {
+    let io = readable_bytes(c, _a.recv())?;
     if !fill(io) { return Ok(NIL); }
     io.rpos += 1;
     Ok(Value::fix(io.rbuf[io.rpos - 1] as i64))
-}
-fn io_readbyte(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { let v = io_getbyte(c, slf, a, b)?; if v == NIL { return eof_err(c); } Ok(v) }
-fn io_each_byte(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_byte"), a, NIL); }
-    loop { let v = io_getbyte(c, slf, &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
-    Ok(slf)
-}
-fn io_each_char(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_char"), a, NIL); }
-    loop { let v = io_getc(c, slf, &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
-    Ok(slf)
-}
+});
+cfa!(io_readbyte, |c, a, b| { let v = io_getbyte(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
+cfa!(io_each_byte, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &a.vals(c), NIL); }
+    loop { let v = io_getbyte(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
+    Ok(a.recv().v(c))
+});
+cfa!(io_each_char, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &a.vals(c), NIL); }
+    loop { let v = io_getc(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
+    Ok(a.recv().v(c))
+});
 /// io_ungetbyte's capacity check (the buffer CRuby would have allocated).
 fn unget_checked(c: &mut Ctx, v: Value, b: &[u8]) -> Result<(), Esc> {
     let io = io_mut(c, v);
@@ -1215,17 +1283,17 @@ fn unget(io: &mut RIo, b: &[u8]) {
     if io.rpos >= b.len() && !io.data { io.rpos -= b.len(); let p = io.rpos; io.rbuf[p..p + b.len()].copy_from_slice(b); }
     else { let mut nb = b.to_vec(); nb.extend_from_slice(&io.rbuf[io.rpos..]); io.rbuf = nb; io.rpos = 0; }
 }
-fn io_ungetc(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    readable_nowait(c, slf)?;
-    let b = if a[0].is_fixnum() || is_bignum(a[0]) {
-        let enc = cv::read_enc(io_mut(c, slf));
-        uint_chr(c, a[0], enc)?
-    } else { let sv = expect_str(c, a[0])?; c.str_bytes(sv).to_vec() };
-    let io = io_mut(c, slf);
-    if cv::need_readconv(io) { if let Err(e) = cv::ungetc(io, &b) { return Err(conv_err(c, slf, e, false)); } return Ok(NIL); }
-    unget_checked(c, slf, &b)?;
+cfa!(io_ungetc, |c, a, _b| {
+    readable_nowait(c, a.recv().v(c))?;
+    let b = if a.arg(0).v(c).is_fixnum() || is_bignum(a.arg(0).v(c)) {
+        let enc = cv::read_enc(io_mut(c, a.recv().v(c)));
+        uint_chr(c, a.arg(0).v(c), enc)?
+    } else { let sv = expect_str(c, a.arg(0).v(c))?; c.str_bytes(sv).to_vec() };
+    let io = io_mut(c, a.recv().v(c));
+    if cv::need_readconv(io) { if let Err(e) = cv::ungetc(io, &b) { return Err(conv_err(c, a.recv().v(c), e, false)); } return Ok(NIL); }
+    unget_checked(c, a.recv().v(c), &b)?;
     Ok(NIL)
-}
+});
 /// rb_enc_uint_chr: the character with code `x` in `enc`.
 fn uint_chr(c: &mut Ctx, x: Value, enc: u8) -> Result<Vec<u8>, Esc> {
     use crate::builtins::encoding as en;
@@ -1237,29 +1305,30 @@ fn uint_chr(c: &mut Ctx, x: Value, enc: u8) -> Result<Vec<u8>, Esc> {
         Err(false) => err(c, c.vm().c_range_error.get(), format!("invalid codepoint 0x{:X} in {}", i, en::enc_name(enc))),
     }
 }
-fn io_ungetbyte(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    no_char_pending(c, slf)?;
-    if a[0] == NIL { return Ok(NIL); }
-    let b = if a[0].is_fixnum() { vec![a[0].as_fix() as u8] } else if is_integer(a[0]) {
-        let m = funcall(c, a[0], intern(b"&"), &[Value::fix(255)], std::ptr::null())?; vec![m.as_fix() as u8]
-    } else { let sv = expect_str(c, a[0])?; c.str_bytes(sv).to_vec() };
-    readable_nowait(c, slf)?;
-    unget_checked(c, slf, &b)?;
+cfa!(io_ungetbyte, |c, a, _b| {
+    no_char_pending(c, a.recv().v(c))?;
+    if a.arg(0).v(c) == NIL { return Ok(NIL); }
+    let b = if a.arg(0).v(c).is_fixnum() { vec![a.arg(0).v(c).as_fix() as u8] } else if is_integer(a.arg(0).v(c)) {
+        let m = funcall(c, a.arg(0).v(c), intern(b"&"), &[Value::fix(255)], std::ptr::null())?; vec![m.as_fix() as u8]
+    } else { let sv = expect_str(c, a.arg(0).v(c))?; c.str_bytes(sv).to_vec() };
+    readable_nowait(c, a.recv().v(c))?;
+    unget_checked(c, a.recv().v(c), &b)?;
     Ok(NIL)
-}
-fn io_eof(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = readable(c, slf)?; Ok(Value::bool(!cv::char_pending(io) && !fill(io))) }
+});
+cfa!(io_eof, |c, _a, _b| { let io = readable(c, _a.recv())?; Ok(Value::bool(!cv::char_pending(io) && !fill(io))) });
 
-pub fn close_io(c: &mut Ctx, slf: Value) -> RV {
-    let Some(io) = rio_mut(c, slf) else { return Ok(NIL) };
+pub fn close_io(c: &mut Ctx, slf: Value) -> RV { crate::args::rooted(c, slf, |c, r| close_io_r(c, r)) }
+fn close_io_r(c: &mut Ctx, slf: impl Rooted) -> RV {
+    let Some(io) = rio_mut(c, slf.v(c)) else { return Ok(NIL) };
     if !io.init || io.closed { return Ok(NIL); }
-    if io.conv.is_some() { return close_io_conv(c, slf); }
+    if io.conv.is_some() { return close_io_conv(c, slf.v(c)); }
     if out_fd(io) == 1 { out_flush(); }
     if crate::builtins::thread::schedulers_set() { return close_io_sched(c, slf); }
     let e = flush_keep(io);
     io.closed = true;
     let (fd, wfd) = (io.fd, io.wfd);
-    if fd > 2 || wfd > 2 { cancel_waits(c, fd, wfd); let io = io_mut(c, slf); close_fds(io); }
-    let io = io_mut(c, slf);
+    if fd > 2 || wfd > 2 { cancel_waits(c, fd, wfd); let io = io_mut(c, slf.v(c)); close_fds(io); }
+    let io = io_mut(c, slf.v(c));
     let pid = std::mem::take(&mut io.pid);
     if pid > 0 { crate::builtins::process::reap_child(c, pid)?; }
     if let Some(e) = e { return Err(raise_errno(c, e, "")); }
@@ -1269,25 +1338,25 @@ pub fn close_io(c: &mut Ctx, slf: Value) -> RV {
 /// waiting on the IO, io_close.
 #[cold]
 #[inline(never)]
-fn close_io_sched(c: &mut Ctx, slf: Value) -> RV {
-    let s = sched_writer(c, slf);
-    let hooked = if s != NIL { sched_flush(c, s, slf) } else { Ok(()) };
+fn close_io_sched(c: &mut Ctx, slf: impl Rooted) -> RV {
+    let s = sched_writer(c, slf.v(c));
+    let hooked = if s != NIL { sched_flush(c, slf) } else { Ok(()) };
     let failed = (c.esc, c.esc_val);
-    let io = io_mut(c, slf);
+    let io = io_mut(c, slf.v(c));
     let e = io_flush_one(io);
     io.closed = true;
     let (fd, wfd) = (io.fd, io.wfd);
     if fd > 2 || wfd > 2 {
         cancel_waits(c, fd, wfd);
-        crate::builtins::thread::io_close_interrupt(c, slf)?;
+        crate::builtins::thread::io_close_interrupt(c, slf.v(c))?;
         // a non-blocking fiber's scheduler may close the descriptor itself (io_close)
         let s = crate::builtins::thread::scheduler_current(c);
         let done = s != NIL && fd > 2 && crate::builtins::thread::sched_hook(c, s, "io_close", &[Value::fix(fd as i64)])?.is_some_and(|r| r.truthy());
-        let io = io_mut(c, slf);
+        let io = io_mut(c, slf.v(c));
         if done { io.fd = -1; }
         close_fds(io);
     }
-    let io = io_mut(c, slf);
+    let io = io_mut(c, slf.v(c));
     let pid = std::mem::take(&mut io.pid);
     if pid > 0 { crate::builtins::process::reap_child(c, pid)?; }
     if hooked.is_err() { c.esc = failed.0; c.esc_val = failed.1; return hooked.map(|_| NIL); }
@@ -1297,78 +1366,88 @@ fn close_io_sched(c: &mut Ctx, slf: Value) -> RV {
 /// close with converters: the writeconv's closing bytes go out first; its error is raised after the close.
 #[cold]
 fn close_io_conv(c: &mut Ctx, slf: Value) -> RV {
-    let x = finish_wconv(c, slf);
-    io_mut(c, slf).conv = None;
-    let r = close_io(c, slf);
-    if let Some(x) = x { return Err(raise_exc(c, x)); }
-    r
+    // the stream and the converter's exception parked: the close collects
+    c.park(2, |c, q| {
+        q.set(0, slf);
+        let x = finish_wconv(c, q.slot(0));
+        io_mut(c, q.get(0)).conv = None;
+        if let Some(xv) = x { q.set(1, xv); }
+        let r = close_io(c, q.get(0));
+        if x.is_some() { return Err(raise_exc(c, q.get(1))); }
+        r
+    })
 }
 /// finish_writeconv: the closing bytes go to the write buffer; the converter's error, if any.
-fn finish_wconv(c: &mut Ctx, slf: Value) -> Option<Value> {
-    let io = io_mut(c, slf);
+fn finish_wconv(c: &mut Ctx, slf: impl Rooted) -> Option<Value> {
+    let io = io_mut(c, slf.v(c));
     if cv::writeconv(io).is_none() { return None; }
     let r = cv::finish_writeconv(io);
     let x = match r {
         Ok(b) => { if !b.is_empty() { buffer_write(io, &b, false); } None }
         Err(()) => { let ec = cv::writeconv(io).cloned(); ec.and_then(|ec| crate::builtins::transcode::econv_exception(c, &ec)) }
     };
-    cv::close_writeconv(io_mut(c, slf));
+    // the exception is produced; close_writeconv does not collect
+    cv::close_writeconv(io_mut(c, slf.v(c)));
     x
 }
-fn io_close(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if rio(c, slf).is_some_and(|io| !io.init) { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
-    close_io(c, slf)
-}
-fn io_close_write(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let Some(io) = rio_mut(c, slf) else { return Ok(NIL) };
+cfa!(io_close, |c, _a, _b| {
+    if rio(c, _a.recv().v(c)).is_some_and(|io| !io.init) { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
+    close_io(c, _a.recv().v(c))
+});
+cfa!(io_close_write, |c, _a, _b| {
+    let Some(io) = rio_mut(c, _a.recv().v(c)) else { return Ok(NIL) };
     if io.closed { return Ok(NIL); }
     // a duplex stream (popen) keeps wfd; its write side may already be gone
     if io.wfd == -1 && io.readable && !io.writable { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for writing"); }
     if !io.writable { return Ok(NIL); }
     if io.wfd >= 0 && io.wfd != io.fd {
-        let wexc = if io.conv.is_some() { finish_wconv(c, slf) } else { None };
-        let io = io_mut(c, slf);
-        io_flush_one(io); let w = io.wfd; cancel_waits(c, -1, w); let io = io_mut(c, slf); sys::close(io.wfd); io.wfd = -2; io.writable = false; conv_note(io);
-        if let Some(x) = wexc { return Err(raise_exc(c, x)); }
-        return Ok(NIL);
+        let wexc = if io.conv.is_some() { finish_wconv(c, _a.recv()) } else { None };
+        // the converter's exception is parked across the close
+        return c.park(1, |c, q| {
+            if let Some(x) = wexc { q.set(0, x); }
+            let io = io_mut(c, _a.recv().v(c));
+            io_flush_one(io); let w = io.wfd; cancel_waits(c, -1, w); let io = io_mut(c, _a.recv().v(c)); sys::close(io.wfd); io.wfd = -2; io.writable = false; conv_note(io);
+            if wexc.is_some() { return Err(raise_exc(c, q.get(0))); }
+            Ok(NIL)
+        });
     }
     if io.readable { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for writing"); }
-    close_io(c, slf)
-}
-fn io_close_read(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let Some(io) = rio_mut(c, slf) else { return Ok(NIL) };
+    close_io(c, _a.recv().v(c))
+});
+cfa!(io_close_read, |c, _a, _b| {
+    let Some(io) = rio_mut(c, _a.recv().v(c)) else { return Ok(NIL) };
     if io.closed { return Ok(NIL); }
     if io.wfd < 0 && io.writable && !io.readable { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for reading"); }
     if !io.readable { return Ok(NIL); }
-    if io.wfd >= 0 && io.wfd != io.fd { let r = io.fd; cancel_waits(c, r, -1); let io = io_mut(c, slf); sys::close(io.fd); io.fd = io.wfd; io.readable = false; return Ok(NIL); }
+    if io.wfd >= 0 && io.wfd != io.fd { let r = io.fd; cancel_waits(c, r, -1); let io = io_mut(c, _a.recv().v(c)); sys::close(io.fd); io.fd = io.wfd; io.readable = false; return Ok(NIL); }
     if io.writable { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for reading"); }
-    close_io(c, slf)
-}
-fn io_closed(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let Some(io) = rio(c, slf) else { return Ok(FALSE) };
+    close_io(c, _a.recv().v(c))
+});
+cfa!(io_closed, |c, _a, _b| {
+    let Some(io) = rio(c, _a.recv().v(c)) else { return Ok(FALSE) };
     if !io.init { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
     Ok(Value::bool(io.closed))
-}
-fn io_fileno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::fix(io.fd as i64)) }
-fn io_tty(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::bool(sys::isatty(io.fd) == 1)) }
-fn io_path(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (p, e) = match rio(c, slf) { Some(i) if i.has_path => (i.path.clone(), i.path_enc), _ => return Ok(NIL) };
+});
+cfa!(io_fileno, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::fix(io.fd as i64)) });
+cfa!(io_tty, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(sys::isatty(io.fd) == 1)) });
+cfa!(io_path, |c, _a, _b| {
+    let (p, e) = match rio(c, _a.recv().v(c)) { Some(i) if i.has_path => (i.path.clone(), i.path_enc), _ => return Ok(NIL) };
     Ok(c.str_new_enc(&p, e))
-}
-fn io_binmode(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
+});
+cfa!(io_binmode, |c, _a, _b| {
+    let io = get_io(c, _a.recv().v(c))?;
     io.binmode = true; io.enc = Some(ENC_BINARY); io.enc2 = None; io.ecflags = 0; io.ecrep = None; io.textmode = false;
     cv::clear_codeconv(io);
     conv_note(io);
-    Ok(slf)
-}
-fn io_binmode_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::bool(io.binmode)) }
-pub fn io_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let k = class_path(c, real_class_of(c, slf));
-    let s = match rio(c, slf) {
+    Ok(_a.recv().v(c))
+});
+cfa!(io_binmode_p, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(io.binmode)) });
+cfa!(io_inspect, |c, _a, _b| {
+    let k = class_path(c, real_class_of(c, _a.recv().v(c)));
+    let s = match rio(c, _a.recv().v(c)) {
         None => format!("#<{}>", k),
         // rb_any_to_s
-        Some(i) if !i.init => crate::builtins::kernel::any_to_s_str(c, slf),
+        Some(i) if !i.init => crate::builtins::kernel::any_to_s_str(c, _a.recv().v(c)),
         Some(i) => {
             let named = i.has_path || !i.path.is_empty();
             if !named && i.closed { format!("#<{}:(closed)>", k) } else {
@@ -1378,25 +1457,25 @@ pub fn io_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         }
     };
     Ok(str_new_rb(c, &s))
-}
-fn io_lineno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = readable_nowait(c, slf)?; Ok(Value::fix(io.lineno)) }
-fn io_set_lineno(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
+});
+cfa!(io_lineno, |c, _a, _b| { let io = readable_nowait(c, _a.recv().v(c))?; Ok(Value::fix(io.lineno)) });
+cfa!(io_set_lineno, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if i32::try_from(n).is_err() { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'int'", n, if n < 0 { "small" } else { "big" })); }
-    let io = readable_nowait(c, slf)?; io.lineno = n; Ok(a[0])
-}
-/// IO#advise: posix_fadvise; the advice is checked before the stream.
-fn io_advise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 3)?;
-    if !a[0].is_sym() { return type_err(c, "advice must be a Symbol"); }
-    let adv = match crate::symbol::sym_str(a[0].as_sym()).as_str() { "normal" => 0, "random" => 1, "sequential" => 2, "willneed" => 3, "dontneed" => 4, "noreuse" => 5,
-        _ => { let d = inspect_str(c, a[0])?; return err(c, c.vm().c_not_impl_error.get(), format!("Unsupported advice: {}", d)); } };
-    let fd = get_io(c, slf)?.fd;
-    let off = match a.get(1) { Some(&v) => num_to_long(c, v)?, None => 0 };
-    let len = match a.get(2) { Some(&v) => num_to_long(c, v)?, None => 0 };
+    let io = readable_nowait(c, a.recv().v(c))?; io.lineno = n; Ok(a.arg(0).v(c))
+});
+// IO#advise: posix_fadvise; the advice is checked before the stream.
+cfa!(io_advise, |c, a, _b| {
+    a.check_argc(c, 1, 3)?;
+    if !a.arg(0).v(c).is_sym() { return type_err(c, "advice must be a Symbol"); }
+    let adv = match crate::symbol::sym_str(a.arg(0).v(c).as_sym()).as_str() { "normal" => 0, "random" => 1, "sequential" => 2, "willneed" => 3, "dontneed" => 4, "noreuse" => 5,
+        _ => { let d = inspect_str(c, a.arg(0).v(c))?; return err(c, c.vm().c_not_impl_error.get(), format!("Unsupported advice: {}", d)); } };
+    let fd = get_io(c, a.recv().v(c))?.fd;
+    let off = match a.get(1) { Some(v) => num_to_long(c, v.v(c))?, None => 0 };
+    let len = match a.get(2) { Some(v) => num_to_long(c, v.v(c))?, None => 0 };
     if sys::fadvise(fd, off, len, adv) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(NIL)
-}
+});
 fn do_seek(c: &mut Ctx, slf: Value, off: i64, whence: i32) -> Result<i64, Esc> { do_seek_at(c, slf, off, whence, "rb_io_seek - ") }
 fn do_seek_at(c: &mut Ctx, slf: Value, off: i64, whence: i32, func: &str) -> Result<i64, Esc> {
     let io = get_io(c, slf)?;
@@ -1409,27 +1488,27 @@ fn do_seek_at(c: &mut Ctx, slf: Value, off: i64, whence: i32, func: &str) -> Res
     if r < 0 { let (e, p) = (sys::errno(), PathArg(io.path.clone(), io.path_enc)); return Err(raise_errno_at(c, e, func, &p)); }
     Ok(r)
 }
-fn whence_arg(c: &mut Ctx, v: Option<&Value>) -> Result<i32, Esc> {
-    Ok(match v { None => 0, Some(&w) if w.is_sym() => match crate::symbol::sym_str(w.as_sym()).as_str() { "SET" => 0, "CUR" => 1, "END" => 2, "DATA" => 3, "HOLE" => 4, _ => num_to_long(c, w)? as i32 }, Some(&w) => num_to_long(c, w)? as i32 })
+fn whence_arg(c: &mut Ctx, v: Option<crate::args::Arg<'_>>) -> Result<i32, Esc> {
+    Ok(match v { None => 0, Some(w) if w.v(c).is_sym() => match crate::symbol::sym_str(w.v(c).as_sym()).as_str() { "SET" => 0, "CUR" => 1, "END" => 2, "DATA" => 3, "HOLE" => 4, _ => num_to_long(c, w.v(c))? as i32 }, Some(w) => num_to_long(c, w.v(c))? as i32 })
 }
-fn io_rewind(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { do_seek(c, slf, 0, 0)?; let io = get_io(c, slf)?; io.lineno = 0; cv::clear_readconv(io); Ok(Value::fix(0)) }
-fn io_seek(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?; let off = num_to_long(c, a[0])?; let w = whence_arg(c, a.get(1))?; do_seek(c, slf, off, w)?; Ok(Value::fix(0)) }
-fn io_sysseek(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
+cfa!(io_rewind, |c, _a, _b| { do_seek(c, _a.recv().v(c), 0, 0)?; let io = get_io(c, _a.recv().v(c))?; io.lineno = 0; cv::clear_readconv(io); Ok(Value::fix(0)) });
+cfa!(io_seek, |c, a, _b| { a.check_argc(c, 1, 2)?; let off = num_to_long(c, a.arg(0).v(c))?; let w = whence_arg(c, a.get(1))?; do_seek(c, a.recv().v(c), off, w)?; Ok(Value::fix(0)) });
+cfa!(io_sysseek, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     let w = whence_arg(c, a.get(1))?;
-    let off = num_to_long(c, a[0])?;
-    let io = get_io(c, slf)?;
-    if io.data { return Ok(Value::fix(do_seek(c, slf, off, w)?)); }
+    let off = num_to_long(c, a.arg(0).v(c))?;
+    let io = get_io(c, a.recv().v(c))?;
+    if io.data { return Ok(Value::fix(do_seek(c, a.recv().v(c), off, w)?)); }
     if io.readable && (io.rpos < io.rbuf.len() || cv::char_pending(io)) { return err(c, c.vm().c_io_error.get(), "sysseek for buffered IO"); }
     let (fd, pending) = (io.fd, io.writable && !io.wbuf.is_empty());
     if pending { enc_warn(c, "sysseek for buffered IO")?; }
     let r = sys::lseek(fd, off, w);
-    if r < 0 { let (e, p) = (sys::errno(), spath_of(c, slf)); return Err(raise_errno_at(c, e, "rb_io_sysseek - ", &p)); }
+    if r < 0 { let (e, p) = (sys::errno(), spath_of(c, a.recv().v(c))); return Err(raise_errno_at(c, e, "rb_io_sysseek - ", &p)); }
     Ok(Value::fix(r))
-}
-fn io_set_pos(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let off = num_to_long(c, a[0])?; do_seek_at(c, slf, off, 0, "rb_io_set_pos - ")?; Ok(a[0]) }
-fn io_pos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
+});
+cfa!(io_set_pos, |c, a, _b| { let off = num_to_long(c, a.arg(0).v(c))?; do_seek_at(c, a.recv().v(c), off, 0, "rb_io_set_pos - ")?; Ok(a.arg(0).v(c)) });
+cfa!(io_pos, |c, _a, _b| {
+    let io = get_io(c, _a.recv().v(c))?;
     if io.data { return Ok(Value::fix(io.rpos as i64)); }
     io_flush_one(io);
     let r = sys::lseek(io.fd, 0, 1);
@@ -1438,20 +1517,20 @@ fn io_pos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     // io_tell's io_unread: a read converter loses what it had converted
     if io.conv.is_some() && unread > 0 && sys::lseek(io.fd, -unread, 1) >= 0 { io.rbuf.clear(); io.rpos = 0; cv::clear_codeconv(io); }
     Ok(Value::fix(r - unread))
-}
-fn io_pid(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(if io.pid > 0 { Value::fix(io.pid as i64) } else { NIL }) }
+});
+cfa!(io_pid, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(if io.pid > 0 { Value::fix(io.pid as i64) } else { NIL }) });
 fn io_to_io(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
-fn io_ext_enc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if rio(c, slf).is_none_or(|io| !io.init) { get_io(c, slf)?; }
-    let io = rio(c, slf).expect("an IO");
+cfa!(io_ext_enc, |c, _a, _b| {
+    if rio(c, _a.recv().v(c)).is_none_or(|io| !io.init) { get_io(c, _a.recv().v(c))?; }
+    let io = rio(c, _a.recv().v(c)).expect("an IO");
     let e = if io.enc2.is_some() { io.enc2 } else if io.writable { io.enc } else { Some(enc_of(io)) };
     Ok(match e { Some(e) => crate::builtins::encoding::encoding_value(c, e), None => NIL })
-}
-fn io_int_enc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if rio(c, slf).is_none_or(|io| !io.init) { get_io(c, slf)?; }
-    let io = rio(c, slf).expect("an IO");
+});
+cfa!(io_int_enc, |c, _a, _b| {
+    if rio(c, _a.recv().v(c)).is_none_or(|io| !io.init) { get_io(c, _a.recv().v(c))?; }
+    let io = rio(c, _a.recv().v(c)).expect("an IO");
     Ok(if io.enc2.is_none() { NIL } else { crate::builtins::encoding::encoding_value(c, enc_of(io)) })
-}
+});
 /// An IO's (encs.enc, encs.enc2): the read encoding (None: Encoding.default_external at the time)
 /// and, when transcoding, the external one.
 pub type Encs = (Option<u8>, Option<u8>);
@@ -1505,31 +1584,35 @@ fn int_enc_arg(c: &mut Ctx, v: Value) -> Result<IntEnc, Esc> {
     Ok(IntEnc::Enc(crate::builtins::encoding::to_enc(c, v)?))
 }
 /// rb_io_extract_encoding_option: encoding: / external_encoding: / internal_encoding:.
-fn enc_options(c: &mut Ctx, h: Value) -> Result<Option<(Encs, bool)>, Esc> {
-    let g = |c: &mut Ctx, k: &str| -> RV { Ok(crate::hash::hash_get_opt(c, h, sym_value(k))?.unwrap_or(NIL)) };
-    let (enc, ext, int) = (g(c, "encoding")?, g(c, "external_encoding")?, g(c, "internal_encoding")?);
-    if ext != NIL || int != NIL {
-        let e = if ext != NIL { Some(crate::builtins::encoding::to_enc(c, ext)?) } else { None };
-        let mut i = if int != NIL { int_enc_arg(c, int)? } else { IntEnc::Default };
-        if let (Some(e), IntEnc::Enc(x)) = (e, i) { if e == x { i = IntEnc::No; } }
-        if enc != NIL && c.vm().verbose.get() != NIL {
-            let s = match crate::builtins::encoding::to_enc_opt(c, enc)? {
-                Ok(e) => crate::builtins::encoding::enc_name(e).to_string(),
-                Err(_) => { let sv = crate::rt::srb_tostr(c, enc)?; String::from_utf8_lossy(c.str_bytes(sv)).into_owned() }
-            };
-            enc_warn(c, &format!("Ignoring encoding parameter '{}': {}_encoding is used", s, if ext == NIL { "internal" } else { "external" }))?;
+fn enc_options(c: &mut Ctx, h: &crate::slots::Slot) -> Result<Option<(Encs, bool)>, Esc> {
+    let g = |c: &mut Ctx, k: &str| -> RV { Ok(crate::hash::hash_get_opt(c, h.get(), sym_value(k))?.unwrap_or(NIL)) };
+    // encoding: / external_encoding: / internal_encoding: parked (slots 0..2): each lookup and conversion may collect
+    c.park(3, |c, q| {
+        q.set(0, g(c, "encoding")?); q.set(1, g(c, "external_encoding")?); q.set(2, g(c, "internal_encoding")?);
+        let (enc, ext, int) = (q.slot(0), q.slot(1), q.slot(2));
+        if ext.get() != NIL || int.get() != NIL {
+            let e = if ext.get() != NIL { Some(crate::builtins::encoding::to_enc(c, ext.get())?) } else { None };
+            let mut i = if int.get() != NIL { int_enc_arg(c, int.get())? } else { IntEnc::Default };
+            if let (Some(e), IntEnc::Enc(x)) = (e, i) { if e == x { i = IntEnc::No; } }
+            if enc.get() != NIL && c.vm().verbose.get() != NIL {
+                let s = match crate::builtins::encoding::to_enc_opt(c, enc.get())? {
+                    Ok(e) => crate::builtins::encoding::enc_name(e).to_string(),
+                    Err(_) => { let sv = crate::rt::srb_tostr(c, enc.get())?; String::from_utf8_lossy(c.str_bytes(sv)).into_owned() }
+                };
+                enc_warn(c, &format!("Ignoring encoding parameter '{}': {}_encoding is used", s, if ext.get() == NIL { "internal" } else { "external" }))?;
+            }
+            return Ok(Some((ext_int_to_encs(e, i, false), false)));
         }
-        return Ok(Some((ext_int_to_encs(e, i, false), false)));
-    }
-    if enc == NIL { return Ok(None); }
-    if is_string(enc) { let b = c.str_bytes(enc).to_vec(); return Ok(Some(parse_mode_enc(c, &b)?)); }
-    let e = crate::builtins::encoding::to_enc(c, enc)?;
-    Ok(Some((ext_int_to_encs(Some(e), IntEnc::Default, false), false)))
+        if enc.get() == NIL { return Ok(None); }
+        if is_string(enc.get()) { let b = c.str_bytes(enc.get()).to_vec(); return Ok(Some(parse_mode_enc(c, &b)?)); }
+        let e = crate::builtins::encoding::to_enc(c, enc.get())?;
+        Ok(Some((ext_int_to_encs(Some(e), IntEnc::Default, false), false)))
+    })
 }
 /// ecflags and replace: of an options Hash (rb_econv_prepare_options).
-fn prepare_ecopts(c: &mut Ctx, h: Option<Value>, ecflags: u32) -> Result<EcOpts, Esc> {
+fn prepare_ecopts(c: &mut Ctx, h: Option<&crate::slots::Slot>, ecflags: u32) -> Result<EcOpts, Esc> {
     let Some(h) = h else { return Ok((ecflags, None)) };
-    let (f, o) = crate::builtins::transcode::prepare_options(c, h, ecflags)?;
+    let (f, o) = crate::builtins::transcode::prepare_options(c, h.get(), ecflags)?;
     Ok((f, o.replace.map(|r| Box::new((c.str_bytes(r).to_vec(), crate::builtins::encoding::enc_name(c.str_enc(r)))))))
 }
 type EcOpts = (u32, EcRep);
@@ -1537,23 +1620,22 @@ type EcOpts = (u32, EcRep);
 pub type EcRep = Option<Box<(Vec<u8>, &'static str)>>;
 /// io_encoding_set: set_encoding(ext, int = nil, **opts) and IO.pipe's encodings.  The options count
 /// only with two encodings or a "ext:int" String, as in CRuby; `base` is the stream's ecflags.
-fn encoding_set(c: &mut Ctx, v1: Value, v2: Value, opt: Option<Value>, base: u32) -> Result<(Encs, EcOpts), Esc> {
-    if v2 != NIL {
-        let mut enc2 = find_encoding(c, v1)?;
-        let mut enc = if is_string(v2) && c.str_bytes(v2) == b"-" { std::mem::take(&mut enc2) } else { find_encoding(c, v2)? };
+fn encoding_set(c: &mut Ctx, v1: Option<&crate::slots::Slot>, v2: Option<&crate::slots::Slot>, opt: Option<&crate::slots::Slot>, base: u32) -> Result<(Encs, EcOpts), Esc> {
+    // None is nil; the arguments are read from their slots at each use
+    let get = |s: Option<&crate::slots::Slot>| s.map_or(NIL, |x| x.get());
+    if get(v2) != NIL {
+        let mut enc2 = find_encoding(c, get(v1))?;
+        let mut enc = if is_string(get(v2)) && c.str_bytes(get(v2)) == b"-" { std::mem::take(&mut enc2) } else { find_encoding(c, get(v2))? };
         if enc == enc2 { enc2 = None; }
         if enc2 == Some(ENC_BINARY) { enc = enc2; enc2 = None; }
         return Ok(((enc, enc2), prepare_ecopts(c, opt, base)?));
     }
-    if v1 == NIL { return Ok((ext_int_to_encs(None, IntEnc::Default, false), (base, None))); }
-    let v1 = if !is_string(v1) && !crate::builtins::encoding::is_encoding(c, v1) && v1.is_heap() && respond_to(c, v1, s::to_str, true) { expect_str(c, v1)? } else { v1 };
-    if is_string(v1) && crate::builtins::encoding::ascii_compat(c.str_enc(v1)) {
-        let b = c.str_bytes(v1).to_vec();
-        let e = parse_mode_enc(c, &b)?.0;
-        return Ok((e, prepare_ecopts(c, opt, base)?));
+    if get(v1) == NIL { return Ok((ext_int_to_encs(None, IntEnc::Default, false), (base, None))); }
+    if !is_string(get(v1)) && !crate::builtins::encoding::is_encoding(c, get(v1)) && get(v1).is_heap() && respond_to(c, get(v1), s::to_str, true) {
+        let sv = expect_str(c, get(v1))?;
+        return crate::args::rooted(c, sv, |c, svr| encoding_set_str(c, Some(svr), opt, base));
     }
-    let e = find_encoding(c, v1)?;
-    Ok((ext_int_to_encs(e, IntEnc::Default, false), (base, None)))
+    encoding_set_str(c, v1, opt, base)
 }
 /// io.c's find_encoding: an Encoding or a name; an unknown name warns and is None.
 fn find_encoding(c: &mut Ctx, v: Value) -> Result<Option<u8>, Esc> {
@@ -1587,18 +1669,18 @@ pub fn conv_note(io: &mut RIo) {
         if io.wc_need { STDOUT_CONV.fetch_or(1, Relaxed); } else { STDOUT_CONV.fetch_and(!1, Relaxed); }
     }
 }
-fn io_set_encoding(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_open(c, slf, false)?;
-    let (pos, opts) = kw_split(c, a);
-    if pos.is_empty() || pos.len() > 2 { return argc_err(c, pos.len(), 1, 2); }
-    let base = rio(c, slf).map_or(0, |io| io.ecflags);
-    let (e, eo) = encoding_set(c, pos[0], pos.get(1).copied().unwrap_or(NIL), opts, base)?;
-    let (rd, bin) = rio(c, slf).map(|io| (io.readable, io.binmode)).unwrap_or((false, false));
+cfa!(io_set_encoding, |c, a, _b| {
+    check_open(c, a.recv().v(c), false)?;
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 || np > 2 { return argc_err(c, np, 1, 2); }
+    let base = rio(c, a.recv().v(c)).map_or(0, |io| io.ecflags);
+    let (e, eo) = encoding_set(c, a.slots().first(), a.slots().get(1).filter(|_| np > 1), if has_kw { a.slots().get(np) } else { None }, base)?;
+    let (rd, bin) = rio(c, a.recv().v(c)).map(|io| (io.readable, io.binmode)).unwrap_or((false, false));
     validate_enc_binmode(c, rd, bin, Some(e))?;
     if bin && eo.0 & ev::NEWLINE_DECORATOR_MASK != 0 { return arg_err(c, "newline decorator with binary mode"); }
-    set_encs(c, slf, e, eo);
-    Ok(slf)
-}
+    set_encs(c, a.recv().v(c), e, eo);
+    Ok(a.recv().v(c))
+});
 /// io_strip_bom: the encoding of a BOM at the read position (consumed), if any.
 fn strip_bom(io: &mut RIo) -> Option<u8> {
     use crate::builtins::encoding::{ENC_UTF16BE, ENC_UTF16LE, ENC_UTF32BE, ENC_UTF32LE};
@@ -1625,36 +1707,37 @@ fn set_encoding_by_bom(c: &mut Ctx, v: Value) -> Option<u8> {
     conv_note(io);
     found
 }
-fn io_set_encoding_by_bom(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
+cfa!(io_set_encoding_by_bom, |c, _a, _b| {
+    let io = get_io(c, _a.recv().v(c))?;
     if !io.binmode { return arg_err(c, "ASCII incompatible encoding needs binmode"); }
     if io.enc2.is_some() { return arg_err(c, "encoding conversion is set"); }
     if let Some(e) = io.enc { if e != ENC_BINARY { return arg_err(c, format!("encoding is set to {} already", crate::builtins::encoding::enc_name(e))); } }
-    Ok(match set_encoding_by_bom(c, slf) { Some(e) => crate::builtins::encoding::encoding_value(c, e), None => NIL })
-}
+    Ok(match set_encoding_by_bom(c, _a.recv().v(c)) { Some(e) => crate::builtins::encoding::encoding_value(c, e), None => NIL })
+});
 
-fn io_autoclose_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::bool(io.autoclose)) }
-fn io_set_autoclose(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; io.autoclose = a[0].truthy(); Ok(a[0]) }
-fn io_cloexec_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; Ok(Value::bool(sys::fcntl(io.fd, sys::F_GETFD, 0) & sys::FD_CLOEXEC != 0)) }
-fn io_set_cloexec(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
-    for fd in [io.fd, io.wfd] { if fd >= 0 { let f = sys::fcntl(fd, sys::F_GETFD, 0); sys::fcntl(fd, sys::F_SETFD, if a[0].truthy() { f | sys::FD_CLOEXEC } else { f & !sys::FD_CLOEXEC }); } }
-    Ok(a[0])
-}
-fn io_fcntl(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let cmd = num_to_long(c, a[0])? as i32; let arg = match a.get(1) { Some(&v) if v.is_fixnum() => v.as_fix() as i32, _ => 0 };
-    let io = get_io(c, slf)?;
+cfa!(io_autoclose_p, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(io.autoclose)) });
+cfa!(io_set_autoclose, |c, a, _b| { let io = get_io(c, a.recv().v(c))?; io.autoclose = a.arg(0).raw().truthy(); Ok(a.arg(0).v(c)) });
+cfa!(io_cloexec_p, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(sys::fcntl(io.fd, sys::F_GETFD, 0) & sys::FD_CLOEXEC != 0)) });
+cfa!(io_set_cloexec, |c, a, _b| {
+    let io = get_io(c, a.recv().v(c))?;
+    for fd in [io.fd, io.wfd] { if fd >= 0 { let f = sys::fcntl(fd, sys::F_GETFD, 0); sys::fcntl(fd, sys::F_SETFD, if a.arg(0).v(c).truthy() { f | sys::FD_CLOEXEC } else { f & !sys::FD_CLOEXEC }); } }
+    Ok(a.arg(0).v(c))
+});
+cfa!(io_fcntl, |c, a, _b| {
+    let cmd = num_to_long(c, a.arg(0).v(c))? as i32; let arg = match a.get(1) { Some(v) if v.v(c).is_fixnum() => v.v(c).as_fix() as i32, _ => 0 };
+    let io = get_io(c, a.recv().v(c))?;
     let r = sys::fcntl(io.fd, cmd, arg);
     if r < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(Value::fix(r as i64))
-}
-/// IO#ioctl (rb_io_ctl / setup_narg): a String argument is the buffer, grown to the request's size plus a sentinel.
-fn io_ioctl(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let req = num_to_long(c, a[0])? as u64;
-    let arg = a.get(1).copied().unwrap_or(NIL);
-    let sbuf = if !arg.truthy() || arg.is_fixnum() || arg == TRUE { None } else { crate::builtins::env::check_str(c, arg)? };
-    let narg = if !arg.truthy() { 0 } else if arg.is_fixnum() { arg.as_fix() } else if arg == TRUE { 1 } else if sbuf.is_some() { 0 } else { num_to_long(c, arg)? };
+});
+// IO#ioctl (rb_io_ctl / setup_narg): a String argument is the buffer, grown to the request's size plus a sentinel.
+cfa!(io_ioctl, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let req = num_to_long(c, a.arg(0).v(c))? as u64;
+    // the argument is read again at each use (to_str / to_int may collect)
+    let argv = |c: &Ctx| a.get(1).map_or(NIL, |x| x.v(c));
+    let sbuf = if !argv(c).truthy() || argv(c).is_fixnum() || argv(c) == TRUE { None } else { crate::builtins::env::check_str(c, argv(c))? };
+    let narg = if !argv(c).truthy() { 0 } else if argv(c).is_fixnum() { argv(c).as_fix() } else if argv(c) == TRUE { 1 } else if sbuf.is_some() { 0 } else { num_to_long(c, argv(c))? };
     let mut buf = match sbuf {
         Some(s) => {
             c.str_modify(s)?;
@@ -1666,9 +1749,9 @@ fn io_ioctl(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         }
         None => None,
     };
-    let fd = get_io(c, slf)?.fd;
+    let fd = get_io(c, a.recv().v(c))?.fd;
     let r = match &mut buf { Some(b) => sys::ioctl_buf(fd, req, b), None => sys::ioctl_int(fd, req, narg) };
-    if r < 0 { let (e, p) = (sys::errno(), spath_of(c, slf)); return Err(raise_errno_at(c, e, "finish_narg - ", &p)); }
+    if r < 0 { let (e, p) = (sys::errno(), spath_of(c, a.recv().v(c))); return Err(raise_errno_at(c, e, "finish_narg - ", &p)); }
     if let (Some(s), Some(mut b)) = (sbuf, buf) {
         let n = b.len();
         if b[n - 1] != 17 { return arg_err(c, "return value overflowed string"); }
@@ -1676,7 +1759,7 @@ fn io_ioctl(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         c.rstring_mut(s).set_bytes(b.into());
     }
     Ok(Value::fix(r as i64))
-}
+});
 // io/nonblock
 fn set_nonblock(fd: i32, on: bool) -> bool {
     let fl = sys::fcntl(fd, sys::F_GETFL, 0);
@@ -1684,23 +1767,23 @@ fn set_nonblock(fd: i32, on: bool) -> bool {
     if fl >= 0 && was != on { sys::fcntl(fd, sys::F_SETFL, if on { fl | sys::O_NONBLOCK } else { fl & !sys::O_NONBLOCK }); }
     was
 }
-fn io_nonblock_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = get_io(c, slf)?;
+cfa!(io_nonblock_p, |c, _a, _b| {
+    let io = get_io(c, _a.recv().v(c))?;
     let fl = sys::fcntl(out_fd(io), sys::F_GETFL, 0);
     if fl < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(Value::bool(fl & sys::O_NONBLOCK != 0))
-}
-fn io_set_nonblock(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let io = get_io(c, slf)?; set_nonblock(out_fd(io), a[0].truthy()); Ok(a[0]) }
-fn io_nonblock(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+});
+cfa!(io_set_nonblock, |c, a, _b| { let io = get_io(c, a.recv().v(c))?; set_nonblock(out_fd(io), a.arg(0).v(c).truthy()); Ok(a.arg(0).v(c)) });
+cfa!(io_nonblock, |c, a, b| {
+    a.check_argc(c, 0, 1)?;
     if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let on = a.first().map(|v| v.truthy()).unwrap_or(true);
-    let fd = out_fd(get_io(c, slf)?);
+    let on = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    let fd = out_fd(get_io(c, a.recv().v(c))?);
     let was = set_nonblock(fd, on);
-    let r = yield_block(c, b, &[slf]);
-    if was != on { if let Some(io) = rio(c, slf) { if !io.closed { set_nonblock(out_fd(io), was); } } }
+    let r = yield_block(c, b, &[a.recv().v(c)]);
+    if was != on { if let Some(io) = rio(c, a.recv().v(c)) { if !io.closed { set_nonblock(out_fd(io), was); } } }
     r
-}
+});
 /// require "io/nonblock".
 pub fn init_nonblock(c: &mut Ctx) {
     let io = c.vm().c_io.get();
@@ -1721,37 +1804,44 @@ pub fn wait_one(c: &mut Ctx, io: Value, fd: i32, events: i16, deadline: Option<s
     if io != NIL {
         let s = crate::builtins::thread::scheduler_current(c);
         if s != NIL {
-            let tv = if tv != UNDEF { tv } else { match deadline { Some(d) => c.float_new(d.saturating_duration_since(std::time::Instant::now()).as_secs_f64()), None => NIL } };
-            return crate::builtins::thread::sched_io_wait(c, s, io, events, tv);
+            // the stream is parked across the float's allocation; the scheduler is read again after it
+            return crate::args::rooted(c, io, |c, ior| {
+                let tv = if tv != UNDEF { tv } else { match deadline { Some(d) => c.float_new(d.saturating_duration_since(std::time::Instant::now()).as_secs_f64()), None => NIL } };
+                let s = crate::builtins::thread::scheduler_current(c);
+                crate::builtins::thread::sched_io_wait(c, s, ior.v(c), events, tv)
+            });
         }
     }
     let r = crate::builtins::thread::poll_wait(c, vec![sys::PollFd { fd, events, revents: 0 }], deadline)?;
     Ok(r.map(|p| p[0].revents))
 }
-fn io_wait_readable(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let dl = wait_deadline(c, a.first())?;
-    let io = readable_nowait(c, slf)?;
-    if io.rpos < io.rbuf.len() { return Ok(slf); }
+cfa!(io_wait_readable, |c, a, _b| {
+    let t0 = a.get(0).map(|x| x.v(c));
+    let dl = wait_deadline(c, t0.as_ref())?;
+    let io = readable_nowait(c, a.recv().v(c))?;
+    if io.rpos < io.rbuf.len() { return Ok(a.recv().v(c)); }
     let fd = io.fd;
-    let r = wait_one(c, slf, fd, sys::POLLIN, dl, a.first().copied().unwrap_or(NIL))?;
-    check_open(c, slf, false)?;
-    Ok(if r.is_some() { slf } else { NIL })
-}
-fn io_wait_priority(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let dl = wait_deadline(c, a.first())?;
-    let fd = readable_nowait(c, slf)?.fd;
-    let r = wait_one(c, slf, fd, sys::POLLPRI, dl, a.first().copied().unwrap_or(NIL))?;
-    check_open(c, slf, false)?;
-    Ok(if r.is_some() { slf } else { NIL })
-}
-fn io_wait_writable(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let dl = wait_deadline(c, a.first())?;
-    let io = get_io(c, slf)?;
+    let r = wait_one(c, a.recv().v(c), fd, sys::POLLIN, dl, a.get(0).map_or(NIL, |x| x.v(c)))?;
+    check_open(c, a.recv().v(c), false)?;
+    Ok(if r.is_some() { a.recv().v(c) } else { NIL })
+});
+cfa!(io_wait_priority, |c, a, _b| {
+    let t0 = a.get(0).map(|x| x.v(c));
+    let dl = wait_deadline(c, t0.as_ref())?;
+    let fd = readable_nowait(c, a.recv().v(c))?.fd;
+    let r = wait_one(c, a.recv().v(c), fd, sys::POLLPRI, dl, a.get(0).map_or(NIL, |x| x.v(c)))?;
+    check_open(c, a.recv().v(c), false)?;
+    Ok(if r.is_some() { a.recv().v(c) } else { NIL })
+});
+cfa!(io_wait_writable, |c, a, _b| {
+    let t0 = a.get(0).map(|x| x.v(c));
+    let dl = wait_deadline(c, t0.as_ref())?;
+    let io = get_io(c, a.recv().v(c))?;
     let fd = out_fd(io);
-    let r = wait_one(c, slf, fd, sys::POLLOUT, dl, a.first().copied().unwrap_or(NIL))?;
-    check_open(c, slf, false)?;
-    Ok(if r.is_some() { slf } else { NIL })
-}
+    let r = wait_one(c, a.recv().v(c), fd, sys::POLLOUT, dl, a.get(0).map_or(NIL, |x| x.v(c)))?;
+    check_open(c, a.recv().v(c), false)?;
+    Ok(if r.is_some() { a.recv().v(c) } else { NIL })
+});
 
 // ---- opening --------------------------------------------------------------------------------
 
@@ -1781,55 +1871,62 @@ fn mode_str_flags(c: &mut Ctx, mode: &str) -> Result<(i32, bool, bool), Esc> {
 }
 /// Parse (mode = "r", perm = 0666, **opts) as File.open / IO.new take them (rb_io_extract_modeenc).
 pub fn parse_mode(c: &mut Ctx, pos: &[Value], opts: Option<Value>) -> Result<OpenMode, Esc> {
-    let mut om = OpenMode::new(sys::O_RDONLY, false);
-    let mut mode = pos.first().copied().unwrap_or(NIL);
-    if let Some(&p) = pos.get(1) { if p != NIL { om.perm = num_to_long(c, p)? as u32; } }
-    let g = |c: &mut Ctx, h: Value, k: &str| crate::hash::hash_get_opt(c, h, sym_value(k));
-    if let Some(h) = opts {
-        if let Some(m) = g(c, h, "mode")? { if m != NIL { if mode != NIL { return arg_err(c, "mode specified twice"); } mode = m; } }
-        if let Some(p) = g(c, h, "perm")? { if p != NIL { om.perm = num_to_long(c, p)? as u32; } }
-    }
-    if mode != NIL && !mode.is_fixnum() && !is_string(mode) {
-        mode = match crate::builtins::random::check_to_int(c, mode)? { Some(i) => i, None => expect_str(c, mode)? };
-    }
-    let mut text = false;
-    if mode.is_fixnum() { om.flags |= mode.as_fix() as i32; }
-    else if mode != NIL {
-        let ms = to_rstring(c, mode)?;
-        let (f, b, t) = mode_str_flags(c, &ms)?;
-        om.flags |= f; om.bin |= b; text = t;
-        if let Some(i) = ms.find(':') { let (e, bom) = parse_mode_enc(c, ms[i + 1..].as_bytes())?; om.encs = Some(e); om.bom = bom; }
-    }
-    if let Some(h) = opts {
-        if let Some(t) = g(c, h, "textmode")? {
-            if t != NIL {
-                if text { return arg_err(c, "textmode specified twice"); }
-                if om.bin { return arg_err(c, "both textmode and binmode specified"); }
-                text = t.truthy();
-            }
+    // the mode (0), the perm (1) and the options Hash (2) parked: the conversions below collect
+    c.park(3, |c, q| {
+        q.set(0, pos.first().copied().unwrap_or(NIL));
+        q.set(1, pos.get(1).copied().unwrap_or(NIL));
+        q.set(2, opts.unwrap_or(NIL));
+        let has_opts = opts.is_some();
+        let mut om = OpenMode::new(sys::O_RDONLY, false);
+        if q.get(1) != NIL { om.perm = num_to_long(c, q.get(1))? as u32; }
+        let g = |c: &mut Ctx, h: Value, k: &str| crate::hash::hash_get_opt(c, h, sym_value(k));
+        if has_opts {
+            if let Some(m) = g(c, q.get(2), "mode")? { if m != NIL { if q.get(0) != NIL { return arg_err(c, "mode specified twice"); } q.set(0, m); } }
+            if let Some(p) = g(c, q.get(2), "perm")? { if p != NIL { om.perm = num_to_long(c, p)? as u32; } }
         }
-        if let Some(b) = g(c, h, "binmode")? {
-            if b != NIL {
-                if om.bin { return arg_err(c, "binmode specified twice"); }
-                if text { return arg_err(c, "both textmode and binmode specified"); }
-                om.bin = b.truthy();
-            }
+        if q.get(0) != NIL && !q.get(0).is_fixnum() && !is_string(q.get(0)) {
+            let m = match crate::builtins::random::check_to_int(c, q.get(0))? { Some(i) => i, None => expect_str(c, q.get(0))? };
+            q.set(0, m);
         }
-        if let Some(f) = g(c, h, "flags")? { if f != NIL { om.flags |= num_to_long(c, f)? as i32; } }
-    }
-    if om.bin && text { return arg_err(c, "both textmode and binmode specified"); }
-    let readable = om.flags & sys::O_ACCMODE != sys::O_WRONLY;
-    // MODE_BTMODE(DEFAULT_NEWLINE_DECORATOR = 0, 0, universal) for a readable stream
-    om.ecflags = if readable && text && !om.bin { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 };
-    if let Some(h) = opts { mode_enc_opts(c, h, &mut om)?; }
-    validate_enc_binmode(c, readable, om.bin, om.encs)?;
-    if om.bin && om.ecflags & ev::NEWLINE_DECORATOR_MASK != 0 { return arg_err(c, "newline decorator with binary mode"); }
-    om.text = !om.bin && om.ecflags & ev::NEWLINE_DECORATOR_MASK != 0;
-    Ok(om)
+        let mut text = false;
+        if q.get(0).is_fixnum() { om.flags |= q.get(0).as_fix() as i32; }
+        else if q.get(0) != NIL {
+            let ms = to_rstring(c, q.get(0))?;
+            let (f, b, t) = mode_str_flags(c, &ms)?;
+            om.flags |= f; om.bin |= b; text = t;
+            if let Some(i) = ms.find(':') { let (e, bom) = parse_mode_enc(c, ms[i + 1..].as_bytes())?; om.encs = Some(e); om.bom = bom; }
+        }
+        if has_opts {
+            if let Some(t) = g(c, q.get(2), "textmode")? {
+                if t != NIL {
+                    if text { return arg_err(c, "textmode specified twice"); }
+                    if om.bin { return arg_err(c, "both textmode and binmode specified"); }
+                    text = t.truthy();
+                }
+            }
+            if let Some(b) = g(c, q.get(2), "binmode")? {
+                if b != NIL {
+                    if om.bin { return arg_err(c, "binmode specified twice"); }
+                    if text { return arg_err(c, "both textmode and binmode specified"); }
+                    om.bin = b.truthy();
+                }
+            }
+            if let Some(f) = g(c, q.get(2), "flags")? { if f != NIL { om.flags |= num_to_long(c, f)? as i32; } }
+        }
+        if om.bin && text { return arg_err(c, "both textmode and binmode specified"); }
+        let readable = om.flags & sys::O_ACCMODE != sys::O_WRONLY;
+        // MODE_BTMODE(DEFAULT_NEWLINE_DECORATOR = 0, 0, universal) for a readable stream
+        om.ecflags = if readable && text && !om.bin { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 };
+        if has_opts { mode_enc_opts(c, q.slot(2), &mut om)?; }
+        validate_enc_binmode(c, readable, om.bin, om.encs)?;
+        if om.bin && om.ecflags & ev::NEWLINE_DECORATOR_MASK != 0 { return arg_err(c, "newline decorator with binary mode"); }
+        om.text = !om.bin && om.ecflags & ev::NEWLINE_DECORATOR_MASK != 0;
+        Ok(om)
+    })
 }
 /// The encoding and conversion options of an open (rb_io_extract_encoding_option, rb_econv_prepare_options).
 #[inline(never)]
-fn mode_enc_opts(c: &mut Ctx, h: Value, om: &mut OpenMode) -> Result<(), Esc> {
+fn mode_enc_opts(c: &mut Ctx, h: &crate::slots::Slot, om: &mut OpenMode) -> Result<(), Esc> {
     if let Some((e, bom)) = enc_options(c, h)? {
         if om.encs.is_some() { return arg_err(c, "encoding specified twice"); }
         om.encs = Some(e); om.bom = bom;
@@ -1908,45 +2005,45 @@ fn open_fifo_coop(c: &mut Ctx, path: &PathArg, om: &OpenMode) -> Result<i32, Esc
         nap = (nap * 2).min(std::time::Duration::from_millis(50));
     }
 }
-/// File#initialize(path_or_fd, mode, perm, **opts)
-fn file_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+// File#initialize(path_or_fd, mode, perm, **opts)
+cfa!(file_initialize, |c, a, _b| {
     if a.is_empty() { return argc_err(c, 0, 1, 3); }
-    if a[0].is_fixnum() { return io_initialize(c, slf, a, _b); }
-    let (pos, opts) = kw_split(c, a);
-    if pos.len() > 3 { return argc_err(c, pos.len(), 1, 3); }
-    let p = path_arg(c, a[0])?;
-    let om = parse_mode(c, &pos[1..], opts)?;
+    if a.arg(0).v(c).is_fixnum() { return io_initialize(c, a.recv().v(c), &a.vals(c), _b); }
+    let (np, has_kw) = kw_info(c, a);
+    if np > 3 { return argc_err(c, np, 1, 3); }
+    let p = path_arg(c, a.arg(0).v(c))?;
+    let om = parse_mode(c, &a.first_n(np).from(1).vals(c), if has_kw { Some(a.arg(np).v(c)) } else { None })?;
     let fd = sysopen(c, &p, &om)?;
     // an O_TMPFILE file has no path
     let path = if om.flags & 0o20000000 != 0 { None } else { Some(&p) };
-    setup_io(c, slf, fd, path, &om)?;
+    setup_io(c, a.recv().v(c), fd, path, &om)?;
     Ok(NIL)
-}
-fn io_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (a, opts) = kw_split(c, a);
-    if a.is_empty() || a.len() > 2 { return argc_err(c, a.len(), 1, 2); }
-    let fd = num_to_long(c, a[0])? as i32;
+});
+cfa!(io_initialize, |c, a, _b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 || np > 2 { return argc_err(c, np, 1, 2); }
+    let fd = num_to_long(c, a.arg(0).v(c))? as i32;
     let fl = sys::fcntl(fd, sys::F_GETFL, 0);
     if fl < 0 { return Err(raise_errno(c, sys::errno(), "")); }
-    let mut om = parse_mode(c, &a[1..], opts)?;
-    let mode_opt = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("mode"))?.is_some(), None => false };
-    if a.len() < 2 && !mode_opt {
+    let mut om = parse_mode(c, &a.first_n(np).from(1).vals(c), if has_kw { Some(a.arg(np).v(c)) } else { None })?;
+    let mode_opt = if has_kw { crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("mode"))?.is_some() } else { false };
+    if np < 2 && !mode_opt {
         om.flags = (om.flags & !sys::O_ACCMODE) | (fl & sys::O_ACCMODE);
         if om.encs.is_none() { om.encs = Some(if om.bin { (Some(ENC_BINARY), None) } else { ext_int_to_encs(None, IntEnc::Default, false) }); }
         om.text = false; om.bin = false;
     }
     else if (fl & sys::O_ACCMODE) != sys::O_RDWR && (om.flags & sys::O_ACCMODE) != (fl & sys::O_ACCMODE) { return Err(raise_errno(c, 22, "")); }
-    setup_io(c, slf, fd, None, &om)?;
-    if let Some(l) = opts { {
-        if let Some(v) = crate::hash::hash_get_opt(c, l, sym_value("autoclose"))? { if let Some(io) = rio_mut(c, slf) { io.autoclose = v.truthy(); } }
-        if let Some(v) = crate::hash::hash_get_opt(c, l, sym_value("path"))? {
-            if v != NIL { let ps = expect_str(c, v)?; let (b, e) = (c.str_bytes(ps).to_vec(), c.str_enc(ps)); if let Some(io) = rio_mut(c, slf) { io.path = b; io.path_enc = e; io.has_path = true; } }
+    setup_io(c, a.recv().v(c), fd, None, &om)?;
+    if has_kw {
+        if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("autoclose"))? { if let Some(io) = rio_mut(c, a.recv().v(c)) { io.autoclose = v.truthy(); } }
+        if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("path"))? {
+            if v != NIL { let ps = expect_str(c, v)?; let (b, e) = (c.str_bytes(ps).to_vec(), c.str_enc(ps)); if let Some(io) = rio_mut(c, a.recv().v(c)) { io.path = b; io.path_enc = e; io.has_path = true; } }
         }
-    } }
+    }
     Ok(NIL)
-}
-fn io_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let src = get_io(c, a[0])?;
+});
+cfa!(io_init_copy, |c, a, _b| {
+    let src = get_io(c, a.arg(0).v(c))?;
     io_flush_one(src);
     let fd = sys::fcntl(src.fd, 1030, 3); // F_DUPFD_CLOEXEC
     if fd < 0 { return Err(raise_errno(c, sys::errno(), "")); }
@@ -1954,35 +2051,40 @@ fn io_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     io.binmode = src.binmode; io.enc = src.enc; io.enc2 = src.enc2; io.ecflags = src.ecflags; io.ecrep = src.ecrep.clone(); io.textmode = src.textmode; io.has_path = src.has_path; io.lineno = src.lineno; io.sync = src.sync;
     if src.wfd >= 0 && src.wfd != src.fd { io.wfd = sys::fcntl(src.wfd, 1030, 3); }
     conv_note(&mut io);
-    *io_mut(c, slf) = io;
-    Ok(slf)
-}
+    *io_mut(c, a.recv().v(c)) = io;
+    Ok(a.recv().v(c))
+});
 /// Class.open-style: new + yield + close.
 pub fn open_with_block(c: &mut Ctx, klass: Value, a: &[Value], blk: Blk) -> RV {
     let f = crate::builtins::object::c_new(c, klass, a, Blk::NONE)?;
     if blk.is_null() { return Ok(f); }
-    let r = yield1(c, blk, f);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let cr = funcall(c, f, intern(b"close"), &[], std::ptr::null());
-    if r.is_err() { c.esc = ek; c.esc_val = ev; return r; }
-    if let Err(e) = cr {
-        // ignore_closed_stream: an IOError "closed stream" from #close is dropped
-        let x = c.esc_val;
-        let closed = is_kind_of(c, x, c.vm().c_io_error.get()) && { let m = ivar_get(c, x, crate::symbol::s::mesg); is_string(m) && c.str_bytes(m) == b"closed stream" };
-        if !closed { return Err(e); }
-        c.esc = EscKind::None;
-    }
-    r
+    // the file (0), the block's result (1) and the pending exception (2) are parked: the close runs Ruby
+    c.park(3, |c, q| {
+        q.set(0, f);
+        let r = yield1(c, blk, q.get(0));
+        if let Ok(v) = r { q.set(1, v); }
+        let ek = c.esc; q.set(2, c.esc_val);
+        let cr = funcall(c, q.get(0), intern(b"close"), &[], std::ptr::null());
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(2); return r; }
+        if let Err(e) = cr {
+            // ignore_closed_stream: an IOError "closed stream" from #close is dropped
+            let x = c.esc_val;
+            let closed = is_kind_of(c, x, c.vm().c_io_error.get()) && { let m = ivar_get(c, c.esc_val, crate::symbol::s::mesg); is_string(m) && c.str_bytes(m) == b"closed stream" };
+            if !closed { return Err(e); }
+            c.esc = EscKind::None;
+        }
+        Ok(q.get(1))
+    })
 }
-fn io_s_open(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { open_with_block(c, slf, a, blk) }
-/// rb_io_s_new: a block is ignored, with a warning.
-fn io_s_new(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
+cfa!(io_s_open, |c, a, blk| open_with_block(c, a.recv().v(c), &a.vals(c), blk));
+// rb_io_s_new: a block is ignored, with a warning.
+cfa!(io_s_new, |c, a, blk| {
     if !blk.is_null() {
-        let n = crate::builtins::kernel::inspect_str(c, slf)?;
+        let n = crate::builtins::kernel::inspect_str(c, a.recv().v(c))?;
         crate::builtins::kernel::gvar_warn(c, &format!("{}::new() does not take block; use {}::open() instead", n, n), false)?;
     }
-    crate::builtins::object::c_new(c, slf, a, Blk::NONE)
-}
+    crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), Blk::NONE)
+});
 /// Kernel#open: a file, "|command", or anything with #to_open.
 fn k_open(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
@@ -2000,24 +2102,25 @@ fn io_s_sysopen(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     let om = parse_mode(c, &a[1..], None)?;
     Ok(Value::fix(sysopen(c, &p, &om)? as i64))
 }
-fn io_s_pipe(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let (pos, opt) = kw_split(c, a);
-    if pos.len() > 2 { return argc_err(c, pos.len(), 0, 2); }
+cfa!(io_s_pipe, |c, a, blk| {
+    let (np, has_kw) = kw_info(c, a);
+    if np > 2 { return argc_err(c, np, 0, 2); }
     let mut fds = [0i32; 2];
     // rb_cloexec_pipe: both ends non-blocking (reads and writes wait on EAGAIN)
     if sys::pipe2(&mut fds, sys::O_CLOEXEC | sys::O_NONBLOCK) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     // rb_class_new_instance(fd, mode): a redefined #initialize runs (not .new)
-    let me = lookup_method(c, slf, intern(b"initialize"));
+    let me = lookup_method(c, a.recv().v(c), intern(b"initialize"));
     let plain = c.me_ref(me).is_some_and(|m| matches!(m.kind, MKind::Cfunc(f, _) if f as usize == io_initialize as *const () as usize));
     // both ends parked: an unrooted end is finalized (its fd closed) by a collection while the other is made
-    c.park(2, |c, p| {
+    c.park(4, |c, p| {
+    // the class (the receiver) is read again at each use
     if plain {
-        p.set(0, new_io(c, slf, fds[0], b"", true, false));
-        p.set(1, new_io(c, slf, fds[1], b"", false, true));
+        p.set(0, new_io(c, a.recv().v(c), fds[0], b"", true, false));
+        p.set(1, new_io(c, a.recv().v(c), fds[1], b"", false, true));
     } else {
         let mk = |c: &mut Ctx, fd: i32, m: i32| -> RV {
             c.park(1, |c, q| {
-                q.set(0, c.alloc(slf, Body::Data(Box::new(blank()))));
+                q.set(0, c.alloc(a.recv().v(c), Body::Data(Box::new(blank()))));
                 funcall(c, q.get(0), intern(b"initialize"), &[Value::fix(fd as i64), Value::fix(m as i64)], std::ptr::null())?;
                 Ok(q.get(0))
             })
@@ -2027,40 +2130,45 @@ fn io_s_pipe(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     }
     let w = p.get(1);
     io_mut(c, w).sync = true;
-    let v1 = pos.first().copied().unwrap_or(NIL);
+    let v1_nil = np == 0 || a.arg(0).v(c) == NIL;
     // with nothing given and no default_internal the read end keeps the defaults it was made with
-    if v1 != NIL || opt.is_some() || crate::builtins::encoding::default_internal().is_some() {
-        let (e, eo) = encoding_set(c, v1, pos.get(1).copied().unwrap_or(NIL), opt, 0)?;
+    if !v1_nil || has_kw || crate::builtins::encoding::default_internal().is_some() {
+        let (e, eo) = encoding_set(c, a.slots().first().filter(|_| np > 0), a.slots().get(1).filter(|_| np > 1), if has_kw { a.slots().get(np) } else { None }, 0)?;
         validate_enc_binmode(c, true, false, Some(e))?;
         set_encs(c, p.get(0), e, eo);
     }
-    if let Some(h) = opt {
-        let b = crate::hash::hash_get_opt(c, h, sym_value("binmode"))?;
-        if b.is_some_and(|b| b.truthy()) && v1 == NIL {
+    if has_kw {
+        let b = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("binmode"))?;
+        if b.is_some_and(|b| b.truthy()) && v1_nil {
             for x in [p.get(0), p.get(1)] { let io = io_mut(c, x); io.binmode = true; io.enc = Some(ENC_BINARY); io.enc2 = None; io.ecflags = 0; io.ecrep = None; io.textmode = false; conv_note(io); }
         } else if b.is_some_and(|b| b.truthy()) { for x in [p.get(0), p.get(1)] { io_mut(c, x).binmode = true; } }
     }
     let pair = c.ary_new_from(&[p.get(0), p.get(1)]);
     if blk.is_null() { return Ok(pair); }
     let res = yield_block(c, blk, &[p.get(0), p.get(1)]);
-    let (ek, ev) = (c.esc, c.esc_val);
+    // the result (2) and the pending exception (3) are parked across the closes
+    let ek = c.esc; p.set(3, c.esc_val);
+    if let Ok(v) = res { p.set(2, v); }
     let _ = close_io(c, p.get(0)); let _ = close_io(c, p.get(1));
-    if res.is_err() { c.esc = ek; c.esc_val = ev; }
-    res
+    if res.is_err() { c.esc = ek; c.esc_val = p.get(3); return res; }
+    Ok(p.get(2))
     })
-}
-fn io_s_popen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let (mut pos, opts): (Vec<Value>, Option<Value>) = match a.last() { Some(&l) if is_hash(l) && a.len() > 1 => (a[..a.len() - 1].to_vec(), Some(l)), _ => (a.to_vec(), None) };
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let env = if is_hash(pos[0]) && pos.len() > 1 { Some(pos.remove(0)) } else { None };
-    let cmd = pos[0];
-    let mode = if pos.len() > 1 { let m = expect_str(c, pos[1])?; lossy(c.str_bytes(m)) } else { "r".into() };
+});
+cfa!(io_s_popen, |c, a, blk| {
+    // the arguments are read from their slots where used (expect_str, exec_opts and the spawn collect)
+    let has_opts = a.len() > 1 && is_hash(a.arg(a.len() - 1).v(c));
+    let np = if has_opts { a.len() - 1 } else { a.len() };
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let env_given = is_hash(a.arg(0).v(c)) && np > 1;
+    let base = env_given as usize;
+    let cmd = a.arg(base);
+    let mode = if np - base > 1 { let m = expect_str(c, a.arg(base + 1).v(c))?; lossy(c.str_bytes(m)) } else { "r".into() };
     let (flags, bin, _) = mode_str_flags(c, &mode)?;
     let acc = flags & sys::O_ACCMODE;
     let (rd, wr) = (acc != sys::O_WRONLY, acc != sys::O_RDONLY);
     let mut pr = [-1i32; 2]; let mut pw = [-1i32; 2];
     if rd { sys::pipe2(&mut pr, sys::O_CLOEXEC | sys::O_NONBLOCK); } if wr { sys::pipe2(&mut pw, sys::O_CLOEXEC | sys::O_NONBLOCK); }
-    let fork_dash = is_string(cmd) && c.str_bytes(cmd) == b"-";
+    let fork_dash = is_string(cmd.v(c)) && c.str_bytes(cmd.v(c)) == b"-";
     let pid = if fork_dash {
         flush_all(c);
         let pid = sys::fork();
@@ -2073,49 +2181,62 @@ fn io_s_popen(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
         }
         pid
     } else {
-        // [env, words..., opts]: the words copied after exec_opts (a callback may move them)
-        let (env, lo, hi, opts) = if is_array(cmd) {
-            let n = c.ary_len(cmd);
-            let lo = (n > 0 && is_hash(c.ary_get(cmd, 0))) as usize;
-            let o = n - lo > 1 && is_hash(c.ary_get(cmd, n - 1));
-            (if lo > 0 { Some(c.ary_get(cmd, 0)) } else { env }, lo, n - o as usize, if o { Some(c.ary_get(cmd, n - 1)) } else { opts })
-        } else { (env, 0, 1, opts) };
-        let opts = match opts { Some(h) => Some(exec_opts(c, h)?), None => None };
-        let words: Vec<Value> = if is_array(cmd) { c.ary(cmd).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd] };
-        let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
-        // the pipe goes first so err: [:child, :out] refers to it
-        if rd { spec.redirect.insert(0, (1, pr[1])); }
-        if wr { spec.redirect.insert(0, (0, pw[0])); }
-        crate::builtins::process::spawn_exec(c, &mut spec)?
+        // [env, words..., opts]: env (0) and the Hash of exec options (1) are parked across exec_opts; the words are read after it
+        c.park(2, |c, q| {
+            q.set(0, if env_given { a.arg(0).v(c) } else { NIL });
+            q.set(1, if has_opts { a.arg(np).v(c) } else { NIL });
+            let (lo, hi) = if is_array(cmd.v(c)) {
+                let n = c.ary_len(cmd.v(c));
+                let lo = (n > 0 && is_hash(c.ary_get(cmd.v(c), 0))) as usize;
+                let o = n - lo > 1 && is_hash(c.ary_get(cmd.v(c), n - 1));
+                if lo > 0 { q.set(0, c.ary_get(cmd.v(c), 0)); }
+                if o { q.set(1, c.ary_get(cmd.v(c), n - 1)); }
+                (lo, n - o as usize)
+            } else { (0, 1) };
+            if q.get(1) != NIL { let h = exec_opts(c, q.slot(1))?; q.set(1, h); }
+            let words: Vec<Value> = if is_array(cmd.v(c)) { c.ary(cmd.v(c)).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd.v(c)] };
+            let env = if q.get(0) != NIL { Some(q.get(0)) } else { None };
+            let opts = if q.get(1) != NIL { Some(q.get(1)) } else { None };
+            let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
+            // the pipe goes first so err: [:child, :out] refers to it
+            if rd { spec.redirect.insert(0, (1, pr[1])); }
+            if wr { spec.redirect.insert(0, (0, pw[0])); }
+            crate::builtins::process::spawn_exec(c, &mut spec)
+        })?
     };
     if rd { sys::close(pr[1]); } if wr { sys::close(pw[0]); }
     if pid < 0 { return Err(raise_errno(c, sys::errno(), "fork(2)")); }
-    let io = new_io(c, slf, if rd { pr[0] } else { pw[1] }, b"", rd, wr);
-    { let r = io_mut(c, io); if rd && wr { r.wfd = pw[1]; } r.pid = pid; r.sync = true; r.binmode = bin; if bin { r.enc = Some(ENC_BINARY); } conv_note(r); }
-    let text = mode_str_flags(c, &mode)?.2;
-    let enc = match mode.find(':') { Some(i) => Some(parse_mode_enc(c, mode[i + 1..].as_bytes())?.0), None => None };
-    let mut eo = (if rd && text { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 }, None);
-    let mut enc = enc;
-    if let Some(h) = opts {
-        if let Some((e, _)) = enc_options(c, h)? { if enc.is_some() { return arg_err(c, "encoding specified twice"); } enc = Some(e); }
-        eo = prepare_ecopts(c, Some(h), eo.0)?;
-    }
-    if enc.is_some() || eo.0 != 0 || eo.1.is_some() { let (e0, e1) = rio(c, io).map(|i| (i.enc, i.enc2)).unwrap_or((None, None)); set_encs(c, io, enc.unwrap_or((e0, e1)), eo); }
-    if blk.is_null() { return Ok(io); }
-    let r = yield1(c, blk, io);
-    let (ek, ev) = (c.esc, c.esc_val);
-    let _ = close_io(c, io);
-    if r.is_err() { c.esc = ek; c.esc_val = ev; }
-    r
-}
+    let io = new_io(c, a.recv().v(c), if rd { pr[0] } else { pw[1] }, b"", rd, wr);
+    // the stream (0), the block's result (1) and the pending exception (2) are parked
+    c.park(3, |c, q| {
+        q.set(0, io);
+        { let r = io_mut(c, q.get(0)); if rd && wr { r.wfd = pw[1]; } r.pid = pid; r.sync = true; r.binmode = bin; if bin { r.enc = Some(ENC_BINARY); } conv_note(r); }
+        let text = mode_str_flags(c, &mode)?.2;
+        let enc = match mode.find(':') { Some(i) => Some(parse_mode_enc(c, mode[i + 1..].as_bytes())?.0), None => None };
+        let mut eo = (if rd && text { ev::UNIVERSAL_NEWLINE_DECORATOR } else { 0 }, None);
+        let mut enc = enc;
+        if has_opts {
+            if let Some((e, _)) = enc_options(c, &a.slots()[np])? { if enc.is_some() { return arg_err(c, "encoding specified twice"); } enc = Some(e); }
+            eo = prepare_ecopts(c, Some(&a.slots()[np]), eo.0)?;
+        }
+        if enc.is_some() || eo.0 != 0 || eo.1.is_some() { let (e0, e1) = rio(c, q.get(0)).map(|i| (i.enc, i.enc2)).unwrap_or((None, None)); set_encs(c, q.get(0), enc.unwrap_or((e0, e1)), eo); }
+        if blk.is_null() { return Ok(q.get(0)); }
+        let r = yield1(c, blk, q.get(0));
+        if let Ok(v) = r { q.set(1, v); }
+        let ek = c.esc; q.set(2, c.esc_val);
+        let _ = close_io(c, q.get(0));
+        if r.is_err() { c.esc = ek; c.esc_val = q.get(2); return r; }
+        Ok(q.get(1))
+    })
+});
 /// The options of a popen Hash that are not IO options (those go to the stream).
-fn exec_opts(c: &mut Ctx, h: Value) -> RV {
+fn exec_opts(c: &mut Ctx, h: impl Rooted) -> RV {
     const IO_KEYS: &[&str] = &["mode", "flags", "perm", "textmode", "binmode", "autoclose", "encoding", "external_encoding", "internal_encoding",
         "invalid", "undef", "replace", "fallback", "xml", "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline"];
     c.park(1, |c, q| {
         let out = c.hash_new();
         q.set(0, out);
-        crate::hash::hash_each(c, h, |c, k, v| {
+        crate::hash::hash_each(c, h.v(c), |c, k, v| {
             if k.is_sym() && IO_KEYS.iter().any(|n| crate::symbol::sym_str(k.as_sym()) == *n) { return Ok(()); }
             crate::hash::hash_set(c, q.get(0), k, v)
         })?;
@@ -2205,76 +2326,89 @@ fn read_mode(c: &mut Ctx, opts: Option<Value>, bin: bool) -> Result<OpenMode, Es
     om.bin |= bin;
     Ok(om)
 }
-fn io_s_read_impl(c: &mut Ctx, slf: Value, a: &[Value], bin: bool) -> RV {
-    let (pos, opts) = kw_split(c, a);
+fn io_s_read_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
+    let (np, has_kw) = kw_info(c, a);
     // "13:" takes a 4th positional, which IO#read then refuses (given 3, expected 0..2) once the file is open
-    if pos.is_empty() || pos.len() > 4 { return argc_err(c, pos.len(), 1, 4); }
-    let om = read_mode(c, opts, bin)?;
-    let (len, off) = (pos.get(1).copied().unwrap_or(NIL), pos.get(2).copied().unwrap_or(NIL));
-    if off != NIL && !bin { let o = num_to_long(c, off)?; if o < 0 { return arg_err(c, format!("negative offset {} given", o)); } }
-    with_file(c, slf, pos[0], om, |c, io| {
-        if pos.len() == 4 { return argc_err(c, 3, 0, 2); }
-        if off != NIL { let o = num_to_long(c, off)?; if o < 0 { if bin { let p = spath_of(c, io); return Err(raise_errno_at(c, 22, "rb_io_seek - ", &p)); } return arg_err(c, format!("negative offset {} given", o)); } do_seek(c, io, o, 0)?; }
-        let r = io_read(c, io, if len == NIL { &[] } else { std::slice::from_ref(&len) }, Blk::NONE)?;
-        Ok(r)
-    })
+    if np == 0 || np > 4 { return argc_err(c, np, 1, 4); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, bin)?;
+    // len / offset are read from their slots at each use (opening the file collects)
+    let len_nil = np < 2 || a.arg(1).v(c) == NIL;
+    let off_nil = np < 3 || a.arg(2).v(c) == NIL;
+    if !off_nil && !bin { let o = num_to_long(c, a.arg(2).v(c))?; if o < 0 { return arg_err(c, format!("negative offset {} given", o)); } }
+    with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        if np == 4 { return argc_err(c, 3, 0, 2); }
+        if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; if o < 0 { if bin { let p = spath_of(c, ior.v(c)); return Err(raise_errno_at(c, 22, "rb_io_seek - ", &p)); } return arg_err(c, format!("negative offset {} given", o)); } do_seek(c, ior.v(c), o, 0)?; }
+        let lv: Vec<Value> = if len_nil { vec![] } else { vec![a.arg(1).v(c)] };
+        io_read(c, ior.v(c), &lv, Blk::NONE)
+    }))
 }
-fn io_s_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_s_read_impl(c, slf, a, false) }
-fn io_s_binread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_s_read_impl(c, slf, a, true) }
+cfa!(io_s_read, |c, a, _b| io_s_read_impl(c, a, false));
+cfa!(io_s_binread, |c, a, _b| io_s_read_impl(c, a, true));
 /// (path, sep/limit args) plus the chomp: option as a Hash, for readlines / foreach.
-fn line_opts(c: &mut Ctx, pos: &[Value], opts: Option<Value>) -> Result<Vec<Value>, Esc> {
-    let chomp = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("chomp"))?, None => None };
-    // the args copied after hash_new (an allocation)
-    let h = match chomp { Some(v) => { let h = c.hash_new(); crate::hash::hash_set(c, h, sym_value("chomp"), v)?; Some(h) } None => None };
-    let mut la: Vec<Value> = pos[1..].to_vec();
-    la.extend(h);
-    Ok(la)
-}
-fn io_s_readlines(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let om = read_mode(c, opts, false)?;
-    let la = line_opts(c, pos, opts)?;
-    // `keep` roots the chomp Hash while the file is opened (a Vec is no root); the args are re-read from it
-    crate::gc::result_slot(c, |c, q| {
-        let keep = c.ary_new_from(&la);
-        q.set(keep);
-        let r = with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(crate::gc::kept(q, keep)).to_vec(); io_readlines(c, io, &la, Blk::NONE) });
-        std::hint::black_box(keep);
-        r
+/// A new Array of (sep/limit args after the path) plus the chomp: option as a Hash, for readlines / foreach.
+fn line_opts_ary(c: &mut Ctx, a: crate::args::Args<'_>, np: usize, has_kw: bool) -> RV {
+    // the Array (0), the chomp value (1) and its Hash (2) are parked: each step allocates
+    c.park(3, |c, q| {
+        let ary = c.ary_new();
+        q.set(0, ary);
+        for i in 1..np { c.ary_push(q.get(0), a.arg(i).v(c)); }
+        if has_kw {
+            if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("chomp"))? {
+                q.set(1, v);
+                let h = c.hash_new();
+                q.set(2, h);
+                crate::hash::hash_set(c, q.get(2), sym_value("chomp"), q.get(1))?;
+                c.ary_push(q.get(0), q.get(2));
+            }
+        }
+        Ok(q.get(0))
     })
 }
-fn io_s_foreach(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"foreach"), a, NIL); }
-    let (pos, opts) = kw_split(c, a);
-    if pos.is_empty() { return argc_err(c, 0, 1, 3); }
-    let om = read_mode(c, opts, false)?;
-    let la = line_opts(c, pos, opts)?;
-    // the line options (separator / limit Values) parked across the file's lines
-    c.park(1, |c, q| {
-        q.set(0, c.ary_new_from(&la));
-        with_file(c, slf, pos[0], om, |c, io| { let la = c.ary(q.get(0)).to_vec(); each_line_impl(c, io, &la, blk, true) })?;
+cfa!(io_s_readlines, |c, a, _b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, false)?;
+    let la = line_opts_ary(c, a, np, has_kw)?;
+    // the line options stay in their Array while the file is opened
+    crate::args::rooted(c, la, |c, lar| with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        let la = c.ary(lar.v(c)).to_vec();
+        io_readlines(c, ior.v(c), &la, Blk::NONE)
+    })))
+});
+cfa!(io_s_foreach, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"foreach"), &a.vals(c), NIL); }
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 { return argc_err(c, 0, 1, 3); }
+    let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, false)?;
+    let la = line_opts_ary(c, a, np, has_kw)?;
+    // the line options (separator / limit Values) stay in their Array across the file's lines
+    crate::args::rooted(c, la, |c, lar| {
+        with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+            let la = c.ary(lar.v(c)).to_vec();
+            each_line_impl(c, ior, &la, blk, true)
+        }))?;
         Ok(NIL)
     })
-}
-fn io_s_write_impl(c: &mut Ctx, slf: Value, a: &[Value], bin: bool) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    if pos.len() < 2 || pos.len() > 3 { return argc_err(c, pos.len(), 2, 3); }
-    let off = pos.get(2).copied().unwrap_or(NIL);
+});
+fn io_s_write_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
+    let (np, has_kw) = kw_info(c, a);
+    if np < 2 || np > 3 { return argc_err(c, np, 2, 3); }
+    let off_nil = np < 3 || a.arg(2).v(c) == NIL;
+    // the options Hash is read from its slot at each use
+    let opts = |c: &Ctx| if has_kw { Some(a.arg(np).v(c)) } else { None };
     // without a mode: option the file is opened write-only (flags: adds to that)
-    let wmode = Value::fix((sys::O_WRONLY | sys::O_CREAT | if off == NIL { sys::O_TRUNC } else { 0 }) as i64);
-    let has_mode = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("mode"))?.is_some_and(|m| m != NIL), None => false };
-    let mut om = match (open_args(c, opts)?, opts) { (Some(oa), _) => { let (p, o) = last_hash_opts(&oa); parse_mode(c, p, o)? } (_, Some(h)) if has_mode => parse_mode(c, &[], Some(h))?, (_, o) => parse_mode(c, &[wmode], o)? };
+    let wmode = Value::fix((sys::O_WRONLY | sys::O_CREAT | if off_nil { sys::O_TRUNC } else { 0 }) as i64);
+    let has_mode = if has_kw { crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("mode"))?.is_some_and(|m| m != NIL) } else { false };
+    let mut om = match (open_args(c, opts(c))?, has_kw) { (Some(oa), _) => { let (p, o) = last_hash_opts(&oa); parse_mode(c, p, o)? } (_, true) if has_mode => parse_mode(c, &[], opts(c))?, _ => parse_mode(c, &[wmode], opts(c))? };
     om.bin |= bin;
-    let data = pos[1];
-    with_file(c, slf, pos[0], om, |c, io| {
-        if bin { io_binmode(c, io, &[], Blk::NONE)?; }
-        if off != NIL { let o = num_to_long(c, off)?; do_seek(c, io, o, 0)?; }
-        io_write(c, io, &[data], Blk::NONE)
-    })
+    with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
+        if bin { io_binmode(c, ior.v(c), &[], Blk::NONE)?; }
+        if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; do_seek(c, ior.v(c), o, 0)?; }
+        io_write(c, ior.v(c), &[a.arg(1).v(c)], Blk::NONE)
+    }))
 }
-fn io_s_write(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_s_write_impl(c, slf, a, false) }
-fn io_s_binwrite(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_s_write_impl(c, slf, a, true) }
+cfa!(io_s_write, |c, a, _b| io_s_write_impl(c, a, false));
+cfa!(io_s_binwrite, |c, a, _b| io_s_write_impl(c, a, true));
 /// IO.copy_stream (copy_stream_body / copy_stream_fallback; files opened here are closed as by copy_stream_finalize).
 fn io_s_copy_stream(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 2, 4)?;
@@ -2388,26 +2522,26 @@ fn std_name(c: &Ctx, v: Value) -> Option<&'static str> {
 }
 fn fmode_str(r: bool, w: bool) -> &'static str { match (r, w) { (true, true) => "r+", (false, true) => "w", _ => "r" } }
 /// io_reopen: `slf` takes over `src`'s stream (a dup of its descriptor) and class.
-fn io_reopen_io(c: &mut Ctx, slf: Value, src: Value) -> RV {
-    get_io(c, slf)?;
-    get_io(c, src)?;
-    if slf == src { return Ok(slf); }
-    let (sr, sw) = { let s = io_mut(c, src); (s.readable, s.writable) };
-    if let Some(n) = std_name(c, slf) {
-        let (r, w) = { let io = io_mut(c, slf); (io.readable, io.writable) };
+fn io_reopen_io(c: &mut Ctx, slf: impl Rooted, src: impl Rooted) -> RV {
+    get_io(c, slf.v(c))?;
+    get_io(c, src.v(c))?;
+    if slf.v(c) == src.v(c) { return Ok(slf.v(c)); }
+    let (sr, sw) = { let s = io_mut(c, src.v(c)); (s.readable, s.writable) };
+    if let Some(n) = std_name(c, slf.v(c)) {
+        let (r, w) = { let io = io_mut(c, slf.v(c)); (io.readable, io.writable) };
         if if n == "<STDIN>" { !sr } else { !sw } {
             return arg_err(c, format!("{} can't change access mode from \"{}\" to \"{}\"", n, fmode_str(r, w), fmode_str(sr, sw)));
         }
     }
-    let std = std_name(c, slf).is_some();
-    { let io = io_mut(c, slf); if out_fd(io) == 1 { out_flush(); } io_flush_one(io); discard_rbuf(io); cv::clear_codeconv(io); }
-    let src_io = io_mut(c, src);
+    let std = std_name(c, slf.v(c)).is_some();
+    { let io = io_mut(c, slf.v(c)); if out_fd(io) == 1 { out_flush(); } io_flush_one(io); discard_rbuf(io); cv::clear_codeconv(io); }
+    let src_io = io_mut(c, src.v(c));
     if out_fd(src_io) == 1 { out_flush(); }
     io_flush_one(src_io);
     let pos = if sr { sys::lseek(src_io.fd, 0, 1) - (src_io.rbuf.len() - src_io.rpos) as i64 } else { 0 };
     let (sfd, spath, spe, shas, lineno) = (src_io.fd, src_io.path.clone(), src_io.path_enc, src_io.has_path, src_io.lineno);
     let encs = (src_io.enc, src_io.enc2, src_io.ecflags, src_io.ecrep.clone(), src_io.textmode, src_io.binmode, src_io.sync);
-    let io = io_mut(c, slf);
+    let io = io_mut(c, slf.v(c));
     io.readable = sr; io.writable = sw; io.lineno = lineno;
     if shas { io.path = spath; io.path_enc = spe; io.has_path = true; } else if !std { io.path.clear(); io.has_path = false; }
     (io.enc, io.enc2, io.ecflags, io.ecrep, io.textmode, io.binmode, io.sync) = encs;
@@ -2415,49 +2549,49 @@ fn io_reopen_io(c: &mut Ctx, slf: Value, src: Value) -> RV {
     if io.fd != sfd {
         let fd = io.fd;
         cancel_waits(c, fd, -1);
-        if dup2_cloexec(sfd, fd) < 0 { let p = spath_of(c, src); return Err(raise_errno_at(c, sys::errno(), "", &p)); }
-        if sr && pos >= 0 { sys::lseek(fd, pos, 0); let s = io_mut(c, src); discard_rbuf(s); sys::lseek(sfd, pos, 0); }
+        if dup2_cloexec(sfd, fd) < 0 { let p = spath_of(c, src.v(c)); return Err(raise_errno_at(c, sys::errno(), "", &p)); }
+        if sr && pos >= 0 { sys::lseek(fd, pos, 0); let s = io_mut(c, src.v(c)); discard_rbuf(s); sys::lseek(sfd, pos, 0); }
     }
-    let k = real_class_of(c, src);
-    crate::heap::obj_set_klass(slf, k);
-    Ok(slf)
+    let k = real_class_of(c, src.v(c));
+    crate::heap::obj_set_klass(slf.v(c), k);
+    Ok(slf.v(c))
 }
 fn spath_of(c: &Ctx, v: Value) -> PathArg { rio(c, v).map(|i| PathArg(i.path.clone(), i.path_enc)).unwrap_or(PathArg(vec![], ENC_UTF8)) }
-fn io_reopen(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (a, opts) = kw_split(c, a);
-    if a.is_empty() || a.len() > 2 { return argc_err(c, a.len(), 1, 2); }
-    if a.len() == 1 { if let Some(src) = check_io(c, a[0])? { return io_reopen_io(c, slf, src); } }
-    let p = path_arg(c, a[0])?;
-    if rio(c, slf).is_some_and(|io| !io.init) { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
-    let mut om = parse_mode(c, &a[1..], opts)?;
-    let (rd, wr, open_fd) = { let io = io_mut(c, slf); (io.readable, io.writable, if io.closed { -1 } else { io.fd }) };
-    if a.len() < 2 && opts.is_none() {
+cfa!(io_reopen, |c, a, _b| {
+    let (np, has_kw) = kw_info(c, a);
+    if np == 0 || np > 2 { return argc_err(c, np, 1, 2); }
+    if np == 1 { if let Some(src) = check_io(c, a.arg(0).v(c))? { return crate::args::rooted(c, src, |c, sr| io_reopen_io(c, a.recv(), sr)); } }
+    let p = path_arg(c, a.arg(0).v(c))?;
+    if rio(c, a.recv().v(c)).is_some_and(|io| !io.init) { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
+    let mut om = parse_mode(c, &a.first_n(np).from(1).vals(c), if has_kw { Some(a.arg(np).v(c)) } else { None })?;
+    let (rd, wr, open_fd) = { let io = io_mut(c, a.recv().v(c)); (io.readable, io.writable, if io.closed { -1 } else { io.fd }) };
+    if np < 2 && !has_kw {
         // rb_io_fmode_oflags of the current mode (append is the descriptor's)
         let app = if open_fd >= 0 && sys::fcntl(open_fd, sys::F_GETFL, 0) & sys::O_APPEND != 0 { sys::O_APPEND | sys::O_CREAT } else { 0 };
         om.flags = if rd && wr { sys::O_RDWR | app } else if wr { sys::O_WRONLY | if app != 0 { app } else { sys::O_CREAT | sys::O_TRUNC } } else { 0 };
-    } else if let Some(n) = std_name(c, slf) {
+    } else if let Some(n) = std_name(c, a.recv().v(c)) {
         let acc = om.flags & sys::O_ACCMODE;
         let (nr, nw) = (acc != sys::O_WRONLY, acc != sys::O_RDONLY);
         if (rd && !nr) || (wr && !nw) {
             return arg_err(c, format!("{} can't change access mode from \"{}\" to \"{}\"", n, fmode_str(rd, wr), fmode_str(nr, nw)));
         }
     }
-    { let io = io_mut(c, slf); if !io.closed { if out_fd(io) == 1 { out_flush(); } io_flush_one(io); } }
+    { let io = io_mut(c, a.recv().v(c)); if !io.closed { if out_fd(io) == 1 { out_flush(); } io_flush_one(io); } }
     let fd = sysopen(c, &p, &om)?;
-    let io = io_mut(c, slf);
+    let io = io_mut(c, a.recv().v(c));
     if !io.closed && io.fd >= 0 { dup2_cloexec(fd, io.fd); sys::close(fd); } else { io.fd = fd; io.closed = false; }
     let acc = om.flags & sys::O_ACCMODE;
     io.readable = acc != sys::O_WRONLY; io.writable = acc != sys::O_RDONLY;
     io.path = p.0; io.path_enc = p.1; io.has_path = true; io.rbuf.clear(); io.rpos = 0;
     cv::clear_codeconv(io);
-    if a.len() >= 2 || opts.is_some() {
+    if np >= 2 || has_kw {
         io.binmode = om.bin;
         (io.enc, io.enc2) = om.encs.unwrap_or_else(|| if om.bin { (Some(ENC_BINARY), None) } else { ext_int_to_encs(None, IntEnc::Default, false) });
         io.ecflags = om.ecflags; io.ecrep = om.ecrep; io.textmode = om.text;
         conv_note(io);
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 
 pub fn setup_data(c: &mut Ctx, src: &[u8], file: &str) {
     if let Some(pos) = find_end_marker(src) {
@@ -2477,6 +2611,7 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 }
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach, io_s_popen);
     let vmr = c.vm();
     // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
     // gives a program the same fd numbers (IO.pipe is [5, 6] in both)
