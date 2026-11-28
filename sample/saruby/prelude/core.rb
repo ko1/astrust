@@ -596,7 +596,7 @@ class Set
   def join(sep = nil) = to_a.join(sep)
   def inspect
     seen = (__saruby__.__ivget(Set, :__insp) || __saruby__.__ivset(Set, :__insp, {}))
-    sub = !instance_of?(Set)
+    sub = !(instance_of?(Set) || is_a?(Set::CoreSet))   # CoreSet descendants print as Name[...]
     if seen.key?(object_id)
       return sub ? "#<#{self.class}: {...}>" : "#{self.class}[...]"
     end
@@ -609,6 +609,7 @@ class Set
     end
   end
   alias to_s inspect
+  class CoreSet < Set; end   # set.rb of CRuby master: an empty subclass (instances inspect as Set::CoreSet[...])
 end
 
 

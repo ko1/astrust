@@ -605,6 +605,6 @@ pub fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         None => Ok(None),
         Some(r) if r == NIL => Ok(None),
         Some(r) if is_hash(r) => Ok(Some(r)),
-        Some(r) => { let rc = real_class_of(c, r); let cls = class_path(c, cls); type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc))) }
+        Some(r) => { let rc = real_class_of(c, r); let cls = class_path(c, cls); type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc))) }
     }
 }

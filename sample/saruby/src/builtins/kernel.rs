@@ -441,7 +441,7 @@ fn k_warn_in(c: &mut Ctx, slf: Value, args: &[Value], q: &crate::gc::Park<'_>) -
     if cat != NIL {
         cat = if cat.is_sym() { cat } else if is_string(cat) { c.str_to_sym(cat) } else if cat.is_heap() && respond_to(c, cat, intern(b"to_sym"), true) {
             let r = funcall(c, cat, intern(b"to_sym"), &[], std::ptr::null())?;
-            if !r.is_sym() { let k = class_name_for_err(c, cat); return type_err(c, format!("can't convert {} to Symbol ({}#to_sym gives {})", k, k, class_name_for_err(c, r))); }
+            if !r.is_sym() { let k = class_name_for_err(c, cat); return type_err(c, format!("can't convert {} into Symbol ({}#to_sym gives {})", k, k, class_name_for_err(c, r))); }
             r
         } else { return type_err(c, format!("no implicit conversion of {} into Symbol", class_name_for_err(c, cat))); };
         let i = crate::builtins::misc::warning_category(c, cat)?;
@@ -828,7 +828,7 @@ fn k_integer(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
             let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
             if is_integer(r) { return Ok(r); }
             let rn = class_path(c, real_class_of(c, r));
-            type_err(c, format!("can't convert {} to Integer ({}#to_i gives {})", cn, cn, rn))
+            type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
         }
     })();
     match r { Err(e) if !exc && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
@@ -919,7 +919,7 @@ fn k_float(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
             let cn = class_name_for_err(c, v);   // before the call: v is stale after it
             let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
             if is_float(r) { return Ok(r); }
-            return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", cn, cn, class_name_for_err(c, r)));
+            return type_err(c, format!("can't convert {} into Float ({}#to_f gives {})", cn, cn, class_name_for_err(c, r)));
         }
         type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))
     })();
@@ -933,7 +933,7 @@ fn k_string(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     if crate::rt::conv_target(v) && respond_to(c, v, s::to_str, true) { return funcall(c, v, s::to_str, &[], std::ptr::null()); }
     // convert_type_with_id: rb_check_funcall (a respond_to? / method_missing of its own count)
     if let Some(r) = crate::string::check_funcall(c, v, s::to_s)? {
-        if !is_string(r) { return type_err(c, format!("can't convert {} to String ({}#to_s gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
+        if !is_string(r) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
         return Ok(r);
     }
     type_err(c, format!("can't convert {} into String", class_name_for_err(c, v)))
@@ -947,7 +947,7 @@ pub fn k_array(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     if let Some(a) = check_array(c, v)? { return Ok(a); }
     if let Some(r) = crate::string::check_funcall(c, v, s::to_a)? {
         if is_array(r) { return Ok(r); }
-        if r != NIL { return type_err(c, format!("can't convert {} to Array ({}#to_a gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
+        if r != NIL { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
     }
     Ok(c.ary_new_from(&[v]))
 }

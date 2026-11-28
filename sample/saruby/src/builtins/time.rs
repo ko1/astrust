@@ -1040,6 +1040,8 @@ fn t_strftime(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let f = expect_str(c, a[0])?;
     let fb = c.str_bytes(f).to_vec();
     let enc = c.str_enc(f);
+    if !crate::builtins::encoding::ascii_compat(enc) { return arg_err(c, "format should have ASCII compatible encoding"); }
+    if fb.is_empty() && c.vm().verbose.get() == TRUE { crate::builtins::kernel::gvar_warn(c, "strftime called with empty format string", false)?; }
     let o = strf_enc(c, slf, &fb, enc)?;
     Ok(c.str_new_enc(&o.b, o.enc))
 }

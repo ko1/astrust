@@ -726,7 +726,7 @@ fn convert(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) -> RV {
                         let r = funcall(c, p.get(0), intern(b"to_c"), &[], nul())?;
                         if is_complex(c, r) { return Ok(r); }
                         let cn = class_name_for_err(c, p.get(0));
-                        return type_err(c, format!("can't convert {} to Complex ({}#to_c gives {})", cn, cn, class_name_for_err(c, r)));
+                        return type_err(c, format!("can't convert {} into Complex ({}#to_c gives {})", cn, cn, class_name_for_err(c, r)));
                     }
                     type_err(c, format!("can't convert {} into Complex", class_name_for_err(c, p.get(0))))
                 })();

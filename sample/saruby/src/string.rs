@@ -512,7 +512,7 @@ pub fn expect_str(c: &mut Ctx, v: Value) -> RV {
             let k = real_class_of(c, p.get(0));
             let cls = class_path(c, k);
             let k2 = real_class_of(c, p.get(1));
-            return type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, class_path(c, k2)));
+            return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cls, cls, class_path(c, k2)));
         }
         type_err(c, format!("no implicit conversion of {} into String", crate::builtins::kernel::class_name_for_err(c, p.get(0))))
     })

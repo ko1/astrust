@@ -486,7 +486,7 @@ impl G {
                         return Err(gen_error(c, key, m.as_bytes()));
                     }
                     let t = funcall(c, key, intern(b"to_s"), &[], std::ptr::null())?;
-                    if !is_string(t) { return type_err(c, format!("can't convert {} to String ({}#to_s gives {})", class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, t)))); }
+                    if !is_string(t) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, t)))); }
                     break t;
                 }
             }
@@ -506,7 +506,7 @@ impl G {
         let t = funcall(c, key, intern(b"to_s"), &[], std::ptr::null())?;
         if !is_string(t) {
             let n = class_path(c, real_class_of(c, key));
-            return type_err(c, format!("can't convert {} to String ({}#to_s gives {})", n, n, class_path(c, real_class_of(c, t))));
+            return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", n, n, class_path(c, real_class_of(c, t))));
         }
         Ok(t)
     }
@@ -682,7 +682,7 @@ fn as_json_config(c: &mut Ctx, v: Value) -> RV {
         if is_proc(v) { return Ok(v); }
         if !respond_to(c, v, intern(b"to_proc"), true) { return type_err(c, format!("no implicit conversion of {} into Proc", class_name_for_err(c, v))); }
         let p = funcall(c, v, intern(b"to_proc"), &[], std::ptr::null())?;
-        if !is_proc(p) { let n = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} to Proc ({}#to_proc gives {})", n, n, class_path(c, real_class_of(c, p)))); }
+        if !is_proc(p) { let n = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} into Proc ({}#to_proc gives {})", n, n, class_path(c, real_class_of(c, p)))); }
         return Ok(p);
     }
     if is_proc(v) { return Ok(v); }

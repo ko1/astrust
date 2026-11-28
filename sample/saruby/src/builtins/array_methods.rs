@@ -627,7 +627,7 @@ fn check_string_type(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
         None => Ok(None),
         Some(r) if r == NIL => Ok(None),
         Some(r) if is_string(r) => Ok(Some(r)),
-        Some(r) => { let cls = class_path(c, real_class_of(c, x)); type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, class_path(c, real_class_of(c, r)))) }
+        Some(r) => { let cls = class_path(c, real_class_of(c, x)); type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cls, cls, class_path(c, real_class_of(c, r)))) }
     }
 }
 /// ary_join_1_str: append, the first String also gives its encoding.
