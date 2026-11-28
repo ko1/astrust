@@ -16,6 +16,7 @@ use crate::symbol::{intern, s, sym_bytes};
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
+use crate::slots::Slot;
 use crate::{cfa, cfa_pairs};
 
 pub const LZ_HIDE: u8 = 1;    // Enumerable#lazy: no ":each" in #inspect (@method false)
@@ -55,7 +56,7 @@ pub fn enumerable_lazy(c: &mut Ctx, obj: Value) -> Value {
 // ---- running a chain ----------------------------------------------------------------------------
 
 /// The element on its way through the stages (struct MEMO): LAZY_MEMO_PACKED, LAZY_MEMO_BREAK.
-struct Memo { value: Value, packed: bool, brk: bool }
+struct Memo<'a> { v: &'a Slot, packed: bool, brk: bool }
 
 // the run state given to root.each: [stages, per-run stage state (yielder's @memo), fiber, live]
 const ST_PROCS: usize = 0;
@@ -119,135 +120,112 @@ fn run_chain(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     })
 }
 
-/// lazy_init_yielder: one element of root.each.
+/// lazy_init_yielder: one element of root.each.  Parked: the run state and the element, read from their slots
+/// after each call (a stage's block may move them).
 fn lz_yielder(c: &mut Ctx, st: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
-    let mut m = Memo { value: pack(c, args), packed: args.len() > 1, brk: false };
-    yielder_result(c, st, st, 0, &mut m, out)
+    c.park(2, |c, q| {
+        q.set(0, st);
+        q.set(1, pack(c, args));
+        let mut m = Memo { v: q.slot(1), packed: args.len() > 1, brk: false };
+        yielder_result(c, q.slot(0), q.slot(0), 0, &mut m, out)
+    })
 }
 /// lazy_yielder_result: stages `from`.. on `m`, the survivor to the block (`yielder << v`); a stage's break
 /// ends the innermost iteration: `tag` is root.each's run state or a flat_map's inner each.
-fn yielder_result(c: &mut Ctx, st: Value, tag: Value, from: usize, m: &mut Memo, out: Blk) -> RV {
-    if run_stages(c, st, tag, from, m, out)? {
-        if crate::gc::PRECISE { yield_held(c, m, out)?; } else { yield1(c, out, m.value)?; }
-    }
+fn yielder_result(c: &mut Ctx, st: &Slot, tag: &Slot, from: usize, m: &mut Memo, out: Blk) -> RV {
+    if run_stages(c, st, tag, from, m, out)? { yield1(c, out, m.v.get())?; }
     if m.brk { return iter_break(c, st, tag); }
-    Ok(m.value)
-}
-/// Feature precise: the survivor is this call's result, so it stays in a slot while the block runs.
-#[cold]
-#[inline(never)]
-fn yield_held(c: &mut Ctx, m: &mut Memo, out: Blk) -> Result<(), Esc> {
-    let v = m.value;
-    m.value = c.park(1, move |c, p| { p.set(0, v); yield1(c, out, v)?; Ok(p.get(0)) })?;
-    Ok(())
-}
-/// Feature precise: the element in a slot while stage `i` runs; read back when the stage left it as it was (a filter).
-#[cold]
-#[inline(never)]
-fn stage_held(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
-    let v = m.value;
-    c.park(1, |c, p| {
-        p.set(0, v);
-        let r = stage(c, st, tag, i, e, m, out)?;
-        if m.value == v { m.value = p.get(0); }
-        Ok(r)
-    })
+    Ok(m.v.get())
 }
 /// rb_iter_break; an inner each's tag records the break for its flat_map stage (LAZY_MEMO_BREAK of the shared MEMO).
-fn iter_break(c: &mut Ctx, st: Value, tag: Value) -> RV {
-    if c.ary_get(st, ST_LIVE) != TRUE { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
-    if crate::fiber::current(c) != c.ary_get(st, ST_FIB) { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
-    if tag != st { c.ary_mut(tag)[2] = TRUE; }
-    c.esc = EscKind::Throw; c.esc_tag_v = tag; c.esc_val = NIL;
+fn iter_break(c: &mut Ctx, st: &Slot, tag: &Slot) -> RV {
+    if c.ary_get(st.get(), ST_LIVE) != TRUE { return Err(crate::rt::raise_local_jump(c, "unexpected break", "break", NIL)); }
+    if crate::fiber::current(c) != c.ary_get(st.get(), ST_FIB) { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
+    if tag.get() != st.get() { c.ary_mut(tag.get())[2] = TRUE; }
+    c.esc = EscKind::Throw; c.esc_tag_v = tag.get(); c.esc_val = NIL;
     Err(Esc)
 }
-fn run_stages(c: &mut Ctx, st: Value, tag: Value, from: usize, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
-    let procs = c.ary_get(st, ST_PROCS);
-    let n = c.ary_len(procs);
-    let mut i = from;
-    while i < n {
-        let e = entry(c, c.ary_get(procs, i));
-        let ok = if crate::gc::PRECISE { stage_held(c, st, tag, i, &e, m, out)? } else { stage(c, st, tag, i, &e, m, out)? };
-        if !ok { return Ok(false); }
-        i += 1;
-    }
+/// Stage `i` of the run state's chain, read now (its proc and memo move with the collector).
+fn ent(c: &Ctx, st: &Slot, i: usize) -> Entry { entry(c, c.ary_get(c.ary_get(st.get(), ST_PROCS), i)) }
+fn run_stages(c: &mut Ctx, st: &Slot, tag: &Slot, from: usize, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    let n = c.ary_len(c.ary_get(st.get(), ST_PROCS));
+    for i in from..n { if !stage(c, st, tag, i, m, out)? { return Ok(false); } }
     Ok(true)
 }
 
-fn memo_raw(c: &Ctx, st: Value, i: usize) -> Value {
-    let ms = c.ary_get(st, ST_MEMOS);
+fn memo_raw(c: &Ctx, st: &Slot, i: usize) -> Value {
+    let ms = c.ary_get(st.get(), ST_MEMOS);
     if ms == NIL { NIL } else { c.ary_get(ms, i) }
 }
 /// rb_ary_entry(memos, i), or the entry's own memo before the first store.
-fn memo_get(c: &Ctx, st: Value, i: usize, dflt: Value) -> Value { let v = memo_raw(c, st, i); if v == NIL { dflt } else { v } }
-fn memo_set(c: &mut Ctx, st: Value, i: usize, v: Value) { let ms = c.ary_get(st, ST_MEMOS); c.ary_mut(ms)[i] = v; }
+fn memo_get(c: &Ctx, st: &Slot, i: usize) -> Value { let v = memo_raw(c, st, i); if v == NIL { ent(c, st, i).memo } else { v } }
+fn memo_set(c: &mut Ctx, st: &Slot, i: usize, v: Value) { let ms = c.ary_get(st.get(), ST_MEMOS); c.ary_mut(ms)[i] = v; }
 
 /// lazyenum_yield: the block gets the element as one value.
 fn call1(c: &mut Ctx, p: Value, v: Value) -> RV { call_proc(c, p, &[v], Blk::NONE) }
 /// lazyenum_yield_values: a packed element is spread.
 fn yield_values(c: &mut Ctx, p: Value, m: &Memo) -> RV {
-    if m.packed { let a = c.ary(m.value).to_vec(); call_proc(c, p, &a, Blk::NONE) } else { call1(c, p, m.value) }
+    if m.packed { let a = c.ary(m.v.get()).to_vec(); call_proc(c, p, &a, Blk::NONE) } else { call1(c, p, m.v.get()) }
 }
 fn eqq(c: &mut Ctx, pat: Value, v: Value) -> Result<bool, Esc> { Ok(funcall(c, pat, s::eqq, &[v], Blk::NONE)?.truthy()) }
 
-/// The lazy_*_proc functions: false drops the element (the chain stops for it).
-fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
-    match e.kind {
-        Kind::Map => { m.value = yield_values(c, e.proc_, m)?; m.packed = false; Ok(true) }
-        Kind::Select => Ok(call1(c, e.proc_, m.value)?.truthy()),
-        Kind::Reject => Ok(!call1(c, e.proc_, m.value)?.truthy()),
+/// The lazy_*_proc functions: false drops the element (the chain stops for it).  The stage's values are read
+/// from the run state at each use.
+fn stage(c: &mut Ctx, st: &Slot, tag: &Slot, i: usize, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    let kind = ent(c, st, i).kind;
+    match kind {
+        Kind::Map => { let r = yield_values(c, ent(c, st, i).proc_, m)?; m.v.set(r); m.packed = false; Ok(true) }
+        Kind::Select => Ok(call1(c, ent(c, st, i).proc_, m.v.get())?.truthy()),
+        Kind::Reject => Ok(!call1(c, ent(c, st, i).proc_, m.v.get())?.truthy()),
         Kind::FilterMap => {
-            let v = yield_values(c, e.proc_, m)?;
-            if !v.truthy() { return Ok(false); }
-            m.value = v; m.packed = false;
+            let r = yield_values(c, ent(c, st, i).proc_, m)?;
+            if !r.truthy() { return Ok(false); }
+            m.v.set(r); m.packed = false;
             Ok(true)
         }
-        Kind::Grep => eqq(c, e.memo, m.value),
-        Kind::GrepV => Ok(!eqq(c, e.memo, m.value)?),
+        Kind::Grep => eqq(c, ent(c, st, i).memo, m.v.get()),
+        Kind::GrepV => Ok(!eqq(c, ent(c, st, i).memo, m.v.get())?),
         Kind::GrepIter | Kind::GrepVIter => {
-            if eqq(c, e.memo, m.value)? != (e.kind == Kind::GrepIter) { return Ok(false); }
-            m.value = call1(c, e.proc_, m.value)?; m.packed = false;
+            if eqq(c, ent(c, st, i).memo, m.v.get())? != (kind == Kind::GrepIter) { return Ok(false); }
+            let r = call1(c, ent(c, st, i).proc_, m.v.get())?; m.v.set(r); m.packed = false;
             Ok(true)
         }
-        Kind::Compact => Ok(m.value != NIL),
+        Kind::Compact => Ok(m.v.get() != NIL),
         Kind::TakeWhile => {
-            if !yield_values(c, e.proc_, m)?.truthy() { m.brk = true; return Ok(false); }
+            if !yield_values(c, ent(c, st, i).proc_, m)?.truthy() { m.brk = true; return Ok(false); }
             Ok(true)
         }
         Kind::DropWhile => {
-            if !memo_get(c, st, i, e.memo).truthy() {
-                if yield_values(c, e.proc_, m)?.truthy() { return Ok(false); }
+            if !memo_get(c, st, i).truthy() {
+                if yield_values(c, ent(c, st, i).proc_, m)?.truthy() { return Ok(false); }
                 memo_set(c, st, i, TRUE);
             }
             Ok(true)
         }
         Kind::Take => {
-            let memo = memo_get(c, st, i, e.memo);
-            let remain = num_to_long(c, memo)?.wrapping_sub(1);
+            let remain = num_to_long(c, memo_get(c, st, i))?.wrapping_sub(1);
             if remain == 0 { m.brk = true; }
             let r = c.int_from_i64(remain);
             memo_set(c, st, i, r);
             Ok(true)
         }
         Kind::Drop => {
-            let memo = memo_get(c, st, i, e.memo);
-            let remain = num_to_long(c, memo)?;
+            let remain = num_to_long(c, memo_get(c, st, i))?;
             if remain > 0 { let r = c.int_from_i64(remain - 1); memo_set(c, st, i, r); return Ok(false); }
             Ok(true)
         }
         Kind::Uniq | Kind::UniqIter => {
-            let key = if e.kind == Kind::Uniq { m.value } else { call1(c, e.proc_, m.value)? };
-            if crate::gc::PRECISE { return uniq_kept(c, st, i, key); }
-            let mut h = memo_raw(c, st, i);
-            if h == NIL { h = c.hash_new(); memo_set(c, st, i, h); }
-            crate::hash::hash_add_new(c, h, key, FALSE)
+            let key = if kind == Kind::Uniq { m.v.get() } else { call1(c, ent(c, st, i).proc_, m.v.get())? };
+            c.park(1, move |c, p| {
+                p.set(0, key);
+                if memo_raw(c, st, i) == NIL { let h = c.hash_new(); memo_set(c, st, i, h); }
+                crate::hash::hash_add_new(c, memo_raw(c, st, i), p.get(0), FALSE)
+            })
         }
         Kind::WithIndex => {
-            let memo = memo_get(c, st, i, e.memo);
-            if e.proc_ != NIL { call_proc(c, e.proc_, &[m.value, memo], Blk::NONE)?; m.packed = false; }
-            else { m.value = c.ary_new_from(&[m.value, memo]); m.packed = true; }
-            if crate::gc::PRECISE { return next_index_kept(c, st, i, memo, m); }
-            let n = num_to_long(c, memo)?;
+            if ent(c, st, i).proc_ != NIL { call_proc(c, ent(c, st, i).proc_, &[m.v.get(), memo_get(c, st, i)], Blk::NONE)?; m.packed = false; }
+            else { let r = c.ary_new_from(&[m.v.get(), memo_get(c, st, i)]); m.v.set(r); m.packed = true; }
+            let n = num_to_long(c, memo_get(c, st, i))?;
             let nx = match n.checked_add(1) { Some(x) => c.int_from_i64(x), None => { let b = c.int_from_i64(n); funcall(c, b, s::plus, &[Value::fix(1)], Blk::NONE)? } };
             memo_set(c, st, i, nx);
             Ok(true)
@@ -256,75 +234,42 @@ fn stage(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, 
         Kind::ZipArrays => {
             let memo = memo_raw(c, st, i);
             let count = if memo == NIL { 0 } else { num_to_long(c, memo)? };
-            let arrays = e.memo;
-            let n = c.ary_len(arrays);
-            let row = c.ary_new_capa(n + 1);
-            c.ary_push(row, m.value);
-            for j in 0..n {
-                let a = c.ary_get(arrays, j);
-                let x = if (count as usize) < c.ary_len(a) { c.ary_get(a, count as usize) } else { NIL };
-                c.ary_push(row, x);
-            }
-            m.value = row;
+            let n = c.ary_len(ent(c, st, i).memo);
+            c.park(1, |c, p| {
+                p.set(0, c.ary_new_capa(n + 1));
+                c.ary_push(p.get(0), m.v.get());
+                for j in 0..n {
+                    let a = c.ary_get(ent(c, st, i).memo, j);
+                    let x = if (count as usize) < c.ary_len(a) { c.ary_get(a, count as usize) } else { NIL };
+                    c.ary_push(p.get(0), x);
+                }
+                m.v.set(p.get(0));
+                Ok(())
+            })?;
             memo_set(c, st, i, Value::fix(count + 1));
             Ok(true)
         }
-        Kind::Zip => {
-            if crate::gc::PRECISE { return zip_kept(c, st, i, e, m); }
-            let mut its = memo_raw(c, st, i);
-            if its == NIL {
-                let args = e.memo;
-                its = c.ary_new();
-                for j in 0..c.ary_len(args) { let a = c.ary_get(args, j); let it = funcall(c, a, intern(b"to_enum"), &[], Blk::NONE)?; c.ary_push(its, it); }
-                memo_set(c, st, i, its);
-            }
-            let row = c.ary_new();
-            c.ary_push(row, m.value);
-            for j in 0..c.ary_len(its) { let it = c.ary_get(its, j); let v = next_or_nil(c, it)?; c.ary_push(row, v); }
-            m.value = row;
-            Ok(true)
-        }
-        Kind::FlatMap => flat_map(c, st, tag, i, e, m, out),
+        Kind::Zip => zip(c, st, i, m),
+        Kind::FlatMap => flat_map(c, st, tag, i, m, out),
     }
-}
-/// Feature precise (the stage helpers below): the values a stage makes or keeps are in slots across its calls.
-#[cold]
-#[inline(never)]
-fn uniq_kept(c: &mut Ctx, st: Value, i: usize, key: Value) -> Result<bool, Esc> {
-    c.park(1, move |c, p| {
-        p.set(0, key);
-        let mut h = memo_raw(c, st, i);
-        if h == NIL { h = c.hash_new(); memo_set(c, st, i, h); }
-        crate::hash::hash_add_new(c, h, p.get(0), FALSE)
-    })
-}
-#[cold]
-#[inline(never)]
-fn next_index_kept(c: &mut Ctx, st: Value, i: usize, memo: Value, m: &mut Memo) -> Result<bool, Esc> {
-    let v = m.value;
-    m.value = c.park(1, move |c, p| {
-        p.set(0, v);
-        let n = num_to_long(c, memo)?;
-        let nx = match n.checked_add(1) { Some(x) => c.int_from_i64(x), None => { let b = c.int_from_i64(n); funcall(c, b, s::plus, &[Value::fix(1)], Blk::NONE)? } };
-        memo_set(c, st, i, nx);
-        Ok(p.get(0))
-    })?;
-    Ok(true)
 }
 /// The enumerator list is stored before the first to_enum (the memo is its only reference); the row parked while #next runs.
-#[cold]
-#[inline(never)]
-fn zip_kept(c: &mut Ctx, st: Value, i: usize, e: &Entry, m: &mut Memo) -> Result<bool, Esc> {
+fn zip(c: &mut Ctx, st: &Slot, i: usize, m: &mut Memo) -> Result<bool, Esc> {
     if memo_raw(c, st, i) == NIL {
-        let args = e.memo;
         let its = c.ary_new();
         memo_set(c, st, i, its);
-        for j in 0..c.ary_len(args) { let a = c.ary_get(args, j); let it = funcall(c, a, intern(b"to_enum"), &[], Blk::NONE)?; let its = memo_raw(c, st, i); c.ary_push(its, it); }
+        let mut j = 0;
+        while j < c.ary_len(ent(c, st, i).memo) {
+            let a = c.ary_get(ent(c, st, i).memo, j);
+            let it = funcall(c, a, intern(b"to_enum"), &[], Blk::NONE)?;
+            let its = memo_raw(c, st, i);
+            c.ary_push(its, it);
+            j += 1;
+        }
     }
-    let v = m.value;
-    m.value = c.park(1, move |c, p| {
+    c.park(1, |c, p| {
         p.set(0, c.ary_new());
-        c.ary_push(p.get(0), v);
+        c.ary_push(p.get(0), m.v.get());
         let mut j = 0;
         while j < c.ary_len(memo_raw(c, st, i)) {
             let it = c.ary_get(memo_raw(c, st, i), j);
@@ -332,9 +277,9 @@ fn zip_kept(c: &mut Ctx, st: Value, i: usize, e: &Entry, m: &mut Memo) -> Result
             c.ary_push(p.get(0), x);
             j += 1;
         }
-        Ok(p.get(0))
-    })?;
-    Ok(true)
+        m.v.set(p.get(0));
+        Ok(true)
+    })
 }
 /// call_next rescued by next_stopped: nil once the enumerator has ended.
 fn next_or_nil(c: &mut Ctx, it: Value) -> RV {
@@ -348,77 +293,54 @@ fn next_or_nil(c: &mut Ctx, it: Value) -> RV {
 }
 /// lazy_flat_map_proc: an Array (or to_ary) is spread, a lazy-like value (each and force) iterated; the
 /// elements before the last go through the following stages here, the last one goes on as this element.
-fn flat_map(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
-    if crate::gc::PRECISE { return flat_map_kept(c, st, tag, i, e, m, out); }
-    let v = yield_values(c, e.proc_, m)?;
-    let from = i + 1;
-    let brk = m.brk;
-    let ary = if is_array(v) { Some(v) } else if respond_to(c, v, intern(b"force"), false) && respond_to(c, v, s::each, false) {
-        m.brk = false;
-        let d = c.ary_new_from(&[st, Value::fix(from as i64), FALSE]);
-        let b = Block::cfunc_for(c, flat_map_i, d, out);
-        if let Err(x) = funcall(c, v, s::each, &[], &b) {
-            if !(c.esc == EscKind::Throw && c.esc_tag_v == d) { return Err(x); }
-            c.esc = EscKind::None;
-        }
-        if brk || c.ary_get(d, 2) == TRUE { m.brk = true; }
-        return Ok(false);
-    } else { check_array(c, v)? };
-    let Some(a) = ary else { m.value = v; m.packed = false; return Ok(true) };
-    m.brk = false;
-    let mut j = 0;
-    while j + 1 < c.ary_len(a) {
-        m.value = c.ary_get(a, j); m.packed = false;
-        yielder_result(c, st, tag, from, m, out)?;
-        j += 1;
-    }
-    if brk { m.brk = true; }
-    if j >= c.ary_len(a) { return Ok(false); }
-    m.value = c.ary_get(a, j); m.packed = false;
-    Ok(true)
-}
-/// flat_map under feature precise: the block's result (then the Array spread) in a slot across the calls that follow.
-#[cold]
-#[inline(never)]
-fn flat_map_kept(c: &mut Ctx, st: Value, tag: Value, i: usize, e: &Entry, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
-    let v = yield_values(c, e.proc_, m)?;
-    crate::gc::result_slot(c, |c, vs| {
-        vs.set(v);
+/// Parked: q0 the block's result (then the Array spread), q1 the inner each's tag.
+fn flat_map(c: &mut Ctx, st: &Slot, tag: &Slot, i: usize, m: &mut Memo, out: Blk) -> Result<bool, Esc> {
+    let r = yield_values(c, ent(c, st, i).proc_, m)?;
+    c.park(2, |c, q| {
+        q.set(0, r);
         let from = i + 1;
         let brk = m.brk;
-        let ary = if is_array(v) { Some(v) } else if respond_to(c, v, intern(b"force"), false) && respond_to(c, crate::gc::kept(vs, v), s::each, false) {
-            m.brk = false;
-            let d = c.ary_new_from(&[st, Value::fix(from as i64), FALSE]);
-            let b = Block::cfunc_for(c, flat_map_i, d, out);
-            if let Err(x) = funcall(c, crate::gc::kept(vs, v), s::each, &[], &b) {
-                if !(c.esc == EscKind::Throw && c.esc_tag_v == d) { return Err(x); }
-                c.esc = EscKind::None;
+        if !is_array(q.get(0)) {
+            if respond_to(c, q.get(0), intern(b"force"), false) && respond_to(c, q.get(0), s::each, false) {
+                m.brk = false;
+                q.set(1, c.ary_new_from(&[st.get(), Value::fix(from as i64), FALSE]));
+                let b = Block::cfunc_for(c, flat_map_i, q.get(1), out);
+                if let Err(x) = funcall(c, q.get(0), s::each, &[], &b) {
+                    if !(c.esc == EscKind::Throw && c.esc_tag_v == q.get(1)) { return Err(x); }
+                    c.esc = EscKind::None;
+                }
+                if brk || c.ary_get(q.get(1), 2) == TRUE { m.brk = true; }
+                return Ok(false);
             }
-            if brk || c.ary_get(d, 2) == TRUE { m.brk = true; }
-            return Ok(false);
-        } else { check_array(c, crate::gc::kept(vs, v))? };
-        let Some(a) = ary else { m.value = crate::gc::kept(vs, v); m.packed = false; return Ok(true) };
-        vs.set(a);
+            match check_array(c, q.get(0))? {
+                Some(a) => q.set(0, a),
+                None => { m.v.set(q.get(0)); m.packed = false; return Ok(true); }
+            }
+        }
         m.brk = false;
         let mut j = 0;
-        while j + 1 < c.ary_len(crate::gc::kept(vs, a)) {
-            m.value = c.ary_get(crate::gc::kept(vs, a), j); m.packed = false;
+        while j + 1 < c.ary_len(q.get(0)) {
+            m.v.set(c.ary_get(q.get(0), j)); m.packed = false;
             yielder_result(c, st, tag, from, m, out)?;
             j += 1;
         }
         if brk { m.brk = true; }
-        let a = crate::gc::kept(vs, a);
-        if j >= c.ary_len(a) { return Ok(false); }
-        m.value = c.ary_get(a, j); m.packed = false;
+        if j >= c.ary_len(q.get(0)) { return Ok(false); }
+        m.v.set(c.ary_get(q.get(0), j)); m.packed = false;
         Ok(true)
     })
 }
 /// lazy_flat_map_i: an element of the inner each, through the stages after the flat_map ([st, from, broke]).
+/// Parked: the tag, the run state, the element.
 fn flat_map_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
-    let st = c.ary_get(d, 0);
-    let from = c.ary_get(d, 1).as_fix() as usize;
-    let mut m = Memo { value: pack(c, args), packed: args.len() > 1, brk: false };
-    yielder_result(c, st, d, from, &mut m, out)
+    c.park(3, |c, q| {
+        q.set(0, d);
+        q.set(2, pack(c, args));
+        q.set(1, c.ary_get(q.get(0), 0));
+        let from = c.ary_get(q.get(0), 1).as_fix() as usize;
+        let mut m = Memo { v: q.slot(2), packed: args.len() > 1, brk: false };
+        yielder_result(c, q.slot(1), q.slot(0), from, &mut m, out)
+    })
 }
 
 // ---- size, inspect, dup ---------------------------------------------------------------------------
