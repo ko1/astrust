@@ -144,19 +144,19 @@ pub fn range_each(c: &mut Ctx, slf: Value, f: impl FnMut(&mut Ctx, Value) -> Res
 // Range#each is identified by its entry (vm.ids.r_each.get()), not by function pointer
 /// The loop of Range#each over fixnums, yielding through `y` (inline_iter.rs); None: other bounds.
 #[inline(always)]
-pub fn r_each_loop(c: &mut Ctx, slf: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
-    let (b, e, excl) = c.range_parts(slf);
+/// Range#each over fixnums; the receiver's root `slf` (a baked site's staged slot) read again for the result.
+pub fn r_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+    let (b, e, excl) = c.range_parts(slf.v(c));
     if !b.is_fixnum() || !e.is_fixnum() { return None; }
     let mut i = b.as_fix(); let l = e.as_fix();
     let l = if excl { l - 1 } else { l };
     while i <= l { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += 1; }
-    Some(Ok(slf))
+    Some(Ok(slf.v(c)))
 }
 cfa!(r_each, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf.v(c), s::each, &a.vals(c)); }
-    // r_each_loop hands back the receiver it was given: stale after a yield
-    if let Some(r) = r_each_loop(c, slf.v(c), &mut |c, y| yield1(c, blk, y[0])) { r?; return Ok(slf.v(c)); }
+    if let Some(r) = r_each_loop(c, slf, &mut |c, y| yield1(c, blk, y[0])) { return r; }
     range_each_r(c, slf, |c, v| { yield1(c, blk, v)?; Ok(true) })?;
     Ok(slf.v(c))
 });

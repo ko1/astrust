@@ -228,11 +228,14 @@ fn fmt_hex_float(f: f64, prec: Option<usize>, upper: bool, alt: bool) -> String 
 
 // ---- format ---------------------------------------------------------------------------------
 
-struct Args<'a> { args: &'a [Value], next: usize, posarg: i64, hash: Option<Value>, ary: Value }
-impl<'a> Args<'a> {
+/// The format's arguments in a parked Array (`q`: 0 the arguments, 1 the caller's Array or nil, 2 the named-arguments
+/// Hash or nil, 3 the value being formatted): every conversion may collect.
+struct Args<'p, 's> { q: &'p crate::gc::Park<'s>, n: usize, next: usize, posarg: i64 }
+impl Args<'_, '_> {
+    fn get(&self, c: &Ctx, i: usize) -> Option<Value> { if i < self.n { Some(c.ary_get(self.q.get(0), i)) } else { None } }
     /// format_args_check (4.0.10): String#%'s Array must not be resized while formatting.
     fn check(&self, c: &mut Ctx) -> Result<(), Esc> {
-        if self.ary != NIL && c.ary_len(self.ary) != self.args.len() { return err(c, c.vm().c_runtime_error.get(), "array modified during formatting"); }
+        if self.q.get(1) != NIL && c.ary_len(self.q.get(1)) != self.n { return err(c, c.vm().c_runtime_error.get(), "array modified during formatting"); }
         Ok(())
     }
     fn next_arg(&mut self, c: &mut Ctx) -> RV {
@@ -241,7 +244,7 @@ impl<'a> Args<'a> {
         if self.posarg == -2 { return arg_err(c, format!("unnumbered({}) mixed with named", self.next + 1)); }
         self.next += 1;
         self.posarg = self.next as i64;
-        match self.args.get(self.next - 1) { Some(&v) => Ok(v), None => arg_err(c, "too few arguments") }
+        match self.get(c, self.next - 1) { Some(v) => Ok(v), None => arg_err(c, "too few arguments") }
     }
     fn pos_arg(&mut self, c: &mut Ctx, n: i64) -> RV {
         if self.posarg > 0 { return arg_err(c, format!("numbered({}) after unnumbered({})", n, self.posarg)); }
@@ -249,18 +252,18 @@ impl<'a> Args<'a> {
         if n < 1 { return arg_err(c, format!("invalid index - {}$", n)); }
         self.check(c)?;
         self.posarg = -1;
-        match self.args.get(n as usize - 1) { Some(&v) => Ok(v), None => arg_err(c, "too few arguments") }
+        match self.get(c, n as usize - 1) { Some(v) => Ok(v), None => arg_err(c, "too few arguments") }
     }
     fn hash(&mut self, c: &mut Ctx, name: &[u8], enc: u8) -> RV {
         if self.posarg > 0 { return Err(raise_bytes(c, c.vm().c_argument_error.get(), &[b"named", name, format!(" after unnumbered({})", self.posarg).as_bytes()].concat(), enc)); }
         if self.posarg == -1 { return Err(raise_bytes(c, c.vm().c_argument_error.get(), &[b"named", name, b" after numbered"].concat(), enc)); }
         self.posarg = -2;
-        if let Some(h) = self.hash { return Ok(h); }
-        if self.args.len() != 1 { return arg_err(c, "one hash required"); }
-        let a = self.args[0];
+        if self.q.get(2) != NIL { return Ok(self.q.get(2)); }
+        if self.n != 1 { return arg_err(c, "one hash required"); }
+        let a = c.ary_get(self.q.get(0), 0);
         let h = if is_hash(a) { a } else if a.is_heap() && respond_to(c, a, intern(b"to_hash"), true) { funcall(c, a, intern(b"to_hash"), &[], std::ptr::null())? } else { NIL };
         if !is_hash(h) { return arg_err(c, "one hash required"); }
-        self.hash = Some(h);
+        self.q.set(2, h);
         Ok(h)
     }
 }
@@ -294,13 +297,21 @@ fn float_arg(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
 pub fn format(c: &mut Ctx, fmtv: Value, args: &[Value]) -> RV { format_ary(c, fmtv, args, NIL) }
 /// rb_str_format_ary: `ary` (or nil) is the Array `args` were taken from.
 pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
+    // q4: the format String; the arguments copied into an Array (built before any collection)
+    c.park(5, |c, q| {
+        q.set(4, fmtv); q.set(1, ary);
+        q.set(0, c.ary_new_from(args));
+        format_parked(c, &q)
+    })
+}
+fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>) -> RV {
     use crate::builtins::encoding as en;
-    let fmts = expect_str(c, fmtv)?;
+    let fmts = expect_str(c, q.get(4))?;
     let (fenc, fmt) = { let r = c.rstring(fmts); (r.enc(), r.b.to_vec()) };
     if !en::ascii_compat(fenc) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", en::enc_name(fenc))); }
     let mut out: Vec<u8> = Vec::with_capacity(fmt.len() + 16);
     let mut renc = fenc;
-    let mut st = Args { args, next: 0, posarg: 0, hash: None, ary };
+    let mut st = Args { q, n: c.ary_len(q.get(0)), next: 0, posarg: 0 };
     let mut i = 0;
     while i < fmt.len() {
         let ch = fmt[i];
@@ -334,7 +345,7 @@ pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
                     if fmt[i] == b'$' {
                         if n > i32::MAX as i64 { return arg_err(c, "width too big"); }
                         if val.is_some() { return arg_err(c, format!("value given twice - {}$", n)); }
-                        val = Some(st.pos_arg(c, n)?); i += 1;
+                        let v = st.pos_arg(c, n)?; q.set(3, v); val = Some(v); i += 1;
                     } else {
                         if flags & FWIDTH != 0 { return arg_err(c, "width given twice"); }
                         if n > i32::MAX as i64 { return arg_err(c, "width too big"); }
@@ -367,7 +378,7 @@ pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
                             d
                         }
                     };
-                    val = Some(v); name_for_err = Some(name.to_vec());
+                    q.set(3, v); val = Some(v); name_for_err = Some(name.to_vec());
                     i = e + 1;
                     if close == b'}' { braced = true; conv = b's'; break; }
                 }
@@ -410,7 +421,8 @@ pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
             let ch = crate::builtins::encoding::mbclen(fenc, &fmt, i - 1);
             return arg_err(c, format!("malformed format string - %{}", String::from_utf8_lossy(&fmt[i - 1..i - 1 + ch])));
         }
-        let v = match val { Some(v) => v, None => st.next_arg(c)? };
+        // a value taken before the width / precision conversions read again from its slot
+        let v = match val { Some(_) => q.get(3), None => st.next_arg(c)? };
         let prec_o: Option<usize> = if flags & FPREC != 0 { Some(prec as usize) } else { None };
         let w = if flags & FWIDTH != 0 { width as usize } else { 0 };
         match conv {
@@ -521,7 +533,7 @@ pub fn format_ary(c: &mut Ctx, fmtv: Value, args: &[Value], ary: Value) -> RV {
         }
     }
     st.check(c)?;
-    if st.posarg >= 0 && st.next < args.len() && !(args.len() == 1 && is_hash(args[0])) {
+    if st.posarg >= 0 && st.next < st.n && !(st.n == 1 && is_hash(c.ary_get(q.get(0), 0))) {
         if c.vm().verbose.get() == TRUE {
             let loc = backtrace_lines(c, 0).first().map(|l| l.split(":in ").next().unwrap_or("").to_string()).unwrap_or_default();
             let m = c.str_new(format!("{}: warning: too many arguments for format string\n", loc).as_bytes());

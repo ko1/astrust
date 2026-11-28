@@ -399,20 +399,13 @@ pub fn a_each_wi_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx
     while let Some(&x) = c.ary(slf.v(c)).get(i) { y(c, &[x, Value::fix(i as i64)])?; i += 1; }
     Ok(slf.v(c))
 }
-/// Array#inject with a block and at most an initial value (None: more arguments)
+/// Array#inject with a block over the receiver's root; the accumulator in `st` (a baked site's slot: no park here).
 #[inline(always)]
-pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     if a.len() > 1 { return None; }
-    let first = a.first().copied();
-    // the running value parked: the block may collect
-    Some(c.park(1, |c, q| {
-        let mut i = match first {
-            Some(v) => { q.set(0, v); 0 }
-            None => match c.ary(slf.v(c)).first() { Some(&x) => { q.set(0, x); 1 } None => return Ok(NIL) },
-        };
-        while let Some(&x) = c.ary(slf.v(c)).get(i) { let r = y(c, &[q.get(0), x])?; q.set(0, r); i += 1; }
-        Ok(q.get(0))
-    }))
+    let mut i = match a.first() { Some(&v) => { st.set(v); 0 } None => match c.ary(slf.v(c)).first() { Some(&x) => { st.set(x); 1 } None => return Some(Ok(NIL)) } };
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { match y(c, &[st.get(), x]) { Ok(v) => st.set(v), Err(e) => return Some(Err(e)) } i += 1; }
+    Some(Ok(st.get()))
 }
 cfa!(a_each, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), s::each, &a.vals(c)); }
@@ -1217,25 +1210,27 @@ impl<'a, 'p> Nmin<'a, 'p> {
 cfa!(a_min, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, false));
 cfa!(a_max, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, true));
 cfa!(a_sum, |c, a, blk| { a.check_argc(c, 0, 1)?;
-    let mut acc = if a.is_empty() { Value::fix(0) } else { a.arg(0).v(c) };
+    // q0 the accumulator, q1 the element (the block, #+ and the Float sum's allocation collect)
+    c.park(2, |c, q| {
+    q.set(0, if a.is_empty() { Value::fix(0) } else { a.arg(0).v(c) });
     let mut fsum: Option<(f64, f64)> = None; // Kahan-Babuska for floats
     let mut i = 0;
     // a run of fixnums with no block runs no Ruby code: one borrow of the elements for the whole run
-    if blk.is_null() && acc.is_fixnum() {
-        let mut sum = acc.as_fix();
+    if blk.is_null() && q.get(0).is_fixnum() {
+        let mut sum = q.get(0).as_fix();
         for &x in c.ary(a.recv().v(c)) {
             if !x.is_fixnum() { break; }
             match sum.checked_add(x.as_fix()) { Some(r) if Value::fixable(r) => { sum = r; i += 1; } _ => break }
         }
-        acc = Value::fix(sum);
+        q.set(0, Value::fix(sum));
     }
     'elems: while let Some(&x0) = c.ary(a.recv().v(c)).get(i) {
-        let mut x = x0;
-        if !blk.is_null() { x = yield1(c, blk, x)?; }
+        q.set(1, x0);
+        if !blk.is_null() { let y = yield1(c, blk, x0)?; q.set(1, y); }
         // the same x again after switching to the float sum: its block must not run twice
         loop {
         if let Some((s2, comp)) = fsum.as_mut() {
-            if let Some(f) = c.num_to_f64(x) {
+            if let Some(f) = c.num_to_f64(q.get(1)) {
                 // CRuby's float_sum: NaN / Inf short-circuit the compensation
                 if s2.is_nan() {}
                 else if f.is_nan() { *s2 = f; }
@@ -1244,17 +1239,21 @@ cfa!(a_sum, |c, a, blk| { a.check_argc(c, 0, 1)?;
                 else { let t = *s2 + f; if s2.abs() >= f.abs() { *comp += (*s2 - t) + f; } else { *comp += (f - t) + *s2; } *s2 = t; }
                 i += 1; continue 'elems;
             }
-            acc = c.float_new(*s2 + *comp); fsum = None;
+            let v = *s2 + *comp;
+            q.set(0, c.float_new(v)); fsum = None;
         }
-        if acc.is_fixnum() && x.is_fixnum() { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { acc = Value::fix(r); i += 1; continue 'elems; } } }
+        let (acc, x) = (q.get(0), q.get(1));
+        if acc.is_fixnum() && x.is_fixnum() { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { q.set(0, Value::fix(r)); i += 1; continue 'elems; } } }
         if is_float(x) && crate::numeric::is_numeric(acc) && fsum.is_none() { fsum = Some((c.num_to_f64(acc).unwrap(), 0.0)); continue; }
-        acc = funcall(c, acc, s::plus, &[x], std::ptr::null())?;
+        let r = funcall(c, acc, s::plus, &[x], std::ptr::null())?;
+        q.set(0, r);
         i += 1;
         continue 'elems;
         }
     }
     if let Some((s2, comp)) = fsum { return Ok(c.float_new(if s2.is_finite() { s2 + comp } else { s2 })); }
-    Ok(acc)
+    Ok(q.get(0))
+    })
 });
 cfa!(a_count, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
@@ -1726,17 +1725,17 @@ cfa!(a_each_slice, |c, a, blk| {
 });
 cfa!(a_inject, |c, a, blk| {
     if blk.is_null() { a.check_argc(c, 1, 2)?; } else { a.check_argc(c, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { gvar_warn(c, "given block not used", false)?; } }
-    if !blk.is_null() { if let Some(r) = a_inject_loop(c, a.recv(), &a.vals(c), &mut |c, a| yield_block(c, blk, a)) { return r; } }
-    // the running value parked: the operator's method / the block may collect
+    let slf = a.recv();
+    // q0: the accumulator (the block and #+ collect)
     c.park(1, |c, q| {
+        if !blk.is_null() { if let Some(r) = a_inject_loop(c, slf, &a.vals(c), q.slot(0), &mut |c, x| yield_block(c, blk, x)) { return r; } }
         let (mut i, op) = match (a.len(), blk.is_null()) {
-            (0, _) => { if c.ary_len(a.recv().v(c)) == 0 { return Ok(NIL); } (1, None) }
-            (1, false) => (0, None),
-            (1, true) => { if c.ary_len(a.recv().v(c)) == 0 { return Ok(NIL); } (1, Some(crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?)) }
-            _ => (0, Some(crate::builtins::object::to_sym_arg(c, a.arg(1).v(c))?)),
+            (0, _) => { if c.ary_len(slf.v(c)) == 0 { return Ok(NIL); } q.set(0, c.ary_get(slf.v(c), 0)); (1, None) }
+            (1, false) => { q.set(0, a.arg(0).v(c)); (0, None) }
+            (1, true) => { if c.ary_len(slf.v(c)) == 0 { return Ok(NIL); } let m = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?; q.set(0, c.ary_get(slf.v(c), 0)); (1, Some(m)) }
+            _ => { let m = crate::builtins::object::to_sym_arg(c, a.arg(1).v(c))?; q.set(0, a.arg(0).v(c)); (0, Some(m)) }
         };
-        if i == 1 { match c.ary(a.recv().v(c)).first() { Some(&x) => q.set(0, x), None => return Ok(NIL) } } else { q.set(0, a.arg(0).v(c)); }
-        while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
+        while let Some(&x) = c.ary(slf.v(c)).get(i) {
             let acc = q.get(0);
             let r = match op {
                 Some(m) => { if m == s::plus && acc.is_fixnum() && x.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { i += 1; q.set(0, Value::fix(r)); continue; } } } funcall(c, acc, m, &[x], std::ptr::null())? }

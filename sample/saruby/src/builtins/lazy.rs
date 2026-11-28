@@ -67,19 +67,20 @@ const ST_LIVE: usize = 3;
 fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) } }
 
 /// Lazy#each and #next: a chain, or Lazy.new's block per element of its receiver.
-pub fn each_with(c: &mut Ctx, e: Value, en: REnum, blk: Blk) -> RV {
+pub fn each_with(c: &mut Ctx, e: impl Rooted, en: REnum, blk: Blk) -> RV {
     if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
-    if blk.is_null() { return Ok(e); }
-    if en.procs != NIL { return run_chain(c, en, blk); }
-    // Generator#each of Lazy.new: the block gets a Yielder and each element of recv.each(*args)
+    if blk.is_null() { return Ok(e.v(c)); }
+    if en.procs != NIL { return run_chain(c, e, blk); }
+    // Generator#each of Lazy.new: the block gets a Yielder and each element of recv.each(*args); the state read
+    // again after each allocation
     let p = block_to_proc(c, blk)?;
     let k = c.vm().c_yielder.get();
     let y = c.alloc(k, Body::Data(Box::new(RYielder { blk: p })));
-    let d = c.ary_new_from(&[en.gen, y]);
+    let d = c.ary_new_from(&[renum(c, e.v(c)).gen, y]);
     let b = Block::cfunc(c, lz_new_i, d);
+    let en = renum(c, e.v(c));
     let args = c.ary(en.args).to_vec();
     funcall_flags(c, en.recv, s::each, &args, &b, CF_FCALL)?;
-    std::hint::black_box(en.args);
     Ok(NIL)
 }
 fn lz_new_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
@@ -97,21 +98,25 @@ fn precheck(c: &Ctx, procs: Value) -> bool {
 }
 fn stateful(k: Kind) -> bool { matches!(k, Kind::Take | Kind::Drop | Kind::DropWhile | Kind::Uniq | Kind::UniqIter | Kind::Zip | Kind::ZipArrays | Kind::WithIndex) }
 
-fn run_chain(c: &mut Ctx, en: REnum, blk: Blk) -> RV {
-    let procs = en.procs;
+fn run_chain(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
+    let procs = renum(c, e.v(c)).procs;
     if !precheck(c, procs) { return Ok(NIL); }
     let n = c.ary_len(procs);
     let memos = if (0..n).any(|i| stateful(entry(c, c.ary_get(procs, i)).kind)) { c.ary_from_vec(vec![NIL; n]) } else { NIL };
     let fib = crate::fiber::current(c);
-    let st = c.ary_new_from(&[procs, memos, fib, TRUE]);
-    let b = Block::cfunc_for(c, lz_yielder, st, blk);
-    // rb_block_call(root, :each): the root is a Lazy without stages
-    let r = funcall(c, en.recv, s::each, &[], &b);
-    c.ary_mut(st)[ST_LIVE] = FALSE;
-    match r {
-        Ok(_) => Ok(NIL),
-        Err(x) => { if c.esc == EscKind::Throw && c.esc_tag_v == st { c.esc = EscKind::None; return Ok(NIL); } Err(x) }
-    }
+    // the procs read again: the memos Array allocated
+    let st = c.ary_new_from(&[renum(c, e.v(c)).procs, memos, fib, TRUE]);
+    // the run state parked: read again after the iteration
+    crate::args::rooted(c, st, |c, st| {
+        let b = Block::cfunc_for(c, lz_yielder, st.get(), blk);
+        // rb_block_call(root, :each): the root is a Lazy without stages
+        let r = funcall(c, renum(c, e.v(c)).recv, s::each, &[], &b);
+        c.ary_mut(st.get())[ST_LIVE] = FALSE;
+        match r {
+            Ok(_) => Ok(NIL),
+            Err(x) => { if c.esc == EscKind::Throw && c.esc_tag_v == st.get() { c.esc = EscKind::None; return Ok(NIL); } Err(x) }
+        }
+    })
 }
 
 /// lazy_init_yielder: one element of root.each.
@@ -445,16 +450,18 @@ pub fn size(c: &mut Ctx, _slf: Value, en: REnum) -> RV {
 }
 
 /// inspect_enumerator for a Lazy: a chain prints its root, then one "#<Lazy: ...:stage(args)>" per stage.
-pub fn inspect(c: &mut Ctx, slf: Value, en: REnum) -> RV {
-    let cls = class_path(c, real_class_of(c, slf));
+pub fn inspect(c: &mut Ctx, slf: impl Rooted, en: REnum) -> RV {
+    let cls = class_path(c, real_class_of(c, slf.v(c)));
     if en.lz & LZ_UNINIT != 0 { return Ok(c.str_new(format!("#<{}: uninitialized>", cls).as_bytes())); }
-    if !rec_enter(c, slf, s::inspect)? { return Ok(c.str_new(format!("#<{}: ...>", cls).as_bytes())); }
-    let r = inspect_body(c, slf, en, &cls);
-    rec_leave(c, slf, s::inspect);
+    if !rec_enter(c, slf.v(c), s::inspect)? { return Ok(c.str_new(format!("#<{}: ...>", cls).as_bytes())); }
+    let r = inspect_body(c, slf, &cls);
+    rec_leave(c, slf.v(c), s::inspect);
     r
 }
-fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
-    let ri = inspect_value(c, en.recv)?;
+/// The enumerator's state read again from its root after each #inspect.
+fn inspect_body(c: &mut Ctx, slf: impl Rooted, cls: &str) -> RV {
+    let ri = inspect_value(c, renum(c, slf.v(c)).recv)?;
+    let en = renum(c, slf.v(c));
     let mut out = Vec::new();
     if en.lz & LZ_DUP != 0 {
         // the copy's receiver is the chain's Generator
@@ -463,7 +470,7 @@ fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
         out.push(b'>');
         return Ok(c.str_new(&out));
     }
-    if en.procs == NIL || real_class_of(c, en.recv) != real_class_of(c, slf) {
+    if en.procs == NIL || real_class_of(c, en.recv) != real_class_of(c, slf.v(c)) {
         out.extend_from_slice(format!("#<{}: ", cls).as_bytes());
         out.extend_from_slice(c.str_bytes(ri));
         if en.procs == NIL {
@@ -474,9 +481,9 @@ fn inspect_body(c: &mut Ctx, slf: Value, en: REnum, cls: &str) -> RV {
     } else {
         out.extend_from_slice(c.str_bytes(ri));
     }
-    let procs = en.procs;
-    for i in 0..if procs == NIL { 0 } else { c.ary_len(procs) } {
-        let e = entry(c, c.ary_get(procs, i));
+    let n = { let procs = renum(c, slf.v(c)).procs; if procs == NIL { 0 } else { c.ary_len(procs) } };
+    for i in 0..n {
+        let e = entry(c, c.ary_get(renum(c, slf.v(c)).procs, i));
         let mut o = format!("#<{}: ", cls).into_bytes();
         o.append(&mut out);
         o.push(b':');
@@ -568,12 +575,13 @@ cfa!(lazy_drop, |c, a, blk| {
     let args = c.ary_new_from(&a.first_n(1).vals(c));
     add(c, a.recv(), Kind::Drop, blk, a.arg(0).v(c), args, "drop")
 });
-fn lazy_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let memo = match a.first() { Some(&m) if m != NIL => m, _ => Value::fix(0) };
-    let args = c.ary_new_from(&[memo]);
-    crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::WithIndex, blk, memo, args, "with_index"))
-}
+cfa!(lazy_with_index, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let memo = |c: &Ctx| match a.get(0) { Some(m) if m.v(c) != NIL => m.v(c), _ => Value::fix(0) };
+    let args = c.ary_new_from(&[memo(c)]);
+    // memo read again after the Array is made
+    add(c, a.recv(), Kind::WithIndex, blk, memo(c), args, "with_index")
+});
 // lazy_each_with_index (4.0.10): with_index(0) without a block, the eager super with one.
 cfa!(lazy_each_with_index, |c, _a, blk| {
     if !blk.is_null() { return lazy_super_call(c, _a.recv().v(c), intern(b"each_with_index"), &[], blk); }
@@ -659,7 +667,7 @@ cfa!(en_chain, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
-    cfa_pairs!(lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
+    cfa_pairs!(lazy_with_index, lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
                lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain);
     define_cfunc(c, enumerable, "lazy", en_lazy, 0);
     define_singleton_cfunc(c, c.vm().m_internal.get(), "__chain", en_chain, 1);
