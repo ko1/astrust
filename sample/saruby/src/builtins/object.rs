@@ -475,9 +475,10 @@ fn k_protected_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { Ok
 fn k_singleton_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     let all = a.first().is_none_or(|v| v.truthy());
+    // the class read before the result Array is allocated (slf is a copy)
+    let k = if slf.is_heap() { obj_klass(slf) } else { NIL };
     let out = c.ary_new();
-    if !slf.is_heap() { return Ok(out); }
-    let k = obj_klass(slf);
+    if k == NIL { return Ok(out); }
     if !c.class(k).is_singleton { return Ok(out); }
     let chain: Vec<Value> = ancestors(c, k).to_vec();
     let start = chain.iter().position(|&x| x == k).unwrap_or(0);
@@ -524,13 +525,14 @@ cfa!(k_define_singleton_method, |c, a, b| {
     let k = singleton_class(c, a.recv().v(c));
     m_define_method(c, k, &a.vals(c), b)
 });
-fn k_enum_for(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let mid = if a.is_empty() { s::each } else { to_sym_arg(c, a[0])? };
+cfa!(k_enum_for, |c, a, b| {
+    let mid = if a.is_empty() { s::each } else { to_sym_arg(c, a.arg(0).v(c))? };
     let size_fn = if b.is_null() { NIL } else { block_to_proc(c, b)? };
-    let e = crate::builtins::enumerator::enum_for(c, slf, mid, if a.is_empty() { &[] } else { &a[1..] }, size_fn)?;
+    // the receiver and the arguments read after the conversions above
+    let e = crate::builtins::enumerator::enum_for(c, a.recv().v(c), mid, &a.from(1).vals(c), size_fn)?;
     if b.is_null() { crate::builtins::enumerator::renum_mut(c, e).lz |= crate::builtins::lazy::SIZE_EXACT; }
     Ok(e)
-}
+});
 
 // ---- Module --------------------------------------------------------------------------------
 
@@ -1733,7 +1735,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
-    cfa_pairs!(c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine);
+    cfa_pairs!(k_enum_for, c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);
