@@ -400,11 +400,12 @@ pub fn a_each_wi_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx
 }
 /// Array#inject with a block and at most an initial value (None: more arguments)
 #[inline(always)]
-pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
+/// Array#inject with a block over the receiver's root; the accumulator in `st` (a baked site's slot: no park here).
+pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     if a.len() > 1 { return None; }
-    let (mut acc, mut i) = match a.first() { Some(&v) => (v, 0), None => match c.ary(slf.v(c)).first() { Some(&x) => (x, 1), None => return Some(Ok(NIL)) } };
-    while let Some(&x) = c.ary(slf.v(c)).get(i) { acc = match y(c, &[acc, x]) { Ok(v) => v, Err(e) => return Some(Err(e)) }; i += 1; }
-    Some(Ok(acc))
+    let mut i = match a.first() { Some(&v) => { st.set(v); 0 } None => match c.ary(slf.v(c)).first() { Some(&x) => { st.set(x); 1 } None => return Some(Ok(NIL)) } };
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { match y(c, &[st.get(), x]) { Ok(v) => st.set(v), Err(e) => return Some(Err(e)) } i += 1; }
+    Some(Ok(st.get()))
 }
 cfa!(a_each, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), s::each, &a.vals(c)); }
@@ -1687,23 +1688,29 @@ cfa!(a_each_slice, |c, a, blk| {
     while i < c.ary_len(a.recv().v(c)) { let e = i.saturating_add(n as usize).min(c.ary_len(a.recv().v(c))); let sl = c.ary_from_vec(c.ary(a.recv().v(c))[i..e].to_vec()); yield1(c, blk, sl)?; i = e; }
     Ok(a.recv().v(c))
 });
-cfn!(a_inject, |c, slf, a, blk| {
-    if blk.is_null() { check_argc(c, a, 1, 2)?; } else { check_argc(c, a, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { gvar_warn(c, "given block not used", false)?; } }
-    if !blk.is_null() { if let Some(r) = crate::args::rooted(c, slf, |c, r| Ok(a_inject_loop(c, r, a, &mut |c, a| yield_block(c, blk, a))))? { return r; } }
-    let (mut acc, mut i, op) = match (a.len(), blk.is_null()) {
-        (0, _) => { if c.ary_len(slf) == 0 { return Ok(NIL); } (c.ary_get(slf, 0), 1, None) }
-        (1, false) => (a[0], 0, None),
-        (1, true) => { if c.ary_len(slf) == 0 { return Ok(NIL); } (c.ary_get(slf, 0), 1, Some(crate::builtins::object::to_sym_arg(c, a[0])?)) }
-        _ => (a[0], 0, Some(crate::builtins::object::to_sym_arg(c, a[1])?)),
-    };
-    while let Some(&x) = c.ary(slf).get(i) {
-        acc = match op {
-            Some(m) => { if m == s::plus && acc.is_fixnum() && x.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { i += 1; acc = Value::fix(r); continue; } } } funcall(c, acc, m, &[x], std::ptr::null())? }
-            None => yield_block(c, blk, &[acc, x])?,
+cfa!(a_inject, |c, a, blk| {
+    if blk.is_null() { a.check_argc(c, 1, 2)?; } else { a.check_argc(c, 0, 2)?; if a.len() == 2 && c.vm().verbose.get() == TRUE { gvar_warn(c, "given block not used", false)?; } }
+    let slf = a.recv();
+    // q0: the accumulator (the block and #+ collect)
+    c.park(1, |c, q| {
+        if !blk.is_null() { if let Some(r) = a_inject_loop(c, slf, &a.vals(c), q.slot(0), &mut |c, x| yield_block(c, blk, x)) { return r; } }
+        let (mut i, op) = match (a.len(), blk.is_null()) {
+            (0, _) => { if c.ary_len(slf.v(c)) == 0 { return Ok(NIL); } q.set(0, c.ary_get(slf.v(c), 0)); (1, None) }
+            (1, false) => { q.set(0, a.arg(0).v(c)); (0, None) }
+            (1, true) => { if c.ary_len(slf.v(c)) == 0 { return Ok(NIL); } let m = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?; q.set(0, c.ary_get(slf.v(c), 0)); (1, Some(m)) }
+            _ => { let m = crate::builtins::object::to_sym_arg(c, a.arg(1).v(c))?; q.set(0, a.arg(0).v(c)); (0, Some(m)) }
         };
-        i += 1;
-    }
-    Ok(acc)
+        while let Some(&x) = c.ary(slf.v(c)).get(i) {
+            let acc = q.get(0);
+            let r = match op {
+                Some(m) => { if m == s::plus && acc.is_fixnum() && x.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { i += 1; q.set(0, Value::fix(r)); continue; } } } funcall(c, acc, m, &[x], std::ptr::null())? }
+                None => yield_block(c, blk, &[acc, x])?,
+            };
+            q.set(0, r);
+            i += 1;
+        }
+        Ok(q.get(0))
+    })
 });
 cfa!(a_sort_by, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by", &a.vals(c), blk, |c| sort_by_body(c, a.recv().v(c), blk)));
 /// The elements of slf ordered by the block's keys (sort_by_cmp: OPTIMIZED_CMP on the keys).
@@ -1847,5 +1854,5 @@ pub fn init(c: &mut Ctx, k: Value) {
     // rb_ary_s_new: Array's own (a frame of its own in backtraces), then #initialize
     define_singleton_cfunc(c, k, "new", a_s_new, -1);
     let _ = (a_frozen_dup, a_first_n_compat);
-    cfa_pairs!(a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind, a_aset, a_cmp, a_sum, a_shuffle, a_cycle);
+    cfa_pairs!(a_inject, a_inspect, a_eq, a_eql, a_include, a_each, a_each_with_index, a_map, a_select, a_reject, a_s_new, a_initialize, a_s_aref, a_aref, a_at, a_fetch, a_first, a_last, a_push, a_ltlt, a_pop, a_shift, a_length, a_empty, a_each_index, a_reverse_each, a_map_b, a_select_b, a_keep_if, a_reject_b, a_delete_if, a_index, a_rindex, a_delete, a_delete_at, a_compact, a_compact_b, a_flatten, a_flatten_b, a_uniq, a_uniq_b, a_sort, a_sort_b, a_sort_by_b, a_reverse, a_reverse_b, a_rotate, a_rotate_b, a_join, a_to_a, a_to_ary, a_entries, a_to_h, a_hash, a_plus, a_minus, a_difference, a_mul, a_and, a_intersect_p, a_or, a_union, a_concat, a_clear, a_replace, a_fill, a_slice_b, a_min, a_max, a_count, a_take, a_drop, a_take_while, a_drop_while, a_zip, a_product, a_combination, a_permutation, a_repeated_combination, a_repeated_permutation, a_transpose, a_assoc, a_rassoc, a_dig, a_first_n_compat, a_shuffle_b, a_bsearch, a_pack, a_frozen_dup, a_flat_map, a_any, a_all, a_none, a_one, a_each_slice, a_sort_by, a_each_cons, a_filter_map, a_minmax, a_bsearch_index, a_freeze, a_s_try_convert, a_unshift, a_intersection, a_find, a_fetch_values, a_rfind, a_aset, a_cmp, a_sum, a_shuffle, a_cycle);
 }

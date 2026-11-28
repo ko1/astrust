@@ -121,7 +121,7 @@ pub fn iter_loop(c: &mut Ctx, it: u32, r0s: &Slot, a: &[Value], st: &Slot, y: &m
         IT_ARY_REJECT => Some(am::a_select_loop(c, r0s, false, st, y)),
         // Enumerable methods: a redefined Array#each is theirs to call (the cfunc out of line)
         IT_ARY_INJECT | IT_ARY_EACH_WI if crate::rt::redef(crate::rt::R_ARY_EACH) => None,
-        IT_ARY_INJECT => am::a_inject_loop(c, r0s, a, y),
+        IT_ARY_INJECT => am::a_inject_loop(c, r0s, a, st, y),
         IT_ARY_EACH_WI => Some(am::a_each_wi_loop(c, r0s, y)),
         IT_HASH_EACH => Some(hm::h_each_loop(c, r0s, y)),
         _ => None,
