@@ -42,7 +42,7 @@ cfa!(sym_eq, |c, a, _b| Ok(Value::bool(a.recv().v(c) == a.arg(0).v(c))));
 cfa!(sym_to_sym, |c, a, _b| Ok(a.recv().v(c)));
 cfa!(sym_length, |c, a, b| {
     let k = a.recv().v(c).as_sym();
-    if crate::symbol::sym_enc(k).is_some() { return via_str(c, a.recv().v(c), crate::builtins::string_methods::s_length, &a.vals(c), b); }
+    if crate::symbol::sym_enc(k).is_some() { return via_str(c, a.recv().v(c), crate::builtins::string_methods::s_length, a, b); }
     Ok(Value::fix(utf8_len(sym_bytes(k)) as i64))
 });
 cfa!(sym_cmp, |c, a, _b| {
@@ -50,25 +50,26 @@ cfa!(sym_cmp, |c, a, _b| {
     Ok(Value::fix(sym_bytes(a.recv().v(c).as_sym()).cmp(sym_bytes(a.arg(0).v(c).as_sym())) as i64))
 });
 // String's builtin, not a dispatch: Symbol#upcase must not see a user's String#upcase (CRuby)
-fn via_str(c: &mut Ctx, s: Value, f: crate::vm::CFunc, a: &[Value], b: Blk) -> RV {
-    // f's receiver has no staged slot: the frozen name, which sym_names holds (CRuby's rb_sym2str)
+fn via_str(c: &mut Ctx, s: Value, f: crate::vm::CFunc, a: crate::args::Args<'_>, b: Blk) -> RV {
+    // f's receiver has no staged slot: the frozen name, which sym_names holds (CRuby's rb_sym2str); the arguments read
+    // after it is made
     let st = sym_name_str(c, s);
-    f(c, st, a, b)
+    f(c, st, &a.vals(c), b)
 }
-cfa!(sym_upcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_upcase, &a.vals(c), b)?; Ok(c.str_to_sym(r)) });
-cfa!(sym_downcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_downcase, &a.vals(c), b)?; Ok(c.str_to_sym(r)) });
-cfa!(sym_capitalize, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_capitalize, &a.vals(c), b)?; Ok(c.str_to_sym(r)) });
-cfa!(sym_swapcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_swapcase, &a.vals(c), b)?; Ok(c.str_to_sym(r)) });
-cfa!(sym_succ, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_succ, &a.vals(c), b)?; Ok(c.str_to_sym(r)) });
-cfa!(sym_aref, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_aref, &a.vals(c), b));
-cfa!(sym_start_with, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_start_with, &a.vals(c), b));
-cfa!(sym_end_with, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_end_with, &a.vals(c), b));
-cfa!(sym_match, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match_op, &a.vals(c), b));
-cfa!(sym_match_m, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match, &a.vals(c), b));
-cfa!(sym_match_p, |c, a, b| { a.check_argc(c, 1, 2)?; via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match_p, &a.vals(c), b) });
+cfa!(sym_upcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_upcase, a, b)?; Ok(c.str_to_sym(r)) });
+cfa!(sym_downcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_downcase, a, b)?; Ok(c.str_to_sym(r)) });
+cfa!(sym_capitalize, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_capitalize, a, b)?; Ok(c.str_to_sym(r)) });
+cfa!(sym_swapcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_swapcase, a, b)?; Ok(c.str_to_sym(r)) });
+cfa!(sym_succ, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_succ, a, b)?; Ok(c.str_to_sym(r)) });
+cfa!(sym_aref, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_aref, a, b));
+cfa!(sym_start_with, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_start_with, a, b));
+cfa!(sym_end_with, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_end_with, a, b));
+cfa!(sym_match, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match_op, a, b));
+cfa!(sym_match_m, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match, a, b));
+cfa!(sym_match_p, |c, a, b| { a.check_argc(c, 1, 2)?; via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match_p, a, b) });
 cfa!(sym_empty, |c, a, _b| Ok(Value::bool(sym_bytes(a.recv().v(c).as_sym()).is_empty())));
-cfa!(sym_casecmp, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let o = sym_name_str(c, a.arg(0).v(c)); via_str(c, a.recv().v(c), crate::builtins::string_methods::s_casecmp, &[o], b) } });
-cfa!(sym_casecmp_p, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let o = sym_name_str(c, a.arg(0).v(c)); via_str(c, a.recv().v(c), crate::builtins::string_methods::s_casecmp_p, &[o], b) } });
+cfa!(sym_casecmp, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp(c, st.get(), &[o], b) }) } });
+cfa!(sym_casecmp_p, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp_p(c, st.get(), &[o], b) }) } });
 cfa!(sym_all, |c, a, _b| {
     c.park(1, |c, p| {
         p.set(0, c.ary_new());

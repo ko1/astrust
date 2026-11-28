@@ -701,13 +701,15 @@ pub fn full_message(c: &mut Ctx, e: Value) -> Result<String, Esc> {
     })?;
     Ok(String::from_utf8_lossy(&o).into_owned())
 }
-fn exc_full_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
-    let kw = kw_arg(c, a);
-    let mut hl = highlight_kw(c, kw)?;
+cfa!(exc_full_message, |c, a, _b| {
+    let kw = a.kw(c);
+    { let n = a.len() - kw.is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
+    // highlight: is true / false / nil (immediates); the keywords and the receiver read from their slots
+    let mut hl = highlight_kw(c, kw.map(|k| k.v(c)))?;
     if hl == NIL { hl = Value::bool(stderr_tty()); }
     let mut reverse = false;
     if let Some(h) = kw {
-        let ord = crate::hash::hash_get_opt(c, h, sym_value("order"))?.unwrap_or(NIL);
+        let ord = crate::hash::hash_get_opt(c, h.v(c), sym_value("order"))?.unwrap_or(NIL);
         if ord != NIL {
             let id = if ord.is_sym() { Some(ord) } else if is_string(ord) { Some(Value::sym(intern(c.str_bytes(ord)))) } else { None };
             if id == Some(sym_value("bottom")) { reverse = true; }
@@ -717,12 +719,12 @@ fn exc_full_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let
     // opt parked while the keywords are copied into it (hash_set dups String keys)
     let o = c.park(1, |c, p| {
         p.set(0, c.hash_new());
-        if let Some(h) = kw { crate::hash::hash_each(c, h, |c, k, v| crate::hash::hash_set(c, p.get(0), k, v))?; }
+        if let Some(h) = kw { crate::hash::hash_each(c, h.v(c), |c, k, v| crate::hash::hash_set(c, p.get(0), k, v))?; }
         crate::hash::hash_set(c, p.get(0), sym_value("highlight"), hl)?;
-        error_write(c, slf, p.get(0), hl.truthy(), reverse, false)
+        error_write(c, a.recv().v(c), p.get(0), hl.truthy(), reverse, false)
     })?;
     Ok(c.str_new(&o))
-}
+});
 fn exc_s_to_tty(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(stderr_tty())) }
 
 // NameError / NoMethodError / KeyError / FrozenError / StopIteration / SystemExit / etc.
@@ -902,7 +904,7 @@ cfa!(syscallerr_init, |c, a, _b| {
 fn syscallerr_errno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::errno)) }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(syntax_err_detailed_message, syscallerr_init);
+    cfa_pairs!(exc_full_message, syntax_err_detailed_message, syscallerr_init);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);

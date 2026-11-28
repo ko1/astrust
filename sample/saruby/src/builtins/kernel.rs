@@ -332,20 +332,21 @@ cfa!(k_puts, |c, a, _b| {
     Ok(NIL)
 });
 
-fn k_print(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV {
+cfa!(k_print, |c, a, b| {
     use crate::builtins::io;
     crate::builtins::thread::blocking_point(c)?;
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     // rb_io_print to $stdout: $_, $, and $\, and a #write of $stdout's own
-    if so != c.vm().stdout.get() || stdout_slow() || args.is_empty() || io::OUTPUT_SEPS.load(std::sync::atomic::Ordering::Relaxed) {
-        if c.data::<io::RIo>(so).is_some() { return io::io_print(c, so, args, b); }
-        io::print_dyn(c, so, args)?; return Ok(NIL);
+    if so != c.vm().stdout.get() || stdout_slow() || a.is_empty() || io::OUTPUT_SEPS.load(std::sync::atomic::Ordering::Relaxed) {
+        if c.data::<io::RIo>(so).is_some() { return io::io_print(c, so, &a.vals(c), b); }
+        io::print_dyn(c, so, &a.vals(c))?; return Ok(NIL);
     }
     let mut out = vec![];
-    for &a in args { let s = to_s_value(c, a)?; out.extend_from_slice(&c.str_bytes(s)); }
+    // each argument read from its slot: #to_s collects
+    for i in 0..a.len() { let s = to_s_value(c, a.arg(i).v(c))?; out.extend_from_slice(&c.str_bytes(s)); }
     out_write(&out); out_check(c)?;
     Ok(NIL)
-}
+});
 
 cfa!(k_p, |c, a, _b| {
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
@@ -1788,7 +1789,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_p, k_puts, k_eval);
+    cfa_pairs!(k_print, k_p, k_puts, k_eval);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);
