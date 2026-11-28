@@ -475,6 +475,8 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>, n: usize) -> RV {
                 }
                 if let Some(p) = prec_o { if conv != b'c' { let off = char_offsets_of(&bb, senc); if p + 1 < off.len() { bb.truncate(off[p]); } } }
                 let n = enc_strlen(&bb, senc);
+                // the padded result is a C int long: past it CRuby says "width too big" before filling
+                if out.len() as u64 + bb.len() as u64 + w.saturating_sub(n) as u64 > i32::MAX as u64 { return arg_err(c, "width too big"); }
                 pad(&mut out, b"", &bb, n, w, flags, false);
             }
             b'd' | b'i' | b'u' => {
