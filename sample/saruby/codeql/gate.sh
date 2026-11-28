@@ -14,6 +14,7 @@
 # Baseline lines: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason  (line numbers are not part of the key).
 # Method, numbers and why it is built this way: ~/ruby/src/trials/2026-11-26-saruby-codeql-rust/README.md
 set -eu
+LC_ALL=C; export LC_ALL   # sort and comm must agree (a UTF-8 locale made comm report "not in sorted order" on sp3)
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=${1:-$HERE/..}

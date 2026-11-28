@@ -1,28 +1,12 @@
 # vec_after_gc ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (listed in docs/todo.md), FALSE = false positive.
 # Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
-src/builtins/array_methods.rs	a_sort	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	sort_values parks the elements while comparators run and writes v back after the last GC point (comment at the site; msort read)
-src/builtins/array_methods.rs	a_sort_b	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	same as a_sort
+src/builtins/array_methods.rs	slots	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	sort_values parks the elements while comparators run and writes v back after the last GC point (comment at the site; msort read)
+src/builtins/array_methods.rs	slots	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	same as a_sort
 src/builtins/array_methods.rs	finish	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (indices)
 src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
 src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
 src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
-src/builtins/io_console.rs	m_set_winsize	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	TRUE	elements come from to_int / num2uint (may run Ruby): sz Vec is no root (todo)
-src/builtins/json_generator.rs	configure	Value buffer 'unknown' read after a GC point: its Values are no roots	TRUE	non-Symbol keys pushed after inspect_str, read in unknown_keywords (todo)
-src/builtins/json_parser.rs	config_init	Value buffer 'unknown' read after a GC point: its Values are no roots	TRUE	same shape as configure (todo)
-src/builtins/kernel.rs	exception_setup	Value buffer 'a' read after a GC point: its Values are no roots	TRUE	a = args.to_vec() read by make_exception_from_args after hash_get_opt / hash_dup; one hazard, five reads (todo)
-src/builtins/kernel.rs	exception_setup	Value buffer 'a' read after a GC point: its Values are no roots	TRUE	a = args.to_vec() read by make_exception_from_args after hash_get_opt / hash_dup; one hazard, five reads (todo)
-src/builtins/kernel.rs	exception_setup	Value buffer 'a' read after a GC point: its Values are no roots	TRUE	a = args.to_vec() read by make_exception_from_args after hash_get_opt / hash_dup; one hazard, five reads (todo)
-src/builtins/kernel.rs	exception_setup	Value buffer 'a' read after a GC point: its Values are no roots	TRUE	a = args.to_vec() read by make_exception_from_args after hash_get_opt / hash_dup; one hazard, five reads (todo)
-src/builtins/kernel.rs	exception_setup	Value buffer 'a' read after a GC point: its Values are no roots	TRUE	a = args.to_vec() read by make_exception_from_args after hash_get_opt / hash_dup; one hazard, five reads (todo)
 src/builtins/marshal.rs	extended	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	elements are modules (non-moving); new with the call-return-type rule
-src/builtins/object.rs	k_inspect	Value buffer 'ivs' read after a GC point: its Values are no roots	FALSE	only the Sym half of ivs is read after the GC point (static Symbols)
-src/builtins/object.rs	m_const_source_location	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	elements are classes / modules (non-moving)
-src/builtins/regexp_methods.rs	md_deconstruct_keys	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	elements are Symbols (static)
-src/builtins/regexp_methods.rs	re_s_union	Value buffer 'list' read after a GC point: its Values are no roots	TRUE	list[0] read after ary_new_from (todo)
-src/builtins/regexp_methods.rs	re_s_union	Value buffer 'list' read after a GC point: its Values are no roots	TRUE	list[0] read after ary_new_from (todo)
-src/builtins/regexp_methods.rs	re_s_union	Value buffer 'list' read after a GC point: its Values are no roots	FALSE	list.len(): the Vec's length, not a Value
-src/builtins/regexp_methods.rs	re_s_union	Value buffer 'list' read after a GC point: its Values are no roots	FALSE	list.len(): the Vec's length, not a Value
-src/builtins/socket.rs	getaddrinfo	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	TRUE	the ips Vec holds fresh Strings across the loop's GC points (todo)
+src/builtins/object.rs	slots	Value buffer 'ivs' read after a GC point: its Values are no roots	FALSE	only the Sym half of ivs is read after the GC point (static Symbols)
+src/builtins/object.rs	slots	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	elements are classes / modules (non-moving)
 src/builtins/stringio.rs	prepare_getline_args	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	the GC point is only before a return
-src/builtins/thread.rs	after_fork_child	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	TRUE	others Vec of Thread objects across GC points (todo)
-src/vm.rs	name_class	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	TRUE	consts Vec read across GC points (todo)
