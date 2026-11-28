@@ -5,12 +5,14 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
 use crate::heap::no_legacy_hn::*;
 use crate::array::*;
+use crate::args::Rooted;
 use crate::bignum::*;
 use crate::builtins::kernel::*;
 use crate::numeric::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
+use crate::{cfa, cfa_pairs};
 
 pub fn f64_to_int(c: &mut Ctx, f: f64) -> Value {
     let t = f.trunc();
@@ -29,25 +31,33 @@ pub fn num_to_long(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
         return Ok(f as i64);
     }
     if v == NIL { return type_err(c, "no implicit conversion of nil into Integer"); }
-    if let Some(r) = if v.is_heap() { crate::string::check_funcall(c, v, s::to_int)? } else { None } {
-        if r.is_fixnum() { return Ok(r.as_fix()); }
-        if is_bignum(r) { return num_to_long(c, r); }
-        let cls = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
-    }
-    type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, v)))
+    // v parked: to_int may collect, and the messages name v
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some(r) = if v.is_heap() { crate::string::check_funcall(c, p.get(0), s::to_int)? } else { None } {
+            if r.is_fixnum() { return Ok(r.as_fix()); }
+            if is_bignum(r) { return num_to_long(c, r); }
+            let cls = class_name_for_err(c, p.get(0));
+            return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
+        }
+        type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, p.get(0))))
+    })
 }
 
 /// rb_to_int: an Integer as is, else #to_int, which must give an Integer.
 pub fn rb_to_int(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
     if is_float(v) { let f = float_val(v); check_finite(c, f)?; return Ok(f64_to_int(c, f)); }
-    if let Some(r) = if v.is_heap() { crate::string::check_funcall(c, v, s::to_int)? } else { None } {
-        if is_integer(r) { return Ok(r); }
-        let cls = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
-    }
-    type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, v)))
+    // v parked: to_int may collect, and the messages name v
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some(r) = if v.is_heap() { crate::string::check_funcall(c, p.get(0), s::to_int)? } else { None } {
+            if is_integer(r) { return Ok(r); }
+            let cls = class_name_for_err(c, p.get(0));
+            return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
+        }
+        type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, p.get(0))))
+    })
 }
 /// NUM2INT: an `int` argument (ndigits).
 pub fn num_to_int32(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
@@ -59,9 +69,15 @@ pub fn num_to_int32(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
 pub fn to_integer(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
     if is_float(v) { return Ok(f64_to_int(c, float_val(v))); }
-    if v.is_heap() && respond_to(c, v, s::to_int, true) {
-        let r = funcall(c, v, s::to_int, &[], std::ptr::null())?;
-        if is_integer(r) { return Ok(r); }
+    if v.is_heap() {
+        return c.park(1, |c, p| {
+            p.set(0, v);
+            if respond_to(c, p.get(0), s::to_int, true) {
+                let r = funcall(c, p.get(0), s::to_int, &[], std::ptr::null())?;
+                if is_integer(r) { return Ok(r); }
+            }
+            type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, p.get(0))))
+        });
     }
     type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, v)))
 }
@@ -73,39 +89,57 @@ pub fn num2dbl(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     if is_bignum(v) { return Ok(c.big(v).to_f64()); }
     if v == NIL || v == TRUE || v == FALSE { return type_err(c, format!("no implicit conversion to float from {}", class_name_for_err(c, v))); }
     if is_string(v) { return type_err(c, "no implicit conversion of String into Float"); }   // master (4.0: "... to float from string")
-    if respond_to(c, v, s::to_f, true) {
-        let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
-        if is_float(r) { return Ok(float_val(r)); }
-        let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", k, k, class_name_for_err(c, r)));
-    }
-    type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))
+    // v parked: respond_to / to_f may collect, and the messages name v
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if respond_to(c, p.get(0), s::to_f, true) {
+            let r = funcall(c, p.get(0), s::to_f, &[], std::ptr::null())?;
+            if is_float(r) { return Ok(float_val(r)); }
+            let k = class_name_for_err(c, p.get(0));
+            return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", k, k, class_name_for_err(c, r)));
+        }
+        type_err(c, format!("can't convert {} into Float", class_name_for_err(c, p.get(0))))
+    })
 }
 pub fn to_f(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     if let Some(f) = c.num_to_f64(v) { return Ok(f); }
     if v == NIL { return type_err(c, "can't convert nil into Float"); }
-    if v.is_heap() && respond_to(c, v, s::to_f, true) && !is_string(v) {
-        let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
-        if let Some(f) = c.num_to_f64(r) { return Ok(f); }
+    if v.is_heap() {
+        return c.park(1, |c, p| {
+            p.set(0, v);
+            if respond_to(c, p.get(0), s::to_f, true) && !is_string(p.get(0)) {
+                let r = funcall(c, p.get(0), s::to_f, &[], std::ptr::null())?;
+                if let Some(f) = c.num_to_f64(r) { return Ok(f); }
+            }
+            type_err(c, format!("can't convert {} into Float", class_name_for_err(c, p.get(0))))
+        });
     }
     type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))
 }
 
 fn coerce_fail<T>(c: &mut Ctx, a: Value, b: Value, cmp: bool) -> Result<T, Esc> {
+    // a's class first: inspect_str below may collect
+    let apath = class_path(c, real_class_of(c, a));
     let bdesc = if b == NIL || b == TRUE || b == FALSE { class_name_for_err(c, b) } else if is_float(b) || b.is_fixnum() || b.is_sym() { inspect_str(c, b)? } else { class_path(c, real_class_of(c, b)) };
     // rb_cmperr: special constants and Floats by inspect, others by class
-    if cmp { let bs = if !b.is_heap() || is_float(b) { inspect_str(c, b).unwrap_or(bdesc) } else { class_path(c, real_class_of(c, b)) }; return arg_err(c, format!("comparison of {} with {} failed: coercion was not possible", class_path(c, real_class_of(c, a)), bs)); }
-    type_err(c, format!("{} can't be coerced into {}", bdesc, class_path(c, real_class_of(c, a))))
+    if cmp { let bs = if !b.is_heap() || is_float(b) { inspect_str(c, b).unwrap_or(bdesc) } else { class_path(c, real_class_of(c, b)) }; return arg_err(c, format!("comparison of {} with {} failed: coercion was not possible", apath, bs)); }
+    type_err(c, format!("{} can't be coerced into {}", bdesc, apath))
 }
 
 /// a op b via b.coerce(a)
 pub fn coerce_bin(c: &mut Ctx, a: Value, b: Value, op: Sym, cmp: bool) -> RV {
-    if b.is_heap() && respond_to(c, b, s::coerce, true) && !is_string(b) {
-        let r = funcall(c, b, s::coerce, &[a], std::ptr::null())?;
-        if cmp && r == NIL { return coerce_fail(c, a, b, true); }
-        if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
-        let x = c.ary_get(r, 0); let y = c.ary_get(r, 1);
-        return funcall(c, x, op, &[y], std::ptr::null());
+    if b.is_heap() {
+        return c.park(2, |c, p| {
+            p.set(0, a); p.set(1, b);
+            if respond_to(c, p.get(1), s::coerce, true) && !is_string(p.get(1)) {
+                let r = funcall(c, p.get(1), s::coerce, &[p.get(0)], std::ptr::null())?;
+                if cmp && r == NIL { return coerce_fail(c, p.get(0), p.get(1), true); }
+                if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
+                let x = c.ary_get(r, 0); let y = c.ary_get(r, 1);
+                return funcall(c, x, op, &[y], std::ptr::null());
+            }
+            coerce_fail(c, p.get(0), p.get(1), cmp)
+        });
     }
     coerce_fail(c, a, b, cmp)
 }
@@ -172,8 +206,11 @@ fn int_pow(c: &mut Ctx, a: Value, b: Value) -> RV {
     if e.neg && (a == Value::fix(1) || a == Value::fix(-1)) { return Ok(Value::fix(if a == Value::fix(-1) && e.is_odd() { -1 } else { 1 })); }
     if e.neg {
         if let Some(_) = const_get_at(c, c.vm().c_object.get(), intern(b"Rational")) {
-            let r = funcall(c, c.vm().main_obj.get(), intern(b"Rational"), &[a, Value::fix(1)], std::ptr::null())?;
-            return funcall(c, r, s::pow, &[b], std::ptr::null());
+            return c.park(2, |c, p| {
+                p.set(0, a); p.set(1, b);
+                let r = funcall(c, c.vm().main_obj.get(), intern(b"Rational"), &[p.get(0), Value::fix(1)], std::ptr::null())?;
+                funcall(c, r, s::pow, &[p.get(1)], std::ptr::null())
+            });
         }
         return Ok(c.float_new(c.num_to_f64(a).unwrap().powf(c.num_to_f64(b).unwrap())));
     }
@@ -209,28 +246,23 @@ fn int_cmp_val(c: &mut Ctx, a: Value, b: Value) -> Result<Option<std::cmp::Order
     Ok(None)
 }
 
-macro_rules! cfn { ($(#[$m:meta])* $name:ident, |$c:ident, $s:ident, $a:ident| $body:expr) => {
-    $(#[$m])* #[allow(unused_variables)]
-    pub fn $name($c: &mut Ctx, $s: Value, $a: &[Value], _b: Blk) -> RV { $body }
-}; }
-
-cfn!(int_plus, |c, s, a| int_arith(c, s, a[0], Op::Add));
-cfn!(int_minus, |c, s, a| int_arith(c, s, a[0], Op::Sub));
-cfn!(int_mul, |c, s, a| int_arith(c, s, a[0], Op::Mul));
-cfn!(int_div, |c, s, a| int_arith(c, s, a[0], Op::Div));
-cfn!(int_mod, |c, s, a| int_arith(c, s, a[0], Op::Mod));
-cfn!(int_pow_m, |c, s, a| { check_argc(c, a, 1, 2)?;
+cfa!(int_plus, |c, a, blk| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Add));
+cfa!(int_minus, |c, a, blk| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Sub));
+cfa!(int_mul, |c, a, blk| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mul));
+cfa!(int_div, |c, a, blk| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div));
+cfa!(int_mod, |c, a, blk| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mod));
+cfa!(int_pow_m, |c, a, blk| { a.check_argc(c, 1, 2)?;
     if a.len() == 2 {
         // modular exponentiation
-        if !is_integer(a[0]) { return type_err(c, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer"); }
-        let mut e = c.to_big(a[0]);
+        if !is_integer(a.arg(0).v(c)) { return type_err(c, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer"); }
+        let mut e = c.to_big(a.arg(0).v(c));
         if e.neg { return err(c, c.vm().c_range_error.get(), "Integer#pow() 1st argument cannot be negative when 2nd argument specified"); }
-        if !is_integer(a[1]) { return type_err(c, "Integer#pow() 2nd argument not allowed unless all arguments are integers"); }
-        let m = c.to_big(a[1]);
+        if !is_integer(a.arg(1).v(c)) { return type_err(c, "Integer#pow() 2nd argument not allowed unless all arguments are integers"); }
+        let m = c.to_big(a.arg(1).v(c));
         // bignum.c: 0**x is 0 (x != 0) before the modulus is looked at
-        if s == Value::fix(0) && !e.is_zero() { return Ok(Value::fix(0)); }
+        if a.recv().v(c) == Value::fix(0) && !e.is_zero() { return Ok(Value::fix(0)); }
         if m.is_zero() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-        let mut base = c.to_big(s).divmod(&m).1;
+        let mut base = c.to_big(a.recv().v(c)).divmod(&m).1;
         let mut r = BigInt::from_i64(1).divmod(&m).1;
         while !e.is_zero() {
             if e.is_odd() { r = r.mul(&base).divmod(&m).1; }
@@ -239,10 +271,10 @@ cfn!(int_pow_m, |c, s, a| { check_argc(c, a, 1, 2)?;
         }
         return Ok(c.big_to_value(r));
     }
-    int_arith(c, s, a[0], Op::Pow)
+    int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Pow)
 });
-cfn!(#[inline] int_uminus, |c, s, _a| Ok(if s.is_fixnum() { c.int_from_i128(-(s.as_fix() as i128)) } else { c.big_to_value(c.big(s).neg()) }));
-cfn!(int_not, |c, s, _a| Ok(if s.is_fixnum() { Value::fix(!s.as_fix()) } else { c.big_to_value(c.big(s).not()) }));
+cfa!(#[inline] int_uminus, |c, a, blk| Ok(if a.recv().v(c).is_fixnum() { c.int_from_i128(-(a.recv().v(c).as_fix() as i128)) } else { c.big_to_value(c.big(a.recv().v(c)).neg()) }));
+cfa!(int_not, |c, a, blk| Ok(if a.recv().v(c).is_fixnum() { Value::fix(!a.recv().v(c).as_fix()) } else { c.big_to_value(c.big(a.recv().v(c)).not()) }));
 fn int_bitop(c: &mut Ctx, a: Value, b: Value, op: u8) -> RV {
     if a.is_fixnum() && b.is_fixnum() {
         let (x, y) = (a.as_fix(), b.as_fix());
@@ -250,19 +282,25 @@ fn int_bitop(c: &mut Ctx, a: Value, b: Value, op: u8) -> RV {
     }
     if is_integer(b) { return Ok(c.big_to_value(c.to_big(a).bitop(&c.to_big(b), op))); }
     let sym = match op { b'&' => s::and, b'|' => s::or, _ => s::xor };
-    if b.is_heap() && respond_to(c, b, s::coerce, true) && !is_string(b) {
-        let r = funcall(c, b, s::coerce, &[a], std::ptr::null())?;
-        if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
-        let (x, y) = (c.ary_get(r, 0), c.ary_get(r, 1));
-        if is_integer(x) && is_integer(y) { return int_bitop(c, x, y, op); }
-        if !is_integer(y) { return coerce_fail(c, a, y, false); }
-        return funcall(c, x, sym, &[y], std::ptr::null());
+    if b.is_heap() {
+        return c.park(2, |c, p| {
+            p.set(0, a); p.set(1, b);
+            if respond_to(c, p.get(1), s::coerce, true) && !is_string(p.get(1)) {
+                let r = funcall(c, p.get(1), s::coerce, &[p.get(0)], std::ptr::null())?;
+                if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
+                let (x, y) = (c.ary_get(r, 0), c.ary_get(r, 1));
+                if is_integer(x) && is_integer(y) { return int_bitop(c, x, y, op); }
+                if !is_integer(y) { return coerce_fail(c, p.get(0), y, false); }
+                return funcall(c, x, sym, &[y], std::ptr::null());
+            }
+            coerce_fail(c, p.get(0), p.get(1), false)
+        });
     }
     coerce_fail(c, a, b, false)
 }
-cfn!(int_and, |c, s, a| int_bitop(c, s, a[0], b'&'));
-cfn!(int_or, |c, s, a| int_bitop(c, s, a[0], b'|'));
-cfn!(int_xor, |c, s, a| int_bitop(c, s, a[0], b'^'));
+cfa!(int_and, |c, a, blk| int_bitop(c, a.recv().v(c), a.arg(0).v(c), b'&'));
+cfa!(int_or, |c, a, blk| int_bitop(c, a.recv().v(c), a.arg(0).v(c), b'|'));
+cfa!(int_xor, |c, a, blk| int_bitop(c, a.recv().v(c), a.arg(0).v(c), b'^'));
 fn int_shift(c: &mut Ctx, a: Value, n: i64) -> RV {
     if n >= 0 {
         if a.is_fixnum() && n < 62 {
@@ -293,37 +331,54 @@ fn int_shift_big(c: &mut Ctx, a: Value, w: Value, left: bool) -> RV {
     if bits >= 68 || (y >> 6) + xn >= 1u128 << 60 { return err(c, c.vm().c_range_error.get(), "shift width too big"); }
     err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory")
 }
-fn shift_by(c: &mut Ctx, s: Value, w: Value, left: bool) -> RV {
-    let w = if w.is_fixnum() { w } else { rb_to_int(c, w)? };
+fn shift_by_i(c: &mut Ctx, s: Value, w: Value, left: bool) -> RV {
     if is_bignum(w) { return int_shift_big(c, s, w, left); }
     int_shift(c, s, if left { w.as_fix() } else { -w.as_fix() })
 }
-cfn!(int_lshift, |c, s, a| shift_by(c, s, a[0], true));
-cfn!(int_rshift, |c, s, a| shift_by(c, s, a[0], false));
+fn shift_by(c: &mut Ctx, s: Value, w: Value, left: bool) -> RV {
+    if w.is_fixnum() { return shift_by_i(c, s, w, left); }
+    // rb_to_int may collect: the receiver is parked
+    c.park(1, |c, p| { p.set(0, s); let w = rb_to_int(c, w)?; shift_by_i(c, p.get(0), w, left) })
+}
+cfa!(int_lshift, |c, a, blk| shift_by(c, a.recv().v(c), a.arg(0).v(c), true));
+cfa!(int_rshift, |c, a, blk| shift_by(c, a.recv().v(c), a.arg(0).v(c), false));
 /// generate_mask: (1 << len) - 1
 fn gen_mask(c: &mut Ctx, len: Value) -> RV { let one = shift_by(c, Value::fix(1), len, true)?; int_arith(c, one, Value::fix(1), Op::Sub) }
 /// int_aref2 / rb_big_aref2
 fn int_aref2(c: &mut Ctx, num: Value, beg: Value, len: Value) -> RV {
-    if !is_bignum(num) {
-        let sh = shift_by(c, num, beg, false)?;
-        let m = gen_mask(c, len)?;
-        return int_bitop(c, sh, m, b'&');
-    }
-    let (bv, lv) = (rb_to_int(c, beg)?, rb_to_int(c, len)?);
-    for v in [bv, lv] { if is_bignum(v) && c.big(v).to_i64().is_none() { return err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'long long'"); } }
-    let (b, l) = (num_to_long(c, bv)?, num_to_long(c, lv)?);
-    let Some(end) = b.checked_add(l) else { return err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'long long'") };
-    if l < 0 { return shift_by(c, num, bv, false); }
-    if l == 0 || end <= 0 { return Ok(Value::fix(0)); }
-    let sh = shift_by(c, num, bv, false)?;
-    // a positive one has no bits above its length
-    let bits = if c.big(num).neg { l } else { l.min((c.big(num).bit_length() as i64 + 1).saturating_sub(b)) };
-    let m = gen_mask(c, Value::fix(bits))?;
-    int_bitop(c, sh, m, b'&')
+    // 0 num, 1 beg / bv, 2 len / lv, 3 the shifted one
+    c.park(4, |c, p| {
+        p.set(0, num); p.set(1, beg); p.set(2, len);
+        if !is_bignum(num) {
+            let sh = shift_by(c, p.get(0), p.get(1), false)?;
+            p.set(3, sh);
+            let m = gen_mask(c, p.get(2))?;
+            return int_bitop(c, p.get(3), m, b'&');
+        }
+        let bv = rb_to_int(c, p.get(1))?;
+        p.set(1, bv);
+        let lv = rb_to_int(c, p.get(2))?;
+        p.set(2, lv);
+        for v in [p.get(1), p.get(2)] { if is_bignum(v) && c.big(v).to_i64().is_none() { return err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'long long'"); } }
+        let (b, l) = (num_to_long(c, p.get(1))?, num_to_long(c, p.get(2))?);
+        let Some(end) = b.checked_add(l) else { return err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'long long'") };
+        if l < 0 { return shift_by(c, p.get(0), p.get(1), false); }
+        if l == 0 || end <= 0 { return Ok(Value::fix(0)); }
+        let sh = shift_by(c, p.get(0), p.get(1), false)?;
+        p.set(3, sh);
+        // a positive one has no bits above its length
+        let bits = if c.big(p.get(0)).neg { l } else { l.min((c.big(p.get(0)).bit_length() as i64 + 1).saturating_sub(b)) };
+        let m = gen_mask(c, Value::fix(bits))?;
+        int_bitop(c, p.get(3), m, b'&')
+    })
 }
 /// rb_fix_aref / rb_big_aref: one bit
 fn int_bit(c: &mut Ctx, s: Value, idx: Value) -> RV {
-    let idx = rb_to_int(c, idx)?;
+    if s.is_fixnum() || idx.is_fixnum() { let idx = rb_to_int(c, idx)?; return int_bit_i(c, s, idx); }
+    // rb_to_int may collect: the receiver is parked
+    c.park(1, |c, p| { p.set(0, s); let idx = rb_to_int(c, idx)?; int_bit_i(c, p.get(0), idx) })
+}
+fn int_bit_i(c: &Ctx, s: Value, idx: Value) -> RV {
     let sneg = if s.is_fixnum() { s.as_fix() < 0 } else { c.big(s).neg };
     if is_bignum(idx) { return Ok(Value::fix(if !c.big(idx).neg && sneg { 1 } else { 0 })); }
     let i = idx.as_fix();
@@ -331,52 +386,58 @@ fn int_bit(c: &mut Ctx, s: Value, idx: Value) -> RV {
     if s.is_fixnum() { return Ok(Value::fix(if i >= 63 { sneg as i64 } else { (s.as_fix() >> i) & 1 })); }
     Ok(Value::fix(c.big(s).bit(i as usize) as i64))
 }
-cfn!(int_aref, |c, s, a| {
-    check_argc(c, a, 1, 2)?;
-    if a.len() == 2 { return int_aref2(c, s, a[0], a[1]); }
-    if a[0].is_fixnum() { return int_bit(c, s, a[0]); }
-    if !is_range(a[0]) { return int_bit(c, s, a[0]); }
-    let (b, e, x) = c.range_parts(a[0]);
+cfa!(int_aref, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    if a.len() == 2 { return int_aref2(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c)); }
+    if a.arg(0).v(c).is_fixnum() { return int_bit(c, a.recv().v(c), a.arg(0).v(c)); }
+    if !is_range(a.arg(0).v(c)) { return int_bit(c, a.recv().v(c), a.arg(0).v(c)); }
+    let (b, e, x) = c.range_parts(a.arg(0).v(c));
     if b == NIL {
         if neg_int_p(c, e)? { return Ok(Value::fix(0)); }
+        let e = c.range_parts(a.arg(0).v(c)).1;
         let e = if x { e } else { funcall(c, e, s::plus, &[Value::fix(1)], std::ptr::null())? };
         let m = gen_mask(c, e)?;
-        if int_bitop(c, s, m, b'&')? == Value::fix(0) { return Ok(Value::fix(0)); }
+        if int_bitop(c, a.recv().v(c), m, b'&')? == Value::fix(0) { return Ok(Value::fix(0)); }
         return arg_err(c, "The beginless range for Integer#[] results in infinity");
     }
     // compare_indexes: <=> (nil: incomparable)
     let cmp = if b.is_fixnum() && e.is_fixnum() { b.as_fix().cmp(&e.as_fix()) as i64 } else {
         let r = funcall(c, b, s::cmp, &[e], std::ptr::null())?;
-        if r == NIL { i64::MAX } else { crate::builtins::array_methods::cmp_result(c, r, b, e)? }
+        if r == NIL { i64::MAX } else { let (b, e, _) = c.range_parts(a.arg(0).v(c)); crate::builtins::array_methods::cmp_result(c, r, b, e)? }
     };
+    let (b, e, _) = c.range_parts(a.arg(0).v(c));
     if e != NIL && cmp < 0 {
         let mut len = funcall(c, e, s::minus, &[b], std::ptr::null())?;
         if !x { len = funcall(c, len, s::plus, &[Value::fix(1)], std::ptr::null())?; }
-        return int_aref2(c, s, b, len);
+        let b = c.range_parts(a.arg(0).v(c)).0;
+        return int_aref2(c, a.recv().v(c), b, len);
     }
-    if cmp == 0 { return if x { Ok(Value::fix(0)) } else { int_bit(c, s, b) }; }
-    shift_by(c, s, b, false)
+    if cmp == 0 { return if x { Ok(Value::fix(0)) } else { int_bit(c, a.recv().v(c), b) }; }
+    shift_by(c, a.recv().v(c), b, false)
 });
-cfn!(int_eq, |c, s, a| {
-    let b = a[0];
-    if s.is_fixnum() && b.is_fixnum() { return Ok(Value::bool(s == b)); }
-    if is_integer(b) { return Ok(Value::bool(c.to_big(s) == c.to_big(b))); }
-    if is_float(b) { return Ok(Value::bool(int_cmp_val(c, s, b)? == Some(std::cmp::Ordering::Equal))); }
-    let r = funcall(c, b, s::eq, &[s], std::ptr::null())?;
+cfa!(int_eq, |c, a, blk| {
+    {
+        // one read of the roots for the stretch that cannot collect
+        let (s, b) = (a.recv().read(c), a.arg(0).read(c));
+        if s.v().is_fixnum() && b.v().is_fixnum() { return Ok(Value::bool(s.v() == b.v())); }
+        if is_integer(b.v()) { return Ok(Value::bool(c.to_big(s.v()) == c.to_big(b.v()))); }
+    }
+    if is_float(a.arg(0).v(c)) { return Ok(Value::bool(int_cmp_val(c, a.recv().v(c), a.arg(0).v(c))? == Some(std::cmp::Ordering::Equal))); }
+    let r = funcall(c, a.arg(0).v(c), s::eq, &[a.recv().v(c)], std::ptr::null())?;
     Ok(Value::bool(r.truthy()))
 });
-cfn!(int_eql, |c, s, a| {
+cfa!(int_eql, |c, a, blk| {
     // num_eql: rb_equal for fixnums, which calls a redefined Integer#==
-    if s.is_fixnum() && a[0].is_fixnum() && s != a[0] && crate::rt::redef(crate::rt::R_INT_EQ) { return Ok(Value::bool(funcall(c, s, s::eq, &[a[0]], std::ptr::null())?.truthy())); }
-    Ok(Value::bool(is_integer(a[0]) && c.to_big(s) == c.to_big(a[0])))
+    if a.recv().v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() && a.recv().v(c) != a.arg(0).v(c) && crate::rt::redef(crate::rt::R_INT_EQ) { return Ok(Value::bool(funcall(c, a.recv().v(c), s::eq, &[a.arg(0).v(c)], std::ptr::null())?.truthy())); }
+    Ok(Value::bool(is_integer(a.arg(0).v(c)) && c.to_big(a.recv().v(c)) == c.to_big(a.arg(0).v(c))))
 });
-cfn!(int_cmp, |c, s, a| {
-    match int_cmp_val(c, s, a[0])? {
+cfa!(int_cmp, |c, a, blk| {
+    match int_cmp_val(c, a.recv().v(c), a.arg(0).v(c))? {
         Some(o) => Ok(Value::fix(o as i64)),
         None => {
-            if a[0].is_heap() && !is_string(a[0]) {
+            if a.arg(0).v(c).is_heap() && !is_string(a.arg(0).v(c)) {
                 // do_coerce(err = false): rb_check_funcall; nil is nil, an exception goes through
-                let Some(r) = crate::string::check_funcall_args(c, a[0], s::coerce, &[s])? else { return Ok(NIL) };
+                let Some(r) = crate::string::check_funcall_args(c, a.arg(0).v(c), s::coerce, &[a.recv().v(c)])? else { return Ok(NIL) };
                 if r == NIL { return Ok(NIL); }
                 if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
                 let x = c.ary_get(r, 0); return funcall(c, x, s::cmp, &[c.ary_get(r, 1)], std::ptr::null());
@@ -391,21 +452,21 @@ fn int_rel(c: &mut Ctx, s: Value, b: Value, f: fn(std::cmp::Ordering) -> bool, o
         None => if is_float(b) { Ok(FALSE) } else { coerce_bin(c, s, b, op, true) },
     }
 }
-cfn!(int_lt, |c, s, a| int_rel(c, s, a[0], |o| o.is_lt(), s::lt));
-cfn!(int_le, |c, s, a| int_rel(c, s, a[0], |o| o.is_le(), s::le));
-cfn!(int_gt, |c, s, a| int_rel(c, s, a[0], |o| o.is_gt(), s::gt));
-cfn!(int_ge, |c, s, a| int_rel(c, s, a[0], |o| o.is_ge(), s::ge));
-cfn!(#[inline] int_abs, |c, s, _a| Ok(if s.is_fixnum() { c.int_from_i64(s.as_fix().abs()) } else { c.big_to_value(c.big(s).abs()) }));
-cfn!(int_to_s, |c, s, a| { check_argc(c, a, 0, 1)?;
-    let base = if a.is_empty() { 10 } else { num_to_int32(c, a[0])? };
+cfa!(int_lt, |c, a, blk| int_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_lt(), s::lt));
+cfa!(int_le, |c, a, blk| int_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_le(), s::le));
+cfa!(int_gt, |c, a, blk| int_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_gt(), s::gt));
+cfa!(int_ge, |c, a, blk| int_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_ge(), s::ge));
+cfa!(#[inline] int_abs, |c, a, blk| Ok(if a.recv().v(c).is_fixnum() { c.int_from_i64(a.recv().v(c).as_fix().abs()) } else { c.big_to_value(c.big(a.recv().v(c)).abs()) }));
+cfa!(int_to_s, |c, a, blk| { a.check_argc(c, 0, 1)?;
+    let base = if a.is_empty() { 10 } else { num_to_int32(c, a.arg(0).v(c))? };
     if !(2..=36).contains(&base) { return arg_err(c, format!("invalid radix {}", base)); }
-    let st = if s.is_fixnum() && base == 10 { s.as_fix().to_string() } else { c.to_big(s).to_string_radix(base as u32) };
+    let st = if a.recv().v(c).is_fixnum() && base == 10 { a.recv().v(c).as_fix().to_string() } else { c.to_big(a.recv().v(c)).to_string_radix(base as u32) };
     let v = c.str_new(st.as_bytes());
     c.rstring_mut(v).set_enc(ENC_ASCII);
     Ok(v)
 });
-cfn!(#[inline] int_to_f, |c, s, _a| Ok(c.float_new(c.num_to_f64(s).unwrap())));
-cfn!(#[inline] int_to_i, |c, s, _a| Ok(s));
+cfa!(#[inline] int_to_f, |c, a, blk| Ok(c.float_new(c.num_to_f64(a.recv().v(c)).unwrap())));
+cfa!(#[inline] int_to_i, |c, a, blk| Ok(a.recv().v(c)));
 /// rb_enc_uint_chr: the character `cp` in `enc`; Err(true): "out of char range", Err(false): "invalid codepoint".
 pub fn enc_chr(enc: u8, cp: u64) -> Result<Vec<u8>, bool> {
     use crate::builtins::encoding::{self as en, EK};
@@ -433,13 +494,13 @@ pub fn enc_chr(enc: u8, cp: u64) -> Result<Vec<u8>, bool> {
         }
     }
 }
-cfn!(int_chr, |c, s, a| {
+cfa!(int_chr, |c, a, blk| {
     if a.len() > 1 { return argc_err(c, a.len(), 0, 1); }
-    let i = if s.is_fixnum() { s.as_fix() } else { -1 };
-    let range = |c: &mut Ctx| -> RV { let n = if s.is_fixnum() { s.as_fix().to_string() } else { "bignum".into() }; err(c, c.vm().c_range_error.get(), format!("{} out of char range", n)) };
+    let i = if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() } else { -1 };
+    let range = |c: &mut Ctx| -> RV { let n = if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix().to_string() } else { "bignum".into() }; err(c, c.vm().c_range_error.get(), format!("{} out of char range", n)) };
     if i < 0 { return range(c); }
-    let enc = match a.first() {
-        Some(&e) => crate::builtins::encoding::to_enc(c, e)?,
+    let enc = match a.get(0) {
+        Some(e) => crate::builtins::encoding::to_enc(c, e.v(c))?,
         None if i < 0x100 => return Ok(c.str_new_enc(&[i as u8], if i < 128 { ENC_ASCII } else { ENC_BINARY })),
         None => match crate::builtins::encoding::default_internal() { Some(e) => e, None => return range(c) },
     };
@@ -449,7 +510,7 @@ cfn!(int_chr, |c, s, a| {
         Err(false) => err(c, c.vm().c_range_error.get(), format!("invalid codepoint 0x{:X} in {}", i, crate::builtins::encoding::enc_name(enc))),
     }
 });
-cfn!(int_ord, |c, s, _a| Ok(s));
+cfa!(int_ord, |c, a, blk| Ok(a.recv().v(c)));
 /// The fixnum loop of Integer#times, yielding through `y` (inline_iter.rs: a baked site's block); None: not a fixnum.
 #[inline(always)]
 pub fn int_times_loop(c: &mut Ctx, s: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
@@ -467,23 +528,27 @@ pub fn int_upto_loop(c: &mut Ctx, s: Value, e: Value, dir: i64, y: &mut impl FnM
     while if dir > 0 { i <= e } else { i >= e } { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += dir; }
     Some(Ok(s))
 }
-fn int_times(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
-    if b.is_null() { return crate::builtins::enumerator::enum_for(c, s, s::times, &[], NIL); }
-    if let Some(r) = int_times_loop(c, s, &mut |c, a| yield1(c, b, a[0])) { return r; }
-    if crate::rt::redef(crate::rt::R_INT_LT | crate::rt::R_INT_SUCC) {
-        // numeric.rb: `while i < self; yield i; i = i.succ; end`
-        let mut i = Value::fix(0);
-        while funcall(c, i, s::lt, &[s], std::ptr::null())?.truthy() { yield1(c, b, i)?; i = funcall(c, i, s::succ, &[], std::ptr::null())?; }
-        return Ok(s);
-    }
-    let mut i = Value::fix(0);
-    loop {
-        if int_cmp_val(c, i, s)? != Some(std::cmp::Ordering::Less) { break; }
-        yield1(c, b, i)?;
-        i = int_arith(c, i, Value::fix(1), Op::Add)?;
-    }
-    Ok(s)
-}
+cfa!(int_times, |c, a, blk| {
+    let slf = a.recv();
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf.v(c), s::times, &[], NIL); }
+    if let Some(r) = int_times_loop(c, slf.v(c), &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    // the counter parked: it becomes a Bignum
+    c.park(1, |c, p| {
+        p.set(0, Value::fix(0));
+        if crate::rt::redef(crate::rt::R_INT_LT | crate::rt::R_INT_SUCC) {
+            // numeric.rb: `while i < self; yield i; i = i.succ; end`
+            while funcall(c, p.get(0), s::lt, &[slf.v(c)], std::ptr::null())?.truthy() { yield1(c, blk, p.get(0))?; let n = funcall(c, p.get(0), s::succ, &[], std::ptr::null())?; p.set(0, n); }
+            return Ok(slf.v(c));
+        }
+        loop {
+            if int_cmp_val(c, p.get(0), slf.v(c))? != Some(std::cmp::Ordering::Less) { break; }
+            yield1(c, blk, p.get(0))?;
+            let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?;
+            p.set(0, n);
+        }
+        Ok(slf.v(c))
+    })
+});
 /// A Proc running `f(data, enumerator args)`: an Enumerator's size function.
 pub fn size_proc(c: &mut Ctx, f: CBlockFn, data: Value) -> Value {
     let b = Block::cfunc(c, f, data);
@@ -503,230 +568,258 @@ pub fn interval_step_size(c: &mut Ctx, from: Value, to: Value, step: Value, excl
         if delta < 0 { return Ok(Value::fix(0)); }
         return Ok(c.int_from_i128(delta / d + 1));
     }
-    if is_float(from) || is_float(to) || is_float(step) {
-        let n = float_step_size(to_f(c, from)?, to_f(c, to)?, to_f(c, step)?, excl);
-        if n.is_infinite() { return Ok(c.float_new(n)); }
-        return Ok(f64_to_int(c, n));
-    }
-    let r = funcall(c, step, s::cmp, &[Value::fix(0)], std::ptr::null())?;
-    if r == NIL { return coerce_fail(c, step, Value::fix(0), true); }
-    let cmp = match crate::builtins::array_methods::cmp_result(c, r, step, Value::fix(0))? { 0 => return Ok(c.float_new(f64::INFINITY)), -1 => s::lt, _ => s::gt };
-    if funcall(c, from, cmp, &[to], std::ptr::null())?.truthy() { return Ok(Value::fix(0)); }
-    let d = funcall(c, to, s::minus, &[from], std::ptr::null())?;
-    let mut res = funcall(c, d, intern(b"div"), &[step], std::ptr::null())?;
-    let add = !excl || { let m = funcall(c, res, s::mul, &[step], std::ptr::null())?; let l = funcall(c, from, s::plus, &[m], std::ptr::null())?; funcall(c, to, cmp, &[l], std::ptr::null())?.truthy() };
-    if add { res = funcall(c, res, s::plus, &[Value::fix(1)], std::ptr::null())?; }
-    Ok(res)
+    // 0 from, 1 to, 2 step, 3 the quotient
+    c.park(4, |c, p| {
+        p.set(0, from); p.set(1, to); p.set(2, step);
+        if is_float(from) || is_float(to) || is_float(step) {
+            let n = float_step_size(to_f(c, p.get(0))?, to_f(c, p.get(1))?, to_f(c, p.get(2))?, excl);
+            if n.is_infinite() { return Ok(c.float_new(n)); }
+            return Ok(f64_to_int(c, n));
+        }
+        let r = funcall(c, p.get(2), s::cmp, &[Value::fix(0)], std::ptr::null())?;
+        if r == NIL { return coerce_fail(c, p.get(2), Value::fix(0), true); }
+        let cmp = match crate::builtins::array_methods::cmp_result(c, r, p.get(2), Value::fix(0))? { 0 => return Ok(c.float_new(f64::INFINITY)), -1 => s::lt, _ => s::gt };
+        if funcall(c, p.get(0), cmp, &[p.get(1)], std::ptr::null())?.truthy() { return Ok(Value::fix(0)); }
+        let d = funcall(c, p.get(1), s::minus, &[p.get(0)], std::ptr::null())?;
+        let res = funcall(c, d, intern(b"div"), &[p.get(2)], std::ptr::null())?;
+        p.set(3, res);
+        let add = !excl || { let m = funcall(c, p.get(3), s::mul, &[p.get(2)], std::ptr::null())?; let l = funcall(c, p.get(0), s::plus, &[m], std::ptr::null())?; funcall(c, p.get(1), cmp, &[l], std::ptr::null())?.truthy() };
+        if add { let r2 = funcall(c, p.get(3), s::plus, &[Value::fix(1)], std::ptr::null())?; p.set(3, r2); }
+        Ok(p.get(3))
+    })
 }
 fn upto_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV { interval_step_size(c, d, a[0], Value::fix(1), false) }
 fn downto_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV { interval_step_size(c, d, a[0], Value::fix(-1), false) }
-fn int_upto(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { let sz = if s.is_fixnum() && a[0].is_fixnum() { NIL } else { size_proc(c, upto_size, s) }; return crate::builtins::enumerator::enum_for(c, s, s::upto, a, sz); }
-    if let Some(r) = int_upto_loop(c, s, a[0], 1, &mut |c, a| yield1(c, b, a[0])) { return r; }
-    if is_float(a[0]) {
-        let e = float_val(a[0]); let mut i = s;
-        while c.num_to_f64(i).unwrap() <= e { yield1(c, b, i)?; i = int_arith(c, i, Value::fix(1), Op::Add)?; }
-        return Ok(s);
-    }
-    let mut i = s;
-    loop {
-        match int_cmp_val(c, i, a[0])? { Some(o) if o.is_le() => {} Some(_) => break, None => return coerce_fail(c, s, a[0], true) }
-        yield1(c, b, i)?;
-        i = int_arith(c, i, Value::fix(1), Op::Add)?;
-    }
-    Ok(s)
-}
-fn int_downto(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { let sz = if s.is_fixnum() && a[0].is_fixnum() { NIL } else { size_proc(c, downto_size, s) }; return crate::builtins::enumerator::enum_for(c, s, s::downto, a, sz); }
-    if let Some(r) = int_upto_loop(c, s, a[0], -1, &mut |c, a| yield1(c, b, a[0])) { return r; }
-    let mut i = s;
-    loop {
-        match int_cmp_val(c, i, a[0])? { Some(o) if o.is_ge() => {} Some(_) => break, None => return coerce_fail(c, s, a[0], true) }
-        yield1(c, b, i)?;
-        i = int_arith(c, i, Value::fix(1), Op::Sub)?;
-    }
-    Ok(s)
-}
-cfn!(int_succ, |c, s, _a| int_arith(c, s, Value::fix(1), Op::Add));
-cfn!(int_pred, |c, s, _a| int_arith(c, s, Value::fix(1), Op::Sub));
-cfn!(#[inline] int_zero, |c, s, _a| Ok(Value::bool(s == Value::fix(0))));
-cfn!(#[inline] int_even, |c, s, _a| Ok(Value::bool(if s.is_fixnum() { s.as_fix() & 1 == 0 } else { !c.big(s).is_odd() })));
-cfn!(#[inline] int_odd, |c, s, _a| Ok(Value::bool(if s.is_fixnum() { s.as_fix() & 1 == 1 } else { c.big(s).is_odd() })));
-cfn!(int_positive, |c, s, _a| Ok(Value::bool(if s.is_fixnum() { s.as_fix() > 0 } else { !c.big(s).neg })));
-cfn!(int_negative, |c, s, _a| Ok(Value::bool(if s.is_fixnum() { s.as_fix() < 0 } else { c.big(s).neg })));
-cfn!(int_divmod, |c, s, a| {
-    if is_float(a[0]) { let f = c.float_new(c.num_to_f64(s).unwrap()); return flo_divmod(c, f, a, Blk::NONE); }
-    if !is_integer(a[0]) { return coerce_bin(c, s, a[0], s::divmod, false); }
-    let q = int_arith(c, s, a[0], Op::Div)?;
-    pair_after(c, q, move |c| int_arith(c, s, a[0], Op::Mod))
+cfa!(int_upto, |c, a, blk| {
+    let slf = a.recv();
+    if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, upto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::upto, &a.vals(c), sz); }
+    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), 1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    // the counter parked: it becomes a Bignum
+    c.park(1, |c, p| {
+        p.set(0, slf.v(c));
+        if is_float(a.arg(0).v(c)) {
+            let e = float_val(a.arg(0).v(c));
+            while c.num_to_f64(p.get(0)).unwrap() <= e { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?; p.set(0, n); }
+            return Ok(slf.v(c));
+        }
+        loop {
+            match int_cmp_val(c, p.get(0), a.arg(0).v(c))? { Some(o) if o.is_le() => {} Some(_) => break, None => return coerce_fail(c, slf.v(c), a.arg(0).v(c), true) }
+            yield1(c, blk, p.get(0))?;
+            let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?;
+            p.set(0, n);
+        }
+        Ok(slf.v(c))
+    })
 });
-cfn!(int_idiv, |c, s, a| {
-    if is_float(a[0]) {
-        let y = float_val(a[0]);
+cfa!(int_downto, |c, a, blk| {
+    let slf = a.recv();
+    if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, downto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::downto, &a.vals(c), sz); }
+    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), -1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    c.park(1, |c, p| {
+        p.set(0, slf.v(c));
+        loop {
+            match int_cmp_val(c, p.get(0), a.arg(0).v(c))? { Some(o) if o.is_ge() => {} Some(_) => break, None => return coerce_fail(c, slf.v(c), a.arg(0).v(c), true) }
+            yield1(c, blk, p.get(0))?;
+            let n = int_arith(c, p.get(0), Value::fix(1), Op::Sub)?;
+            p.set(0, n);
+        }
+        Ok(slf.v(c))
+    })
+});
+cfa!(int_succ, |c, a, blk| int_arith(c, a.recv().v(c), Value::fix(1), Op::Add));
+cfa!(int_pred, |c, a, blk| int_arith(c, a.recv().v(c), Value::fix(1), Op::Sub));
+cfa!(#[inline] int_zero, |c, a, blk| Ok(Value::bool(a.recv().v(c) == Value::fix(0))));
+cfa!(#[inline] int_even, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() & 1 == 0 } else { !c.big(a.recv().v(c)).is_odd() })));
+cfa!(#[inline] int_odd, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() & 1 == 1 } else { c.big(a.recv().v(c)).is_odd() })));
+cfa!(int_positive, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() > 0 } else { !c.big(a.recv().v(c)).neg })));
+cfa!(int_negative, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() < 0 } else { c.big(a.recv().v(c)).neg })));
+cfa!(int_divmod, |c, a, blk| {
+    if is_float(a.arg(0).v(c)) { let f = c.float_new(c.num_to_f64(a.recv().v(c)).unwrap()); return flo_divmod(c, f, &a.vals(c), Blk::NONE); }
+    if !is_integer(a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::divmod, false); }
+    let q = int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div)?;
+    pair_after(c, q, move |c| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mod))
+});
+cfa!(int_idiv, |c, a, blk| {
+    if is_float(a.arg(0).v(c)) {
+        let y = float_val(a.arg(0).v(c));
         if y == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-        return Ok(f64_to_int(c, (c.num_to_f64(s).unwrap() / y).floor()));
+        return Ok(f64_to_int(c, (c.num_to_f64(a.recv().v(c)).unwrap() / y).floor()));
     }
-    if !is_integer(a[0]) { return coerce_bin(c, s, a[0], intern(b"div"), false); }
-    int_arith(c, s, a[0], Op::Div)
+    if !is_integer(a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), intern(b"div"), false); }
+    int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div)
 });
-cfn!(int_fdiv, |c, s, a| {
-    let y = a[0];
-    if is_integer(y) { return Ok(c.float_new(BigInt::ratio_to_f64(&c.to_big(s), &c.to_big(y)))); }
-    if is_float(y) {
-        let (x, dy) = (c.num_to_f64(s).unwrap(), float_val(y));
-        if dy.is_nan() { return Ok(y); }
+cfa!(int_fdiv, |c, a, blk| {
+    if is_integer(a.arg(0).v(c)) { return Ok(c.float_new(BigInt::ratio_to_f64(&c.to_big(a.recv().v(c)), &c.to_big(a.arg(0).v(c))))); }
+    if is_float(a.arg(0).v(c)) {
+        let (x, dy) = (c.num_to_f64(a.recv().v(c)).unwrap(), float_val(a.arg(0).v(c)));
+        if dy.is_nan() { return Ok(a.arg(0).v(c)); }
         return Ok(c.float_new(if dy != 0.0 { x / dy } else if x == 0.0 { f64::NAN } else { x * dy.signum() * f64::INFINITY }));
     }
-    coerce_bin(c, s, y, intern(b"fdiv"), false)
+    coerce_bin(c, a.recv().v(c), a.arg(0).v(c), intern(b"fdiv"), false)
 });
-cfn!(int_remainder, |c, s, a| {
-    if is_float(a[0]) { if float_val(a[0]) == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); } return Ok(c.float_new(c.num_to_f64(s).unwrap() % float_val(a[0]))); }
-    if !is_integer(a[0]) { return num_remainder(c, s, a, Blk::NONE); }
-    let y = c.to_big(a[0]);
+cfa!(int_remainder, |c, a, blk| {
+    if is_float(a.arg(0).v(c)) { if float_val(a.arg(0).v(c)) == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); } return Ok(c.float_new(c.num_to_f64(a.recv().v(c)).unwrap() % float_val(a.arg(0).v(c)))); }
+    if !is_integer(a.arg(0).v(c)) { return num_remainder(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
+    let y = c.to_big(a.arg(0).v(c));
     if y.is_zero() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-    Ok(c.big_to_value(c.to_big(s).divrem_trunc(&y).1))
+    Ok(c.big_to_value(c.to_big(a.recv().v(c)).divrem_trunc(&y).1))
 });
 fn gcd_big(a: BigInt, b: BigInt) -> BigInt {
     let (mut a, mut b) = (a.abs(), b.abs());
     while !b.is_zero() { let r = a.divmod(&b).1; a = b; b = r; }
     a
 }
-cfn!(int_gcd, |c, s, a| {
-    if !is_integer(a[0]) { return type_err(c, "not an integer"); }
-    if s.is_fixnum() && a[0].is_fixnum() { let (mut x, mut y) = (s.as_fix().unsigned_abs(), a[0].as_fix().unsigned_abs()); while y != 0 { let r = x % y; x = y; y = r; } return Ok(c.int_from_i128(x as i128)); }
-    Ok(c.big_to_value(gcd_big(c.to_big(s), c.to_big(a[0]))))
+cfa!(int_gcd, |c, a, blk| {
+    if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
+    if a.recv().v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { let (mut x, mut y) = (a.recv().v(c).as_fix().unsigned_abs(), a.arg(0).v(c).as_fix().unsigned_abs()); while y != 0 { let r = x % y; x = y; y = r; } return Ok(c.int_from_i128(x as i128)); }
+    Ok(c.big_to_value(gcd_big(c.to_big(a.recv().v(c)), c.to_big(a.arg(0).v(c)))))
 });
-cfn!(int_lcm, |c, s, a| {
-    if !is_integer(a[0]) { return type_err(c, "not an integer"); }
-    let (x, y) = (c.to_big(s), c.to_big(a[0]));
+cfa!(int_lcm, |c, a, blk| {
+    if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
+    let (x, y) = (c.to_big(a.recv().v(c)), c.to_big(a.arg(0).v(c)));
     if x.is_zero() || y.is_zero() { return Ok(Value::fix(0)); }
     let g = gcd_big(x.clone(), y.clone());
     Ok(c.big_to_value(x.mul(&y).abs().divmod(&g).0))
 });
 fn round_int(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
     // only round takes keywords (half:)
-    let (pos, _) = if mode == b'r' { kw_split(c, a) } else { (a, None) };
+    let (pos, kw) = if mode == b'r' { kw_split(c, a) } else { (a, None) };
     if pos.len() > 1 { return argc_err(c, pos.len(), 0, 1); }
     let Some(&d) = pos.first() else { return Ok(s) };
-    let digits = num_to_int32(c, d)?;
-    let half = if mode == b'r' { round_half_mode(c, a)? } else { 0 };
-    if digits >= 0 { return Ok(s); }
-    let x = c.to_big(s);
-    // int_round_zero_p: 10**-digits / 2 > |self|
-    let bytes = if s.is_fixnum() { 8 } else { (x.mag.len() as i64 + 1) / 2 * 8 };
-    if (mode == b'r' || mode == b't') && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
-    if -digits as u64 * 4 > 1u64 << 34 {
-        // floor / ceil toward 0 are 0; the other way is 10**-digits itself
-        if (mode == b'f' && !x.neg) || (mode == b'c' && x.neg) || x.is_zero() { return Ok(Value::fix(0)); }
-        return arg_err(c, "exponent is too large");
-    }
-    let m = BigInt::from_i64(10).pow((-digits) as u64);
-    let (q, r) = x.divmod(&m);
-    let res = match mode {
-        b'f' => q.mul(&m),
-        b'c' => if r.is_zero() { x } else { q.add(&BigInt::from_i64(1)).mul(&m) },
-        b't' => if x.neg && !r.is_zero() { q.add(&BigInt::from_i64(1)).mul(&m) } else { q.mul(&m) },
-        _ => {
-            let twice = r.mul(&BigInt::from_i64(2));
-            let up = match twice.cmp(&m) {
-                std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Less => false,
-                std::cmp::Ordering::Equal => match half { 1 => q.is_odd(), 2 => x.neg, _ => !x.neg },
-            };
-            if up { q.add(&BigInt::from_i64(1)).mul(&m) } else { q.mul(&m) }
+    // the receiver and the keywords stay rooted while num_to_int32 and the half: lookup may collect
+    c.park(2, |c, p| {
+        p.set(0, s);
+        if let Some(h) = kw { p.set(1, h); }
+        let digits = num_to_int32(c, d)?;
+        let half = if kw.is_some() { round_half_kw(c, p.get(1))? } else { 0 };
+        let s = p.get(0);
+        if digits >= 0 { return Ok(s); }
+        let x = c.to_big(s);
+        // int_round_zero_p: 10**-digits / 2 > |self|
+        let bytes = if s.is_fixnum() { 8 } else { (x.mag.len() as i64 + 1) / 2 * 8 };
+        if (mode == b'r' || mode == b't') && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
+        if -digits as u64 * 4 > 1u64 << 34 {
+            // floor / ceil toward 0 are 0; the other way is 10**-digits itself
+            if (mode == b'f' && !x.neg) || (mode == b'c' && x.neg) || x.is_zero() { return Ok(Value::fix(0)); }
+            return arg_err(c, "exponent is too large");
         }
-    };
-    Ok(c.big_to_value(res))
+        let m = BigInt::from_i64(10).pow((-digits) as u64);
+        let (q, r) = x.divmod(&m);
+        let res = match mode {
+            b'f' => q.mul(&m),
+            b'c' => if r.is_zero() { x } else { q.add(&BigInt::from_i64(1)).mul(&m) },
+            b't' => if x.neg && !r.is_zero() { q.add(&BigInt::from_i64(1)).mul(&m) } else { q.mul(&m) },
+            _ => {
+                let twice = r.mul(&BigInt::from_i64(2));
+                let up = match twice.cmp(&m) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => match half { 1 => q.is_odd(), 2 => x.neg, _ => !x.neg },
+                };
+                if up { q.add(&BigInt::from_i64(1)).mul(&m) } else { q.mul(&m) }
+            }
+        };
+        Ok(c.big_to_value(res))
+    })
 }
 /// half: mode from kw (0 = up (default), 1 = even, 2 = down)
 pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
-    if let Some(h) = kw_arg(c, a) {
-        if let Some(v) = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))? {
-            if v == NIL { return Ok(0); }
+    match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
+}
+fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
+    if let Some(v) = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))? {
+        if v == NIL { return Ok(0); }
+        // the mode value parked: to_str / to_s may collect
+        return c.park(1, |c, p| {
+            p.set(0, v);
             let sv = if v.is_sym() { Some(c.str_new(crate::symbol::sym_str(v.as_sym()).as_bytes())) } else if is_string(v) { Some(v) }
-                     else if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, v, s::to_str, &[], std::ptr::null())?; if is_string(r) { Some(r) } else { None } } else { None };
+                     else if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, p.get(0), s::to_str, &[], std::ptr::null())?; if is_string(r) { Some(r) } else { None } } else { None };
             if let Some(sv) = sv {
                 let b = c.str_bytes(sv).to_vec();
                 if b.eq_ignore_ascii_case(b"up") { return Ok(0); }
                 if b.eq_ignore_ascii_case(b"even") { return Ok(1); }
                 if b.eq_ignore_ascii_case(b"down") { return Ok(2); }
             }
-            let t = funcall(c, v, s::to_s, &[], std::ptr::null())?;
+            let t = funcall(c, p.get(0), s::to_s, &[], std::ptr::null())?;
             let ts = if is_string(t) { String::from_utf8_lossy(c.str_bytes(t)).into_owned() } else { String::new() };
-            return arg_err(c, format!("invalid rounding mode: {}", ts));
-        }
+            arg_err(c, format!("invalid rounding mode: {}", ts))
+        });
     }
     Ok(0)
 }
-cfn!(int_round, |c, s, a| round_int(c, s, a, b'r'));
-cfn!(int_floor, |c, s, a| round_int(c, s, a, b'f'));
-cfn!(int_ceil, |c, s, a| round_int(c, s, a, b'c'));
-cfn!(int_truncate, |c, s, a| round_int(c, s, a, b't'));
-cfn!(int_digits, |c, s, a| { check_argc(c, a, 0, 1)?;
+cfa!(int_round, |c, a, blk| round_int(c, a.recv().v(c), &a.vals(c), b'r'));
+cfa!(int_floor, |c, a, blk| round_int(c, a.recv().v(c), &a.vals(c), b'f'));
+cfa!(int_ceil, |c, a, blk| round_int(c, a.recv().v(c), &a.vals(c), b'c'));
+cfa!(int_truncate, |c, a, blk| round_int(c, a.recv().v(c), &a.vals(c), b't'));
+cfa!(int_digits, |c, a, blk| { a.check_argc(c, 0, 1)?;
     // rb_num_negative_int_p (`self < 0` once Integer#< is redefined) before the base
-    let neg = if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, s, s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { c.to_big(s).neg };
+    let neg = if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { c.to_big(a.recv().v(c)).neg };
     if neg { return err(c, c.vm().c_math_domain_error.get(), "out of domain"); }
     let b = if a.is_empty() { BigInt::from_i64(10) } else {
-        let bv = rb_to_int(c, a[0])?;
+        let bv = rb_to_int(c, a.arg(0).v(c))?;
         let b = c.to_big(bv);
         if b.neg { return arg_err(c, "negative radix"); }
         if let Some(i) = b.to_i64() { if i < 2 { return arg_err(c, format!("invalid radix {}", i)); } }
         b
     };
-    let out = c.ary_new();
-    let mut x = c.to_big(s);
-    if x.is_zero() { c.ary_push(out, Value::fix(0)); }
-    while !x.is_zero() { let (q, r) = x.divmod(&b); let d = c.big_to_value(r); c.ary_push(out, d); x = q; }
-    Ok(out)
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        let mut x = c.to_big(a.recv().v(c));
+        if x.is_zero() { c.ary_push(p.get(0), Value::fix(0)); }
+        while !x.is_zero() { let (q, r) = x.divmod(&b); let d = c.big_to_value(r); c.ary_push(p.get(0), d); x = q; }
+        Ok(p.get(0))
+    })
 });
-cfn!(int_bit_length, |c, s, _a| Ok(Value::fix(if s.is_fixnum() { let x = s.as_fix(); (64 - if x < 0 { (!x).leading_zeros() } else { x.leading_zeros() }) as i64 } else { c.big(s).bit_length() as i64 })));
+cfa!(int_bit_length, |c, a, blk| Ok(Value::fix(if a.recv().v(c).is_fixnum() { let x = a.recv().v(c).as_fix(); (64 - if x < 0 { (!x).leading_zeros() } else { x.leading_zeros() }) as i64 } else { c.big(a.recv().v(c)).bit_length() as i64 })));
 // rb_big_size_m: the bytes of |self|
-cfn!(int_size, |c, s, _a| Ok(Value::fix(if s.is_fixnum() { 8 } else {
-    let m = &c.big(s).mag;
+cfa!(int_size, |c, a, blk| Ok(Value::fix(if a.recv().v(c).is_fixnum() { 8 } else {
+    let m = &c.big(a.recv().v(c)).mag;
     match m.last() { None => 0, Some(&top) => (((m.len() - 1) * 32 + 32 - top.leading_zeros() as usize + 7) / 8) as i64 }
 })));
-cfn!(int_s_try_convert, |c, _s, a| {
-    let v = a[0];
-    if is_integer(v) { return Ok(v); }
-    if is_float(v) { return rb_to_int(c, v); }
-    let Some(r) = (if v.is_heap() { crate::string::check_funcall(c, v, s::to_int)? } else { None }) else { return Ok(NIL) };
+cfa!(int_s_try_convert, |c, a, blk| {
+    if is_integer(a.arg(0).v(c)) { return Ok(a.arg(0).v(c)); }
+    if is_float(a.arg(0).v(c)) { return rb_to_int(c, a.arg(0).v(c)); }
+    let Some(r) = (if a.arg(0).v(c).is_heap() { crate::string::check_funcall(c, a.arg(0).v(c), s::to_int)? } else { None }) else { return Ok(NIL) };
     if r == NIL || is_integer(r) { return Ok(r); }
-    let cls = class_name_for_err(c, v);
+    let cls = class_name_for_err(c, a.arg(0).v(c));
     type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)))
 });
-cfn!(int_hash, |c, s, _a| Ok(Value::fix((crate::hash::key_hash(c, s)? >> 2) as i64)));
+cfa!(int_hash, |c, a, blk| Ok(Value::fix((crate::hash::key_hash(c, a.recv().v(c))? >> 2) as i64)));
 /// Kernel#Float semantics (rb_Float)
 pub fn rb_float(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     if let Some(f) = c.num_to_f64(v) { return Ok(f); }
     let r = funcall(c, c.vm().main_obj.get(), intern(b"Float"), &[v], std::ptr::null())?;
     to_f(c, r)
 }
-cfn!(int_coerce, |c, s, a| {
-    if is_integer(a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
-    let x = rb_float(c, a[0])?;
+cfa!(int_coerce, |c, a, blk| {
+    if is_integer(a.arg(0).v(c)) { return Ok(c.ary_new_from(&[a.arg(0).v(c), a.recv().v(c)])); }
+    let x = rb_float(c, a.arg(0).v(c))?;
     let x = c.float_new(x);
-    Ok(pair_after_v(c, x, move |c| c.float_new(c.num_to_f64(s).unwrap())))
+    Ok(pair_after_v(c, x, move |c| c.float_new(c.num_to_f64(a.recv().v(c)).unwrap())))
 });
-cfn!(int_gcdlcm, |c, s, a| {
-    if !is_integer(a[0]) { return type_err(c, "not an integer"); }
-    let g = int_gcd(c, s, a, Blk::NONE)?;
-    pair_after(c, g, move |c| int_lcm(c, s, a, Blk::NONE))
+cfa!(int_gcdlcm, |c, a, blk| {
+    if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
+    let g = int_gcd(c, a.recv().v(c), &a.vals(c), Blk::NONE)?;
+    pair_after(c, g, move |c| int_lcm(c, a.recv().v(c), &a.vals(c), Blk::NONE))
 });
-cfn!(int_allbits, |c, s, a| { let m = to_integer(c, a[0])?; let r = int_bitop(c, s, m, b'&')?; Ok(Value::bool(c.to_big(r) == c.to_big(m))) });
-cfn!(int_anybits, |c, s, a| { let m = to_integer(c, a[0])?; let r = int_bitop(c, s, m, b'&')?; Ok(Value::bool(r != Value::fix(0))) });
-cfn!(int_nobits, |c, s, a| { let m = to_integer(c, a[0])?; let r = int_bitop(c, s, m, b'&')?; Ok(Value::bool(r == Value::fix(0))) });
-cfn!(int_s_sqrt, |c, _s, a| {
-    let v = to_integer(c, a[0])?;
+cfa!(int_allbits, |c, a, blk| {
+    let m = to_integer(c, a.arg(0).v(c))?;
+    c.park(1, |c, p| { p.set(0, m); let r = int_bitop(c, a.recv().v(c), p.get(0), b'&')?; Ok(Value::bool(c.to_big(r) == c.to_big(p.get(0)))) })
+});
+cfa!(int_anybits, |c, a, blk| { let m = to_integer(c, a.arg(0).v(c))?; let r = int_bitop(c, a.recv().v(c), m, b'&')?; Ok(Value::bool(r != Value::fix(0))) });
+cfa!(int_nobits, |c, a, blk| { let m = to_integer(c, a.arg(0).v(c))?; let r = int_bitop(c, a.recv().v(c), m, b'&')?; Ok(Value::bool(r == Value::fix(0))) });
+cfa!(int_s_sqrt, |c, a, blk| {
+    let v = to_integer(c, a.arg(0).v(c))?;
     let b = c.to_big(v);
     if b.neg { return err(c, c.vm().c_math_domain_error.get(), "Numerical argument is out of domain - \"isqrt\""); }
     Ok(c.big_to_value(b.isqrt()))
 });
-cfn!(int_ceildiv, |c, s, a| {
-    let neg = int_arith(c, s, Value::fix(-1), Op::Mul)?;
-    let q = funcall(c, neg, intern(b"div"), &[a[0]], std::ptr::null())?;
+cfa!(int_ceildiv, |c, a, blk| {
+    let neg = int_arith(c, a.recv().v(c), Value::fix(-1), Op::Mul)?;
+    let q = funcall(c, neg, intern(b"div"), &[a.arg(0).v(c)], std::ptr::null())?;
     funcall(c, q, s::uminus, &[], std::ptr::null())
 });
-cfn!(int_integer_p, |_c, _s, _a| Ok(TRUE));
+cfa!(int_integer_p, |_c, a, blk| Ok(TRUE));
 
 // ---- Float -------------------------------------------------------------------------------
 
@@ -746,36 +839,36 @@ fn flo_arith(c: &mut Ctx, a: Value, b: Value, op: Op) -> RV {
         }
     }))
 }
-cfn!(flo_plus, |c, s, a| flo_arith(c, s, a[0], Op::Add));
-cfn!(flo_minus, |c, s, a| flo_arith(c, s, a[0], Op::Sub));
-cfn!(flo_mul, |c, s, a| flo_arith(c, s, a[0], Op::Mul));
-cfn!(flo_div, |c, s, a| flo_arith(c, s, a[0], Op::Div));
-cfn!(flo_mod, |c, s, a| flo_arith(c, s, a[0], Op::Mod));
-cfn!(flo_pow, |c, s, a| flo_arith(c, s, a[0], Op::Pow));
-cfn!(flo_uminus, |c, s, _a| Ok(c.float_new(-float_val(s))));
+cfa!(flo_plus, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Add));
+cfa!(flo_minus, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Sub));
+cfa!(flo_mul, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mul));
+cfa!(flo_div, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div));
+cfa!(flo_mod, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mod));
+cfa!(flo_pow, |c, a, blk| flo_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Pow));
+cfa!(flo_uminus, |c, a, blk| Ok(c.float_new(-float_val(a.recv().v(c)))));
 fn flo_cmp_val(c: &mut Ctx, a: Value, b: Value) -> Result<Option<std::cmp::Ordering>, Esc> {
     let x = float_val(a);
     if is_integer(b) { return Ok(int_cmp_val(c, b, a)?.map(|o| o.reverse())); }
     match c.num_to_f64(b) { Some(y) => Ok(x.partial_cmp(&y)), None => Ok(None) }
 }
-cfn!(flo_eq, |c, s, a| {
-    if let Some(_) = c.num_to_f64(a[0]) { return Ok(Value::bool(flo_cmp_val(c, s, a[0])? == Some(std::cmp::Ordering::Equal))); }
-    let r = funcall(c, a[0], s::eq, &[s], std::ptr::null())?; Ok(Value::bool(r.truthy()))
+cfa!(flo_eq, |c, a, blk| {
+    if let Some(_) = c.num_to_f64(a.arg(0).v(c)) { return Ok(Value::bool(flo_cmp_val(c, a.recv().v(c), a.arg(0).v(c))? == Some(std::cmp::Ordering::Equal))); }
+    let r = funcall(c, a.arg(0).v(c), s::eq, &[a.recv().v(c)], std::ptr::null())?; Ok(Value::bool(r.truthy()))
 });
-cfn!(flo_eql, |c, s, a| Ok(Value::bool(is_float(a[0]) && float_val(a[0]) == float_val(s))));
-cfn!(flo_cmp, |c, s, a| {
-    let x = float_val(s);
-    if x.is_infinite() && a[0].is_heap() && !is_float(a[0]) && !is_bignum(a[0]) && respond_to(c, a[0], intern(b"infinite?"), true) {
-        let r = funcall(c, a[0], intern(b"infinite?"), &[], std::ptr::null())?;
+cfa!(flo_eql, |c, a, blk| Ok(Value::bool(is_float(a.arg(0).v(c)) && float_val(a.arg(0).v(c)) == float_val(a.recv().v(c)))));
+cfa!(flo_cmp, |c, a, blk| {
+    let x = float_val(a.recv().v(c));
+    if x.is_infinite() && a.arg(0).v(c).is_heap() && !is_float(a.arg(0).v(c)) && !is_bignum(a.arg(0).v(c)) && respond_to(c, a.arg(0).v(c), intern(b"infinite?"), true) {
+        let r = funcall(c, a.arg(0).v(c), intern(b"infinite?"), &[], std::ptr::null())?;
         if !r.truthy() { return Ok(Value::fix(if x > 0.0 { 1 } else { -1 })); }
         // flo_cmp: both infinite; equal when the signs agree (rb_cmpint of infinite?)
         let j = if r.is_fixnum() { r.as_fix().signum() } else if funcall(c, r, s::gt, &[Value::fix(0)], std::ptr::null())?.truthy() { 1 }
             else if funcall(c, r, s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() { -1 } else { 0 };
         return Ok(Value::fix(if x > 0.0 { if j > 0 { 0 } else { 1 } } else if j < 0 { 0 } else { -1 }));
     }
-    match flo_cmp_val(c, s, a[0])? {
+    match flo_cmp_val(c, a.recv().v(c), a.arg(0).v(c))? {
         Some(o) => Ok(Value::fix(o as i64)),
-        None => if c.num_to_f64(a[0]).is_none() && a[0].is_heap() && respond_to(c, a[0], s::coerce, true) { coerce_bin(c, s, a[0], s::cmp, false) } else { Ok(NIL) },
+        None => if c.num_to_f64(a.arg(0).v(c)).is_none() && a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::coerce, true) { coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::cmp, false) } else { Ok(NIL) },
     }
 });
 fn flo_rel(c: &mut Ctx, s: Value, b: Value, f: fn(std::cmp::Ordering) -> bool, op: Sym) -> RV {
@@ -784,31 +877,31 @@ fn flo_rel(c: &mut Ctx, s: Value, b: Value, f: fn(std::cmp::Ordering) -> bool, o
         None => if c.num_to_f64(b).is_some() { Ok(FALSE) } else { coerce_bin(c, s, b, op, true) },
     }
 }
-cfn!(flo_lt, |c, s, a| flo_rel(c, s, a[0], |o| o.is_lt(), s::lt));
-cfn!(flo_le, |c, s, a| flo_rel(c, s, a[0], |o| o.is_le(), s::le));
-cfn!(flo_gt, |c, s, a| flo_rel(c, s, a[0], |o| o.is_gt(), s::gt));
-cfn!(flo_ge, |c, s, a| flo_rel(c, s, a[0], |o| o.is_ge(), s::ge));
-cfn!(flo_to_s, |c, s, _a| { let v = c.str_new(float_to_s(float_val(s)).as_bytes()); c.rstring_mut(v).set_enc(ENC_ASCII); Ok(v) });
+cfa!(flo_lt, |c, a, blk| flo_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_lt(), s::lt));
+cfa!(flo_le, |c, a, blk| flo_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_le(), s::le));
+cfa!(flo_gt, |c, a, blk| flo_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_gt(), s::gt));
+cfa!(flo_ge, |c, a, blk| flo_rel(c, a.recv().v(c), a.arg(0).v(c), |o| o.is_ge(), s::ge));
+cfa!(flo_to_s, |c, a, blk| { let v = c.str_new(float_to_s(float_val(a.recv().v(c))).as_bytes()); c.rstring_mut(v).set_enc(ENC_ASCII); Ok(v) });
 fn check_finite(c: &mut Ctx, f: f64) -> Result<(), Esc> {
     if f.is_nan() || f.is_infinite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
     Ok(())
 }
-cfn!(flo_to_i, |c, s, _a| { let f = float_val(s); check_finite(c, f)?; Ok(f64_to_int(c, f)) });
-cfn!(flo_abs, |c, s, _a| Ok(c.float_new(float_val(s).abs())));
-cfn!(flo_nan, |c, s, _a| Ok(Value::bool(float_val(s).is_nan())));
-cfn!(flo_infinite, |c, s, _a| { let f = float_val(s); Ok(if f.is_infinite() { Value::fix(if f > 0.0 { 1 } else { -1 }) } else { NIL }) });
-cfn!(flo_finite, |c, s, _a| Ok(Value::bool(float_val(s).is_finite())));
-cfn!(flo_zero, |c, s, _a| Ok(Value::bool(float_val(s) == 0.0)));
-cfn!(flo_positive, |c, s, _a| Ok(Value::bool(float_val(s) > 0.0)));
-cfn!(flo_negative, |c, s, _a| Ok(Value::bool(float_val(s) < 0.0)));
-fn flo_divmod(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let x = float_val(s);
-    let Some(y) = c.num_to_f64(a[0]) else { return coerce_bin(c, s, a[0], s::divmod, false) };
+cfa!(flo_to_i, |c, a, blk| { let f = float_val(a.recv().v(c)); check_finite(c, f)?; Ok(f64_to_int(c, f)) });
+cfa!(flo_abs, |c, a, blk| Ok(c.float_new(float_val(a.recv().v(c)).abs())));
+cfa!(flo_nan, |c, a, blk| Ok(Value::bool(float_val(a.recv().v(c)).is_nan())));
+cfa!(flo_infinite, |c, a, blk| { let f = float_val(a.recv().v(c)); Ok(if f.is_infinite() { Value::fix(if f > 0.0 { 1 } else { -1 }) } else { NIL }) });
+cfa!(flo_finite, |c, a, blk| Ok(Value::bool(float_val(a.recv().v(c)).is_finite())));
+cfa!(flo_zero, |c, a, blk| Ok(Value::bool(float_val(a.recv().v(c)) == 0.0)));
+cfa!(flo_positive, |c, a, blk| Ok(Value::bool(float_val(a.recv().v(c)) > 0.0)));
+cfa!(flo_negative, |c, a, blk| Ok(Value::bool(float_val(a.recv().v(c)) < 0.0)));
+cfa!(flo_divmod, |c, a, blk| {
+    let x = float_val(a.recv().v(c));
+    let Some(y) = c.num_to_f64(a.arg(0).v(c)) else { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::divmod, false) };
     let (q, m) = flodivmod(c, x, y)?;
     check_finite(c, q)?;
     let q = f64_to_int(c, q);
     Ok(pair_after_v(c, q, move |c| c.float_new(m)))
-}
+});
 /// CRuby's flodivmod
 fn flodivmod(c: &mut Ctx, x: f64, y: f64) -> Result<(f64, f64), Esc> {
     if y.is_nan() { return Ok((y, y)); }
@@ -818,8 +911,8 @@ fn flodivmod(c: &mut Ctx, x: f64, y: f64) -> Result<(f64, f64), Esc> {
     if y * m < 0.0 { m += y; d -= 1.0; }
     Ok((d, m))
 }
-cfn!(flo_coerce, |c, s, a| { let y = rb_float(c, a[0])?; let y = c.float_new(y); Ok(c.ary_new_from(&[y, s])) });
-cfn!(flo_hash, |c, s, _a| { let f = float_val(s); let b = if f == 0.0 { 0 } else { f.to_bits() }; Ok(Value::fix((crate::astrust::hash_u64(b) >> 2) as i64)) });
+cfa!(flo_coerce, |c, a, blk| { let y = rb_float(c, a.arg(0).v(c))?; let y = c.float_new(y); Ok(c.ary_new_from(&[y, a.recv().v(c)])) });
+cfa!(flo_hash, |c, a, blk| { let f = float_val(a.recv().v(c)); let b = if f == 0.0 { 0 } else { f.to_bits() }; Ok(Value::fix((crate::astrust::hash_u64(b) >> 2) as i64)) });
 
 // ---- Float rounding: ports of CRuby's round_half_* / rb_float_floor / rb_float_ceil -------------
 
@@ -901,37 +994,37 @@ fn flo_ceil_nd(c: &mut Ctx, s: Value, nd: i64) -> RV {
     if nd < 0 { return round_int(c, i, &[Value::fix(nd)], b'c'); }
     Ok(i)
 }
-cfn!(flo_round, |c, s, a| {
-    let nd = flo_ndigits(c, a)?;
-    let half = round_half_mode(c, a)?;
-    let x = float_val(s);
-    if x == 0.0 { return Ok(if nd > 0 { s } else { Value::fix(0) }); }
+cfa!(flo_round, |c, a, blk| {
+    let nd = flo_ndigits(c, &a.vals(c))?;
+    let half = round_half_mode(c, &a.vals(c))?;
+    let x = float_val(a.recv().v(c));
+    if x == 0.0 { return Ok(if nd > 0 { a.recv().v(c) } else { Value::fix(0) }); }
     if nd < 0 {
         let i = dbl2ival(c, x.trunc())?;
         // this frame's keywords, if any, go on with nd
-        let kw = kw_arg(c, a);
+        let kw = kw_arg(c, &a.vals(c));
         let args = [Value::fix(nd), kw.unwrap_or(NIL)];
         return round_int(c, i, &args[..1 + kw.is_some() as usize], b'r');
     }
     if nd == 0 { return dbl2ival(c, round_by_mode(x, 1.0, half)); }
     if x.is_finite() {
         let be = frexp_exp(x);
-        if float_round_overflow(nd, be) { return Ok(s); }
+        if float_round_overflow(nd, be) { return Ok(a.recv().v(c)); }
         if float_round_underflow(nd, be) { return Ok(c.float_new(0.0)); }
         if nd >= 15 { return flo_by_rational(c, x, nd, b'r', half); }
         let f = 10f64.powi(nd as i32);
         return Ok(c.float_new(round_by_mode(x, f, half) / f));
     }
-    Ok(s)
+    Ok(a.recv().v(c))
 });
-cfn!(flo_floor, |c, s, a| { let nd = flo_ndigits(c, a)?; flo_floor_nd(c, s, nd) });
-cfn!(flo_ceil, |c, s, a| { let nd = flo_ndigits(c, a)?; flo_ceil_nd(c, s, nd) });
-cfn!(flo_truncate, |c, s, a| {
-    let nd = flo_ndigits(c, a)?;
-    if float_val(s).is_sign_negative() { flo_ceil_nd(c, s, nd) } else { flo_floor_nd(c, s, nd) }
+cfa!(flo_floor, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c))?; flo_floor_nd(c, a.recv().v(c), nd) });
+cfa!(flo_ceil, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c))?; flo_ceil_nd(c, a.recv().v(c), nd) });
+cfa!(flo_truncate, |c, a, blk| {
+    let nd = flo_ndigits(c, &a.vals(c))?;
+    if float_val(a.recv().v(c)).is_sign_negative() { flo_ceil_nd(c, a.recv().v(c), nd) } else { flo_floor_nd(c, a.recv().v(c), nd) }
 });
-cfn!(flo_next_float, |c, s, _a| { let f = float_val(s); Ok(c.float_new(next_after(f, f64::INFINITY))) });
-cfn!(flo_prev_float, |c, s, _a| { let f = float_val(s); Ok(c.float_new(next_after(f, f64::NEG_INFINITY))) });
+cfa!(flo_next_float, |c, a, blk| { let f = float_val(a.recv().v(c)); Ok(c.float_new(next_after(f, f64::INFINITY))) });
+cfa!(flo_prev_float, |c, a, blk| { let f = float_val(a.recv().v(c)); Ok(c.float_new(next_after(f, f64::NEG_INFINITY))) });
 fn next_after(f: f64, dir: f64) -> f64 {
     if f.is_nan() { return f; }
     if f == dir { return f; }
@@ -971,133 +1064,146 @@ pub fn num_step_loop(c: &mut Ctx, s: Value, lim: Value, st: Value, y: &mut impl 
     while n > 0 { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += d; n -= 1; }
     Some(Ok(s))
 }
-fn num_step(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
-    if pos.len() > 2 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..2)", pos.len())); }
-    let mut lim = pos.first().copied().unwrap_or(NIL);
-    let mut st = pos.get(1).copied().unwrap_or(NIL);
-    if let Some(h) = kw {
-        let mut unknown = vec![];
-        crate::hash::hash_each(c, h, |c, k, _| { if k != sym_value("to") && k != sym_value("by") { unknown.push(inspect_str(c, k)?); } Ok(()) })?;
-        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
-        if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("to"))? { if !pos.is_empty() { return arg_err(c, "to is given twice"); } lim = v; }
-        if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("by"))? { if pos.len() > 1 { return arg_err(c, "step is given twice"); } st = v; }
-    }
-    if st == NIL { st = Value::fix(1); }
-    // rb_equal(step, 0): Integer#== once redefined
-    else if st == Value::fix(0) || ((!st.is_fixnum() || crate::rt::redef(crate::rt::R_INT_EQ)) && funcall(c, st, s::eq, &[Value::fix(0)], std::ptr::null())?.truthy()) { return arg_err(c, "step can't be 0"); }
-    let numc = c.vm().c_numeric.get();
-    let numeric = |v: Value| v.is_fixnum() || is_float(v) || is_kind_of(c, v, numc);
-    if b.is_null() {
-        if (lim == NIL || numeric(lim)) && numeric(st) { return crate::builtins::enumerator::arith_seq_from(c, s, s, lim, st, false, s::step, a); }
-        // a non-Numeric limit or step: a plain Enumerator (numeric.c num_step)
-        let sz = size_proc(c, step_size, s);
-        return crate::builtins::enumerator::enum_for(c, s, s::step, &[lim, st], sz);
-    }
-    // num_step_negative_p: `step > 0` decides the direction (and rejects e.g. a String step)
-    if !numeric(st) { funcall(c, st, s::gt, &[Value::fix(0)], std::ptr::null())?; }
-    else if st.is_fixnum() && crate::rt::redef(crate::rt::R_INT_LT | crate::rt::R_INT_EQ) {
-        // num_step_negative_p asks `step > 0` once Integer#< is redefined, then num_step's own rb_equal(step, 0)
-        if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, st, s::gt, &[Value::fix(0)], std::ptr::null())?; }
-        if crate::rt::redef(crate::rt::R_INT_EQ) { funcall(c, st, s::eq, &[Value::fix(0)], std::ptr::null())?; }
-    }
-    if s.is_fixnum() && st.is_fixnum() && (lim.is_fixnum() || lim == NIL) {
-        let (mut i, d) = (s.as_fix(), st.as_fix());
-        if lim == NIL {
-            loop { yield1(c, b, Value::fix(i))?; i += d; if !Value::fixable(i) { break; } }
-            let from = c.int_from_i64(i);
-            return num_step_generic(c, s, from, lim, st, b);
+cfa!(num_step, |c, a, blk| {
+    let slf = a.recv();
+    let kw = kw_arg(c, &a.vals(c));
+    let npos = a.len() - kw.is_some() as usize;
+    if npos > 2 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..2)", npos)); }
+    // 0 lim, 1 st, 2 the keyword hash
+    c.park(3, |c, p| {
+        p.set(0, if npos > 0 { a.arg(0).v(c) } else { NIL });
+        p.set(1, if npos > 1 { a.arg(1).v(c) } else { NIL });
+        if let Some(h) = kw {
+            p.set(2, h);
+            let mut unknown = vec![];
+            crate::hash::hash_each(c, p.get(2), |c, k, _| { if k != sym_value("to") && k != sym_value("by") { unknown.push(inspect_str(c, k)?); } Ok(()) })?;
+            if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+            if let Some(v) = crate::hash::hash_get_opt(c, p.get(2), sym_value("to"))? { if npos > 0 { return arg_err(c, "to is given twice"); } p.set(0, v); }
+            if let Some(v) = crate::hash::hash_get_opt(c, p.get(2), sym_value("by"))? { if npos > 1 { return arg_err(c, "step is given twice"); } p.set(1, v); }
         }
-        if let Some(r) = num_step_loop(c, s, lim, st, &mut |c, a| yield1(c, b, a[0])) { return r; }
-    }
-    if (is_float(s) || is_float(lim) || is_float(st)) && !crate::builtins::complex::is_complex(c, st) {
-        let x = to_f(c, s)?; let d = to_f(c, st)?;
-        let l = if lim == NIL { if d < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else { to_f(c, lim)? };
-        let n = float_step_size(x, l, d, false);
-        // ruby_float_step: an infinite step yields self once
-        if d.is_infinite() {
-            if n != 0.0 { let fv = c.float_new(x); yield1(c, b, fv)?; }
-            return Ok(s);
+        if p.get(1) == NIL { p.set(1, Value::fix(1)); }
+        // rb_equal(step, 0): Integer#== once redefined
+        else if p.get(1) == Value::fix(0) || ((!p.get(1).is_fixnum() || crate::rt::redef(crate::rt::R_INT_EQ)) && funcall(c, p.get(1), s::eq, &[Value::fix(0)], std::ptr::null())?.truthy()) { return arg_err(c, "step can't be 0"); }
+        let numc = c.vm().c_numeric.get();
+        let numeric = |c: &Ctx, v: Value| v.is_fixnum() || is_float(v) || is_kind_of(c, v, numc);
+        if blk.is_null() {
+            if (p.get(0) == NIL || numeric(c, p.get(0))) && numeric(c, p.get(1)) { return crate::builtins::enumerator::arith_seq_from(c, slf.v(c), slf.v(c), p.get(0), p.get(1), false, s::step, &a.vals(c)); }
+            // a non-Numeric limit or step: a plain Enumerator (numeric.c num_step)
+            let sz = size_proc(c, step_size, slf.v(c));
+            return crate::builtins::enumerator::enum_for(c, slf.v(c), s::step, &[p.get(0), p.get(1)], sz);
         }
-        let mut i = 0.0;
-        while i < n {
-            let mut v = i * d + x;
-            if if d >= 0.0 { l < v } else { v < l } { v = l; }
-            let fv = c.float_new(v);
-            yield1(c, b, fv)?;
-            i += 1.0;
+        // num_step_negative_p: `step > 0` decides the direction (and rejects e.g. a String step)
+        if !numeric(c, p.get(1)) { funcall(c, p.get(1), s::gt, &[Value::fix(0)], std::ptr::null())?; }
+        else if p.get(1).is_fixnum() && crate::rt::redef(crate::rt::R_INT_LT | crate::rt::R_INT_EQ) {
+            // num_step_negative_p asks `step > 0` once Integer#< is redefined, then num_step's own rb_equal(step, 0)
+            if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, p.get(1), s::gt, &[Value::fix(0)], std::ptr::null())?; }
+            if crate::rt::redef(crate::rt::R_INT_EQ) { funcall(c, p.get(1), s::eq, &[Value::fix(0)], std::ptr::null())?; }
         }
-        return Ok(s);
-    }
-    num_step_generic(c, s, s, lim, st, b)
-}
+        if slf.v(c).is_fixnum() && p.get(1).is_fixnum() && (p.get(0).is_fixnum() || p.get(0) == NIL) {
+            let (mut i, d) = (slf.v(c).as_fix(), p.get(1).as_fix());
+            if p.get(0) == NIL {
+                loop { yield1(c, blk, Value::fix(i))?; i += d; if !Value::fixable(i) { break; } }
+                let from = c.int_from_i64(i);
+                return num_step_generic(c, slf, from, p.slot(0), p.slot(1), blk);
+            }
+            if let Some(r) = num_step_loop(c, slf.v(c), p.get(0), p.get(1), &mut |c, y| yield1(c, blk, y[0])) { return r; }
+        }
+        if (is_float(slf.v(c)) || is_float(p.get(0)) || is_float(p.get(1))) && !crate::builtins::complex::is_complex(c, p.get(1)) {
+            let x = to_f(c, slf.v(c))?; let d = to_f(c, p.get(1))?;
+            let l = if p.get(0) == NIL { if d < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else { to_f(c, p.get(0))? };
+            let n = float_step_size(x, l, d, false);
+            // ruby_float_step: an infinite step yields self once
+            if d.is_infinite() {
+                if n != 0.0 { let fv = c.float_new(x); yield1(c, blk, fv)?; }
+                return Ok(slf.v(c));
+            }
+            let mut i = 0.0;
+            while i < n {
+                let mut v = i * d + x;
+                if if d >= 0.0 { l < v } else { v < l } { v = l; }
+                let fv = c.float_new(v);
+                yield1(c, blk, fv)?;
+                i += 1.0;
+            }
+            return Ok(slf.v(c));
+        }
+        num_step_generic(c, slf, slf.v(c), p.slot(0), p.slot(1), blk)
+    })
+});
 /// num_step_size: num_step_negative_p (`step > 0`) first
 fn step_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV {
-    let (lim, st) = (a[0], a[1]);
-    let neg = if is_integer(st) && !crate::rt::redef(crate::rt::R_INT_LT) { if st.is_fixnum() { st.as_fix() < 0 } else { c.big(st).neg } }
-        else if respond_to(c, st, s::gt, true) { !funcall(c, st, s::gt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { return coerce_fail(c, st, Value::fix(0), false) };
-    let lim = if lim == NIL { c.float_new(if neg { f64::NEG_INFINITY } else { f64::INFINITY }) } else { lim };
-    interval_step_size(c, d, lim, st, false)
+    // 0 d, 1 lim, 2 st
+    c.park(3, |c, p| {
+        p.set(0, d); p.set(1, a[0]); p.set(2, a[1]);
+        let st = p.get(2);
+        let neg = if is_integer(st) && !crate::rt::redef(crate::rt::R_INT_LT) { if st.is_fixnum() { st.as_fix() < 0 } else { c.big(st).neg } }
+            else if respond_to(c, p.get(2), s::gt, true) { !funcall(c, p.get(2), s::gt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { return coerce_fail(c, p.get(2), Value::fix(0), false) };
+        let lim = if p.get(1) == NIL { c.float_new(if neg { f64::NEG_INFINITY } else { f64::INFINITY }) } else { p.get(1) };
+        interval_step_size(c, p.get(0), lim, p.get(2), false)
+    })
 }
-fn num_step_generic(c: &mut Ctx, s: Value, from: Value, lim: Value, st: Value, b: Blk) -> RV {
-    let neg = lim != NIL && funcall(c, st, s::lt, &[Value::fix(0)], std::ptr::null())?.truthy();
-    let mut i = from;
-    loop {
-        if lim != NIL {
-            let done = funcall(c, i, if neg { s::lt } else { s::gt }, &[lim], std::ptr::null())?;
-            if done.truthy() { break; }
+fn num_step_generic(c: &mut Ctx, s: impl Rooted, from: Value, lim: impl Rooted, st: impl Rooted, b: Blk) -> RV {
+    // the counter parked first: `from` is a fresh value
+    c.park(1, |c, q| {
+        q.set(0, from);
+        let neg = lim.v(c) != NIL && funcall(c, st.v(c), s::lt, &[Value::fix(0)], std::ptr::null())?.truthy();
+        loop {
+            if lim.v(c) != NIL {
+                let done = funcall(c, q.get(0), if neg { s::lt } else { s::gt }, &[lim.v(c)], std::ptr::null())?;
+                if done.truthy() { break; }
+            }
+            yield1(c, b, q.get(0))?;
+            let n = funcall(c, q.get(0), s::plus, &[st.v(c)], std::ptr::null())?;
+            q.set(0, n);
         }
-        yield1(c, b, i)?;
-        i = funcall(c, i, s::plus, &[st], std::ptr::null())?;
-    }
-    Ok(s)
+        Ok(s.v(c))
+    })
 }
-cfn!(num_integer_p, |_c, _s, _a| Ok(FALSE));
-cfn!(num_zero_p, |c, s, _a| { let r = funcall(c, s, s::eq, &[Value::fix(0)], std::ptr::null())?; Ok(Value::bool(r.truthy())) });
-cfn!(num_nonzero_p, |c, s, _a| { let r = funcall(c, s, s::zero_p, &[], std::ptr::null())?; Ok(if r.truthy() { NIL } else { s }) });
-cfn!(num_positive_p, |c, s, a| if is_integer(s) { int_positive(c, s, a, Blk::NONE) } else { funcall(c, s, s::gt, &[Value::fix(0)], std::ptr::null()) });
-cfn!(num_negative_p, |c, s, a| if is_integer(s) { int_negative(c, s, a, Blk::NONE) } else { funcall(c, s, s::lt, &[Value::fix(0)], std::ptr::null()) });
-cfn!(num_abs, |c, s, _a| { let neg = funcall(c, s, s::lt, &[Value::fix(0)], std::ptr::null())?; if neg.truthy() { funcall(c, s, s::uminus, &[], std::ptr::null()) } else { Ok(s) } });
-cfn!(num_uplus, |c, s, _a| Ok(s));
+cfa!(num_integer_p, |_c, a, blk| Ok(FALSE));
+cfa!(num_zero_p, |c, a, blk| { let r = funcall(c, a.recv().v(c), s::eq, &[Value::fix(0)], std::ptr::null())?; Ok(Value::bool(r.truthy())) });
+cfa!(num_nonzero_p, |c, a, blk| { let r = funcall(c, a.recv().v(c), s::zero_p, &[], std::ptr::null())?; Ok(if r.truthy() { NIL } else { a.recv().v(c) }) });
+cfa!(num_positive_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_positive(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::gt, &[Value::fix(0)], std::ptr::null()) });
+cfa!(num_negative_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_negative(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null()) });
+cfa!(num_abs, |c, a, blk| { let neg = funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null())?; if neg.truthy() { funcall(c, a.recv().v(c), s::uminus, &[], std::ptr::null()) } else { Ok(a.recv().v(c)) } });
+cfa!(num_uplus, |c, a, blk| Ok(a.recv().v(c)));
 // num_clone: Numerics are immutable; freeze: false cannot be honoured
-cfn!(num_clone, |c, s, a| {
-    if let Some(h) = kw_arg(c, a) {
+cfa!(num_clone, |c, a, blk| {
+    if let Some(h) = kw_arg(c, &a.vals(c)) {
         if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("freeze"))? {
             if v != NIL && v != TRUE && v != FALSE { let i = class_path(c, real_class_of(c, v)); return arg_err(c, format!("unexpected value for freeze: {}", i)); }
-            if v == FALSE { return arg_err(c, format!("can't unfreeze {}", class_path(c, real_class_of(c, s)))); }
+            if v == FALSE { return arg_err(c, format!("can't unfreeze {}", class_path(c, real_class_of(c, a.recv().v(c))))); }
         }
     }
-    Ok(s)
+    Ok(a.recv().v(c))
 });
-cfn!(num_uminus, |c, s, _a| {
-    let r = funcall(c, Value::fix(0), s::coerce, &[s], std::ptr::null());
+cfa!(num_uminus, |c, a, blk| {
+    let r = funcall(c, Value::fix(0), s::coerce, &[a.recv().v(c)], std::ptr::null());
     match r { Ok(r) if is_array(r) => { let x = c.ary_get(r, 0); funcall(c, x, s::minus, &[c.ary_get(r, 1)], std::ptr::null()) }
-              _ => { c.esc = EscKind::None; let z = Value::fix(0); funcall(c, z, s::minus, &[s], std::ptr::null()) } }
+              _ => { c.esc = EscKind::None; let z = Value::fix(0); funcall(c, z, s::minus, &[a.recv().v(c)], std::ptr::null()) } }
 });
-cfn!(num_coerce, |c, s, a| {
-    if real_class_of(c, s) == real_class_of(c, a[0]) { return Ok(c.ary_new_from(&[a[0], s])); }
-    let x = rb_float(c, a[0])?; let y = rb_float(c, s)?;
+cfa!(num_coerce, |c, a, blk| {
+    if real_class_of(c, a.recv().v(c)) == real_class_of(c, a.arg(0).v(c)) { return Ok(c.ary_new_from(&[a.arg(0).v(c), a.recv().v(c)])); }
+    let x = rb_float(c, a.arg(0).v(c))?; let y = rb_float(c, a.recv().v(c))?;
     let x = c.float_new(x);
     Ok(pair_after_v(c, x, move |c| c.float_new(y)))
 });
-cfn!(num_floor, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_floor(c, f, a, Blk::NONE) });
-cfn!(num_ceil, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_ceil(c, f, a, Blk::NONE) });
-cfn!(num_round, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_round(c, f, a, Blk::NONE) });
-cfn!(num_truncate, |c, s, a| { let f = rb_float(c, s)?; let f = c.float_new(f); flo_truncate(c, f, a, Blk::NONE) });
-cfn!(num_div, |c, s, a| {
-    if a[0] == Value::fix(0) || funcall(c, Value::fix(0), s::eq, &[a[0]], std::ptr::null())?.truthy() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-    let q = funcall(c, s, s::div, &[a[0]], std::ptr::null())?;
+cfa!(num_floor, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_floor(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_ceil, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_ceil(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_round, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_round(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_truncate, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_truncate(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_div, |c, a, blk| {
+    if a.arg(0).v(c) == Value::fix(0) || funcall(c, Value::fix(0), s::eq, &[a.arg(0).v(c)], std::ptr::null())?.truthy() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
+    let q = funcall(c, a.recv().v(c), s::div, &[a.arg(0).v(c)], std::ptr::null())?;
     funcall(c, q, intern(b"floor"), &[], std::ptr::null())
 });
-cfn!(num_modulo, |c, s, a| {
-    let q = funcall(c, s, intern(b"div"), &[a[0]], std::ptr::null())?;
-    let m = funcall(c, a[0], s::mul, &[q], std::ptr::null())?;
-    funcall(c, s, s::minus, &[m], std::ptr::null())
+cfa!(num_modulo, |c, a, blk| {
+    let q = funcall(c, a.recv().v(c), intern(b"div"), &[a.arg(0).v(c)], std::ptr::null())?;
+    let m = funcall(c, a.arg(0).v(c), s::mul, &[q], std::ptr::null())?;
+    funcall(c, a.recv().v(c), s::minus, &[m], std::ptr::null())
 });
-cfn!(num_divmod, |c, s, a| {
-    let q = funcall(c, s, intern(b"div"), &[a[0]], std::ptr::null())?;
-    pair_after(c, q, move |c| funcall(c, s, s::modulo, &[a[0]], std::ptr::null()))
+cfa!(num_divmod, |c, a, blk| {
+    let q = funcall(c, a.recv().v(c), intern(b"div"), &[a.arg(0).v(c)], std::ptr::null())?;
+    pair_after(c, q, move |c| funcall(c, a.recv().v(c), s::modulo, &[a.arg(0).v(c)], std::ptr::null()))
 });
 /// [a, b()] with `a` in a slot while b is made: a park under feature precise; the default build's stack scan roots
 /// it, and its code is the plain pair (result_slot's local slot cost num_divmod +0.10 / +0.16 %).
@@ -1115,8 +1221,12 @@ pub fn pair_after_v(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> Value) ->
     c.ary_new_from(&[a, b])
 }
 fn cmp_zero(c: &mut Ctx, v: Value, op: Sym) -> Result<bool, Esc> {
-    if !respond_to(c, v, op, true) { return coerce_fail(c, v, Value::fix(0), true); }
-    Ok(funcall(c, v, op, &[Value::fix(0)], std::ptr::null())?.truthy())
+    // respond_to may collect
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if !respond_to(c, p.get(0), op, true) { return coerce_fail(c, p.get(0), Value::fix(0), true); }
+        Ok(funcall(c, p.get(0), op, &[Value::fix(0)], std::ptr::null())?.truthy())
+    })
 }
 fn neg_int_p(c: &mut Ctx, v: Value) -> Result<bool, Esc> {
     if is_integer(v) { return Ok(if v.is_fixnum() { v.as_fix() < 0 } else { c.big(v).neg }); }
@@ -1126,66 +1236,80 @@ fn pos_int_p(c: &mut Ctx, v: Value) -> Result<bool, Esc> {
     if is_integer(v) { return Ok(if v.is_fixnum() { v.as_fix() > 0 } else { !c.big(v).neg }); }
     cmp_zero(c, v, s::gt)
 }
-cfn!(num_remainder, |c, s, a| {
-    let (mut x, mut y) = (s, a[0]);
-    if !is_kind_of(c, y, c.vm().c_numeric.get()) && !is_numeric(y) {
-        if !(y.is_heap() && respond_to(c, y, s::coerce, true)) { return coerce_fail(c, x, y, false); }
-        let r = funcall(c, y, s::coerce, &[x], std::ptr::null())?;
-        if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
-        x = c.ary_get(r, 0); y = c.ary_get(r, 1);
-    }
-    let z = funcall(c, x, s::modulo, &[y], std::ptr::null())?;
-    let zz = funcall(c, z, s::eq, &[Value::fix(0)], std::ptr::null())?.truthy();
-    if !zz && ((neg_int_p(c, x)? && pos_int_p(c, y)?) || (pos_int_p(c, x)? && neg_int_p(c, y)?)) {
-        if is_float(y) && float_val(y).is_infinite() { return Ok(x); }
-        return funcall(c, z, s::minus, &[y], std::ptr::null());
-    }
-    let _ = (&mut x, &mut y);
-    Ok(z)
+cfa!(num_remainder, |c, a, blk| {
+    // 0 x, 1 y, 2 z
+    c.park(3, |c, p| {
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c));
+        if !is_kind_of(c, p.get(1), c.vm().c_numeric.get()) && !is_numeric(p.get(1)) {
+            if !(p.get(1).is_heap() && respond_to(c, p.get(1), s::coerce, true)) { return coerce_fail(c, p.get(0), p.get(1), false); }
+            let r = funcall(c, p.get(1), s::coerce, &[p.get(0)], std::ptr::null())?;
+            if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
+            p.set(0, c.ary_get(r, 0)); p.set(1, c.ary_get(r, 1));
+        }
+        let z = funcall(c, p.get(0), s::modulo, &[p.get(1)], std::ptr::null())?;
+        p.set(2, z);
+        let zz = funcall(c, p.get(2), s::eq, &[Value::fix(0)], std::ptr::null())?.truthy();
+        if !zz && ((neg_int_p(c, p.get(0))? && pos_int_p(c, p.get(1))?) || (pos_int_p(c, p.get(0))? && neg_int_p(c, p.get(1))?)) {
+            if is_float(p.get(1)) && float_val(p.get(1)).is_infinite() { return Ok(p.get(0)); }
+            return funcall(c, p.get(2), s::minus, &[p.get(1)], std::ptr::null());
+        }
+        Ok(p.get(2))
+    })
 });
-cfn!(num_fdiv, |c, s, a| { let x = to_f(c, s)?; let y = to_f(c, a[0])?; Ok(c.float_new(x / y)) });
-cfn!(num_quo, |c, s, a| {
-    if crate::builtins::complex::is_complex(c, s) { return funcall(c, s, s::div, &[a[0]], std::ptr::null()); }
-    if is_float(a[0]) { let x = to_f(c, s)?; return Ok(c.float_new(x / float_val(a[0]))); }
-    let r = if is_integer(s) { crate::builtins::rational::rat_raw(c, s, Value::fix(1)) }
-        else if crate::builtins::rational::is_rational(c, s) { s }
-        else if respond_to(c, s, intern(b"to_r"), true) {
-            let r = funcall(c, s, intern(b"to_r"), &[], std::ptr::null())?;
-            if !crate::builtins::rational::is_rational(c, r) { let cn = class_path(c, real_class_of(c, s)); return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_path(c, real_class_of(c, r)))); }
+cfa!(num_fdiv, |c, a, blk| { let x = to_f(c, a.recv().v(c))?; let y = to_f(c, a.arg(0).v(c))?; Ok(c.float_new(x / y)) });
+cfa!(num_quo, |c, a, blk| {
+    if crate::builtins::complex::is_complex(c, a.recv().v(c)) { return funcall(c, a.recv().v(c), s::div, &[a.arg(0).v(c)], std::ptr::null()); }
+    if is_float(a.arg(0).v(c)) { let x = to_f(c, a.recv().v(c))?; return Ok(c.float_new(x / float_val(a.arg(0).v(c)))); }
+    let r = if is_integer(a.recv().v(c)) { crate::builtins::rational::rat_raw(c, a.recv().v(c), Value::fix(1)) }
+        else if crate::builtins::rational::is_rational(c, a.recv().v(c)) { a.recv().v(c) }
+        else if respond_to(c, a.recv().v(c), intern(b"to_r"), true) {
+            let r = funcall(c, a.recv().v(c), intern(b"to_r"), &[], std::ptr::null())?;
+            if !crate::builtins::rational::is_rational(c, r) { let cn = class_path(c, real_class_of(c, a.recv().v(c))); return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_path(c, real_class_of(c, r)))); }
             r
-        } else { return type_err(c, format!("can't convert {} into Rational", class_path(c, real_class_of(c, s)))); };
-    funcall(c, r, s::div, &[a[0]], std::ptr::null())
+        } else { return type_err(c, format!("can't convert {} into Rational", class_path(c, real_class_of(c, a.recv().v(c))))); };
+    funcall(c, r, s::div, &[a.arg(0).v(c)], std::ptr::null())
 });
-cfn!(num_to_int, |c, s, _a| funcall(c, s, s::to_i, &[], std::ptr::null()));
-cfn!(num_numerator, |c, s, _a| { let r = funcall(c, s, intern(b"to_r"), &[], std::ptr::null())?; funcall(c, r, intern(b"numerator"), &[], std::ptr::null()) });
-cfn!(num_denominator, |c, s, _a| { let r = funcall(c, s, intern(b"to_r"), &[], std::ptr::null())?; funcall(c, r, intern(b"denominator"), &[], std::ptr::null()) });
+cfa!(num_to_int, |c, a, blk| funcall(c, a.recv().v(c), s::to_i, &[], std::ptr::null()));
+cfa!(num_numerator, |c, a, blk| { let r = funcall(c, a.recv().v(c), intern(b"to_r"), &[], std::ptr::null())?; funcall(c, r, intern(b"numerator"), &[], std::ptr::null()) });
+cfa!(num_denominator, |c, a, blk| { let r = funcall(c, a.recv().v(c), intern(b"to_r"), &[], std::ptr::null())?; funcall(c, r, intern(b"denominator"), &[], std::ptr::null()) });
 // num_sadded: Numerics have no singleton methods
-cfn!(num_sadded, |c, s, a| {
-    let mid = if a[0].is_sym() { a[0].as_sym() } else { return type_err(c, "can't define singleton") };
-    let k = singleton_class(c, s);
-    funcall(c, k, intern(b"remove_method"), &[a[0]], std::ptr::null())?;
-    type_err(c, format!("can't define singleton method \"{}\" for {}", crate::symbol::sym_str(mid), class_path(c, real_class_of(c, s))))
+cfa!(num_sadded, |c, a, blk| {
+    let mid = if a.arg(0).v(c).is_sym() { a.arg(0).v(c).as_sym() } else { return type_err(c, "can't define singleton") };
+    let k = singleton_class(c, a.recv().v(c));
+    funcall(c, k, intern(b"remove_method"), &[a.arg(0).v(c)], std::ptr::null())?;
+    type_err(c, format!("can't define singleton method \"{}\" for {}", crate::symbol::sym_str(mid), class_path(c, real_class_of(c, a.recv().v(c)))))
 });
-cfn!(num_real_p, |_c, _s, _a| Ok(TRUE));
-cfn!(num_finite_p, |_c, _s, _a| Ok(TRUE));
-cfn!(num_infinite_p, |_c, _s, _a| Ok(NIL));
-cfn!(num_eql, |c, s, a| {
-    if is_integer(s) { return int_eql(c, s, a, Blk::NONE); }
-    if real_class_of(c, s) != real_class_of(c, a[0]) { return Ok(FALSE); }
-    funcall(c, s, s::eq, &[a[0]], std::ptr::null())
+cfa!(num_real_p, |_c, a, blk| Ok(TRUE));
+cfa!(num_finite_p, |_c, a, blk| Ok(TRUE));
+cfa!(num_infinite_p, |_c, a, blk| Ok(NIL));
+cfa!(num_eql, |c, a, blk| {
+    if is_integer(a.recv().v(c)) { return int_eql(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
+    if real_class_of(c, a.recv().v(c)) != real_class_of(c, a.arg(0).v(c)) { return Ok(FALSE); }
+    funcall(c, a.recv().v(c), s::eq, &[a.arg(0).v(c)], std::ptr::null())
 });
-cfn!(num_i, |c, s, _a| funcall(c, c.vm().main_obj.get(), intern(b"Complex"), &[Value::fix(0), s], std::ptr::null()));
-cfn!(num_to_c, |c, s, _a| funcall(c, c.vm().main_obj.get(), intern(b"Complex"), &[s, Value::fix(0)], std::ptr::null()));
-cfn!(num_real, |c, s, _a| Ok(s));
-cfn!(num_imag, |_c, _s, _a| Ok(Value::fix(0)));
-cfn!(num_conj, |c, s, _a| Ok(s));
-cfn!(num_rect, |c, s, _a| Ok(c.ary_new_from(&[s, Value::fix(0)])));
-cfn!(num_arg, |c, s, _a| { let neg = funcall(c, s, s::lt, &[Value::fix(0)], std::ptr::null())?; Ok(if neg.truthy() { c.float_new(std::f64::consts::PI) } else { Value::fix(0) }) });
+cfa!(num_i, |c, a, blk| funcall(c, c.vm().main_obj.get(), intern(b"Complex"), &[Value::fix(0), a.recv().v(c)], std::ptr::null()));
+cfa!(num_to_c, |c, a, blk| funcall(c, c.vm().main_obj.get(), intern(b"Complex"), &[a.recv().v(c), Value::fix(0)], std::ptr::null()));
+cfa!(num_real, |c, a, blk| Ok(a.recv().v(c)));
+cfa!(num_imag, |_c, a, blk| Ok(Value::fix(0)));
+cfa!(num_conj, |c, a, blk| Ok(a.recv().v(c)));
+cfa!(num_rect, |c, a, blk| Ok(c.ary_new_from(&[a.recv().v(c), Value::fix(0)])));
+cfa!(num_arg, |c, a, blk| { let neg = funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null())?; Ok(if neg.truthy() { c.float_new(std::f64::consts::PI) } else { Value::fix(0) }) });
 
 /// Float constants that are not flonums: defined by builtins::init, which may allocate at boot.
 pub const FLOAT_CONSTS: [(&str, f64); 5] = [("INFINITY", f64::INFINITY), ("NAN", f64::NAN), ("EPSILON", f64::EPSILON), ("MAX", f64::MAX), ("MIN", f64::MIN_POSITIVE)];
 /// Defines the methods of Numeric `n`, Integer `k` and Float `f`.
 pub fn init(c: &mut Ctx, n: Value, k: Value, f: Value) {
+    cfa_pairs!(int_plus, int_minus, int_mul, int_div, int_mod, int_pow_m, int_uminus, int_not, int_and, int_or, int_xor, int_lshift, int_rshift,
+        int_aref, int_eq, int_eql, int_cmp, int_lt, int_le, int_gt, int_ge, int_abs, int_to_s, int_to_f, int_to_i, int_chr, int_ord, int_succ,
+        int_pred, int_zero, int_even, int_odd, int_positive, int_negative, int_divmod, int_idiv, int_fdiv, int_remainder, int_gcd, int_lcm,
+        int_round, int_floor, int_ceil, int_truncate, int_digits, int_bit_length, int_size, int_s_try_convert, int_hash, int_coerce, int_gcdlcm,
+        int_allbits, int_anybits, int_nobits, int_s_sqrt, int_ceildiv, int_integer_p, flo_plus, flo_minus, flo_mul, flo_div, flo_mod, flo_pow,
+        flo_uminus, flo_eq, flo_eql, flo_cmp, flo_lt, flo_le, flo_gt, flo_ge, flo_to_s, flo_to_i, flo_abs, flo_nan, flo_infinite, flo_finite,
+        flo_zero, flo_positive, flo_negative, flo_coerce, flo_hash, flo_round, flo_floor, flo_ceil, flo_truncate, flo_next_float, flo_prev_float,
+        num_integer_p, num_zero_p, num_nonzero_p, num_positive_p, num_negative_p, num_abs, num_uplus, num_clone, num_uminus, num_coerce, num_floor,
+        num_ceil, num_round, num_truncate, num_div, num_modulo, num_divmod, num_remainder, num_fdiv, num_quo, num_to_int, num_numerator,
+        num_denominator, num_sadded, num_real_p, num_finite_p, num_infinite_p, num_eql, num_i, num_to_c, num_real, num_imag, num_conj, num_rect,
+        num_arg, int_times, int_upto, int_downto, num_step, flo_divmod);
     define_cfunc(c, n, "step", num_step, -1);
     define_cfunc(c, n, "floor", num_floor, -1);
     define_cfunc(c, n, "ceil", num_ceil, -1);

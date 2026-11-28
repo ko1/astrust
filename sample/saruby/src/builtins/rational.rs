@@ -7,6 +7,7 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
+use crate::args::{Args, Rooted};
 use crate::bignum::*;
 use crate::builtins::complex::{cpx_parts, cpx_raw, is_complex};
 use crate::builtins::kernel::*;
@@ -17,6 +18,7 @@ use crate::symbol::{intern, s};
 use crate::object::*;
 use crate::value::*;
 use crate::vm::*;
+use crate::{cfa, cfa_pairs};
 use std::cmp::Ordering;
 
 pub struct RRational { pub num: Value, pub den: Value }
@@ -140,7 +142,7 @@ pub fn float_parts(c: &mut Ctx, f: f64) -> (Value, Value) {
     let mut n = BigInt::from_u64(m);
     if f < 0.0 { n = n.neg(); }
     if e >= 0 { (c.big_to_value(n.shl(e as usize)), Value::fix(1)) }
-    else { let nv = c.big_to_value(n); (nv, c.big_to_value(BigInt::from_i64(1).shl((-e) as usize))) }
+    else { let nv = c.big_to_value(n); c.park_low(1, |c, p| { p.set(0, nv); let d = c.big_to_value(BigInt::from_i64(1).shl((-e) as usize)); (p.get(0), d) }) }
 }
 pub fn float_to_r(c: &mut Ctx, f: f64) -> RV {
     if !f.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
@@ -167,8 +169,13 @@ pub fn ex_cmp(c: &mut Ctx, a: Value, b: Value) -> Ordering {
     if is_integer(a) && is_integer(b) { return icmp(c, a, b); }
     let ((an, ad), (bn, bd)) = (ep(c, a), ep(c, b));
     if let (Some(an), Some(ad), Some(bn), Some(bd)) = (fx(an), fx(ad), fx(bn), fx(bd)) { return (an * bd).cmp(&(bn * ad)); }
-    // x parked while y is made (a and b are the caller's)
-    c.park_low(1, |c, p| { p.set(0, imul(c, an, bd)); let y = imul(c, bn, ad); icmp(c, p.get(0), y) })
+    // the four parts and x parked while y is made (a and b are the caller's)
+    c.park_low(5, |c, p| {
+        p.set(1, an); p.set(2, ad); p.set(3, bn); p.set(4, bd);
+        p.set(0, imul(c, p.get(1), p.get(4)));
+        let y = imul(c, p.get(3), p.get(2));
+        icmp(c, p.get(0), y)
+    })
 }
 pub fn ex_floor(c: &mut Ctx, a: Value) -> Value { if is_integer(a) { a } else { let (n, d) = rat_parts(c, a); idiv(c, n, d) } }
 /// a mod m (m > 0 exact)
@@ -233,24 +240,21 @@ fn mul_parts(c: &mut Ctx, a: (Value, Value), b: (Value, Value)) -> Value {
     })
 }
 
-fn rat_plus(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if let Some(p) = exact_parts(c, o) { return Ok(add_parts(c, rat_parts(c, s), p, false)); }
-    if is_float(o) { return Ok(c.float_new(rat_to_f(c, s) + float_val(o))); }
-    coerce_bin(c, s, o, s::plus, false)
-}
-fn rat_minus(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if let Some(p) = exact_parts(c, o) { return Ok(add_parts(c, rat_parts(c, s), p, true)); }
-    if is_float(o) { return Ok(c.float_new(rat_to_f(c, s) - float_val(o))); }
-    coerce_bin(c, s, o, s::minus, false)
-}
-fn rat_mul(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if let Some(p) = exact_parts(c, o) { return Ok(mul_parts(c, rat_parts(c, s), p)); }
-    if is_float(o) { return Ok(c.float_new(rat_to_f(c, s) * float_val(o))); }
-    coerce_bin(c, s, o, s::mul, false)
-}
+cfa!(rat_plus, |c, a, blk| {
+    if let Some(p) = exact_parts(c, a.arg(0).v(c)) { return Ok(add_parts(c, rat_parts(c, a.recv().v(c)), p, false)); }
+    if is_float(a.arg(0).v(c)) { return Ok(c.float_new(rat_to_f(c, a.recv().v(c)) + float_val(a.arg(0).v(c)))); }
+    coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::plus, false)
+});
+cfa!(rat_minus, |c, a, blk| {
+    if let Some(p) = exact_parts(c, a.arg(0).v(c)) { return Ok(add_parts(c, rat_parts(c, a.recv().v(c)), p, true)); }
+    if is_float(a.arg(0).v(c)) { return Ok(c.float_new(rat_to_f(c, a.recv().v(c)) - float_val(a.arg(0).v(c)))); }
+    coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::minus, false)
+});
+cfa!(rat_mul, |c, a, blk| {
+    if let Some(p) = exact_parts(c, a.arg(0).v(c)) { return Ok(mul_parts(c, rat_parts(c, a.recv().v(c)), p)); }
+    if is_float(a.arg(0).v(c)) { return Ok(c.float_new(rat_to_f(c, a.recv().v(c)) * float_val(a.arg(0).v(c)))); }
+    coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::mul, false)
+});
 pub fn rat_div_v(c: &mut Ctx, s: Value, o: Value) -> RV {
     if let Some((n, d)) = exact_parts(c, o) {
         if iszero(n) { return zerodiv(c); }
@@ -259,58 +263,59 @@ pub fn rat_div_v(c: &mut Ctx, s: Value, o: Value) -> RV {
     if is_float(o) { return Ok(c.float_new(rat_to_f(c, s) / float_val(o))); }
     coerce_bin(c, s, o, s::div, false)
 }
-fn rat_div(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_div_v(c, s, a[0]) }
-fn rat_fdiv(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if exact_zero(c, o) { return Ok(c.float_new(rat_to_f(c, s) / 0.0)); }
-    let d = rat_div_v(c, s, o)?;
+cfa!(rat_div, |c, a, blk| rat_div_v(c, a.recv().v(c), a.arg(0).v(c)));
+cfa!(rat_fdiv, |c, a, blk| {
+    if exact_zero(c, a.arg(0).v(c)) { return Ok(c.float_new(rat_to_f(c, a.recv().v(c)) / 0.0)); }
+    let d = rat_div_v(c, a.recv().v(c), a.arg(0).v(c))?;
     if is_rational(c, d) { return Ok(c.float_new(rat_to_f(c, d))); }
     if is_float(d) { return Ok(d); }
     funcall(c, d, s::to_f, &[], std::ptr::null())
-}
-fn rat_uminus(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (n, d) = rat_parts(c, s); let n = ineg(c, n); Ok(rat_raw(c, n, d)) }
-fn rat_abs(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (n, d) = rat_parts(c, s); Ok(if isneg(c, n) { let n = ineg(c, n); rat_raw(c, n, d) } else { s }) }
+});
+cfa!(rat_uminus, |c, a, blk| { let n = rat_parts(c, a.recv().v(c)).0; let n = ineg(c, n); let d = rat_parts(c, a.recv().v(c)).1; Ok(rat_raw(c, n, d)) });
+cfa!(rat_abs, |c, a, blk| { let n = rat_parts(c, a.recv().v(c)).0; Ok(if isneg(c, n) { let n = ineg(c, n); let d = rat_parts(c, a.recv().v(c)).1; rat_raw(c, n, d) } else { a.recv().v(c) }) });
 
-fn rat_pow(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut o = a[0];
-    if exact_zero(c, o) { return Ok(rat_raw(c, Value::fix(1), Value::fix(1))); }
-    if is_rational(c, o) && rat_parts(c, o).1 == Value::fix(1) { o = rat_parts(c, o).0; }
-    let (n, d) = rat_parts(c, s);
+cfa!(rat_pow, |c, a, blk| {
+    let slf = a.recv();
+    // the exponent, an Integer when it is a Rational with denominator 1; read at each use
+    let oe = |c: &Ctx| { let o = a.arg(0).read(c); if is_rational(c, o.v()) && rat_parts(c, o.v()).1 == Value::fix(1) { rat_parts(c, o.v()).0 } else { o.v() } };
+    if exact_zero(c, a.arg(0).v(c)) { return Ok(rat_raw(c, Value::fix(1), Value::fix(1))); }
+    let (n, d) = rat_parts(c, slf.v(c));
     // 0**n and 1**n of an exact n
-    if d == Value::fix(1) && (is_integer(o) || is_rational(c, o)) {
+    if d == Value::fix(1) && (is_integer(oe(c)) || is_rational(c, oe(c))) {
         if n == Value::fix(1) { return Ok(rat_raw(c, Value::fix(1), Value::fix(1))); }
-        if n == Value::fix(-1) && is_integer(o) { let x = Value::fix(if iodd(c, o) { -1 } else { 1 }); return Ok(rat_raw(c, x, Value::fix(1))); }
+        if n == Value::fix(-1) && is_integer(oe(c)) { let x = Value::fix(if iodd(c, oe(c)) { -1 } else { 1 }); return Ok(rat_raw(c, x, Value::fix(1))); }
         if iszero(n) {
-            let neg = if is_integer(o) { isneg(c, o) } else { isneg(c, rat_parts(c, o).0) };
+            let neg = if is_integer(oe(c)) { isneg(c, oe(c)) } else { isneg(c, rat_parts(c, oe(c)).0) };
             if neg { return zerodiv(c); }
             return Ok(rat_raw(c, Value::fix(0), Value::fix(1)));
         }
     }
-    if is_integer(o) {
-        if !o.is_fixnum() { return arg_err(c, "exponent is too large"); }
-        let e = o.as_fix();
+    if is_integer(oe(c)) {
+        if !oe(c).is_fixnum() { return arg_err(c, "exponent is too large"); }
+        let e = oe(c).as_fix();
         let ea = e.unsigned_abs();
         let bits = (c.to_big(n).bit_length().max(c.to_big(d).bit_length()) as u64).saturating_mul(ea);
         if bits > 1u64 << 34 { return arg_err(c, "exponent is too large"); }
-        let (b0, b1) = if e > 0 { (n, d) } else { (d, n) };
-        // the numerator parked while the denominator (and their negations) are made
+        // the numerator parked while the denominator (and their negations) are made; both read from the receiver
         return Ok(c.park_low(2, |c, p| {
-            p.set(0, ipow(c, b0, ea));
-            p.set(1, ipow(c, b1, ea));
+            let (n, d) = rat_parts(c, slf.v(c));
+            p.set(0, ipow(c, if e > 0 { n } else { d }, ea));
+            let (n, d) = rat_parts(c, slf.v(c));
+            p.set(1, ipow(c, if e > 0 { d } else { n }, ea));
             if isneg(c, p.get(1)) { p.set(0, ineg(c, p.get(0))); p.set(1, ineg(c, p.get(1))); }
             rat_raw(c, p.get(0), p.get(1))
         }));
     }
-    if is_float(o) || is_rational(c, o) {
+    if is_float(oe(c)) || is_rational(c, oe(c)) {
         // the first Float parked while the second is made (a Float may be a heap object)
         return c.park(1, |c, p| {
-            p.set(0, c.float_new(rat_to_f(c, s)));
-            let y = if is_rational(c, o) { c.float_new(rat_to_f(c, o)) } else { o };
+            p.set(0, c.float_new(rat_to_f(c, slf.v(c))));
+            let y = if is_rational(c, oe(c)) { c.float_new(rat_to_f(c, oe(c))) } else { oe(c) };
             funcall(c, p.get(0), s::pow, &[y], std::ptr::null())
         });
     }
-    coerce_bin(c, s, o, s::pow, false)
-}
+    coerce_bin(c, slf.v(c), oe(c), s::pow, false)
+});
 
 pub fn rat_cmp_v(c: &mut Ctx, s: Value, o: Value) -> RV {
     // ex_cmp: i128 for Fixnum parts, else the first product parked while the second is made
@@ -319,43 +324,48 @@ pub fn rat_cmp_v(c: &mut Ctx, s: Value, o: Value) -> RV {
         let (x, y) = (rat_to_f(c, s), float_val(o));
         return Ok(match x.partial_cmp(&y) { Some(ord) => Value::fix(ord as i64), None => NIL });
     }
-    if o.is_heap() && respond_to(c, o, s::coerce, true) && !is_string(o) {
-        // rb_num_coerce_cmp: an exception in #coerce goes through
-        let r = funcall(c, o, s::coerce, &[s], std::ptr::null())?;
-        if r == NIL { return Ok(NIL); }
-        if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
-        let (x, y) = (c.ary(r)[0], c.ary(r)[1]);
-        return funcall(c, x, s::cmp, &[y], std::ptr::null());
+    if o.is_heap() {
+        // respond_to may collect: s and o parked
+        return c.park(2, |c, p| {
+            p.set(0, s); p.set(1, o);
+            if respond_to(c, p.get(1), s::coerce, true) && !is_string(p.get(1)) {
+                // rb_num_coerce_cmp: an exception in #coerce goes through
+                let r = funcall(c, p.get(1), s::coerce, &[p.get(0)], std::ptr::null())?;
+                if r == NIL { return Ok(NIL); }
+                if !is_array(r) || c.ary_len(r) != 2 { return type_err(c, "coerce must return [x, y]"); }
+                let (x, y) = (c.ary(r)[0], c.ary(r)[1]);
+                return funcall(c, x, s::cmp, &[y], std::ptr::null());
+            }
+            Ok(NIL)
+        });
     }
     Ok(NIL)
 }
-fn rat_cmp(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_cmp_v(c, s, a[0]) }
-fn rat_eq(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    let (n, d) = rat_parts(c, s);
-    if is_integer(o) { return Ok(Value::bool(d == Value::fix(1) && icmp(c, n, o) == Ordering::Equal)); }
-    if is_rational(c, o) { let (on, od) = rat_parts(c, o); return Ok(Value::bool(icmp(c, n, on).is_eq() && icmp(c, d, od).is_eq())); }
-    if is_float(o) { return Ok(Value::bool(rat_to_f(c, s) == float_val(o))); }
-    let r = funcall(c, o, s::eq, &[s], std::ptr::null())?;
+cfa!(rat_cmp, |c, a, blk| rat_cmp_v(c, a.recv().v(c), a.arg(0).v(c)));
+cfa!(rat_eq, |c, a, blk| {
+    let (n, d) = rat_parts(c, a.recv().v(c));
+    if is_integer(a.arg(0).v(c)) { return Ok(Value::bool(d == Value::fix(1) && icmp(c, n, a.arg(0).v(c)) == Ordering::Equal)); }
+    if is_rational(c, a.arg(0).v(c)) { let (on, od) = rat_parts(c, a.arg(0).v(c)); return Ok(Value::bool(icmp(c, n, on).is_eq() && icmp(c, d, od).is_eq())); }
+    if is_float(a.arg(0).v(c)) { return Ok(Value::bool(rat_to_f(c, a.recv().v(c)) == float_val(a.arg(0).v(c)))); }
+    let r = funcall(c, a.arg(0).v(c), s::eq, &[a.recv().v(c)], std::ptr::null())?;
     Ok(Value::bool(r.truthy()))
-}
-fn rat_coerce(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if is_integer(o) { let r = rat_raw(c, o, Value::fix(1)); return Ok(c.ary_new_from(&[r, s])); }
-    if is_float(o) { let f = c.float_new(rat_to_f(c, s)); return Ok(c.ary_new_from(&[o, f])); }
-    if is_rational(c, o) { return Ok(c.ary_new_from(&[o, s])); }
-    if is_complex(c, o) {
-        let (re, im) = cpx_parts(c, o);
+});
+cfa!(rat_coerce, |c, a, blk| {
+    if is_integer(a.arg(0).v(c)) { let r = rat_raw(c, a.arg(0).v(c), Value::fix(1)); return Ok(c.ary_new_from(&[r, a.recv().v(c)])); }
+    if is_float(a.arg(0).v(c)) { let f = c.float_new(rat_to_f(c, a.recv().v(c))); return Ok(c.ary_new_from(&[a.arg(0).v(c), f])); }
+    if is_rational(c, a.arg(0).v(c)) { return Ok(c.ary_new_from(&[a.arg(0).v(c), a.recv().v(c)])); }
+    if is_complex(c, a.arg(0).v(c)) {
+        let (re, im) = cpx_parts(c, a.arg(0).v(c));
         if exact_zero(c, im) {
             let r = if is_integer(re) { rat_raw(c, re, Value::fix(1)) } else { re };
-            if is_rational(c, r) { return Ok(c.ary_new_from(&[r, s])); }
+            if is_rational(c, r) { return Ok(c.ary_new_from(&[r, a.recv().v(c)])); }
         }
-        let x = cpx_raw(c, s, Value::fix(0));
-        return Ok(c.ary_new_from(&[o, x]));
+        let x = cpx_raw(c, a.recv().v(c), Value::fix(0));
+        return Ok(c.ary_new_from(&[a.arg(0).v(c), x]));
     }
-    let cn = crate::vm::class_path(c, real_class_of(c, o));
+    let cn = crate::vm::class_path(c, real_class_of(c, a.arg(0).v(c)));
     type_err(c, format!("{} can't be coerced into Rational", cn))
-}
+});
 
 // ---- rounding -------------------------------------------------------------------------------
 
@@ -398,33 +408,36 @@ fn r_round(c: &mut Ctx, n: Value, d: Value, half: u8) -> Value {
 fn r_by_mode(c: &mut Ctx, mode: u8, half: u8, n: Value, d: Value) -> Value {
     match mode { b'f' => r_floor(c, n, d), b'c' => r_ceil(c, n, d), b't' => r_trunc(c, n, d), _ => r_round(c, n, d, half) }
 }
-fn rat_round_common(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
-    let half = if mode == b'r' { round_half_mode(c, a)? } else { 0 };
-    let (pos, _) = if mode == b'r' { kw_split(c, a) } else { (a, None) };
-    if pos.len() > 1 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..1)", pos.len())); }
-    let (n, d) = rat_parts(c, s);
-    if pos.is_empty() { return Ok(r_by_mode(c, mode, half, n, d)); }
-    let nd = pos[0];
-    if !is_integer(nd) { return type_err(c, "not an integer"); }
-    let nd = match if nd.is_fixnum() { Some(nd.as_fix()) } else { c.to_big(nd).to_i64() } { Some(k) => k, None => return arg_err(c, "exponent is too large") };
+fn rat_round_common(c: &mut Ctx, a: Args, mode: u8) -> RV {
+    let slf = a.recv();
+    let half = if mode == b'r' { round_half_mode(c, &a.vals(c))? } else { 0 };
+    let npos = a.len() - (mode == b'r' && kw_arg(c, &a.vals(c)).is_some()) as usize;
+    if npos > 1 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..1)", npos)); }
+    let (n, d) = rat_parts(c, slf.v(c));
+    if npos == 0 { return Ok(r_by_mode(c, mode, half, n, d)); }
+    if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
+    let nd = a.arg(0).read(c);
+    let nd = match if nd.v().is_fixnum() { Some(nd.v().as_fix()) } else { c.to_big(nd.v()).to_i64() } { Some(k) => k, None => return arg_err(c, "exponent is too large") };
     if nd.unsigned_abs().saturating_mul(4) > 1u64 << 34 { return arg_err(c, "exponent is too large"); }
-    Ok(rat_round_nd(c, s, nd, mode, half))
+    Ok(rat_round_nd(c, slf.v(c), nd, mode, half))
 }
 /// round/floor/ceil/truncate (mode r/f/c/t) of a Rational to k decimal digits
 // slots: 10^|k|, the scaled Rational, the rounded Integer (s is the caller's)
 pub fn rat_round_nd(c: &mut Ctx, s: Value, k: i64, mode: u8, half: u8) -> Value {
-    // Fixnum scale and scaled parts: the scaled Rational's parts are immediates, nothing to park
-    if k >= 1 {
-        if let Some(p) = u32::try_from(k).ok().and_then(|k| 10i64.checked_pow(k)).filter(|&p| Value::fixable(p)) {
-            let (n, d) = rat_parts(c, s);
-            let sc = mul_parts(c, (n, d), (Value::fix(p), Value::fix(1)));
-            let (sn, sd) = rat_parts(c, sc);
-            if sn.is_fixnum() && sd.is_fixnum() { let r = r_by_mode(c, mode, half, sn, sd); return rat_new(c, r, Value::fix(p)); }
+    // 0 10^|k|, 1 the scaled Rational, 2 the rounded Integer, 3 s: parked first, the fast path allocates too
+    c.park_low(4, |c, q| {
+        q.set(3, s);
+        // Fixnum scale and scaled parts: the scaled Rational's parts are immediates
+        if k >= 1 {
+            if let Some(p) = u32::try_from(k).ok().and_then(|k| 10i64.checked_pow(k)).filter(|&p| Value::fixable(p)) {
+                let (n, d) = rat_parts(c, q.get(3));
+                let sc = mul_parts(c, (n, d), (Value::fix(p), Value::fix(1)));
+                let (sn, sd) = rat_parts(c, sc);
+                if sn.is_fixnum() && sd.is_fixnum() { let r = r_by_mode(c, mode, half, sn, sd); return rat_new(c, r, Value::fix(p)); }
+            }
         }
-    }
-    c.park_low(3, |c, q| {
         q.set(0, ipow(c, Value::fix(10), k.unsigned_abs()));
-        let (n, d) = rat_parts(c, s);
+        let (n, d) = rat_parts(c, q.get(3));
         let p = q.get(0);
         q.set(1, if k >= 0 { mul_parts(c, (n, d), (p, Value::fix(1))) } else { mul_parts(c, (n, d), (Value::fix(1), p)) });
         let (sn, sd) = rat_parts(c, q.get(1));
@@ -434,94 +447,110 @@ pub fn rat_round_nd(c: &mut Ctx, s: Value, k: i64, mode: u8, half: u8) -> Value 
         res
     })
 }
-fn rat_floor(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b'f') }
-fn rat_ceil(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b'c') }
-fn rat_truncate(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b't') }
-fn rat_round(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { rat_round_common(c, s, a, b'r') }
+cfa!(rat_floor, |c, a, blk| rat_round_common(c, a, b'f'));
+cfa!(rat_ceil, |c, a, blk| rat_round_common(c, a, b'c'));
+cfa!(rat_truncate, |c, a, blk| rat_round_common(c, a, b't'));
+cfa!(rat_round, |c, a, blk| rat_round_common(c, a, b'r'));
 
 // ---- conversions ----------------------------------------------------------------------------
 
-fn rat_to_s(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (n, d) = rat_parts(c, s);
+cfa!(rat_to_s, |c, a, blk| {
+    let (n, d) = rat_parts(c, a.recv().v(c));
     let t = format!("{}/{}", istr(c, n), istr(c, d));
     Ok(c.str_new_enc(t.as_bytes(), crate::object::ENC_ASCII))
-}
-fn rat_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (n, d) = rat_parts(c, s);
+});
+cfa!(rat_inspect, |c, a, blk| {
+    let (n, d) = rat_parts(c, a.recv().v(c));
     let t = format!("({}/{})", istr(c, n), istr(c, d));
     Ok(c.str_new_enc(t.as_bytes(), crate::object::ENC_ASCII))
-}
-fn rat_to_f_m(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.float_new(rat_to_f(c, s))) }
-fn rat_to_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (n, d) = rat_parts(c, s); Ok(r_trunc(c, n, d)) }
-fn rat_to_r(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(s) }
-fn rat_num(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rat_parts(c, s).0) }
-fn rat_den(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rat_parts(c, s).1) }
-fn rat_pos_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let n = rat_parts(c, s).0; Ok(Value::bool(!isneg(c, n) && !iszero(n))) }
-fn rat_neg_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(isneg(c, rat_parts(c, s).0))) }
-fn rat_hash(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (n, d) = rat_parts(c, s);
-    let h = crate::astrust::hash_merge(crate::hash::key_hash(c, n)?, crate::hash::key_hash(c, d)? ^ 0x5241);
+});
+cfa!(rat_to_f_m, |c, a, blk| Ok(c.float_new(rat_to_f(c, a.recv().v(c)))));
+cfa!(rat_to_i, |c, a, blk| { let (n, d) = rat_parts(c, a.recv().v(c)); Ok(r_trunc(c, n, d)) });
+cfa!(rat_to_r, |c, a, blk| Ok(a.recv().v(c)));
+cfa!(rat_num, |c, a, blk| Ok(rat_parts(c, a.recv().v(c)).0));
+cfa!(rat_den, |c, a, blk| Ok(rat_parts(c, a.recv().v(c)).1));
+cfa!(rat_pos_p, |c, a, blk| { let n = rat_parts(c, a.recv().v(c)).0; Ok(Value::bool(!isneg(c, n) && !iszero(n))) });
+cfa!(rat_neg_p, |c, a, blk| Ok(Value::bool(isneg(c, rat_parts(c, a.recv().v(c)).0))));
+cfa!(rat_hash, |c, a, blk| {
+    let n = rat_parts(c, a.recv().v(c)).0;
+    let hn = crate::hash::key_hash(c, n)?;
+    let d = rat_parts(c, a.recv().v(c)).1;
+    let h = crate::astrust::hash_merge(hn, crate::hash::key_hash(c, d)? ^ 0x5241);
     Ok(Value::fix((h >> 2) as i64))
-}
+});
 
 /// Simplest rational within [a, b] (a <= b), both as (num, den) with positive den.
 fn simplest_between(c: &mut Ctx, a: (Value, Value), b: (Value, Value)) -> (Value, Value) {
-    let (mut a, mut b) = (a, b);
-    let (mut p0, mut p1, mut q0, mut q1) = (Value::fix(0), Value::fix(1), Value::fix(1), Value::fix(0));
-    let one = Value::fix(1);
-    let cc;
-    loop {
-        let ce = r_ceil(c, a.0, a.1);
-        // ce < b ?
-        let x = imul(c, ce, b.1);
-        if icmp(c, x, b.0) == Ordering::Less { cc = ce; break; }
-        let k = isub(c, ce, one);
-        let t = imul(c, k, p1); let p2 = iadd(c, t, p0);
-        let t = imul(c, k, q1); let q2 = iadd(c, t, q0);
-        // t = 1/(b - k); b = 1/(a - k); a = t
-        let t = imul(c, k, b.1); let bk = (isub(c, b.0, t), b.1);
-        let t = imul(c, k, a.1); let ak = (isub(c, a.0, t), a.1);
-        let t = (bk.1, bk.0);
-        b = (ak.1, ak.0);
-        a = t;
-        p0 = p1; q0 = q1; p1 = p2; q1 = q2;
-    }
-    let t = imul(c, cc, p1); let p = iadd(c, t, p0);
-    let t = imul(c, cc, q1); let q = iadd(c, t, q0);
-    (p, q)
+    // 0 a.0, 1 a.1, 2 b.0, 3 b.1, 4 p0, 5 p1, 6 q0, 7 q1, 8 ceil, 9 k, 10 p2, 11 q2, 12 b - k, 13 a - k
+    c.park_low(14, |c, p| {
+        p.set(0, a.0); p.set(1, a.1); p.set(2, b.0); p.set(3, b.1);
+        p.set(4, Value::fix(0)); p.set(5, Value::fix(1)); p.set(6, Value::fix(1)); p.set(7, Value::fix(0));
+        let one = Value::fix(1);
+        loop {
+            let ce = r_ceil(c, p.get(0), p.get(1));
+            p.set(8, ce);
+            // ce < b ?
+            let x = imul(c, p.get(8), p.get(3));
+            if icmp(c, x, p.get(2)) == Ordering::Less { break; }
+            let k = isub(c, p.get(8), one);
+            p.set(9, k);
+            let t = imul(c, p.get(9), p.get(5)); let p2 = iadd(c, t, p.get(4)); p.set(10, p2);
+            let t = imul(c, p.get(9), p.get(7)); let q2 = iadd(c, t, p.get(6)); p.set(11, q2);
+            // t = 1/(b - k); b = 1/(a - k); a = t
+            let t = imul(c, p.get(9), p.get(3)); let bk = isub(c, p.get(2), t); p.set(12, bk);
+            let t = imul(c, p.get(9), p.get(1)); let ak = isub(c, p.get(0), t); p.set(13, ak);
+            let (na0, na1, nb0, nb1) = (p.get(3), p.get(12), p.get(1), p.get(13));
+            p.set(0, na0); p.set(1, na1); p.set(2, nb0); p.set(3, nb1);
+            p.set(4, p.get(5)); p.set(6, p.get(7)); p.set(5, p.get(10)); p.set(7, p.get(11));
+        }
+        let t = imul(c, p.get(8), p.get(5)); let pn = iadd(c, t, p.get(4)); p.set(10, pn);
+        let t = imul(c, p.get(8), p.get(7)); let qn = iadd(c, t, p.get(6));
+        (p.get(10), qn)
+    })
 }
 fn norm_pair(c: &mut Ctx, n: Value, d: Value) -> (Value, Value) { let r = rat_new(c, n, d); rat_parts(c, r) }
 fn to_exact_pair(c: &mut Ctx, v: Value) -> Result<(Value, Value), Esc> {
     if let Some(p) = exact_parts(c, v) { return Ok(p); }
     if is_float(v) { let f = float_val(v); if !f.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); } return Ok(float_parts(c, f)); }
-    let r = funcall(c, v, intern(b"to_r"), &[], std::ptr::null())?;
-    match exact_parts(c, r) { Some(p) => Ok(p), None => type_err(c, format!("can't convert {} into Rational", class_name_for_err(c, v))) }
+    // v parked: the message names it after to_r ran
+    c.park(1, |c, q| {
+        q.set(0, v);
+        let r = funcall(c, q.get(0), intern(b"to_r"), &[], std::ptr::null())?;
+        match exact_parts(c, r) { Some(p) => Ok(p), None => type_err(c, format!("can't convert {} into Rational", class_name_for_err(c, q.get(0)))) }
+    })
 }
 fn rationalize_with(c: &mut Ctx, x: (Value, Value), e: Value) -> RV {
-    let e = to_exact_pair(c, e)?;
-    let e = (iabs(c, e.0), e.1);
-    let neg = isneg(c, x.0);
-    let xa = (iabs(c, x.0), x.1);
-    let (t1, t2) = (imul(c, xa.0, e.1), imul(c, e.0, xa.1));
-    let den = imul(c, xa.1, e.1);
-    let lo = isub(c, t1, t2); let a = norm_pair(c, lo, den);
-    let hi = iadd(c, t1, t2); let b = norm_pair(c, hi, den);
-    if icmp(c, a.0, b.0).is_eq() && icmp(c, a.1, b.1).is_eq() { return Ok(rat_new(c, x.0, x.1)); }
-    let (p, q) = simplest_between(c, a, b);
-    let p = if neg { ineg(c, p) } else { p };
-    Ok(rat_new(c, p, q))
+    // 0 x.0, 1 x.1, 2 e.0, 3 e.1, 4 |x|.0, 5 t1, 6 t2, 7 den, 8 a.0, 9 a.1, 10 b.0, 11 b.1, 12 q
+    c.park(13, |c, p| {
+        p.set(0, x.0); p.set(1, x.1);
+        let ep = to_exact_pair(c, e)?;
+        p.set(2, ep.0); p.set(3, ep.1);
+        let ea = iabs(c, p.get(2)); p.set(2, ea);
+        let neg = isneg(c, p.get(0));
+        let xa = iabs(c, p.get(0)); p.set(4, xa);
+        let t1 = imul(c, p.get(4), p.get(3)); p.set(5, t1);
+        let t2 = imul(c, p.get(2), p.get(1)); p.set(6, t2);
+        let den = imul(c, p.get(1), p.get(3)); p.set(7, den);
+        let lo = isub(c, p.get(5), p.get(6)); let a = norm_pair(c, lo, p.get(7)); p.set(8, a.0); p.set(9, a.1);
+        let hi = iadd(c, p.get(5), p.get(6)); let b = norm_pair(c, hi, p.get(7)); p.set(10, b.0); p.set(11, b.1);
+        if icmp(c, p.get(8), p.get(10)).is_eq() && icmp(c, p.get(9), p.get(11)).is_eq() { return Ok(rat_new(c, p.get(0), p.get(1))); }
+        let (pp, q) = simplest_between(c, (p.get(8), p.get(9)), (p.get(10), p.get(11)));
+        p.set(12, q);
+        let pp = if neg { ineg(c, pp) } else { pp };
+        Ok(rat_new(c, pp, p.get(12)))
+    })
 }
-fn rat_rationalize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if a.is_empty() { return Ok(s); }
-    rationalize_with(c, rat_parts(c, s), a[0])
-}
-fn flo_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { float_to_r(c, float_val(s)) }
-fn flo_rationalize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let f = float_val(s);
+cfa!(rat_rationalize, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    if a.is_empty() { return Ok(a.recv().v(c)); }
+    rationalize_with(c, rat_parts(c, a.recv().v(c)), a.arg(0).v(c))
+});
+cfa!(flo_to_r, |c, a, blk| float_to_r(c, float_val(a.recv().v(c))));
+cfa!(flo_rationalize, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let f = float_val(a.recv().v(c));
     if !f.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
-    if !a.is_empty() { let p = float_parts(c, f); return rationalize_with(c, p, a[0]); }
+    if !a.is_empty() { let p = float_parts(c, f); return rationalize_with(c, p, a.arg(0).v(c)); }
     if f == 0.0 { return Ok(rat_raw(c, Value::fix(0), Value::fix(1))); }
     // f = m * 2^e with a 53-bit mantissa
     let (fr, ex) = frexp(f.abs());
@@ -532,13 +561,18 @@ fn flo_rationalize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         let n = c.big_to_value(b);
         return Ok(rat_raw(c, n, Value::fix(1)));
     }
-    let den = c.big_to_value(BigInt::from_i64(1).shl((1 - e) as usize));
-    let a2 = norm_pair(c, Value::fix(2 * m - 1), den);
-    let b2 = norm_pair(c, Value::fix(2 * m + 1), den);
-    let (p, q) = simplest_between(c, a2, b2);
-    let p = if f < 0.0 { ineg(c, p) } else { p };
-    Ok(rat_new(c, p, q))
-}
+    // 0 den, 1 a.0, 2 a.1, 3 b.0, 4 b.1
+    c.park(5, |c, p| {
+        let den = c.big_to_value(BigInt::from_i64(1).shl((1 - e) as usize));
+        p.set(0, den);
+        let a2 = norm_pair(c, Value::fix(2 * m - 1), p.get(0)); p.set(1, a2.0); p.set(2, a2.1);
+        let b2 = norm_pair(c, Value::fix(2 * m + 1), p.get(0)); p.set(3, b2.0); p.set(4, b2.1);
+        let (pp, q) = simplest_between(c, (p.get(1), p.get(2)), (p.get(3), p.get(4)));
+        p.set(0, q);
+        let pp = if f < 0.0 { ineg(c, pp) } else { pp };
+        Ok(rat_new(c, pp, p.get(0)))
+    })
+});
 pub fn frexp(f: f64) -> (f64, i64) {
     if f == 0.0 || !f.is_finite() { return (f, 0); }
     let bits = f.to_bits();
@@ -547,16 +581,16 @@ pub fn frexp(f: f64) -> (f64, i64) {
     let m = f64::from_bits((bits & !(0x7ffu64 << 52)) | (1022u64 << 52));
     (m, exp - 1022)
 }
-fn flo_numerator(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let f = float_val(s);
-    if f.is_nan() || f.is_infinite() { return Ok(s); }
+cfa!(flo_numerator, |c, a, blk| {
+    let f = float_val(a.recv().v(c));
+    if f.is_nan() || f.is_infinite() { return Ok(a.recv().v(c)); }
     let r = float_to_r(c, f)?; Ok(rat_parts(c, r).0)
-}
-fn flo_denominator(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let f = float_val(s);
+});
+cfa!(flo_denominator, |c, a, blk| {
+    let f = float_val(a.recv().v(c));
     if !f.is_finite() { return Ok(Value::fix(1)); }
     let r = float_to_r(c, f)?; Ok(rat_parts(c, r).1)
-}
+});
 
 // ---- parsing --------------------------------------------------------------------------------
 
@@ -640,17 +674,17 @@ pub fn parse_rational(c: &mut Ctx, b: &[u8], strict: bool, raise: bool) -> Resul
         den = den.mul(&pow10(c, -e)?);
     }
     if neg { num = num.neg(); }
-    let n = c.big_to_value(num); let d = c.big_to_value(den);
-    Ok(Some(rat_new(c, n, d)))
+    let n = c.big_to_value(num);
+    Ok(Some(c.park_low(1, |c, p| { p.set(0, n); let d = c.big_to_value(den); rat_new(c, p.get(0), d) })))
 }
-fn str_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let b = c.str_bytes(s).to_vec();
+cfa!(str_to_r, |c, a, blk| {
+    let b = c.str_bytes(a.recv().v(c)).to_vec();
     match parse_rational(c, &b, false, true)? {
         None => Ok(rat_raw(c, Value::fix(0), Value::fix(1))),
         Some(v) if is_float(v) => { if float_val(v).is_infinite() { return err(c, c.vm().c_float_domain_error.get(), "Infinity"); } Ok(v) }
         Some(v) => Ok(v),
     }
-}
+});
 
 // ---- Kernel#Rational ------------------------------------------------------------------------
 
@@ -674,61 +708,78 @@ fn conv_arg(c: &mut Ctx, v: Value, raise: bool) -> Result<Option<Value>, Esc> {
         };
     }
     if !is_kind_of(c, v, c.vm().c_numeric.get()) && v.is_heap() {
-        if respond_to(c, v, intern(b"to_r"), true) {
-            // exception: false also swallows what #to_r raises (rb_protect)
-            let r = match funcall(c, v, intern(b"to_r"), &[], std::ptr::null()) {
-                Err(_) if !raise && c.esc == EscKind::Raise => { c.esc = EscKind::None; return Ok(None); }
-                r => r?,
-            };
-            if is_rational(c, r) { return Ok(Some(r)); }
-            let cn = class_name_for_err(c, v);
-            return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
-        }
-        if respond_to(c, v, s::to_int, true) {
-            // rb_check_to_int: an exception from to_int means "not an Integer"
-            match funcall(c, v, s::to_int, &[], std::ptr::null()) {
-                Ok(r) if is_integer(r) => return Ok(Some(r)),
-                Ok(_) => {}
-                Err(_) => { c.esc = EscKind::None; }
+        // v parked: respond_to / to_r / to_int may collect, and the message names v
+        return c.park(1, |c, q| {
+            q.set(0, v);
+            if respond_to(c, q.get(0), intern(b"to_r"), true) {
+                // exception: false also swallows what #to_r raises (rb_protect)
+                let r = match funcall(c, q.get(0), intern(b"to_r"), &[], std::ptr::null()) {
+                    Err(_) if !raise && c.esc == EscKind::Raise => { c.esc = EscKind::None; return Ok(None); }
+                    r => r?,
+                };
+                if is_rational(c, r) { return Ok(Some(r)); }
+                let cn = class_name_for_err(c, q.get(0));
+                return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
             }
-        }
+            if respond_to(c, q.get(0), s::to_int, true) {
+                // rb_check_to_int: an exception from to_int means "not an Integer"
+                match funcall(c, q.get(0), s::to_int, &[], std::ptr::null()) {
+                    Ok(r) if is_integer(r) => return Ok(Some(r)),
+                    Ok(_) => {}
+                    Err(_) => { c.esc = EscKind::None; }
+                }
+            }
+            Ok(Some(q.get(0)))
+        });
     }
     Ok(Some(v))
 }
 fn int_value(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
-    if !is_numeric(v) && !is_rational(c, v) && v.is_heap() && respond_to(c, v, s::to_int, true) {
-        match funcall(c, v, s::to_int, &[], std::ptr::null()) { Ok(r) if is_integer(r) => return Ok(r), Ok(_) => {} Err(_) => c.esc = EscKind::None }
+    if !is_numeric(v) && !is_rational(c, v) && v.is_heap() {
+        // respond_to may collect
+        return c.park(1, |c, q| {
+            q.set(0, v);
+            if respond_to(c, q.get(0), s::to_int, true) {
+                match funcall(c, q.get(0), s::to_int, &[], std::ptr::null()) { Ok(r) if is_integer(r) => return Ok(r), Ok(_) => {} Err(_) => c.esc = EscKind::None }
+            }
+            type_err(c, "not an integer")
+        });
     }
     type_err(c, "not an integer")
 }
 pub fn convert_rational(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) -> RV {
     if a1 == NIL || a2 == Some(NIL) { if !raise { return Ok(NIL); } return type_err(c, "can't convert nil into Rational"); }
-    let Some(a1) = conv_arg(c, a1, raise)? else { return Ok(NIL) };
-    let a2 = match a2 { None => None, Some(v) => match conv_arg(c, v, raise)? { Some(x) => Some(x), None => return Ok(NIL) } };
-    if is_rational(c, a1) && a2.map(|v| exact_one(c, v)).unwrap_or(true) { return Ok(a1); }
-    let Some(a2) = a2 else {
-        if is_integer(a1) { return Ok(rat_raw(c, a1, Value::fix(1))); }
-        if !raise {
-            if !respond_to(c, a1, intern(b"to_r"), true) { return Ok(NIL); }
-            return match funcall(c, a1, intern(b"to_r"), &[], std::ptr::null()) { Ok(r) if is_rational(c, r) => Ok(r), Ok(_) => Ok(NIL), Err(_) => { c.esc = EscKind::None; Ok(NIL) } };
+    // 0 a1, 1 a2 (as given), 2 a2 converted, 3 the numerator
+    c.park(4, |c, p| {
+        p.set(0, a1);
+        if let Some(v) = a2 { p.set(1, v); }
+        let Some(x) = conv_arg(c, p.get(0), raise)? else { return Ok(NIL) };
+        p.set(0, x);
+        if a2.is_some() { match conv_arg(c, p.get(1), raise)? { Some(x) => p.set(2, x), None => return Ok(NIL) } }
+        if is_rational(c, p.get(0)) && (a2.is_none() || exact_one(c, p.get(2))) { return Ok(p.get(0)); }
+        if a2.is_none() {
+            if is_integer(p.get(0)) { return Ok(rat_raw(c, p.get(0), Value::fix(1))); }
+            if !raise {
+                if !respond_to(c, p.get(0), intern(b"to_r"), true) { return Ok(NIL); }
+                return match funcall(c, p.get(0), intern(b"to_r"), &[], std::ptr::null()) { Ok(r) if is_rational(c, r) => Ok(r), Ok(_) => Ok(NIL), Err(_) => { c.esc = EscKind::None; Ok(NIL) } };
+            }
+            if p.get(0).is_heap() && respond_to(c, p.get(0), intern(b"to_r"), true) {
+                let r = funcall(c, p.get(0), intern(b"to_r"), &[], std::ptr::null())?;
+                if is_rational(c, r) { return Ok(r); }
+                let cn = class_name_for_err(c, p.get(0));
+                return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
+            }
+            return type_err(c, format!("can't convert {} into Rational", class_name_for_err(c, p.get(0))));
         }
-        if a1.is_heap() && respond_to(c, a1, intern(b"to_r"), true) {
-            let r = funcall(c, a1, intern(b"to_r"), &[], std::ptr::null())?;
-            if is_rational(c, r) { return Ok(r); }
-            let cn = class_name_for_err(c, a1);
-            return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_name_for_err(c, r)));
+        let kn = c.vm().c_numeric.get();
+        if is_kind_of(c, p.get(0), kn) && is_kind_of(c, p.get(2), kn) && (!is_integer(p.get(0)) || !is_integer(p.get(2))) {
+            let x = if is_integer(p.get(0)) { rat_raw(c, p.get(0), Value::fix(1)) } else { p.get(0) };
+            return funcall(c, x, s::div, &[p.get(2)], std::ptr::null());
         }
-        return type_err(c, format!("can't convert {} into Rational", class_name_for_err(c, a1)));
-    };
-    let kn = c.vm().c_numeric.get();
-    let numeric = |v: Value| is_kind_of(c, v, kn);
-    if numeric(a1) && numeric(a2) && (!is_integer(a1) || !is_integer(a2)) {
-        let x = if is_integer(a1) { rat_raw(c, a1, Value::fix(1)) } else { a1 };
-        return funcall(c, x, s::div, &[a2], std::ptr::null());
-    }
-    let r: RV = (|| { let n = int_value(c, a1)?; let d = int_value(c, a2)?; rat_new_checked(c, n, d) })();
-    match r { Err(e) => { if !raise && c.esc == EscKind::Raise { c.esc = EscKind::None; return Ok(NIL); } Err(e) } ok => ok }
+        let r: RV = (|| { let n = int_value(c, p.get(0))?; p.set(3, n); let d = int_value(c, p.get(2))?; rat_new_checked(c, p.get(3), d) })();
+        match r { Err(e) => { if !raise && c.esc == EscKind::Raise { c.esc = EscKind::None; return Ok(NIL); } Err(e) } ok => ok }
+    })
 }
 /// Split off a trailing `exception:` keyword.
 pub fn kw_exception(c: &mut Ctx, a: &[Value]) -> Result<(usize, bool), Esc> {
@@ -741,20 +792,24 @@ pub fn kw_exception(c: &mut Ctx, a: &[Value]) -> Result<(usize, bool), Esc> {
     }
     Ok((a.len(), true))
 }
-fn k_rational(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (n, raise) = kw_exception(c, a)?;
-    let a = &a[..n];
-    check_argc(c, a, 1, 2)?;
-    convert_rational(c, a[0], a.get(1).copied(), raise)
-}
+cfa!(k_rational, |c, a, blk| {
+    let (n, raise) = kw_exception(c, &a.vals(c))?;
+    let a = a.first_n(n);
+    a.check_argc(c, 1, 2)?;
+    convert_rational(c, a.arg(0).v(c), a.get(1).map(|x| x.v(c)), raise)
+});
 
-fn int_to_r(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rat_raw(c, s, Value::fix(1))) }
-fn int_rationalize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; Ok(rat_raw(c, s, Value::fix(1))) }
-fn nil_to_r(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rat_raw(c, Value::fix(0), Value::fix(1))) }
-fn nil_rationalize(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; Ok(rat_raw(c, Value::fix(0), Value::fix(1))) }
+cfa!(int_to_r, |c, a, blk| Ok(rat_raw(c, a.recv().v(c), Value::fix(1))));
+cfa!(int_rationalize, |c, a, blk| { a.check_argc(c, 0, 1)?; Ok(rat_raw(c, a.recv().v(c), Value::fix(1))) });
+cfa!(nil_to_r, |c, a, blk| Ok(rat_raw(c, Value::fix(0), Value::fix(1))));
+cfa!(nil_rationalize, |c, a, blk| { a.check_argc(c, 0, 1)?; Ok(rat_raw(c, Value::fix(0), Value::fix(1))) });
 
 /// Boot: defines Rational (returned) and the conversions on the other classes.
 pub fn init(c: &mut Ctx) -> Value {
+    cfa_pairs!(rat_plus, rat_minus, rat_mul, rat_div, rat_fdiv, rat_uminus, rat_abs, rat_pow, rat_cmp, rat_eq, rat_coerce, rat_floor, rat_ceil,
+        rat_truncate, rat_round, rat_to_s, rat_inspect, rat_to_f_m, rat_to_i, rat_num, rat_den, rat_pos_p, rat_neg_p, rat_hash, rat_rationalize,
+        flo_to_r, flo_rationalize, flo_numerator, flo_denominator, str_to_r, k_rational, int_to_r, int_rationalize, nil_to_r, nil_rationalize,
+        rat_to_r);
     let vmr = c.vm();
     let k = define_class(c, "Rational", vmr.c_numeric.get());
     class_set_alloc(c, k, AllocKind::None);
