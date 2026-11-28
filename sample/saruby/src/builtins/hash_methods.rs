@@ -230,13 +230,23 @@ cfa!(h_fetch_values, |c, a, blk| c.park(1, |c, p| {
     for i in 0..a.len() { let v = h_fetch(c, a.recv().v(c), &[a.arg(i).v(c)], blk)?; c.ary_push(p.get(0), v); }
     Ok(p.get(0))
 }));
-/// Hash#each, yielding each pair as two values through `y` (inline_iter.rs: a block with 2+ parameters).
+/// Hash#each for a baked site (inline_iter.rs: a block with 2+ parameters), each pair as two values through `y`.
 #[inline(always)]
 pub fn h_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
-    each_entry(c, slf, |c, k, v| { y(c, &[k.get(), v.get()])?; Ok(true) })?;
+    // no park: a baked site runs this in the block's frame and resets sp at each step (node_call_blk);
+    // `y` stores the pair in the block's slots before anything can collect
+    c.hash_iter_enter(slf.v(c));
+    let mut i = c.hash_first_slot(slf.v(c));
+    let mut r = Ok(());
+    while let Some((k, v)) = c.hash_entry_at(slf.v(c), i) {
+        if k != UNDEF { if let Err(e) = y(c, &[k, v]) { r = Err(e); break; } }
+        i += 1;
+    }
+    c.hash_iter_leave(slf.v(c));
+    r?;
     Ok(slf.v(c))
 }
-cfa!(h_each, |c, a, blk| enum_or(c, a.recv().v(c), "each", &a.vals(c), blk, |c| { let two = wants_two(c, blk) && !is_lambda_block(c, blk); h_each_loop(c, a.recv(), &mut |c, x| yield_kv(c, blk, two, x[0], x[1])) }));
+cfa!(h_each, |c, a, blk| enum_or(c, a.recv().v(c), "each", &a.vals(c), blk, |c| { let two = wants_two(c, blk) && !is_lambda_block(c, blk); each_entry(c, a.recv(), |c, k, v| { yield_kv(c, blk, two, k.get(), v.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
 cfa!(h_each_key, |c, a, blk| enum_or(c, a.recv().v(c), "each_key", &a.vals(c), blk, |c| { each_entry(c, a.recv(), |c, k, _v| { yield1(c, blk, k.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
 cfa!(h_each_value, |c, a, blk| enum_or(c, a.recv().v(c), "each_value", &a.vals(c), blk, |c| { each_entry(c, a.recv(), |c, _k, v| { yield1(c, blk, v.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
 cfa!(h_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| {
