@@ -201,58 +201,58 @@ cfa!(s_s_new, |c, a, blk| {
     // the new String parked; the arguments read after its allocation
     crate::args::rooted(c, o, |c, o| { let kw = kw_arg(c, &a.vals(c)).is_some(); funcall_kw(c, o.get(), s::initialize, &a.vals(c), blk, kw)?; Ok(o.get()) })
 });
-cfn!(#[inline] s_length, |c, slf, a, b_| Ok(Value::fix(c.str_char_len(slf) as i64)));
-cfn!(#[inline] s_bytesize, |c, slf, a, b_| Ok(Value::fix(c.str_bytes(slf).len() as i64)));
-cfn!(s_plus, |c, slf, a, b_| {
-    let o = expect_str(c, a[0])?;
-    let enc = compat(c, slf, o)?;
-    let mut v = c.str_bytes(slf).to_vec(); v.extend_from_slice(c.str_bytes(o));
+cfa!(#[inline] s_length, |c, a, b_| Ok(Value::fix(c.str_char_len(a.recv().v(c)) as i64)));
+cfa!(#[inline] s_bytesize, |c, a, b_| Ok(Value::fix(c.str_bytes(a.recv().v(c)).len() as i64)));
+cfa!(s_plus, |c, a, b_| {
+    let o = expect_str(c, a.arg(0).v(c))?;
+    let enc = compat(c, a.recv().v(c), o)?;
+    let mut v = c.str_bytes(a.recv().v(c)).to_vec(); v.extend_from_slice(c.str_bytes(o));
     Ok(c.str_from_vec_enc(v, enc))
 });
-cfn!(s_mul, |c, slf, a, b_| {
-    let n = num_to_long(c, a[0])?;
+cfa!(s_mul, |c, a, b_| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative argument"); }
-    let Some(total) = c.str_bytes(slf).len().checked_mul(n as usize).filter(|&t| t <= isize::MAX as usize) else { return arg_err(c, "argument too big") };
+    let Some(total) = c.str_bytes(a.recv().v(c)).len().checked_mul(n as usize).filter(|&t| t <= isize::MAX as usize) else { return arg_err(c, "argument too big") };
     let mut out = reserve_bytes(c, total)?;
     if total > 0 {
-        out.extend_from_slice(c.str_bytes(slf));
+        out.extend_from_slice(c.str_bytes(a.recv().v(c)));
         while out.len() < total { let k = out.len().min(total - out.len()); out.extend_from_within(..k); }
     }
-    Ok(c.str_new_like(slf, out))
+    Ok(c.str_new_like(a.recv().v(c), out))
 });
-cfn!(s_mod, |c, slf, a, b_| {
-    let x = a[0];
-    let arr = if is_array(x) { x } else if crate::rt::conv_target(x) && !is_string(x) && respond_to(c, x, intern(b"to_ary"), true) {
-        let r = funcall(c, x, intern(b"to_ary"), &[], std::ptr::null())?;
-        if is_array(r) || r == NIL { r } else { return type_err(c, format!("can't convert {} to Array ({}#to_ary gives {})", class_name_for_err(c, x), class_name_for_err(c, x), class_name_for_err(c, r))); }
+cfa!(s_mod, |c, a, b_| {
+    let x = a.arg(0);
+    let arr = if is_array(x.v(c)) { x.v(c) } else if crate::rt::conv_target(x.v(c)) && !is_string(x.v(c)) && respond_to(c, x.v(c), intern(b"to_ary"), true) {
+        let r = funcall(c, x.v(c), intern(b"to_ary"), &[], std::ptr::null())?;
+        if is_array(r) || r == NIL { r } else { return type_err(c, format!("can't convert {} to Array ({}#to_ary gives {})", class_name_for_err(c, x.v(c)), class_name_for_err(c, x.v(c)), class_name_for_err(c, r))); }
     } else { NIL };
     // the elements stay reachable through `arr`, kept alive past the call
-    let args: Vec<Value> = if arr != NIL { c.ary(arr).to_vec() } else { vec![x] };
-    let r = crate::builtins::sprintf::format_ary(c, slf, &args, arr);
+    let args: Vec<Value> = if arr != NIL { c.ary(arr).to_vec() } else { vec![x.v(c)] };
+    let r = crate::builtins::sprintf::format_ary(c, a.recv().v(c), &args, arr);
     std::hint::black_box(arr);
     r
 });
-cfn!(s_eq, |c, slf, a, b_| {
-    let o = a[0];
-    if is_string(o) { return Ok(Value::bool(c.str_eq(slf, o))); }
-    if !o.is_heap() { return Ok(FALSE); }
+cfa!(s_eq, |c, a, b_| {
+    let o = a.arg(0);
+    if is_string(o.v(c)) { return Ok(Value::bool(c.str_eq(a.recv().v(c), o.v(c)))); }
+    if !o.v(c).is_heap() { return Ok(FALSE); }
     // rb_respond_to honours a user-defined respond_to?
     let rt = intern(b"respond_to?");
-    let ok = if respond_to(c, o, rt, true) { funcall(c, o, rt, &[Value::sym(s::to_str)], std::ptr::null())?.truthy() } else { respond_to(c, o, s::to_str, true) };
-    if ok { let r = funcall(c, o, s::eq, &[slf], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
+    let ok = if respond_to(c, o.v(c), rt, true) { funcall(c, o.v(c), rt, &[Value::sym(s::to_str)], std::ptr::null())?.truthy() } else { respond_to(c, o.v(c), s::to_str, true) };
+    if ok { let r = funcall(c, o.v(c), s::eq, &[a.recv().v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
     Ok(FALSE)
 });
-cfn!(s_eql, |c, slf, a, b_| Ok(Value::bool(is_string(a[0]) && c.str_eq(slf, a[0]))));
-cfn!(s_hash, |c, slf, a, b_| Ok(Value::fix((c.str_hash(slf) >> 2) as i64)));
+cfa!(s_eql, |c, a, b_| Ok(Value::bool(is_string(a.arg(0).v(c)) && c.str_eq(a.recv().v(c), a.arg(0).v(c)))));
+cfa!(s_hash, |c, a, b_| Ok(Value::fix((c.str_hash(a.recv().v(c)) >> 2) as i64)));
 fn str_cmp_enc(c: &Ctx, a: Value, b: Value) -> i64 { c.str_cmp(a, b) as i64 }
-cfn!(s_cmp, |c, slf, a, b_| {
-    if is_string(a[0]) { return Ok(Value::fix(str_cmp_enc(c, slf, a[0]))); }
-    if a[0].is_heap() && respond_to(c, a[0], s::to_str, true) {
-        let t = funcall(c, a[0], s::to_str, &[], std::ptr::null())?;
-        if is_string(t) { return Ok(Value::fix(str_cmp_enc(c, slf, t))); }
+cfa!(s_cmp, |c, a, b_| {
+    if is_string(a.arg(0).v(c)) { return Ok(Value::fix(str_cmp_enc(c, a.recv().v(c), a.arg(0).v(c)))); }
+    if a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::to_str, true) {
+        let t = funcall(c, a.arg(0).v(c), s::to_str, &[], std::ptr::null())?;
+        if is_string(t) { return Ok(Value::fix(str_cmp_enc(c, a.recv().v(c), t))); }
     }
-    if a[0].is_heap() && respond_to(c, a[0], s::cmp, true) {
-        let r = funcall(c, a[0], s::cmp, &[slf], std::ptr::null())?;
+    if a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::cmp, true) {
+        let r = funcall(c, a.arg(0).v(c), s::cmp, &[a.recv().v(c)], std::ptr::null())?;
         if r == NIL { return Ok(NIL); }
         let pos = if r.is_fixnum() { r.as_fix() > 0 } else if is_bignum(r) { !c.big(r).neg } else { funcall(c, r, intern(b">"), &[Value::fix(0)], std::ptr::null())?.truthy() };
         let neg = !pos && if r.is_fixnum() { r.as_fix() < 0 } else if is_bignum(r) { c.big(r).neg } else { funcall(c, r, intern(b"<"), &[Value::fix(0)], std::ptr::null())?.truthy() };
@@ -282,14 +282,14 @@ cfn!(s_match, |c, slf, a, blk| {
     if m != NIL && !blk.is_null() { return yield1(c, blk, m); }
     Ok(m)
 });
-cfn!(s_match_p, |c, slf, a, b_| { check_argc(c, a, 1, 2)?;
-    let p = get_pat_v(c, a[0])?;
+cfa!(s_match_p, |c, a, b_| { a.check_argc(c, 1, 2)?;
+    let p = get_pat_v(c, a.arg(0).v(c))?;
     let re = if is_string(p) { regexp::regcomp(c, p)? } else { p };
-    let md = regexp::prepare(c, re, slf)?;
-    let pos = if a.len() > 1 { let p = num_to_long(c, a[1])?.max(0) as usize; char_to_byte(c, slf, p).unwrap_or(usize::MAX) } else { 0 };
-    Ok(Value::bool(regexp::search_raw_e(c, re, c.str_bytes(slf), pos, md).is_some()))
+    let md = regexp::prepare(c, re, a.recv().v(c))?;
+    let pos = if a.len() > 1 { let p = num_to_long(c, a.arg(1).v(c))?.max(0) as usize; char_to_byte(c, a.recv().v(c), p).unwrap_or(usize::MAX) } else { 0 };
+    Ok(Value::bool(regexp::search_raw_e(c, re, c.str_bytes(a.recv().v(c)), pos, md).is_some()))
 });
-cfn!(s_aref, |c, slf, a, b_| str_aref(c, slf, a));
+cfa!(s_aref, |c, a, b_| str_aref(c, a.recv().v(c), &a.vals(c)));
 /// rb_str_update: replace `len` chars at char index `beg` with `vraw`; the result takes the compatible encoding.
 fn str_update(c: &mut Ctx, slf: Value, beg: i64, len: i64, vraw: Value) -> Result<(), Esc> {
     if len < 0 { return err(c, c.vm().c_index_error.get(), format!("negative length {}", len)); }
@@ -394,20 +394,20 @@ fn int_to_char_str(c: &mut Ctx, slf: Value, x: Value) -> RV {
         Err(false) => err(c, c.vm().c_range_error.get(), format!("invalid codepoint 0x{:X} in {}", i, en::enc_name(enc))),
     }
 }
-cfn!(#[inline] s_ltlt, |c, slf, a, b_| {
-    let x = a[0];
-    if is_string(x) { str_append_str(c, slf, x)?; return Ok(slf); }
-    if x.is_fixnum() || is_bignum(x) { check_frozen(c, slf)?; let s2 = int_to_char_str(c, slf, x)?; str_append_str(c, slf, s2)?; return Ok(slf); }
-    let s2 = expect_str(c, x)?;
-    str_append_str(c, slf, s2)?;
-    Ok(slf)
+cfa!(#[inline] s_ltlt, |c, a, b_| {
+    let x = a.arg(0);
+    if is_string(x.v(c)) { str_append_str(c, a.recv().v(c), x.v(c))?; return Ok(a.recv().v(c)); }
+    if x.v(c).is_fixnum() || is_bignum(x.v(c)) { check_frozen(c, a.recv().v(c))?; let s2 = int_to_char_str(c, a.recv().v(c), x.v(c))?; str_append_str(c, a.recv().v(c), s2)?; return Ok(a.recv().v(c)); }
+    let s2 = expect_str(c, x.v(c))?;
+    str_append_str(c, a.recv().v(c), s2)?;
+    Ok(a.recv().v(c))
 });
-cfn!(s_to_s, |c, slf, a, b_| {
-    if obj_klass(slf) == c.vm().c_string.get() { return Ok(slf); }
-    Ok(c.str_copy(slf))
+cfa!(s_to_s, |c, a, b_| {
+    if obj_klass(a.recv().v(c)) == c.vm().c_string.get() { return Ok(a.recv().v(c)); }
+    Ok(c.str_copy(a.recv().v(c)))
 });
 // UTF-8 first, with nothing to do after intern (a broken UTF-8 String is not checked: a scan per call)
-cfn!(s_to_sym, |c, slf, a, b_| { if c.str_enc(slf) == ENC_UTF8 { return utf8_to_sym(c, slf); } s_to_sym_enc(c, slf) });
+cfa!(s_to_sym, |c, a, b_| { if c.str_enc(a.recv().v(c)) == ENC_UTF8 { return utf8_to_sym(c, a.recv().v(c)); } s_to_sym_enc(c, a.recv().v(c)) });
 /// A UTF-8 String's Symbol; EncodingError when it is not valid UTF-8.
 #[inline]
 pub fn utf8_to_sym(c: &mut Ctx, s: Value) -> RV {
@@ -426,23 +426,23 @@ fn sym_enc_err(c: &mut Ctx, s: Value) -> RV {
     let m = format!("invalid symbol in encoding {} :{}", crate::builtins::encoding::enc_name(c.str_enc(s)), i);
     err(c, c.vm().c_encoding_error.get(), m)
 }
-cfn!(s_to_i, |c, slf, a, b_| { check_argc(c, a, 0, 1)?;
-    need_ascii_compat(c, slf)?;
-    let base = if a.is_empty() { 10 } else { num_to_int32(c, a[0])? };
+cfa!(s_to_i, |c, a, b_| { a.check_argc(c, 0, 1)?;
+    need_ascii_compat(c, a.recv().v(c))?;
+    let base = if a.is_empty() { 10 } else { num_to_int32(c, a.arg(0).v(c))? };
     if base == 1 || base > 36 || base < 0 { return arg_err(c, format!("invalid radix {}", base)); }
-    let n = str_to_big(c.str_bytes(slf), base as u32, false);
+    let n = str_to_big(c.str_bytes(a.recv().v(c)), base as u32, false);
     Ok(n.map_or(Value::fix(0), |n| c.big_to_value(n)))
 });
-cfn!(s_to_f, |c, slf, a, b_| { need_ascii_compat(c, slf)?; Ok(c.float_new(str_to_f(c.str_bytes(slf)))) });
-cfn!(s_inspect, |c, slf, a, b_| {
+cfa!(s_to_f, |c, a, b_| { need_ascii_compat(c, a.recv().v(c))?; Ok(c.float_new(str_to_f(c.str_bytes(a.recv().v(c))))) });
+cfa!(s_inspect, |c, a, b_| {
     // rb_str_inspect: in the result encoding, US-ASCII when that is not ASCII-compatible
     let r = crate::string::inspect_resenc();
     let e = if crate::builtins::encoding::ascii_compat(r) { r } else { ENC_ASCII };
-    Ok(c.str_new_enc(&crate::string::inspect_vec(c.str_bytes(slf), c.str_enc(slf)), e))
+    Ok(c.str_new_enc(&crate::string::inspect_vec(c.str_bytes(a.recv().v(c)), c.str_enc(a.recv().v(c))), e))
 });
-cfn!(s_dump, |c, slf, a, b_| {
+cfa!(s_dump, |c, a, b_| {
     use crate::builtins::encoding as en;
-    let v = c.str_bytes(slf); let enc = c.str_enc(slf);
+    let v = c.str_bytes(a.recv().v(c)); let enc = c.str_enc(a.recv().v(c));
     let u8m = en::kind(enc) == en::EK::Utf8;
     let mut out = String::from("\"");
     let mut i = 0;
@@ -518,9 +518,9 @@ fn reverse_bytes(bv: &[u8], enc: u8) -> Vec<u8> {
     for k in (0..off.len() - 1).rev() { out.extend_from_slice(&bv[off[k]..off[k + 1]]); }
     out
 }
-cfn!(s_reverse, |c, slf, a, b_| { let r = c.rstring(slf); let nv = reverse_bytes(&r.b, r.enc()); Ok(c.str_new_like(slf, nv)) });
-cfn!(s_reverse_b, |c, slf, a, b_| { let r = c.str_modify(slf)?; let nv = reverse_bytes(&r.b, r.enc()); r.set_bytes(nv.into()); Ok(slf) });
-cfn!(s_include, |c, slf, a, b_| { let o = expect_str(c, a[0])?; compat(c, slf, o)?; Ok(Value::bool(find_on_boundary(c, slf, o, 0).is_some())) });
+cfa!(s_reverse, |c, a, b_| { let r = c.rstring(a.recv().v(c)); let nv = reverse_bytes(&r.b, r.enc()); Ok(c.str_new_like(a.recv().v(c), nv)) });
+cfa!(s_reverse_b, |c, a, b_| { let r = c.str_modify(a.recv().v(c))?; let nv = reverse_bytes(&r.b, r.enc()); r.set_bytes(nv.into()); Ok(a.recv().v(c)) });
+cfa!(s_include, |c, a, b_| { let o = expect_str(c, a.arg(0).v(c))?; compat(c, a.recv().v(c), o)?; Ok(Value::bool(find_on_boundary(c, a.recv().v(c), o, 0).is_some())) });
 cfn!(s_start_with, |c, slf, a, b_| {
     for &x in a {
         if regexp::is_regexp(c, x) { let md = regexp::prepare(c, x, slf)?; if let Some(g) = regexp::match_at_e(c, x, c.str_bytes(slf), 0, md) { let m = regexp::match_new(c, x, slf, g); crate::builtins::svar::set_last_match(c, m); return Ok(TRUE); } crate::builtins::svar::set_last_match(c, NIL); continue; }
@@ -529,22 +529,22 @@ cfn!(s_start_with, |c, slf, a, b_| {
     Ok(FALSE)
 });
 cfn!(s_end_with, |c, slf, a, b_| { for &x in a { let o = expect_str(c, x)?; compat(c, slf, o)?; if c.str_bytes(slf).ends_with(c.str_bytes(o)) && c.char_offsets(slf).binary_search(&(c.str_bytes(slf).len() - c.str_bytes(o).len())).is_ok() { return Ok(TRUE); } } Ok(FALSE) });
-cfn!(s_index, |c, slf, a, b_| { check_argc(c, a, 1, 2)?;
-    let mut st = if a.len() > 1 { num_to_long(c, a[1])? } else { 0 };
+cfa!(s_index, |c, a, b_| { a.check_argc(c, 1, 2)?;
+    let mut st = if a.len() > 1 { num_to_long(c, a.arg(1).v(c))? } else { 0 };
     if st != 0 {
-        let n = c.str_char_len(slf) as i64;
-        if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a[0]) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
-        if st > n { if regexp::is_regexp(c, a[0]) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); }
+        let n = c.str_char_len(a.recv().v(c)) as i64;
+        if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
+        if st > n { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); }
     }
-    let bs = char_to_byte(c, slf, st as usize).unwrap();
-    if regexp::is_regexp(c, a[0]) {
-        let m = regexp::search(c, a[0], slf, bs, true)?;
+    let bs = char_to_byte(c, a.recv().v(c), st as usize).unwrap();
+    if regexp::is_regexp(c, a.arg(0).v(c)) {
+        let m = regexp::search(c, a.arg(0).v(c), a.recv().v(c), bs, true)?;
         if m == NIL { return Ok(NIL); }
-        return Ok(Value::fix(byte_to_char(c, slf, regexp::rmatch(c, m).unwrap().groups[0].unwrap().0) as i64));
+        return Ok(Value::fix(byte_to_char(c, a.recv().v(c), regexp::rmatch(c, m).unwrap().groups[0].unwrap().0) as i64));
     }
-    let o = expect_str(c, a[0])?;
-    compat(c, slf, o)?;
-    Ok(match find_on_boundary(c, slf, o, bs) { Some(p) => Value::fix(byte_to_char(c, slf, p) as i64), None => NIL })
+    let o = expect_str(c, a.arg(0).v(c))?;
+    compat(c, a.recv().v(c), o)?;
+    Ok(match find_on_boundary(c, a.recv().v(c), o, bs) { Some(p) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL })
 });
 /// rb_reg_search backward from byte `bs` (\G at `bs`), over character starts; sets $~.
 fn reg_rsearch(c: &mut Ctx, re: Value, slf: Value, bs: usize) -> Result<Option<(usize, usize)>, Esc> {
@@ -572,21 +572,21 @@ fn rindex_bytes(c: &Ctx, slf: Value, o: Value, upto: usize) -> Option<usize> {
         upto = p - 1;
     }
 }
-cfn!(s_rindex, |c, slf, a, b_| {
-    check_argc(c, a, 1, 2)?;
-    let n = c.str_char_len(slf) as i64;
-    let is_re = regexp::is_regexp(c, a[0]);
+cfa!(s_rindex, |c, a, b_| {
+    a.check_argc(c, 1, 2)?;
+    let n = c.str_char_len(a.recv().v(c)) as i64;
+    let is_re = regexp::is_regexp(c, a.arg(0).v(c));
     let mut st = n;
     if a.len() > 1 {
-        st = num_to_long(c, a[1])?;
+        st = num_to_long(c, a.arg(1).v(c))?;
         if st < 0 { st += n; if st < 0 { if is_re { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
         if st > n { st = n; }
     }
-    let bs = char_to_byte(c, slf, st as usize).unwrap();
-    if is_re { return Ok(match reg_rsearch(c, a[0], slf, bs)? { Some((p, _)) => Value::fix(byte_to_char(c, slf, p) as i64), None => NIL }); }
-    let o = expect_str(c, a[0])?;
-    compat(c, slf, o)?;
-    Ok(match rindex_bytes(c, slf, o, bs) { Some(p) => Value::fix(byte_to_char(c, slf, p) as i64), None => NIL })
+    let bs = char_to_byte(c, a.recv().v(c), st as usize).unwrap();
+    if is_re { return Ok(match reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), bs)? { Some((p, _)) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL }); }
+    let o = expect_str(c, a.arg(0).v(c))?;
+    compat(c, a.recv().v(c), o)?;
+    Ok(match rindex_bytes(c, a.recv().v(c), o, bs) { Some(p) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL })
 });
 fn is_ws(x: u8) -> bool { x == b' ' || (9..=13).contains(&x) || x == 0 }
 /// strip core; `sel` = tr-style selector sets (empty: whitespace and NUL).
@@ -626,56 +626,56 @@ fn is_newline(c: &Ctx, v: Value) -> bool {
     let r = c.rstring(v);
     &r.b[..] == b"\n" || (crate::builtins::encoding::min_len(r.enc()) > 1 && crate::builtins::encoding::code_to_bytes(r.enc(), 10).is_some_and(|nl| r.b[..] == nl[..]))
 }
-fn chomp_impl(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<Vec<u8>, Esc> {
+fn chomp_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> Result<Vec<u8>, Esc> {
     check_argc(c, a, 0, 1)?;
-    if c.str_bytes(slf).is_empty() { return Ok(vec![]); }
+    if c.str_bytes(slf.v(c)).is_empty() { return Ok(vec![]); }
     if a.is_empty() && crate::builtins::kernel::RS_SET.load(std::sync::atomic::Ordering::Relaxed) {
         let rs = global_get("$/");
         if !(is_string(rs) && c.str_bytes(rs) == b"\n") { return chomp_impl(c, slf, &[rs]); }
     }
     if a.is_empty() || (a[0] != NIL && is_string(a[0]) && is_newline(c, a[0])) {
-        let v = c.str_bytes(slf);
+        let v = c.str_bytes(slf.v(c));
         if v.ends_with(b"\r\n") { return Ok(v[..v.len() - 2].to_vec()); }
         if v.ends_with(b"\n") || v.ends_with(b"\r") { return Ok(v[..v.len() - 1].to_vec()); }
         return Ok(v.to_vec());
     }
-    if a[0] == NIL { return Ok(c.str_bytes(slf).to_vec()); }
+    if a[0] == NIL { return Ok(c.str_bytes(slf.v(c)).to_vec()); }
     let suf = expect_str(c, a[0])?;
     // read self after the conversion: to_str may have changed it
-    let (v, sb) = (c.str_bytes(slf), c.str_bytes(suf));
+    let (v, sb) = (c.str_bytes(slf.v(c)), c.str_bytes(suf));
     if sb.is_empty() { let mut e = v.len(); while e > 0 && v[e - 1] == b'\n' { e -= 1; if e > 0 && v[e - 1] == b'\r' { e -= 1; } } return Ok(v[..e].to_vec()); }
-    let cut = v.ends_with(sb) && crate::builtins::encoding::is_valid(c.str_enc(suf), sb) && c.char_offsets(slf).binary_search(&(v.len() - sb.len())).is_ok();
+    let cut = v.ends_with(sb) && crate::builtins::encoding::is_valid(c.str_enc(suf), sb) && c.char_offsets(slf.v(c)).binary_search(&(v.len() - sb.len())).is_ok();
     let keep = if cut { v.len() - sb.len() } else { v.len() };
-    if cut { compat(c, slf, suf)?; }
-    Ok(c.str_bytes(slf)[..keep].to_vec())
+    if cut { compat(c, slf.v(c), suf)?; }
+    Ok(c.str_bytes(slf.v(c))[..keep].to_vec())
 }
-cfn!(s_chomp, |c, slf, a, b_| { let v = chomp_impl(c, slf, a)?; Ok(c.str_new_like(slf, v)) });
-cfn!(s_chomp_b, |c, slf, a, b_| { check_frozen(c, slf)?; let v = chomp_impl(c, slf, a)?; if v.len() == c.str_bytes(slf).len() { return Ok(NIL); } c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
+cfa!(s_chomp, |c, a, b_| { let v = chomp_impl(c, a.recv(), &a.vals(c))?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_chomp_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; let v = chomp_impl(c, a.recv(), &a.vals(c))?; if v.len() == c.str_bytes(a.recv().v(c)).len() { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn chop_impl(v: &[u8], enc: u8) -> Vec<u8> {
     if v.is_empty() { return vec![]; }
     if v.ends_with(b"\r\n") { return v[..v.len() - 2].to_vec(); }
     let off = char_offsets_of(v, enc);
     v[..off[off.len() - 2]].to_vec()
 }
-cfn!(s_chop, |c, slf, a, b_| Ok(c.str_new_like(slf, chop_impl(c.str_bytes(slf), c.str_enc(slf)))));
-cfn!(s_chop_b, |c, slf, a, b_| { check_frozen(c, slf)?; if c.str_bytes(slf).is_empty() { return Ok(NIL); } let v = chop_impl(c.str_bytes(slf), c.str_enc(slf)); c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
-cfn!(s_chr, |c, slf, a, b_| { let v = c.str_bytes(slf); if v.is_empty() { return Ok(c.str_new_like(slf, vec![])); } let l = enc_char_len(v, 0, c.str_enc(slf)); Ok(c.str_new_like(slf, v[..l].to_vec())) });
-cfn!(s_chars, |c, slf, a, blk| {
-    let parts = c.chars_of(slf);
-    if !blk.is_null() { for p in parts { let s2 = c.str_new_like(slf, p); yield1(c, blk, s2)?; } return Ok(slf); }
-    Ok(c.ary_of_strs(parts, c.str_enc(slf)))
+cfa!(s_chop, |c, a, b_| Ok(c.str_new_like(a.recv().v(c), chop_impl(c.str_bytes(a.recv().v(c)), c.str_enc(a.recv().v(c))))));
+cfa!(s_chop_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(NIL); } let v = chop_impl(c.str_bytes(a.recv().v(c)), c.str_enc(a.recv().v(c))); c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_chr, |c, a, b_| { let v = c.str_bytes(a.recv().v(c)); if v.is_empty() { return Ok(c.str_new_like(a.recv().v(c), vec![])); } let l = enc_char_len(v, 0, c.str_enc(a.recv().v(c))); Ok(c.str_new_like(a.recv().v(c), v[..l].to_vec())) });
+cfa!(s_chars, |c, a, blk| {
+    let parts = c.chars_of(a.recv().v(c));
+    if !blk.is_null() { for p in parts { let s2 = c.str_new_like(a.recv().v(c), p); yield1(c, blk, s2)?; } return Ok(a.recv().v(c)); }
+    Ok(c.ary_of_strs(parts, c.str_enc(a.recv().v(c))))
 });
-cfn!(s_each_char, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_char"), &[], NIL); }
-    s_chars(c, slf, a, blk)
+cfa!(s_each_char, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &[], NIL); }
+    s_chars(c, a.recv().v(c), &a.vals(c), blk)
 });
-cfn!(s_bytes, |c, slf, a, blk| {
-    if !blk.is_null() { let mut i = 0; while let Some(&x) = c.str_bytes(slf).get(i) { yield1(c, blk, Value::fix(x as i64))?; i += 1; } return Ok(slf); }
-    Ok(c.ary_from_vec(c.str_bytes(slf).iter().map(|&x| Value::fix(x as i64)).collect()))
+cfa!(s_bytes, |c, a, blk| {
+    if !blk.is_null() { let mut i = 0; while let Some(&x) = c.str_bytes(a.recv().v(c)).get(i) { yield1(c, blk, Value::fix(x as i64))?; i += 1; } return Ok(a.recv().v(c)); }
+    Ok(c.ary_from_vec(c.str_bytes(a.recv().v(c)).iter().map(|&x| Value::fix(x as i64)).collect()))
 });
-cfn!(s_each_byte, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_byte"), &[], NIL); }
-    s_bytes(c, slf, a, blk)
+cfa!(s_each_byte, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &[], NIL); }
+    s_bytes(c, a.recv().v(c), &a.vals(c), blk)
 });
 /// How lines are cut (rb_str_enumerate_lines): `rs` empty is paragraph mode; `nl` / `cr` are "\n" / "\r"
 /// in the string's encoding when `rs` is that newline (chomp then also drops a "\r" before it).
@@ -773,16 +773,16 @@ fn lines_args(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<(Option<LineSep>, 
     let cr = en::code_to_bytes(enc, 13).unwrap_or_else(|| b"\r".to_vec());
     Ok((Some(LineSep { rs: rsb, nl, cr }), chomp))
 }
-cfn!(s_lines, |c, slf, a, blk| {
-    let (ls, chomp) = lines_args(c, slf, a)?;
-    let enc = c.str_enc(slf);
-    let ls = match ls { None => vec![c.str_bytes(slf).to_vec()], Some(ls) => lines_of(c.str_bytes(slf), enc, &ls, chomp) };
-    if !blk.is_null() { for l in ls { let s2 = c.str_new_like(slf, l); yield1(c, blk, s2)?; } return Ok(slf); }
+cfa!(s_lines, |c, a, blk| {
+    let (ls, chomp) = lines_args(c, a.recv().v(c), &a.vals(c))?;
+    let enc = c.str_enc(a.recv().v(c));
+    let ls = match ls { None => vec![c.str_bytes(a.recv().v(c)).to_vec()], Some(ls) => lines_of(c.str_bytes(a.recv().v(c)), enc, &ls, chomp) };
+    if !blk.is_null() { for l in ls { let s2 = c.str_new_like(a.recv().v(c), l); yield1(c, blk, s2)?; } return Ok(a.recv().v(c)); }
     Ok(c.ary_of_strs(ls, enc))
 });
-cfn!(s_each_line, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_line"), a, NIL); }
-    s_lines(c, slf, a, blk)
+cfa!(s_each_line, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
+    s_lines(c, a.recv().v(c), &a.vals(c), blk)
 });
 cfn!(s_split, |c, slf, a, blk| {
     check_argc(c, a, 0, 2)?;
@@ -1125,20 +1125,20 @@ cfa!(s_gsub, |c, a, blk| {
 });
 cfa!(s_sub_b, |c, a, blk| { check_frozen(c, a.recv().v(c))?; if a.len() == 1 && blk.is_null() { return argc_err(c, 1, 2, 2); } let r = subst(c, a, blk, false, true)?; sub_bang(c, a.recv().v(c), r) });
 cfa!(s_gsub_b, |c, a, blk| { if a.len() == 1 && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"gsub!"), &a.vals(c), NIL); } check_frozen(c, a.recv().v(c))?; let r = subst(c, a, blk, true, true)?; sub_bang(c, a.recv().v(c), r) });
-cfn!(s_scan, |c, slf, a, blk| {
-    let p = a[0];
-    if !regexp::is_regexp(c, p) && !is_string(p) && !(p.is_heap() && respond_to(c, p, s::to_str, true)) {
-        return type_err(c, format!("wrong argument type {} (expected Regexp)", class_name_for_err(c, p)));
+cfa!(s_scan, |c, a, blk| {
+    let p0 = a.arg(0);
+    if !regexp::is_regexp(c, p0.v(c)) && !is_string(p0.v(c)) && !(p0.v(c).is_heap() && respond_to(c, p0.v(c), s::to_str, true)) {
+        return type_err(c, format!("wrong argument type {} (expected Regexp)", class_name_for_err(c, p0.v(c))));
     }
-    let p = if regexp::is_regexp(c, p) { p } else { expect_str(c, p)? };
-    if is_string(p) { compat(c, slf, p)?; }
-    check_valid(c, slf)?;
+    let p = if regexp::is_regexp(c, p0.v(c)) { p0.v(c) } else { expect_str(c, p0.v(c))? };
+    if is_string(p) { compat(c, a.recv().v(c), p)?; }
+    check_valid(c, a.recv().v(c))?;
     let re = regexp::to_regexp(c, p)?;
     // parked: the Regexp (maybe new), the result, the match and a groups Array (each allocates more)
     c.park(4, |c, pk| {
     pk.set(0, re);
-    let md = regexp::prepare_valid(c, re, slf)?;
-    let src = c.str_bytes(slf).to_vec();
+    let md = regexp::prepare_valid(c, re, a.recv().v(c))?;
+    let src = c.str_bytes(a.recv().v(c)).to_vec();
     pk.set(1, c.ary_new());
     let mut i = 0;
     let mut any = false;
@@ -1146,19 +1146,19 @@ cfn!(s_scan, |c, slf, a, blk| {
     while i <= src.len() {
         let Some(g) = regexp::search_raw_e(c, pk.get(0), &src, i, md) else { break };
         let (ms, me) = g[0].unwrap();
-        let m = if blk.is_null() { last = Some(g.clone()); NIL } else { let m = regexp::match_new(c, pk.get(0), slf, g.clone()); crate::builtins::svar::set_last_match(c, m); m };
+        let m = if blk.is_null() { last = Some(g.clone()); NIL } else { let m = regexp::match_new(c, pk.get(0), a.recv().v(c), g.clone()); pk.set(2, m); crate::builtins::svar::set_last_match(c, pk.get(2)); pk.get(2) };
         pk.set(2, m);
-        let item = if g.len() == 1 { c.str_new_like(slf, src[ms..me].to_vec()) } else {
+        let item = if g.len() == 1 { c.str_new_like(a.recv().v(c), src[ms..me].to_vec()) } else {
             pk.set(3, c.ary_new());
-            for gi in g.iter().skip(1) { let it = match gi { Some((x, y)) => c.str_new_like(slf, src[*x..*y].to_vec()), None => NIL }; c.ary_push(pk.get(3), it); }
+            for gi in g.iter().skip(1) { let it = match gi { Some((x, y)) => c.str_new_like(a.recv().v(c), src[*x..*y].to_vec()), None => NIL }; c.ary_push(pk.get(3), it); }
             pk.get(3)
         };
-        if !blk.is_null() { yield1(c, blk, item)?; str_mod_check(c, slf, src.len())?; crate::builtins::svar::set_last_match(c, pk.get(2)); any = true; } else { c.ary_push(pk.get(1), item); }
+        if !blk.is_null() { yield1(c, blk, item)?; str_mod_check(c, a.recv().v(c), src.len())?; crate::builtins::svar::set_last_match(c, pk.get(2)); any = true; } else { c.ary_push(pk.get(1), item); }
         i = if me == ms { me + if me < src.len() { char_len_at(&src, me) } else { 1 } } else { me };
     }
     if !any && last.is_none() { crate::builtins::svar::set_last_match(c, NIL); }   // CRuby: no match leaves $~ nil
-    if !blk.is_null() { return Ok(slf); }
-    if let Some(g) = last { let m = regexp::match_new(c, pk.get(0), slf, g); crate::builtins::svar::set_last_match(c, m); }
+    if !blk.is_null() { return Ok(a.recv().v(c)); }
+    if let Some(g) = last { let m = regexp::match_new(c, pk.get(0), a.recv().v(c), g); crate::builtins::svar::set_last_match(c, m); }
     Ok(pk.get(1))
     })
 });
@@ -1214,10 +1214,10 @@ fn tr_impl(c: &mut Ctx, slf: Value, from: Value, to: Value, squeeze: bool) -> Re
     }
     Ok(out)
 }
-cfn!(s_tr, |c, slf, a, b_| { let v = tr_impl(c, slf, a[0], a[1], false)?; Ok(c.str_new_like(slf, v)) });
-cfn!(s_tr_b, |c, slf, a, b_| { let v = tr_impl(c, slf, a[0], a[1], false)?; check_frozen(c, slf)?; if v == c.str_bytes(slf) { return Ok(NIL); } c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
-cfn!(s_tr_s, |c, slf, a, b_| { let v = tr_impl(c, slf, a[0], a[1], true)?; Ok(c.str_new_like(slf, v)) });
-cfn!(s_tr_s_b, |c, slf, a, b_| { let v = tr_impl(c, slf, a[0], a[1], true)?; check_frozen(c, slf)?; if v == c.str_bytes(slf) { return Ok(NIL); } c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
+cfa!(s_tr, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_b, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), false)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_tr_s, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_s_b, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), true)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn in_sets(ch: u32, sets: &[TrSet]) -> bool { sets.iter().all(|(neg, s)| s.contains(&ch) != *neg) }
 fn sets_of(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<Vec<TrSet>, Esc> {
     let mut v = vec![];
@@ -1231,29 +1231,29 @@ fn filter_chars(c: &mut Ctx, slf: Value, sets: &[TrSet]) -> Result<Vec<u8>, Esc>
     for (cp, s, e) in codes_of(c, slf) { if !in_sets(cp, sets) { out.extend_from_slice(&c.str_bytes(slf)[s..e]); } }
     Ok(out)
 }
-cfn!(s_delete, |c, slf, a, b_| {
-    if c.str_bytes(slf).is_empty() { return Ok(c.str_new_like(slf, vec![])); }
+cfa!(s_delete, |c, a, b_| {
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(c.str_new_like(a.recv().v(c), vec![])); }
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let sets = sets_of(c, slf, a)?;
-    let v = filter_chars(c, slf, &sets)?;
-    Ok(c.str_new_like(slf, v))
+    let sets = sets_of(c, a.recv().v(c), &a.vals(c))?;
+    let v = filter_chars(c, a.recv().v(c), &sets)?;
+    Ok(c.str_new_like(a.recv().v(c), v))
 });
-cfn!(s_delete_b, |c, slf, a, b_| {
+cfa!(s_delete_b, |c, a, b_| {
     // rb_str_delete_bang: an empty receiver first, then the sets, then str_modify
-    if c.str_bytes(slf).is_empty() { return Ok(NIL); }
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(NIL); }
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let sets = sets_of(c, slf, a)?;
-    check_frozen(c, slf)?;
-    let v = filter_chars(c, slf, &sets)?;
-    if v.len() == c.str_bytes(slf).len() { return Ok(NIL); }
-    c.str_modify(slf)?.set_bytes(v.into()); Ok(slf)
+    let sets = sets_of(c, a.recv().v(c), &a.vals(c))?;
+    check_frozen(c, a.recv().v(c))?;
+    let v = filter_chars(c, a.recv().v(c), &sets)?;
+    if v.len() == c.str_bytes(a.recv().v(c)).len() { return Ok(NIL); }
+    c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c))
 });
-cfn!(s_count, |c, slf, a, b_| {
+cfa!(s_count, |c, a, b_| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let sets = sets_of(c, slf, a)?;
-    if c.str_bytes(slf).is_empty() { return Ok(Value::fix(0)); }
-    check_valid(c, slf)?;
-    Ok(Value::fix(codes_of(c, slf).into_iter().filter(|x| in_sets(x.0, &sets)).count() as i64))
+    let sets = sets_of(c, a.recv().v(c), &a.vals(c))?;
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(Value::fix(0)); }
+    check_valid(c, a.recv().v(c))?;
+    Ok(Value::fix(codes_of(c, a.recv().v(c)).into_iter().filter(|x| in_sets(x.0, &sets)).count() as i64))
 });
 fn squeeze_impl(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<Vec<u8>, Esc> {
     let sets = sets_of(c, slf, a)?;
@@ -1266,8 +1266,8 @@ fn squeeze_impl(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<Vec<u8>, Esc> {
     }
     Ok(out)
 }
-cfn!(s_squeeze, |c, slf, a, b_| { let v = squeeze_impl(c, slf, a)?; Ok(c.str_new_like(slf, v)) });
-cfn!(s_squeeze_b, |c, slf, a, b_| { let v = squeeze_impl(c, slf, a)?; check_frozen(c, slf)?; if v.len() == c.str_bytes(slf).len() { return Ok(NIL); } c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
+cfa!(s_squeeze, |c, a, b_| { let v = squeeze_impl(c, a.recv().v(c), &a.vals(c))?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_squeeze_b, |c, a, b_| { let v = squeeze_impl(c, a.recv().v(c), &a.vals(c))?; check_frozen(c, a.recv().v(c))?; if v.len() == c.str_bytes(a.recv().v(c)).len() { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 /// A Vec with room for `n` bytes, or NoMemoryError (CRuby's failed malloc).
 fn reserve_bytes(c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> {
     let mut v = Vec::new();
@@ -1296,31 +1296,31 @@ fn justify(c: &mut Ctx, slf: Value, a: &[Value], mode: u8) -> RV {
     mk(&mut out, l); out.extend_from_slice(c.str_bytes(slf)); mk(&mut out, r);
     Ok(c.str_from_vec_enc(out, enc))
 }
-cfn!(s_ljust, |c, slf, a, b_| justify(c, slf, a, b'l'));
-cfn!(s_rjust, |c, slf, a, b_| justify(c, slf, a, b'r'));
-cfn!(s_center, |c, slf, a, b_| justify(c, slf, a, b'c'));
-cfn!(#[inline] s_empty, |c, slf, a, b_| Ok(Value::bool(c.str_bytes(slf).is_empty())));
-cfn!(s_replace, |c, slf, a, b_| { let o = expect_str(c, a[0])?; let nb = c.str_bytes(o).to_vec(); let e = c.str_enc(o); let r = c.str_modify(slf)?; r.set_bytes(nb.into()); r.set_enc(e); Ok(slf) });
-cfn!(s_clear, |c, slf, a, b_| { c.str_modify(slf)?.b.clear(); Ok(slf) });
-cfn!(s_insert, |c, slf, a, b_| {
-    let pos = num_to_long(c, a[0])?;
-    let beg = if pos == -1 { c.str_char_len(slf) as i64 } else if pos < 0 { pos + 1 } else { pos };
-    str_update(c, slf, beg, 0, a[1])?;
-    Ok(slf)
+cfa!(s_ljust, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'l'));
+cfa!(s_rjust, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'r'));
+cfa!(s_center, |c, a, b_| justify(c, a.recv().v(c), &a.vals(c), b'c'));
+cfa!(#[inline] s_empty, |c, a, b_| Ok(Value::bool(c.str_bytes(a.recv().v(c)).is_empty())));
+cfa!(s_replace, |c, a, b_| { let o = expect_str(c, a.arg(0).v(c))?; let nb = c.str_bytes(o).to_vec(); let e = c.str_enc(o); let r = c.str_modify(a.recv().v(c))?; r.set_bytes(nb.into()); r.set_enc(e); Ok(a.recv().v(c)) });
+cfa!(s_clear, |c, a, b_| { c.str_modify(a.recv().v(c))?.b.clear(); Ok(a.recv().v(c)) });
+cfa!(s_insert, |c, a, b_| {
+    let pos = num_to_long(c, a.arg(0).v(c))?;
+    let beg = if pos == -1 { c.str_char_len(a.recv().v(c)) as i64 } else if pos < 0 { pos + 1 } else { pos };
+    str_update(c, a.recv().v(c), beg, 0, a.arg(1).v(c))?;
+    Ok(a.recv().v(c))
 });
 cfn!(s_prepend, |c, slf, a, b_| { let mut pre = vec![]; for &x in a { let o = expect_str(c, x)?; pre.extend_from_slice(c.str_bytes(o)); } c.str_modify(slf)?.b.splice(0..0, pre); Ok(slf) });
-cfn!(s_ord, |c, slf, a, b_| {
-    let v = c.str_bytes(slf);
+cfa!(s_ord, |c, a, b_| {
+    let v = c.str_bytes(a.recv().v(c));
     if v.is_empty() { return arg_err(c, "empty string"); }
-    let enc = c.str_enc(slf);
+    let enc = c.str_enc(a.recv().v(c));
     match crate::builtins::encoding::precise_len(enc, v, 0) {
         Some(l) => Ok(Value::fix(crate::builtins::encoding::char_code(enc, &v[..l]) as i64)),
         None => arg_err(c, format!("invalid byte sequence in {}", crate::builtins::encoding::enc_name(enc))),
     }
 });
-cfn!(s_sum, |c, slf, a, b_| { check_argc(c, a, 0, 1)?; let bits = if a.is_empty() { 16 } else { num_to_int32(c, a[0])? }; let s2: u64 = c.str_bytes(slf).iter().map(|&x| x as u64).sum(); Ok(Value::fix(if bits > 0 && bits < 63 { (s2 & ((1 << bits) - 1)) as i64 } else { s2 as i64 })) });
-cfn!(s_succ, |c, slf, a, b_| Ok(c.str_new_like(slf, succ_enc(c.str_bytes(slf), c.str_enc(slf)))));
-cfn!(s_succ_b, |c, slf, a, b_| { let v = succ_enc(c.str_bytes(slf), c.str_enc(slf)); c.str_modify(slf)?.set_bytes(v.into()); Ok(slf) });
+cfa!(s_sum, |c, a, b_| { a.check_argc(c, 0, 1)?; let bits = if a.is_empty() { 16 } else { num_to_int32(c, a.arg(0).v(c))? }; let s2: u64 = c.str_bytes(a.recv().v(c)).iter().map(|&x| x as u64).sum(); Ok(Value::fix(if bits > 0 && bits < 63 { (s2 & ((1 << bits) - 1)) as i64 } else { s2 as i64 })) });
+cfa!(s_succ, |c, a, b_| Ok(c.str_new_like(a.recv().v(c), succ_enc(c.str_bytes(a.recv().v(c)), c.str_enc(a.recv().v(c))))));
+cfa!(s_succ_b, |c, a, b_| { let v = succ_enc(c.str_bytes(a.recv().v(c)), c.str_enc(a.recv().v(c))); c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 cfa!(s_upto, |c, a, blk| { a.check_argc(c, 1, 2)?;
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), s::upto, &a.vals(c), NIL); }
     let last = expect_str(c, a.arg(0).v(c))?;
@@ -1355,40 +1355,40 @@ cfa!(s_upto, |c, a, blk| { a.check_argc(c, 1, 2)?;
     }
     Ok(a.recv().v(c))
 });
-cfn!(s_hex, |c, slf, a, b_| { need_ascii_compat(c, slf)?; let n = str_to_big(c.str_bytes(slf), 16, false); Ok(n.map_or(Value::fix(0), |n| c.big_to_value(n))) });
-cfn!(s_oct, |c, slf, a, b_| {
-    need_ascii_compat(c, slf)?;
+cfa!(s_hex, |c, a, b_| { need_ascii_compat(c, a.recv().v(c))?; let n = str_to_big(c.str_bytes(a.recv().v(c)), 16, false); Ok(n.map_or(Value::fix(0), |n| c.big_to_value(n))) });
+cfa!(s_oct, |c, a, b_| {
+    need_ascii_compat(c, a.recv().v(c))?;
     // rb_str_to_inum(str, -8): octal unless a 0x / 0b / 0o / 0d prefix follows the sign
-    let b = c.str_bytes(slf);
+    let b = c.str_bytes(a.recv().v(c));
     let mut i = 0; while i < b.len() && (b[i] == b' ' || (9..=13).contains(&b[i])) { i += 1; }
     if i < b.len() && (b[i] == b'+' || b[i] == b'-') { i += 1; }
     let base = if i + 1 < b.len() && b[i] == b'0' { match b[i + 1] | 0x20 { b'x' => 16, b'b' => 2, b'd' => 10, _ => 8 } } else { 8 };
     let n = str_to_big(b, base, false);
     Ok(n.map_or(Value::fix(0), |n| c.big_to_value(n)))
 });
-cfn!(s_freeze, |c, slf, a, b_| {
-    if obj_flags(slf) & (FL_FROZEN | FL_TMPLOCK) == FL_TMPLOCK { return Err(raise_frozen_or_locked(c, slf)); }
-    obj_set_flags(slf, FL_FROZEN); obj_clear_flags(slf, FL_CHILLED_ANY); Ok(slf)
+cfa!(s_freeze, |c, a, b_| {
+    if obj_flags(a.recv().v(c)) & (FL_FROZEN | FL_TMPLOCK) == FL_TMPLOCK { return Err(raise_frozen_or_locked(c, a.recv().v(c))); }
+    obj_set_flags(a.recv().v(c), FL_FROZEN); obj_clear_flags(a.recv().v(c), FL_CHILLED_ANY); Ok(a.recv().v(c))
 });
-cfn!(s_uplus, |c, slf, a, b_| if obj_flags(slf) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { Ok(c.str_copy(slf)) } else { Ok(slf) });
-cfn!(s_uminus, |c, slf, a, b_| {
-    let has_iv = c.vm().gen_ivars.borrow().get(&(slf.raw() as usize)).map(|v| !v.is_empty()).unwrap_or(false);
-    if obj_klass(slf) != c.vm().c_string.get() || has_iv {
-        if is_frozen(slf) { return Ok(slf); }
-        let v = c.str_copy(slf); obj_set_klass(v, obj_klass(slf)); obj_set_flags(v, FL_FROZEN); return Ok(v);
+cfa!(s_uplus, |c, a, b_| if obj_flags(a.recv().v(c)) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { Ok(c.str_copy(a.recv().v(c))) } else { Ok(a.recv().v(c)) });
+cfa!(s_uminus, |c, a, b_| {
+    let has_iv = c.vm().gen_ivars.borrow().get(&(a.recv().v(c).raw() as usize)).map(|v| !v.is_empty()).unwrap_or(false);
+    if obj_klass(a.recv().v(c)) != c.vm().c_string.get() || has_iv {
+        if is_frozen(a.recv().v(c)) { return Ok(a.recv().v(c)); }
+        let v = c.str_copy(a.recv().v(c)); obj_set_klass(v, obj_klass(a.recv().v(c))); obj_set_flags(v, FL_FROZEN); return Ok(v);
     }
-    let key = c.str_bytes(slf).to_vec();
-    if let Some(&v) = c.vm().frozen_lits.borrow().get(&key) { if c.str_enc(v) == c.str_enc(slf) { return Ok(v); } }
+    let key = c.str_bytes(a.recv().v(c)).to_vec();
+    if let Some(&v) = c.vm().frozen_lits.borrow().get(&key) { if c.str_enc(v) == c.str_enc(a.recv().v(c)) { return Ok(v); } }
     // a bare frozen receiver becomes the pool entry itself
-    let v = if is_frozen(slf) { slf } else { let v = c.str_new_enc(&key, c.str_enc(slf)); obj_set_flags(v, FL_FROZEN); crate::gc::fixed(c, v) };
+    let v = if is_frozen(a.recv().v(c)) { a.recv().v(c) } else { let v = c.str_new_enc(&key, c.str_enc(a.recv().v(c))); obj_set_flags(v, FL_FROZEN); crate::gc::fixed(c, v) };
     c.vm().frozen_lits.borrow_mut().insert(key, v);
     Ok(v)
 });
-cfn!(s_encoding, |c, slf, a, b_| crate::builtins::misc::encoding_value(c, c.str_enc(slf)));
-cfn!(s_force_encoding, |c, slf, a, b_| { let e = crate::builtins::encoding::to_enc(c, a[0])?; check_frozen(c, slf)?; c.rstring_mut(slf).set_enc(e); Ok(slf) });
-cfn!(s_b, |c, slf, a, b_| Ok(c.str_copy_enc(slf, ENC_BINARY)));
-cfn!(s_valid_encoding, |c, slf, a, b_| Ok(Value::bool(crate::builtins::encoding::is_valid(c.str_enc(slf), c.str_bytes(slf)))));
-cfn!(s_ascii_only, |c, slf, a, b_| Ok(Value::bool(crate::builtins::encoding::ascii_compat(c.str_enc(slf)) && is_ascii(c.str_bytes(slf)))));
+cfa!(s_encoding, |c, a, b_| crate::builtins::misc::encoding_value(c, c.str_enc(a.recv().v(c))));
+cfa!(s_force_encoding, |c, a, b_| { let e = crate::builtins::encoding::to_enc(c, a.arg(0).v(c))?; check_frozen(c, a.recv().v(c))?; c.rstring_mut(a.recv().v(c)).set_enc(e); Ok(a.recv().v(c)) });
+cfa!(s_b, |c, a, b_| Ok(c.str_copy_enc(a.recv().v(c), ENC_BINARY)));
+cfa!(s_valid_encoding, |c, a, b_| Ok(Value::bool(crate::builtins::encoding::is_valid(c.str_enc(a.recv().v(c)), c.str_bytes(a.recv().v(c))))));
+cfa!(s_ascii_only, |c, a, b_| Ok(Value::bool(crate::builtins::encoding::ascii_compat(c.str_enc(a.recv().v(c))) && is_ascii(c.str_bytes(a.recv().v(c))))));
 /// unicode_normalize_common: the work is done by the stdlib's unicode_normalize/normalize.rb.
 fn unicode_normalize_common(c: &mut Ctx, slf: Value, a: &[Value], id: &[u8]) -> RV {
     check_argc(c, a, 0, 1)?;
@@ -1398,9 +1398,9 @@ fn unicode_normalize_common(c: &mut Ctx, slf: Value, a: &[Value], id: &[u8]) -> 
     let mut args = vec![slf]; args.extend_from_slice(a);
     funcall(c, m, intern(id), &args, std::ptr::null())
 }
-cfn!(s_unicode_normalize, |c, slf, a, b_| unicode_normalize_common(c, slf, a, b"normalize"));
-cfn!(s_unicode_normalize_b, |c, slf, a, b_| { let r = unicode_normalize_common(c, slf, a, b"normalize")?; s_replace(c, slf, &[r], b_) });
-cfn!(s_unicode_normalized_p, |c, slf, a, b_| unicode_normalize_common(c, slf, a, b"normalized?"));
+cfa!(s_unicode_normalize, |c, a, b_| unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalize"));
+cfa!(s_unicode_normalize_b, |c, a, b_| { let r = unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalize")?; s_replace(c, a.recv().v(c), &[r], b_) });
+cfa!(s_unicode_normalized_p, |c, a, b_| unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalized?"));
 /// String#scrub with `rep` (nil: the default replacement); None if valid.
 pub fn scrub_bytes(c: &mut Ctx, s: Value, rep: Value) -> Result<Option<Vec<u8>>, Esc> { scrub_impl(c, s, &[rep], Blk::NONE) }
 /// scrub core: None if the string is valid.
@@ -1436,8 +1436,8 @@ fn scrub_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> Result<Option<V
     }
     Ok(Some(out))
 }
-cfn!(s_scrub, |c, slf, a, blk| { let v = scrub_impl(c, slf, a, blk)?; Ok(c.str_new_like(slf, v.unwrap_or_else(|| c.str_bytes(slf).to_vec()))) });
-cfn!(s_scrub_b, |c, slf, a, blk| { if let Some(v) = scrub_impl(c, slf, a, blk)? { c.str_modify(slf)?.set_bytes(v.into()); } Ok(slf) });
+cfa!(s_scrub, |c, a, blk| { let v = scrub_impl(c, a.recv().v(c), &a.vals(c), blk)?; Ok(c.str_new_like(a.recv().v(c), v.unwrap_or_else(|| c.str_bytes(a.recv().v(c)).to_vec()))) });
+cfa!(s_scrub_b, |c, a, blk| { if let Some(v) = scrub_impl(c, a.recv().v(c), &a.vals(c), blk)? { c.str_modify(a.recv().v(c))?.set_bytes(v.into()); } Ok(a.recv().v(c)) });
 /// to_str-convertible other string for casecmp, or None.
 fn casecmp_other(c: &mut Ctx, slf: Value, o: Value) -> Result<Option<Value>, Esc> {
     let o = if is_string(o) { o } else if o.is_heap() && respond_to(c, o, s::to_str, true) { expect_str(c, o)? } else { return type_err(c, format!("no implicit conversion of {} into String", class_name_for_err(c, o))) };
@@ -1455,18 +1455,18 @@ fn casefold_ascii(c: &Ctx, v: Value) -> Vec<u8> {
     }
     out
 }
-cfn!(s_casecmp, |c, slf, a, b_| {
-    if !is_string(a[0]) && !(a[0].is_heap() && respond_to(c, a[0], s::to_str, true)) { return Ok(NIL); }
-    let Some(o) = casecmp_other(c, slf, a[0])? else { return Ok(NIL) };
-    let (x, y) = (casefold_ascii(c, slf), casefold_ascii(c, o));
+cfa!(s_casecmp, |c, a, b_| {
+    if !is_string(a.arg(0).v(c)) && !(a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::to_str, true)) { return Ok(NIL); }
+    let Some(o) = casecmp_other(c, a.recv().v(c), a.arg(0).v(c))? else { return Ok(NIL) };
+    let (x, y) = (casefold_ascii(c, a.recv().v(c)), casefold_ascii(c, o));
     Ok(Value::fix(x.cmp(&y) as i64))
 });
-cfn!(s_casecmp_p, |c, slf, a, b_| {
-    if !is_string(a[0]) && !(a[0].is_heap() && respond_to(c, a[0], s::to_str, true)) { return Ok(NIL); }
-    let Some(o) = casecmp_other(c, slf, a[0])? else { return Ok(NIL) };
+cfa!(s_casecmp_p, |c, a, b_| {
+    if !is_string(a.arg(0).v(c)) && !(a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::to_str, true)) { return Ok(NIL); }
+    let Some(o) = casecmp_other(c, a.recv().v(c), a.arg(0).v(c))? else { return Ok(NIL) };
     // a Unicode encoding other than UTF-8 folds by its characters too
     let f = |c: &Ctx, v: Value| { let r = c.rstring(v); if r.enc() != ENC_UTF8 && crate::builtins::encoding::is_unicode(r.enc()) && crate::builtins::encoding::is_valid(r.enc(), &r.b) { fold_case(&regexp::to_utf8_form(&r.b, r.enc()), ENC_UTF8) } else { fold_case(&r.b, r.enc()) } };
-    Ok(Value::bool(f(c, slf) == f(c, o)))
+    Ok(Value::bool(f(c, a.recv().v(c)) == f(c, o)))
 });
 fn part3(c: &mut Ctx, slf: Value, ms: usize, me: usize, sep: Value) -> RV {
     // slots (parks only under feature precise): `sep` (a #to_str result only this call holds) and the result, each
@@ -1493,32 +1493,32 @@ fn three(c: &mut Ctx, slf: Value, f: [fn(&mut Ctx, Value) -> Value; 3]) -> RV {
         Ok(crate::gc::kept(sa, out))
     })
 }
-cfn!(s_partition, |c, slf, a, b_| {
-    let found = if regexp::is_regexp(c, a[0]) {
-        let m = regexp::search(c, a[0], slf, 0, true)?;
+cfa!(s_partition, |c, a, b_| {
+    let found = if regexp::is_regexp(c, a.arg(0).v(c)) {
+        let m = regexp::search(c, a.arg(0).v(c), a.recv().v(c), 0, true)?;
         if m == NIL { None } else { let g = regexp::rmatch(c, m).unwrap().groups[0].unwrap(); Some((g.0, g.1, NIL)) }
     } else {
-        let sep = get_pat_v(c, a[0])?;
-        compat(c, slf, sep)?;
-        find_on_boundary(c, slf, sep, 0).map(|i| (i, i + c.str_len(sep), sep))
+        let sep = get_pat_v(c, a.arg(0).v(c))?;
+        compat(c, a.recv().v(c), sep)?;
+        find_on_boundary(c, a.recv().v(c), sep, 0).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, slf, ms, me, sep)?,
-        None => three(c, slf, [|c, s| c.str_copy(s), |c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0)])?,
+        Some((ms, me, sep)) => part3(c, a.recv().v(c), ms, me, sep)?,
+        None => three(c, a.recv().v(c), [|c, s| c.str_copy(s), |c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0)])?,
     })
 });
-cfn!(s_rpartition, |c, slf, a, b_| {
-    let len = c.str_len(slf);
-    let found = if regexp::is_regexp(c, a[0]) {
-        reg_rsearch(c, a[0], slf, len)?.map(|(x, y)| (x, y, NIL))
+cfa!(s_rpartition, |c, a, b_| {
+    let len = c.str_len(a.recv().v(c));
+    let found = if regexp::is_regexp(c, a.arg(0).v(c)) {
+        reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), len)?.map(|(x, y)| (x, y, NIL))
     } else {
-        let sep = get_pat_v(c, a[0])?;
-        compat(c, slf, sep)?;
-        rindex_bytes(c, slf, sep, len).map(|i| (i, i + c.str_len(sep), sep))
+        let sep = get_pat_v(c, a.arg(0).v(c))?;
+        compat(c, a.recv().v(c), sep)?;
+        rindex_bytes(c, a.recv().v(c), sep, len).map(|i| (i, i + c.str_len(sep), sep))
     };
     Ok(match found {
-        Some((ms, me, sep)) => part3(c, slf, ms, me, sep)?,
-        None => three(c, slf, [|c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0), |c, s| c.str_copy(s)])?,
+        Some((ms, me, sep)) => part3(c, a.recv().v(c), ms, me, sep)?,
+        None => three(c, a.recv().v(c), [|c, s| c.str_sub(s, 0..0), |c, s| c.str_sub(s, 0..0), |c, s| c.str_copy(s)])?,
     })
 });
 /// deleted_prefix_length / deleted_suffix_length: bytes to drop (0: none).
@@ -1535,10 +1535,10 @@ fn deleted_affix_len(c: &mut Ctx, slf: Value, x: Value, suffix: bool) -> Result<
     if !enc_single(&r.b, r.enc()) { let mut i = 0; while i < at { i += enc_char_len(&r.b, i, r.enc()); } if i != at { return Ok(0); } }
     Ok(n)
 }
-cfn!(s_delete_prefix, |c, slf, a, b_| { let n = deleted_affix_len(c, slf, a[0], false)?; let l = c.str_len(slf); Ok(c.str_sub(slf, n..l)) });
-cfn!(s_delete_suffix, |c, slf, a, b_| { let n = deleted_affix_len(c, slf, a[0], true)?; let l = c.str_len(slf); Ok(c.str_sub(slf, 0..l - n)) });
-cfn!(s_delete_prefix_b, |c, slf, a, b_| { check_frozen(c, slf)?; let n = deleted_affix_len(c, slf, a[0], false)?; if n == 0 { return Ok(NIL); } c.str_modify(slf)?.b.remove_front(n); Ok(slf) });
-cfn!(s_delete_suffix_b, |c, slf, a, b_| { check_frozen(c, slf)?; let n = deleted_affix_len(c, slf, a[0], true)?; if n == 0 { return Ok(NIL); } let l = c.str_len(slf); c.str_modify(slf)?.b.truncate(l - n); Ok(slf) });
+cfa!(s_delete_prefix, |c, a, b_| { let n = deleted_affix_len(c, a.recv().v(c), a.arg(0).v(c), false)?; let l = c.str_len(a.recv().v(c)); Ok(c.str_sub(a.recv().v(c), n..l)) });
+cfa!(s_delete_suffix, |c, a, b_| { let n = deleted_affix_len(c, a.recv().v(c), a.arg(0).v(c), true)?; let l = c.str_len(a.recv().v(c)); Ok(c.str_sub(a.recv().v(c), 0..l - n)) });
+cfa!(s_delete_prefix_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; let n = deleted_affix_len(c, a.recv().v(c), a.arg(0).v(c), false)?; if n == 0 { return Ok(NIL); } c.str_modify(a.recv().v(c))?.b.remove_front(n); Ok(a.recv().v(c)) });
+cfa!(s_delete_suffix_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; let n = deleted_affix_len(c, a.recv().v(c), a.arg(0).v(c), true)?; if n == 0 { return Ok(NIL); } let l = c.str_len(a.recv().v(c)); c.str_modify(a.recv().v(c))?.b.truncate(l - n); Ok(a.recv().v(c)) });
 /// rb_str_subpos: char (start, len) -> byte range.
 fn subpos(c: &Ctx, v: Value, start: i64, len: i64) -> Option<(usize, usize)> {
     let n = c.str_char_len(v) as i64;
@@ -1546,79 +1546,79 @@ fn subpos(c: &Ctx, v: Value, start: i64, len: i64) -> Option<(usize, usize)> {
     if st < 0 || st > n || len < 0 { return None; }
     Some((char_to_byte(c, v, st as usize)?, char_to_byte(c, v, st.saturating_add(len).min(n) as usize)?))
 }
-cfn!(s_slice_b, |c, slf, a, b_| {
-    check_argc(c, a, 1, 2)?;
-    check_frozen(c, slf)?;
-    let x = a[0];
+cfa!(s_slice_b, |c, a, b_| {
+    a.check_argc(c, 1, 2)?;
+    check_frozen(c, a.recv().v(c))?;
+    let x = a.arg(0);
     let mut res = NIL;
-    let (bs, be) = if regexp::is_regexp(c, x) {
-        let m = regexp::search(c, x, slf, 0, true)?;
+    let (bs, be) = if regexp::is_regexp(c, x.v(c)) {
+        let m = regexp::search(c, x.v(c), a.recv().v(c), 0, true)?;
         if m == NIL { return Ok(NIL); }
         let ng = regexp::rmatch(c, m).unwrap().groups.len() as i64;
         let mut nth = 0;
         if a.len() > 1 {
-            nth = if a[1].is_sym() || is_string(a[1]) { crate::builtins::regexp_methods::group_index(c, m, a[1])?.unwrap_or(0) as i64 } else { num_to_long(c, a[1])? };
+            nth = if a.arg(1).v(c).is_sym() || is_string(a.arg(1).v(c)) { crate::builtins::regexp_methods::group_index(c, m, a.arg(1).v(c))?.unwrap_or(0) as i64 } else { num_to_long(c, a.arg(1).v(c))? };
             if nth < 0 { nth += ng; if nth <= 0 { return Ok(NIL); } }
         }
         if nth >= ng { return Ok(NIL); }
         // $~ keeps the pre-mutation text
-        if regexp::rmatch(c, m).map(|md| md.str == slf).unwrap_or(false) { let cp = c.str_copy(slf); obj_set_flags(cp, FL_FROZEN); if let Some(md) = regexp::rmatch_mut(c, m) { md.str = cp; } }
-        match regexp::rmatch(c, m).unwrap().groups[nth as usize] { Some(g) => g, None => return Ok(c.str_new_like(slf, vec![])) }
+        if regexp::rmatch(c, m).map(|md| md.str == a.recv().v(c)).unwrap_or(false) { let cp = c.str_copy(a.recv().v(c)); obj_set_flags(cp, FL_FROZEN); if let Some(md) = regexp::rmatch_mut(c, m) { md.str = cp; } }
+        match regexp::rmatch(c, m).unwrap().groups[nth as usize] { Some(g) => g, None => return Ok(c.str_new_like(a.recv().v(c), vec![])) }
     } else if a.len() == 2 {
-        let (st, ln) = (num_to_long(c, x)?, num_to_long(c, a[1])?);
-        match subpos(c, slf, st, ln) { Some(r) => r, None => return Ok(NIL) }
-    } else if is_string(x) {
-        let p = match find_on_boundary(c, slf, x, 0) { Some(p) => p, None => return Ok(NIL) };
-        res = c.str_copy(x);
-        (p, p + c.str_len(x))
+        let (st, ln) = (num_to_long(c, x.v(c))?, num_to_long(c, a.arg(1).v(c))?);
+        match subpos(c, a.recv().v(c), st, ln) { Some(r) => r, None => return Ok(NIL) }
+    } else if is_string(x.v(c)) {
+        let p = match find_on_boundary(c, a.recv().v(c), x.v(c), 0) { Some(p) => p, None => return Ok(NIL) };
+        res = c.str_copy(x.v(c));
+        (p, p + c.str_len(x.v(c)))
     } else {
-        let r = if is_range(x) {
-            let n = c.str_char_len(slf) as i64;
-            match crate::range::range_beg_len(c, x, n, 0)? { Some((st, ln)) => subpos(c, slf, st, ln), None => return Ok(NIL) }
+        let r = if is_range(x.v(c)) {
+            let n = c.str_char_len(a.recv().v(c)) as i64;
+            match crate::range::range_beg_len(c, x.v(c), n, 0)? { Some((st, ln)) => subpos(c, a.recv().v(c), st, ln), None => return Ok(NIL) }
         } else {
-            let i = if x.is_fixnum() { x.as_fix() } else { num_to_long(c, x)? };
-            subpos(c, slf, i, 1).filter(|r| r.0 < r.1)
+            let i = if x.v(c).is_fixnum() { x.v(c).as_fix() } else { num_to_long(c, x.v(c))? };
+            subpos(c, a.recv().v(c), i, 1).filter(|r| r.0 < r.1)
         };
         match r { Some(r) => r, None => return Ok(NIL) }
     };
-    if res == NIL { res = c.str_sub(slf, bs..be); }
-    if be > bs { c.str_modify(slf)?.b.splice(bs..be, std::iter::empty()); }
+    if res == NIL { res = c.str_sub(a.recv().v(c), bs..be); }
+    if be > bs { c.str_modify(a.recv().v(c))?.b.splice(bs..be, std::iter::empty()); }
     Ok(res)
 });
-cfn!(s_getbyte, |c, slf, a, b_| { let i = num_to_long(c, a[0])?; let n = c.str_bytes(slf).len() as i64; let i = if i < 0 { i + n } else { i }; Ok(if i >= 0 && i < n { Value::fix(c.str_bytes(slf)[i as usize] as i64) } else { NIL }) });
-cfn!(s_setbyte, |c, slf, a, b_| {
-    let i = num_to_long(c, a[0])?;
-    let n = c.str_bytes(slf).len() as i64;
+cfa!(s_getbyte, |c, a, b_| { let i = num_to_long(c, a.arg(0).v(c))?; let n = c.str_bytes(a.recv().v(c)).len() as i64; let i = if i < 0 { i + n } else { i }; Ok(if i >= 0 && i < n { Value::fix(c.str_bytes(a.recv().v(c))[i as usize] as i64) } else { NIL }) });
+cfa!(s_setbyte, |c, a, b_| {
+    let i = num_to_long(c, a.arg(0).v(c))?;
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
     let i2 = if i < 0 { i + n } else { i };
     if i2 < 0 || i2 >= n { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", i)); }
     // only the low byte matters: a bignum is masked, not range-checked
-    let v = if !a[1].is_fixnum() && is_integer(a[1]) { funcall(c, a[1], intern(b"&"), &[Value::fix(255)], std::ptr::null())?.as_fix() } else { num_to_long(c, a[1])? };
-    let n = c.str_bytes(slf).len() as i64;
+    let v = if !a.arg(1).v(c).is_fixnum() && is_integer(a.arg(1).v(c)) { funcall(c, a.arg(1).v(c), intern(b"&"), &[Value::fix(255)], std::ptr::null())?.as_fix() } else { num_to_long(c, a.arg(1).v(c))? };
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
     let i2 = if i < 0 { i + n } else { i };
     if i2 < 0 || i2 >= n { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", i)); }
-    c.str_modify(slf)?.b[i2 as usize] = v as u8;
-    Ok(a[1])
+    c.str_modify(a.recv().v(c))?.b[i2 as usize] = v as u8;
+    Ok(a.arg(1).v(c))
 });
-cfn!(s_byteslice, |c, slf, a, b_| {
-    let n = c.str_bytes(slf).len() as i64;
-    check_argc(c, a, 1, 2)?;
-    let single = a.len() == 1 && !is_range(a[0]);
-    let (st, ln) = if a.len() == 2 { (num_to_long(c, a[0])?, num_to_long(c, a[1])?) } else if is_range(a[0]) { match crate::range::range_beg_len(c, a[0], n, 0)? { Some(x) => x, None => return Ok(NIL) } } else { (num_to_long(c, a[0])?, 1) };
-    let n = c.str_bytes(slf).len() as i64;   // again: a conversion may have changed self
+cfa!(s_byteslice, |c, a, b_| {
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
+    a.check_argc(c, 1, 2)?;
+    let single = a.len() == 1 && !is_range(a.arg(0).v(c));
+    let (st, ln) = if a.len() == 2 { (num_to_long(c, a.arg(0).v(c))?, num_to_long(c, a.arg(1).v(c))?) } else if is_range(a.arg(0).v(c)) { match crate::range::range_beg_len(c, a.arg(0).v(c), n, 0)? { Some(x) => x, None => return Ok(NIL) } } else { (num_to_long(c, a.arg(0).v(c))?, 1) };
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;   // again: a conversion may have changed self
     let st = if st < 0 { st + n } else { st };
     if st < 0 || st > n || ln < 0 || (single && st == n) { return Ok(NIL); }
     let e = st.saturating_add(ln).min(n);
-    Ok(c.str_sub(slf, st as usize..e as usize))
+    Ok(c.str_sub(a.recv().v(c), st as usize..e as usize))
 });
-cfn!(s_unpack, |c, slf, a, b_| crate::builtins::pack::unpack(c, slf, a, b_, false));
-cfn!(s_unpack1, |c, slf, a, b_| crate::builtins::pack::unpack(c, slf, a, Blk::NONE, true));
-cfn!(s_crypt, |c, slf, a, b_| {
-    let salt = expect_str(c, a[0])?;
-    for v in [slf, salt] { if crate::builtins::encoding::min_len(c.str_enc(v)) > 1 { let n = crate::builtins::encoding::enc_name(c.str_enc(v)); return arg_err(c, format!("wide char encoding: {}", n)); } }
-    if c.str_bytes(slf).contains(&0) { return arg_err(c, "string contains null byte"); }
+cfa!(s_unpack, |c, a, b_| crate::builtins::pack::unpack(c, a.recv().v(c), &a.vals(c), b_, false));
+cfa!(s_unpack1, |c, a, b_| crate::builtins::pack::unpack(c, a.recv().v(c), &a.vals(c), Blk::NONE, true));
+cfa!(s_crypt, |c, a, b_| {
+    let salt = expect_str(c, a.arg(0).v(c))?;
+    for v in [a.recv().v(c), salt] { if crate::builtins::encoding::min_len(c.str_enc(v)) > 1 { let n = crate::builtins::encoding::enc_name(c.str_enc(v)); return arg_err(c, format!("wide char encoding: {}", n)); } }
+    if c.str_bytes(a.recv().v(c)).contains(&0) { return arg_err(c, "string contains null byte"); }
     let sb = c.str_bytes(salt);
     if sb.len() < 2 || sb[0] == 0 || sb[1] == 0 { return arg_err(c, "salt too short (need >=2 bytes)"); }
-    match crate::builtins::crypt::crypt(c.str_bytes(slf), sb) {
+    match crate::builtins::crypt::crypt(c.str_bytes(a.recv().v(c)), sb) {
         Some(h) => Ok(c.str_from_vec_enc(h, ENC_BINARY)),
         None => err(c, c.vm().c_not_impl_error.get(), "crypt: only the traditional DES scheme (2-character salt) is supported"),
     }
@@ -1663,8 +1663,9 @@ fn graphemes(c: &Ctx, v: Value) -> Vec<(usize, usize)> {
 }
 /// Grapheme clusters of a UTF-8 string via the regex engine's \X.
 fn graphemes_re(c: &mut Ctx, v: Value) -> Result<Vec<(usize, usize)>, Esc> {
-    let re = regexp::regexp_new(c, b"\\X", 0)?;
+    // the bytes first: the Regexp allocates
     let src = c.str_bytes(v).to_vec();
+    let re = regexp::regexp_new(c, b"\\X", 0)?;
     let mut out = vec![];
     let mut i = 0;
     while i < src.len() {
@@ -1675,45 +1676,45 @@ fn graphemes_re(c: &mut Ctx, v: Value) -> Result<Vec<(usize, usize)>, Esc> {
     }
     Ok(out)
 }
-cfn!(s_grapheme_clusters, |c, slf, a, blk| {
-    let gs = if c.str_enc(slf) == ENC_UTF8 && crate::builtins::encoding::is_valid(ENC_UTF8, c.str_bytes(slf)) { graphemes_re(c, slf)? } else { graphemes(c, slf) };
+cfa!(s_grapheme_clusters, |c, a, blk| {
+    let gs = if c.str_enc(a.recv().v(c)) == ENC_UTF8 && crate::builtins::encoding::is_valid(ENC_UTF8, c.str_bytes(a.recv().v(c))) { graphemes_re(c, a.recv().v(c))? } else { graphemes(c, a.recv().v(c)) };
     let arr = c.ary_new();
-    for (s0, e0) in gs { let p = c.str_sub(slf, s0..e0); c.ary_push(arr, p); }
-    if !blk.is_null() { for i in 0..c.ary_len(arr) { yield1(c, blk, c.ary_get(arr, i))?; } return Ok(slf); }
+    for (s0, e0) in gs { let p = c.str_sub(a.recv().v(c), s0..e0); c.ary_push(arr, p); }
+    if !blk.is_null() { for i in 0..c.ary_len(arr) { yield1(c, blk, c.ary_get(arr, i))?; } return Ok(a.recv().v(c)); }
     Ok(arr)
 });
-cfn!(s_each_grapheme, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_grapheme_cluster"), &[], NIL); }
-    s_grapheme_clusters(c, slf, a, blk)
+cfa!(s_each_grapheme, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_grapheme_cluster"), &[], NIL); }
+    s_grapheme_clusters(c, a.recv().v(c), &a.vals(c), blk)
 });
-cfn!(s_each_codepoint, |c, slf, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_codepoint"), &[], NIL); }
-    s_codepoints(c, slf, a, blk)
+cfa!(s_each_codepoint, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_codepoint"), &[], NIL); }
+    s_codepoints(c, a.recv().v(c), &a.vals(c), blk)
 });
-cfn!(s_codepoints, |c, slf, a, blk| {
-    check_valid(c, slf)?;
+cfa!(s_codepoints, |c, a, blk| {
+    check_valid(c, a.recv().v(c))?;
     if !blk.is_null() {
         let mut i = 0;
         loop {
-            let r = c.rstring(slf);
+            let r = c.rstring(a.recv().v(c));
             if i >= r.b.len() { break; }
             let l = enc_char_len(&r.b, i, r.enc()).min(r.b.len() - i);
             let cp = crate::builtins::encoding::char_code(r.enc(), &r.b[i..i + l]);
             yield1(c, blk, Value::fix(cp as i64))?;
             i += l;
         }
-        return Ok(slf);
+        return Ok(a.recv().v(c));
     }
     let out = c.ary_new();
-    for (cp, _, _) in codes_of(c, slf) { c.ary_push(out, Value::fix(cp as i64)); }
+    for (cp, _, _) in codes_of(c, a.recv().v(c)) { c.ary_push(out, Value::fix(cp as i64)); }
     Ok(out)
 });
-cfn!(s_squish, |c, slf, a, b_| Ok(slf));
+cfa!(s_squish, |c, a, b_| Ok(a.recv().v(c)));
 // String#undump.
 // str_undump, transcribed from string.c.
-cfn!(s_undump, |c, slf, a, b_| {
-    need_ascii_compat(c, slf)?;
-    let v = c.str_bytes(slf).to_vec();
+cfa!(s_undump, |c, a, b_| {
+    need_ascii_compat(c, a.recv().v(c))?;
+    let v = c.str_bytes(a.recv().v(c)).to_vec();
     let rt = |c: &mut Ctx, m: &str| -> RV { err(c, c.vm().c_runtime_error.get(), m.to_string()) };
     if !is_ascii(&v) { return rt(c, "non-ASCII character detected"); }
     if v.contains(&0) { return rt(c, "string contains null byte"); }
@@ -1725,7 +1726,7 @@ cfn!(s_undump, |c, slf, a, b_| {
         while k < max && p + k < v.len() && v[p + k].is_ascii_hexdigit() { n = n.wrapping_mul(16).wrapping_add((v[p + k] as char).to_digit(16).unwrap()); k += 1; }
         (n, k)
     };
-    let (mut out, mut enc) = (vec![], c.str_enc(slf));
+    let (mut out, mut enc) = (vec![], c.str_enc(a.recv().v(c)));
     let (mut utf8, mut binary) = (false, false);
     let mut i = 1;
     loop {
@@ -1812,33 +1813,33 @@ fn check_char_boundary(c: &mut Ctx, slf: Value, off: usize, what: &str) -> Resul
     if char_offsets_of(&r.b, r.enc()).binary_search(&off).is_err() { return err(c, c.vm().c_index_error.get(), format!("{} {} does not land on character boundary", what, off)); }
     Ok(())
 }
-cfn!(s_byteindex, |c, slf, a, b_| {
-    check_argc(c, a, 1, 2)?;
-    let n = c.str_bytes(slf).len() as i64;
-    let mut st = if a.len() > 1 { num_to_long(c, a[1])? } else { 0 };
-    if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a[0]) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
-    if st > n { if regexp::is_regexp(c, a[0]) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); }
-    check_char_boundary(c, slf, st as usize, "offset")?;
-    if regexp::is_regexp(c, a[0]) {
-        let m = regexp::search(c, a[0], slf, st as usize, true)?;
+cfa!(s_byteindex, |c, a, b_| {
+    a.check_argc(c, 1, 2)?;
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
+    let mut st = if a.len() > 1 { num_to_long(c, a.arg(1).v(c))? } else { 0 };
+    if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
+    if st > n { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); }
+    check_char_boundary(c, a.recv().v(c), st as usize, "offset")?;
+    if regexp::is_regexp(c, a.arg(0).v(c)) {
+        let m = regexp::search(c, a.arg(0).v(c), a.recv().v(c), st as usize, true)?;
         if m == NIL { return Ok(NIL); }
         return Ok(Value::fix(regexp::rmatch(c, m).unwrap().groups[0].unwrap().0 as i64));
     }
-    let o = expect_str(c, a[0])?;
-    compat(c, slf, o)?;
-    Ok(match find_on_boundary(c, slf, o, st as usize) { Some(p) => Value::fix(p as i64), None => NIL })
+    let o = expect_str(c, a.arg(0).v(c))?;
+    compat(c, a.recv().v(c), o)?;
+    Ok(match find_on_boundary(c, a.recv().v(c), o, st as usize) { Some(p) => Value::fix(p as i64), None => NIL })
 });
-cfn!(s_byterindex, |c, slf, a, b_| {
-    check_argc(c, a, 1, 2)?;
-    let n = c.str_bytes(slf).len() as i64;
-    let mut st = if a.len() > 1 { num_to_long(c, a[1])? } else { n };
-    if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a[0]) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
+cfa!(s_byterindex, |c, a, b_| {
+    a.check_argc(c, 1, 2)?;
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
+    let mut st = if a.len() > 1 { num_to_long(c, a.arg(1).v(c))? } else { n };
+    if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
     if st > n { st = n; }
-    check_char_boundary(c, slf, st as usize, "offset")?;
-    if regexp::is_regexp(c, a[0]) { return Ok(match reg_rsearch(c, a[0], slf, st as usize)? { Some((p, _)) => Value::fix(p as i64), None => NIL }); }
-    let o = expect_str(c, a[0])?;
-    compat(c, slf, o)?;
-    Ok(match rfind_bytes(c.str_bytes(slf), c.str_bytes(o), st as usize) { Some(p) => Value::fix(p as i64), None => NIL })
+    check_char_boundary(c, a.recv().v(c), st as usize, "offset")?;
+    if regexp::is_regexp(c, a.arg(0).v(c)) { return Ok(match reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), st as usize)? { Some((p, _)) => Value::fix(p as i64), None => NIL }); }
+    let o = expect_str(c, a.arg(0).v(c))?;
+    compat(c, a.recv().v(c), o)?;
+    Ok(match rfind_bytes(c.str_bytes(a.recv().v(c)), c.str_bytes(o), st as usize) { Some(p) => Value::fix(p as i64), None => NIL })
 });
 /// (start, len) in bytes from either a Range or an (index, length) pair.
 fn byte_range(c: &mut Ctx, slf: Value, a: &[Value], n: i64) -> Result<(usize, usize), Esc> {
@@ -1857,13 +1858,13 @@ fn byte_range(c: &mut Ctx, slf: Value, a: &[Value], n: i64) -> Result<(usize, us
     check_char_boundary(c, slf, e as usize, "offset")?;
     Ok((st as usize, e as usize - st as usize))
 }
-cfn!(s_bytesplice, |c, slf, a, b_| {
-    let n = c.str_bytes(slf).len() as i64;
+cfa!(s_bytesplice, |c, a, b_| {
+    let n = c.str_bytes(a.recv().v(c)).len() as i64;
     let (dst, src, srange): (&[Value], Value, &[Value]) = match a.len() {
-        2 => (&a[..1], a[1], &[]),
-        3 if is_range(a[0]) => (&a[..1], a[1], &a[2..]),
-        3 => (&a[..2], a[2], &[]),
-        5 => (&a[..2], a[2], &a[3..]),
+        2 => (&a.first_n(1).vals(c), a.arg(1).v(c), &[]),
+        3 if is_range(a.arg(0).v(c)) => (&a.first_n(1).vals(c), a.arg(1).v(c), &a.from(2).vals(c)),
+        3 => (&a.first_n(2).vals(c), a.arg(2).v(c), &[]),
+        5 => (&a.first_n(2).vals(c), a.arg(2).v(c), &a.from(3).vals(c)),
         4 => return arg_err(c, "wrong number of arguments (given 4, expected 2, 3, or 5)"),
         _ => return argc_err(c, a.len(), 2, 5),
     };
@@ -1871,28 +1872,28 @@ cfn!(s_bytesplice, |c, slf, a, b_| {
         return type_err(c, format!("wrong argument type {} (expected Range)", class_name_for_err(c, if dst.len() == 1 { srange[0] } else { dst[0] })));
     }
     let s2 = expect_str(c, src)?;
-    let (ds, dl) = byte_range(c, slf, dst, n)?;
+    let (ds, dl) = byte_range(c, a.recv().v(c), dst, n)?;
     let (ss, sl) = if srange.is_empty() { (0, c.str_bytes(s2).len()) } else { let m = c.str_bytes(s2).len() as i64; byte_range(c, s2, srange, m)? };
-    let enc = compat(c, slf, s2)?;
-    check_frozen(c, slf)?;
+    let enc = compat(c, a.recv().v(c), s2)?;
+    check_frozen(c, a.recv().v(c))?;
     // the index conversions above may have shrunk either string
     let Some(piece) = c.str_bytes(s2).get(ss..ss + sl).map(|x| x.to_vec()) else { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ss)) };
-    if ds + dl > c.str_len(slf) { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ds)); }
-    let r = c.rstring_mut(slf);
+    if ds + dl > c.str_len(a.recv().v(c)) { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ds)); }
+    let r = c.rstring_mut(a.recv().v(c));
     r.b.splice(ds..ds + dl, piece);
     r.set_enc(enc);
-    Ok(slf)
+    Ok(a.recv().v(c))
 });
-cfn!(s_between, |c, slf, a, b_| Ok(Value::bool(c.str_bytes(slf) >= c.str_bytes(a[0]) && c.str_bytes(slf) <= c.str_bytes(a[1]))));
-cfn!(s_intern_frozen_p, |c, slf, a, b_| Ok(Value::bool(is_frozen(slf))));
-cfn!(s_dup, |c, slf, a, b_| crate::builtins::object::obj_dup(c, slf, false, None));
-cfn!(s_s_try_convert, |c, slf, a, b_| {
+cfa!(s_between, |c, a, b_| Ok(Value::bool(c.str_bytes(a.recv().v(c)) >= c.str_bytes(a.arg(0).v(c)) && c.str_bytes(a.recv().v(c)) <= c.str_bytes(a.arg(1).v(c)))));
+cfa!(s_intern_frozen_p, |c, a, b_| Ok(Value::bool(is_frozen(a.recv().v(c)))));
+cfa!(s_dup, |c, a, b_| crate::builtins::object::obj_dup(c, a.recv().v(c), false, None));
+cfa!(s_s_try_convert, |c, a, b_| {
     // rb_check_string_type: nil from to_str is no conversion; another non-String raises
-    if is_string(a[0]) || !a[0].is_heap() { return Ok(if is_string(a[0]) { a[0] } else { NIL }); }
-    match check_funcall(c, a[0], s::to_str)? {
+    if is_string(a.arg(0).v(c)) || !a.arg(0).v(c).is_heap() { return Ok(if is_string(a.arg(0).v(c)) { a.arg(0).v(c) } else { NIL }); }
+    match check_funcall(c, a.arg(0).v(c), s::to_str)? {
         None => Ok(NIL),
         Some(r) if r == NIL || is_string(r) => Ok(r),
-        Some(r) => { let cls = class_name_for_err(c, a[0]); let rc = class_name_for_err(c, r); type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, rc)) }
+        Some(r) => { let cls = class_name_for_err(c, a.arg(0).v(c)); let rc = class_name_for_err(c, r); type_err(c, format!("can't convert {} to String ({}#to_str gives {})", cls, cls, rc)) }
     }
 });
 
@@ -2070,7 +2071,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op);
+    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
