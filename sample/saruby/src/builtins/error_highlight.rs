@@ -89,20 +89,29 @@ fn load(c: &mut Ctx) -> Result<bool, Esc> {
 
 /// CoreExt#detailed_message before the library is loaded: its CoreExt#detailed_message, bound to this exception
 /// (its super is then what is behind CoreExt, as for this call).
+// parked: q0 the exception, q1 its arguments, q2 the keywords (loading the library allocates)
 fn stub_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    if !load(c)? { return crate::builtins::exception::exc_detailed_message(c, slf, a, b); }
-    let m = c.vm().m_internal.get();
-    let kw = match kw_arg(c, a) { Some(h) => h, None => c.hash_new() };
-    funcall(c, m, intern(b"eh_detailed_message"), &[slf, kw], std::ptr::null())
+    let has_kw = kw_arg(c, a).is_some();
+    c.park(3, |c, q| {
+        q.set(0, slf);
+        q.set(1, c.ary_new_from(a));
+        if !load(c)? { let av = c.ary(q.get(1)).to_vec(); return crate::builtins::exception::exc_detailed_message(c, q.get(0), &av, b); }
+        let m = c.vm().m_internal.get();
+        q.set(2, if has_kw { let n = c.ary_len(q.get(1)); c.ary_get(q.get(1), n - 1) } else { c.hash_new() });
+        funcall(c, m, intern(b"eh_detailed_message"), &[q.get(0), q.get(2)], std::ptr::null())
+    })
 }
 
 /// ErrorHighlight.spot / .formatter / .formatter= before the library is loaded: the library's, which replaced this.
+/// The arguments parked while it loads (slf is the module).
 fn stub_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    if !load(c)? { return Ok(NIL); }
-    match kw_arg(c, a) {
-        Some(_) => funcall_kw(c, slf, intern(name), a, b, true),
-        None => funcall(c, slf, intern(name), a, b),
-    }
+    let has_kw = kw_arg(c, a).is_some();
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_from(a));
+        if !load(c)? { return Ok(NIL); }
+        let av = c.ary(q.get(0)).to_vec();
+        if has_kw { funcall_kw(c, slf, intern(name), &av, b, true) } else { funcall(c, slf, intern(name), &av, b) }
+    })
 }
 
 /// The library's native part (required by error_highlight/saruby.rb).

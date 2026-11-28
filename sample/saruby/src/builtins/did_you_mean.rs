@@ -79,33 +79,43 @@ pub fn require(c: &mut Ctx) -> Option<RV> {
     Some(load(c).map(|_| FALSE))
 }
 
-fn call(c: &mut Ctx, recv: Value, mid: &[u8], args: &[Value], b: Blk) -> RV {
-    match kw_arg(c, args) {
-        Some(_) => funcall_kw(c, recv, intern(mid), args, b, true),
-        None => funcall(c, recv, intern(mid), args, b),
-    }
+// kw: the stub's own call was given keywords (decided at its entry: loading the library makes other calls)
+fn call(c: &mut Ctx, recv: Value, mid: &[u8], args: &[Value], b: Blk, kw: bool) -> RV {
+    if kw { funcall_kw(c, recv, intern(mid), args, b, true) } else { funcall(c, recv, intern(mid), args, b) }
 }
 
 /// A Correctable method before the library is loaded: the library's, bound to this exception (its super is then
 /// what is behind Correctable, as for this call).
+// parked: q0 the exception, q1 its arguments (loading the library allocates; the module does not move)
 fn stub_method(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    let co = match load(c)? { true => module(c).and_then(|m| const_get_at(c, m, intern(b"Correctable"))), false => None };
-    let Some(co) = co else {
-        // while the library loads: as without it
-        return match name {
-            b"detailed_message" => crate::builtins::exception::exc_detailed_message(c, slf, a, b),
-            b"original_message" => funcall(c, slf, intern(b"to_s"), &[], std::ptr::null()),
-            _ => Ok(c.ary_new()),
+    let kw = kw_arg(c, a).is_some();
+    c.park(2, |c, q| {
+        q.set(0, slf);
+        q.set(1, c.ary_new_from(a));
+        let co = match load(c)? { true => module(c).and_then(|m| const_get_at(c, m, intern(b"Correctable"))), false => None };
+        let Some(co) = co else {
+            // while the library loads: as without it
+            return match name {
+                b"detailed_message" => { let av = c.ary(q.get(1)).to_vec(); crate::builtins::exception::exc_detailed_message(c, q.get(0), &av, b) }
+                b"original_message" => funcall(c, q.get(0), intern(b"to_s"), &[], std::ptr::null()),
+                _ => Ok(c.ary_new()),
+            };
         };
-    };
-    let um = funcall(c, co, intern(b"instance_method"), &[Value::sym(intern(name))], std::ptr::null())?;
-    let mut args = Vec::with_capacity(a.len() + 1);
-    args.push(slf); args.extend_from_slice(a);
-    call(c, um, b"bind_call", &args, b)
+        let um = funcall(c, co, intern(b"instance_method"), &[Value::sym(intern(name))], std::ptr::null())?;
+        let mut args = Vec::with_capacity(c.ary_len(q.get(1)) + 1);
+        args.push(q.get(0)); args.extend_from_slice(c.ary(q.get(1)));
+        call(c, um, b"bind_call", &args, b, kw)
+    })
 }
 
 /// DidYouMean.spell_checkers / .correct_error / .formatter / .formatter= before the library is loaded: the library's.
+// the arguments parked while the library loads (slf is the module)
 fn stub_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    if !load(c)? { return Ok(NIL); }
-    call(c, slf, name, a, b)
+    let kw = kw_arg(c, a).is_some();
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_from(a));
+        if !load(c)? { return Ok(NIL); }
+        let av = c.ary(q.get(0)).to_vec();
+        call(c, slf, name, &av, b, kw)
+    })
 }

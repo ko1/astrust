@@ -610,9 +610,12 @@ pub fn srb_cdecl(c: &mut Ctx, parent: Value, name: Sym, v: Value) -> RV {
         let s = crate::builtins::kernel::inspect_str(c, k)?;
         return type_err(c, format!("{} is not a class/module", s));
     }
-    if crate::builtins::ractor::multi() { crate::builtins::ractor::cdecl_check(c, v)?; }
-    const_set_here(c, k, name, v)?;
-    Ok(v)
+    // the value rooted: the check, the redefinition warning and const_added run Ruby code (k is a class)
+    crate::args::rooted(c, v, |c, v| {
+        if crate::builtins::ractor::multi() { crate::builtins::ractor::cdecl_check(c, v.get())?; }
+        const_set_here(c, k, name, v.get())?;
+        Ok(v.get())
+    })
 }
 
 pub fn srb_back_ref(c: &mut Ctx, kind: u32) -> RV {

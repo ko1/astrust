@@ -259,18 +259,10 @@ pub(crate) fn fiber_main(c: &mut Ctx, args: Value, exc: bool) -> ! {
 #[inline(never)]
 fn thread_scheduler_end(c: &mut Ctx, r: RV) -> RV {
     if crate::builtins::thread::thread_scheduler(c) == NIL { return r; }
-    // r's value and the escape state parked across the scheduler's close (Ruby code)
-    let (ok, v) = match r { Ok(v) => (true, v), Err(_) => (false, NIL) };
-    c.park_low(1, |c, q| {
-        q.set(0, v);
-        crate::vm::with_esc_saved(c, |c, sv| {
-            c.esc = EscKind::None;
-            crate::builtins::thread::scheduler_finalize(c)?;
-            sv.restore(c);
-            Ok(())
-        })?;
-        if ok { Ok(q.get(0)) } else { Err(Esc) }
-    })
+    // r and the escape state parked across the scheduler's close (Ruby code); its error wins
+    let (r, t) = crate::vm::after_cleanup(c, r, false, |c, _| { c.esc = EscKind::None; crate::builtins::thread::scheduler_finalize(c) });
+    t?;
+    r
 }
 
 /// Where control goes when `cur` ends (CRuby return_fiber(true); fiber_yield does the other case).

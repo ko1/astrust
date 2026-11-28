@@ -170,13 +170,15 @@ pub fn shareable(c: &mut Ctx, v: Value) -> bool {
     true
 }
 
-/// rb_ractor_make_shareable: freeze everything reachable (calling #freeze), procs isolated.
-pub fn make_shareable(c: &mut Ctx, v: Value) -> Result<(), Esc> {
+/// rb_ractor_make_shareable: freeze everything reachable (calling #freeze), procs isolated; `v` read again.
+pub fn make_shareable(c: &mut Ctx, v: Value) -> RV {
     let mut ks = vec![];
-    // q0: the work stack, q1: the objects to flag, q2: the current one, q3: the seen set's keys (#freeze runs Ruby code)
-    c.park(4, |c, q| {
+    // q0: the work stack, q1: the objects to flag, q2: the current one, q3: the seen set's keys, q4: v (#freeze
+    // runs Ruby code; the seen set's allocation comes first)
+    c.park(5, |c, q| {
+        q.set(4, v);
         let mut seen = crate::addrtab::AddrTable::new(c, q.slot(3));
-        let w = c.ary_new_from(&[v]);
+        let w = c.ary_new_from(&[q.get(4)]);
         q.set(0, w);
         let o = c.ary_new();
         q.set(1, o);
@@ -208,7 +210,7 @@ pub fn make_shareable(c: &mut Ctx, v: Value) -> Result<(), Esc> {
             for &k in ks.iter().rev() { c.ary_push(q.get(0), k); }   // depth first, in order
         }
         for i in 0..c.ary_len(q.get(1)) { obj_set_flags(c.ary_get(q.get(1), i), FL_SHAREABLE); }
-        Ok(())
+        Ok(q.get(4))
     })
 }
 
@@ -570,7 +572,7 @@ fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
         q.set(0, r);
         let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
         let failed = res.is_err();
-        crate::builtins::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
+        crate::vm::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
     })
 }
 /// ractor_notify_exit: ports close, monitors hear :exited / :aborted.
@@ -712,8 +714,7 @@ fn r_s_make_shareable(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     };
     check_argc(c, pos, 1, 1)?;
     let v = if copy { payload(c, pos[0], false)? } else { pos[0] };
-    make_shareable(c, v)?;
-    Ok(v)
+    make_shareable(c, v)
 }
 /// Ractor.shareable_proc / shareable_lambda(self: nil) { }
 fn shareable_proc(c: &mut Ctx, a: &[Value], b: Blk, lambda: bool) -> RV {
