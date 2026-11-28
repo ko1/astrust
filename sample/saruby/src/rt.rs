@@ -383,8 +383,9 @@ fn splat_convert(c: &mut Ctx, v: Value) -> RV {
 
 pub fn srb_hash_merge_kw(c: &mut Ctx, h: Value, v: Value) -> Result<(), Esc> {
     if v == NIL { return Ok(()); }
-    let src = if is_hash(v) { v } else { srb_kw_to_hash(c, v)? };
-    crate::hash::hash_copy_entries(c, h, src)
+    if is_hash(v) { return crate::hash::hash_copy_entries(c, h, v); }
+    // h parked while **v's #to_hash runs
+    crate::args::rooted(c, h, |c, h| { let src = srb_kw_to_hash(c, v)?; crate::hash::hash_copy_entries(c, h.get(), src) })
 }
 
 // **v of a non-Hash: v parked while #respond_to? / #to_hash run
@@ -396,8 +397,9 @@ fn srb_kw_to_hash(c: &mut Ctx, v: Value) -> RV {
         }
         let r = funcall(c, p.get(0), s::to_hash, &[], std::ptr::null())?;
         if !is_hash(r) {
+            let rc = real_class_of(c, r);
             let cls = class_path(c, real_class_of(c, p.get(0)));
-            return type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, real_class_of(c, r))));
+            return type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc)));
         }
         Ok(r)
     })
@@ -1219,11 +1221,15 @@ pub fn srb_eq(c: &mut Ctx, a: Value, b: Value, line: Pos, cc: &OpCc) -> RV {
 }
 
 pub fn srb_aset(c: &mut Ctx, a: Value, b: Value, v: Value, line: Pos, cc: &OpCc) -> RV {
-    let base = stage(c, 4)?;
-    base[0].set(a); base[2].set(b); base[3].set(v);
-    c.frame_mut().pos = line;
-    call_cached(c, cc.get(), s::aset, base, 2, std::ptr::null(), 0)?;
-    Ok(v)
+    // the value answered parked: the callee may reassign its parameter slot
+    c.park(1, |c, q| {
+        q.set(0, v);
+        let base = stage(c, 4)?;
+        base[0].set(a); base[2].set(b); base[3].set(v);
+        c.frame_mut().pos = line;
+        call_cached(c, cc.get(), s::aset, base, 2, std::ptr::null(), 0)?;
+        Ok(q.get(0))
+    })
 }
 
 // ---- definitions --------------------------------------------------------------------------
