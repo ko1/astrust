@@ -20,10 +20,11 @@ impl Ctx {
     #[inline]
     pub fn range_parts(&self, r: Value) -> (Value, Value, bool) { if is_range(r) { self.range(r) } else { (NIL, NIL, false) } }
 }
+fn is_nan_float(v: Value) -> bool { crate::heap::is_float(v) && crate::heap::float_val(v).is_nan() }
 /// range_init's check: the ends must be comparable.
 pub fn range_check(c: &mut Ctx, b: Value, e: Value) -> Result<(), Esc> {
     let ok = (b.is_fixnum() && e.is_fixnum()) || b == NIL || e == NIL
-        || (crate::numeric::is_numeric(b) && crate::numeric::is_numeric(e))
+        || (crate::numeric::is_numeric(b) && crate::numeric::is_numeric(e) && !is_nan_float(b) && !is_nan_float(e))   // NaN <=> x is nil
         || (is_string(b) && is_string(e));
     if !ok {
         let r = funcall(c, b, crate::symbol::s::cmp, &[e], std::ptr::null())?;

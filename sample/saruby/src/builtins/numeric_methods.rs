@@ -38,7 +38,7 @@ pub fn num_to_long(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
             if r.is_fixnum() { return Ok(r.as_fix()); }
             if is_bignum(r) { return num_to_long(c, r); }
             let cls = class_name_for_err(c, p.get(0));
-            return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
+            return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
         }
         type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, p.get(0))))
     })
@@ -54,7 +54,7 @@ pub fn rb_to_int(c: &mut Ctx, v: Value) -> RV {
         if let Some(r) = if v.is_heap() { crate::string::check_funcall(c, p.get(0), s::to_int)? } else { None } {
             if is_integer(r) { return Ok(r); }
             let cls = class_name_for_err(c, p.get(0));
-            return type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
+            return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)));
         }
         type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, p.get(0))))
     })
@@ -96,7 +96,7 @@ pub fn num2dbl(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
             let r = funcall(c, p.get(0), s::to_f, &[], std::ptr::null())?;
             if is_float(r) { return Ok(float_val(r)); }
             let k = class_name_for_err(c, p.get(0));
-            return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", k, k, class_name_for_err(c, r)));
+            return type_err(c, format!("can't convert {} into Float ({}#to_f gives {})", k, k, class_name_for_err(c, r)));
         }
         type_err(c, format!("can't convert {} into Float", class_name_for_err(c, p.get(0))))
     })
@@ -782,7 +782,7 @@ cfa!(int_s_try_convert, |c, a, blk| {
     let Some(r) = (if a.arg(0).v(c).is_heap() { crate::string::check_funcall(c, a.arg(0).v(c), s::to_int)? } else { None }) else { return Ok(NIL) };
     if r == NIL || is_integer(r) { return Ok(r); }
     let cls = class_name_for_err(c, a.arg(0).v(c));
-    type_err(c, format!("can't convert {} to Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)))
+    type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)))
 });
 cfa!(int_hash, |c, a, blk| Ok(Value::fix((crate::hash::key_hash(c, a.recv().v(c))? >> 2) as i64)));
 /// Kernel#Float semantics (rb_Float)
@@ -1081,6 +1081,8 @@ cfa!(num_step, |c, a, blk| {
             if let Some(v) = crate::hash::hash_get_opt(c, p.get(2), sym_value("to"))? { if npos > 0 { return arg_err(c, "to is given twice"); } p.set(0, v); }
             if let Some(v) = crate::hash::hash_get_opt(c, p.get(2), sym_value("by"))? { if npos > 1 { return arg_err(c, "step is given twice"); } p.set(1, v); }
         }
+        // num_step_check_fix_args: a positional nil step is an error (by: nil is the default)
+        if npos > 1 && a.arg(1).v(c) == NIL { return type_err(c, "step must be numeric"); }
         if p.get(1) == NIL { p.set(1, Value::fix(1)); }
         // rb_equal(step, 0): Integer#== once redefined
         else if p.get(1) == Value::fix(0) || ((!p.get(1).is_fixnum() || crate::rt::redef(crate::rt::R_INT_EQ)) && funcall(c, p.get(1), s::eq, &[Value::fix(0)], std::ptr::null())?.truthy()) { return arg_err(c, "step can't be 0"); }
@@ -1093,11 +1095,20 @@ cfa!(num_step, |c, a, blk| {
             return crate::builtins::enumerator::enum_for(c, slf.v(c), s::step, &[p.get(0), p.get(1)], sz);
         }
         // num_step_negative_p: `step > 0` decides the direction (and rejects e.g. a String step)
-        if !numeric(c, p.get(1)) { funcall(c, p.get(1), s::gt, &[Value::fix(0)], std::ptr::null())?; }
+        if !numeric(c, p.get(1)) {
+            // num_step_negative_p: rb_check_funcall(step, :>, 0); a step without it is coerce_failed
+            if !crate::vm::respond_to(c, p.get(1), s::gt, true) { let k = class_path(c, real_class_of(c, p.get(1))); return type_err(c, format!("0 can't be coerced into {}", k)); }
+            funcall(c, p.get(1), s::gt, &[Value::fix(0)], std::ptr::null())?;
+        }
         else if p.get(1).is_fixnum() && crate::rt::redef(crate::rt::R_INT_LT | crate::rt::R_INT_EQ) {
             // num_step_negative_p asks `step > 0` once Integer#< is redefined, then num_step's own rb_equal(step, 0)
             if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, p.get(1), s::gt, &[Value::fix(0)], std::ptr::null())?; }
             if crate::rt::redef(crate::rt::R_INT_EQ) { funcall(c, p.get(1), s::eq, &[Value::fix(0)], std::ptr::null())?; }
+        }
+        // an infinite Float limit in the step's direction is an endless Integer walk; the other direction is empty
+        if slf.v(c).is_fixnum() && p.get(1).is_fixnum() && is_float(p.get(0)) && float_val(p.get(0)).is_infinite() {
+            if (float_val(p.get(0)) > 0.0) != (p.get(1).as_fix() > 0) { return Ok(slf.v(c)); }
+            p.set(0, NIL);
         }
         if slf.v(c).is_fixnum() && p.get(1).is_fixnum() && (p.get(0).is_fixnum() || p.get(0) == NIL) {
             let (mut i, d) = (slf.v(c).as_fix(), p.get(1).as_fix());
@@ -1264,7 +1275,7 @@ cfa!(num_quo, |c, a, blk| {
         else if crate::builtins::rational::is_rational(c, a.recv().v(c)) { a.recv().v(c) }
         else if respond_to(c, a.recv().v(c), intern(b"to_r"), true) {
             let r = funcall(c, a.recv().v(c), intern(b"to_r"), &[], std::ptr::null())?;
-            if !crate::builtins::rational::is_rational(c, r) { let cn = class_path(c, real_class_of(c, a.recv().v(c))); return type_err(c, format!("can't convert {} to Rational ({}#to_r gives {})", cn, cn, class_path(c, real_class_of(c, r)))); }
+            if !crate::builtins::rational::is_rational(c, r) { let cn = class_path(c, real_class_of(c, a.recv().v(c))); return type_err(c, format!("can't convert {} into Rational ({}#to_r gives {})", cn, cn, class_path(c, real_class_of(c, r)))); }
             r
         } else { return type_err(c, format!("can't convert {} into Rational", class_path(c, real_class_of(c, a.recv().v(c))))); };
     funcall(c, r, s::div, &[a.arg(0).v(c)], std::ptr::null())
