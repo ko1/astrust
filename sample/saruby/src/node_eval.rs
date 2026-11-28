@@ -903,9 +903,10 @@ pub fn EVAL_node_ensure<D_body: Disp, D_ens: Disp>(c: &mut Ctx, n: NodePtr, fp: 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_when<D_pats: DispList, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, subj_slot: u32, pats: NodeList, kinds: Str, line: H_line, cc: &CallCache, km: &KindMemo) -> RV {
-    let subj = slot(fp, subj_slot).get();
     for i in 0..<D_pats as DispList>::len(pats) {
         let p = <D_pats as DispList>::nth(c, pats, i, fp)?;
+        // the subject from its slot after the pattern ran
+        let subj = slot(fp, subj_slot).get();
         if kinds[i] == 1 {
             line.store(c.frame_mut());
             if srb_when_splat(c, p, subj)? { return Ok(TRUE); }

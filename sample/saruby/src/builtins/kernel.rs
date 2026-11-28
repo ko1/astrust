@@ -77,6 +77,8 @@ pub fn stderr_write(c: &mut Ctx, b: &[u8]) -> Result<(), Esc> {
     let se = *c.vm().globals.borrow().get(&intern(b"$stderr")).unwrap_or(&c.vm().stderr.get());
     if se == c.vm().stderr.get() { err_write(b); return Ok(()); }
     let st = c.str_new(b);
+    // $stderr again from its root: the String was allocated
+    let se = *c.vm().globals.borrow().get(&intern(b"$stderr")).unwrap_or(&c.vm().stderr.get());
     funcall(c, se, intern(b"write"), &[st], std::ptr::null())?;
     Ok(())
 }

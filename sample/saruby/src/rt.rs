@@ -792,11 +792,16 @@ pub fn srb_rescue_match(c: &mut Ctx, k: Value, exc: Value, splat: bool) -> Resul
 }
 
 pub fn srb_when_splat(c: &mut Ctx, p: Value, subj: Value) -> Result<bool, Esc> {
-    let a = splat_to_array(c, p)?;
-    let n = c.ary(a).len();
-    let cc = CallCache::default();
-    for i in 0..n { let x = c.ary(a)[i]; if srb_eqq(c, x, subj, &cc)? { return Ok(true); } }
-    Ok(false)
+    // the subject and the patterns' Array parked: #to_a and each #=== may collect
+    c.park(2, |c, q| {
+        q.set(0, subj);
+        let a = splat_to_array(c, p)?;
+        q.set(1, a);
+        let cc = CallCache::default();
+        let mut i = 0;
+        while let Some(&x) = c.ary(q.get(1)).get(i) { if srb_eqq(c, x, q.get(0), &cc)? { return Ok(true); } i += 1; }
+        Ok(false)
+    })
 }
 
 #[cold]
@@ -818,14 +823,19 @@ pub fn srb_eqq(c: &mut Ctx, p: Value, subj: Value, cc: &CallCache) -> Result<boo
 #[inline(never)]
 #[cold]
 pub fn srb_eqq_class(c: &mut Ctx, p: Value, subj: Value, cc: &CallCache, km: &KindMemo) -> Result<bool, Esc> {
-    let r = srb_eqq(c, p, subj, cc)?;
-    // cc.me is what the call just ran when the cache is p's (a polymorphic site keeps others elsewhere)
-    if p.is_heap() && cc.klass.get() == obj_klass(p).raw() && cc.me.get() == vm().ids.m_eqq.get() as usize {
-        let (k, ser) = (class_of(subj).raw(), kind_serial());
-        if km.pat.get() != p.raw() || km.ser.get() != ser { km.pat.set(p.raw()); km.ser.set(ser); for m in &km.memo { m.set(0); } }
-        km.memo[kind_way(k)].set(k | r as u64);
-    }
-    Ok(r)
+    // the pattern and the subject parked across #===
+    c.park(2, |c, q| {
+        q.set(0, p); q.set(1, subj);
+        let r = srb_eqq(c, p, subj, cc)?;
+        let (p, subj) = (q.get(0), q.get(1));
+        // cc.me is what the call just ran when the cache is p's (a polymorphic site keeps others elsewhere)
+        if p.is_heap() && cc.klass.get() == obj_klass(p).raw() && cc.me.get() == vm().ids.m_eqq.get() as usize {
+            let (k, ser) = (class_of(subj).raw(), kind_serial());
+            if km.pat.get() != p.raw() || km.ser.get() != ser { km.pat.set(p.raw()); km.ser.set(ser); for m in &km.memo { m.set(0); } }
+            km.memo[kind_way(k)].set(k | r as u64);
+        }
+        Ok(r)
+    })
 }
 
 /// defined? answers are pooled frozen US-ASCII strings.

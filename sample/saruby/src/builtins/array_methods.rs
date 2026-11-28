@@ -1394,29 +1394,33 @@ pub fn ary_gen_size(c: &mut Ctx, marker: Sym, ary: Value, args: Value) -> Option
 }
 #[inline(always)]
 fn emit_gen(c: &mut Ctx, slf: Value, g: Gen, a: &[Value], blk: Blk, mid: &str) -> RV {
+    // parked: 0 self, 1 the snapshot of its elements (the count's #to_int and the block may collect)
+    c.park(2, |c, q| {
+    q.set(0, slf);
     // combination / repeated_combination convert the count first; permutation checks arity only with a block
     let k = match g {
         Gen::Comb | Gen::RComb => num_to_long(c, a[0])?,
         _ if blk.is_null() => 0,
-        Gen::Perm => { check_argc(c, a, 0, 1)?; if a.is_empty() || a[0] == NIL { c.ary_len(slf) as i64 } else { num_to_long(c, a[0])? } }
+        Gen::Perm => { check_argc(c, a, 0, 1)?; if a.is_empty() || a[0] == NIL { c.ary_len(q.get(0)) as i64 } else { num_to_long(c, a[0])? } }
         Gen::RPerm => num_to_long(c, a[0])?,
     };
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(mid.as_bytes()), a, Value::sym(gen_marker(g))); }
-    let n = c.ary_len(slf);
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, q.get(0), intern(mid.as_bytes()), a, Value::sym(gen_marker(g))); }
+    let n = c.ary_len(q.get(0));
     let none = k < 0 || (matches!(g, Gen::Comb | Gen::Perm) && k as usize > n) || (matches!(g, Gen::RComb | Gen::RPerm) && n == 0 && k > 0);
-    if none { return Ok(slf); }
+    if none { return Ok(q.get(0)); }
     alloc_check(c, k)?;
     let k = k as usize;
-    let snapshot = c.ary_from_vec(c.ary(slf).to_vec());
+    q.set(1, c.ary_from_vec(c.ary(q.get(0)).to_vec()));
     let mut idx: Vec<usize> = match g { Gen::Comb | Gen::Perm => (0..k).collect(), _ => vec![0; k] };
     let mut used = vec![false; if g == Gen::Perm { n } else { 0 }];
     for x in used.iter_mut().take(k) { *x = true; }
     loop {
-        let row = c.ary_from_vec(idx.iter().map(|&i| c.ary_get(snapshot, i)).collect());
+        let row = c.ary_from_vec(idx.iter().map(|&i| c.ary_get(q.get(1), i)).collect());
         yield1(c, blk, row)?;
         if !gen_next(g, n, &mut idx, &mut used) { break; }
     }
-    Ok(slf)
+    Ok(q.get(0))
+    })
 }
 cfa!(a_combination, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::Comb, &a.vals(c), blk, "combination"));
 cfa!(a_permutation, |c, a, blk| emit_gen(c, a.recv().v(c), Gen::Perm, &a.vals(c), blk, "permutation"));
@@ -1478,11 +1482,14 @@ cfn!(a_sample, |c, slf, a, blk| {
     let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
     check_argc(c, pos, 0, 1)?;
     let gen = random_kw_n(c, a, 1)?;
-    let upto = |c: &mut Ctx, m: usize| -> Result<usize, Esc> { Ok(crate::builtins::random::ulong_limited(c, gen, m as u64 - 1)? as usize) };
-    let mut len = c.ary_len(slf);
+    // parked: 0 self, 1 the generator (its #rand and the count's #to_int may collect)
+    c.park(2, |c, q| {
+    q.set(0, slf); q.set(1, gen);
+    let upto = |c: &mut Ctx, m: usize| -> Result<usize, Esc> { Ok(crate::builtins::random::ulong_limited(c, q.get(1), m as u64 - 1)? as usize) };
+    let mut len = c.ary_len(q.get(0));
     if pos.is_empty() {
         let i = if len < 2 { 0 } else { upto(c, len)? };
-        return Ok(c.ary(slf).get(i).copied().unwrap_or(NIL));
+        return Ok(c.ary(q.get(0)).get(i).copied().unwrap_or(NIL));
     }
     let n = num_to_long(c, pos[0])?;
     if n < 0 { return arg_err(c, "negative sample number"); }
@@ -1491,10 +1498,10 @@ cfn!(a_sample, |c, slf, a, blk| {
         let mut rnds = [0usize; 10];
         for i in 0..n { rnds[i] = upto(c, len - i)?; }
         let k = len;
-        len = c.ary_len(slf);
+        len = c.ary_len(q.get(0));
         if len < k && (0..n).any(|i| rnds[i] >= len.saturating_sub(i)) { return Ok(c.ary_new()); }
         n = n.min(len);
-        let at = |c: &Ctx, i: usize| c.ary_get(slf, i);
+        let at = |c: &Ctx, i: usize| c.ary_get(q.get(0), i);
         let idx: Vec<usize> = match n {
             0 => vec![],
             1 => vec![rnds[0]],
@@ -1528,7 +1535,7 @@ cfn!(a_sample, |c, slf, a, blk| {
         let mut picks = Vec::with_capacity(n);
         let mut max_idx = 0;
         for i in 0..n { let r = upto(c, len - i)? + i; max_idx = max_idx.max(r); picks.push(r); }
-        len = c.ary_len(slf);
+        len = c.ary_len(q.get(0));
         if len <= max_idx { n = 0; } else { n = n.min(len); }
         // open addressing (<= n keys, load <= 1/2): a HashMap instance here moved rustc's codegen split and slowed map/select
         let cap = (2 * n + 2).next_power_of_two();
@@ -1540,18 +1547,19 @@ cfn!(a_sample, |c, slf, a, blk| {
             let i2 = if keys[pi] == i { vals[pi] } else { i };
             let j2 = if keys[pj] == j { vals[pj] } else { j };
             keys[pj] = j; vals[pj] = i2;
-            out.push(c.ary_get(slf, j2));
+            out.push(c.ary_get(q.get(0), j2));
         }
         return Ok(c.ary_from_vec(out));
     }
     // a parked copy, as rb_ary_sample's rb_ary_dup (the Random's #rand may run Ruby code: a Vec copy is no root)
-    let v = c.ary(slf).to_vec();
+    let v = c.ary(q.get(0)).to_vec();
     c.park(1, |c, q| {
         let r = c.ary_from_vec(v);
         q.set(0, r);
         for i in 0..n { let j = upto(c, len - i)? + i; c.ary_mut(q.get(0)).swap(i, j); }
         c.ary_mut(q.get(0)).truncate(n);
         Ok(q.get(0))
+    })
     })
 });
 /// The `random:` keyword (the Random class when absent); no positional arguments.

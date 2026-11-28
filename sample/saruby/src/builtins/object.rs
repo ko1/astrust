@@ -221,9 +221,9 @@ fn k_ivar_defined(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     Ok(Value::bool(ivar_defined(c, slf, n)))
 }
 fn k_ivars(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = c.ary_new();
-    for (n, _) in ivar_list(c, slf) { if sym_bytes(n).first() == Some(&b'@') { c.ary_push(a, Value::sym(n)); } }
-    Ok(a)
+    // the names first: the Array is allocated after the object was read
+    let names: Vec<Value> = ivar_list(c, slf).into_iter().filter(|(n, _)| sym_bytes(*n).first() == Some(&b'@')).map(|(n, _)| Value::sym(n)).collect();
+    Ok(c.ary_from_vec(names))
 }
 fn k_remove_ivar(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let n = to_sym_arg(c, a[0])?;

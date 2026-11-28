@@ -516,12 +516,16 @@ fn enum_feed(c: &mut Ctx, e: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
 fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
     let blk = Block::cfunc(c, enum_feed, e);
     let r = crate::builtins::enumerator::enum_each_with(c, e, Blk::of(&blk))?;
-    let k = c.vm().c_stop_iteration.get();
-    let ex = make_exception_rb(c, k, "iteration reached an end");
-    ivar_set_raw(c, ex, crate::symbol::intern(b"result"), r);
-    let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
-    c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
-    Ok(UNDEF)
+    // the iteration's result parked while the StopIteration is made
+    c.park(1, |c, q| {
+        q.set(0, r);
+        let k = c.vm().c_stop_iteration.get();
+        let ex = make_exception_rb(c, k, "iteration reached an end");
+        ivar_set_raw(c, ex, crate::symbol::intern(b"result"), q.get(0));
+        let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
+        c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
+        Ok(UNDEF)
+    })
 }
 /// Feature precise: the Enumerator `e` of the running #next fiber read again from that fiber's Proc (a root): a
 /// Rust local holding it is not updated by a moving collection while the fiber is switched out (the default build's

@@ -1631,11 +1631,16 @@ pub fn update_raise_hooks() { let v = vm(); v.raise_hooks.set(v.debug_flag.get()
 /// $DEBUG: "Exception 'X' at file:line - message" on every raise.
 #[cold]
 fn debug_report(c: &mut Ctx, e: Value) {
-    let at = match backtrace_lines(c, 0).first() { Some(l) => l.split(":in ").next().unwrap_or("").to_string(), None => String::new() };
-    let (esc, val) = (c.esc, c.esc_val);
-    let msg = crate::builtins::exception::exc_message_str(c, e).unwrap_or_default();
-    c.esc = esc; c.esc_val = val;
-    eprintln!("Exception '{}' at {} - {}", class_path(c, real_class_of(c, e)), at, msg);
+    // parked: the exception, and the escape value saved across #message
+    c.park_low(2, |c, q| {
+        q.set(0, e);
+        let at = match backtrace_lines(c, 0).first() { Some(l) => l.split(":in ").next().unwrap_or("").to_string(), None => String::new() };
+        let esc = c.esc;
+        q.set(1, c.esc_val);
+        let msg = crate::builtins::exception::exc_message_str(c, q.get(0)).unwrap_or_default();
+        c.esc = esc; c.esc_val = q.get(1);
+        eprintln!("Exception '{}' at {} - {}", class_path(c, real_class_of(c, q.get(0))), at, msg);
+    })
 }
 
 pub fn is_exception(c: &Ctx, v: Value) -> bool {

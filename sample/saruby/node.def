@@ -702,9 +702,10 @@ node_ensure(c: &mut Ctx, n: NodePtr, fp: Fp, body: NODE, ens: NODE)
 NODE_DEF
 node_when(c: &mut Ctx, n: NodePtr, fp: Fp, subj_slot: u32, pats: NODES, kinds: Str, line@hole: u32, cc@ref: CallCache, km@ref: KindMemo)
 {
-    let subj = slot(fp, subj_slot).get();
     for i in 0..EVAL_LEN!(pats) {
         let p = EVAL_NTH!(c, pats, i)?;
+        // the subject from its slot after the pattern ran
+        let subj = slot(fp, subj_slot).get();
         if kinds[i] == 1 {
             line.store(c.frame_mut());
             if srb_when_splat(c, p, subj)? { return Ok(TRUE); }
