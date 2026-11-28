@@ -1202,25 +1202,27 @@ impl<'a, 'p> Nmin<'a, 'p> {
 cfa!(a_min, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, false));
 cfa!(a_max, |c, a, blk| minmax_impl(c, a.recv().v(c), &a.vals(c), blk, true));
 cfa!(a_sum, |c, a, blk| { a.check_argc(c, 0, 1)?;
-    let mut acc = if a.is_empty() { Value::fix(0) } else { a.arg(0).v(c) };
+    // q0 the accumulator, q1 the element (the block, #+ and the Float sum's allocation collect)
+    c.park(2, |c, q| {
+    q.set(0, if a.is_empty() { Value::fix(0) } else { a.arg(0).v(c) });
     let mut fsum: Option<(f64, f64)> = None; // Kahan-Babuska for floats
     let mut i = 0;
     // a run of fixnums with no block runs no Ruby code: one borrow of the elements for the whole run
-    if blk.is_null() && acc.is_fixnum() {
-        let mut sum = acc.as_fix();
+    if blk.is_null() && q.get(0).is_fixnum() {
+        let mut sum = q.get(0).as_fix();
         for &x in c.ary(a.recv().v(c)) {
             if !x.is_fixnum() { break; }
             match sum.checked_add(x.as_fix()) { Some(r) if Value::fixable(r) => { sum = r; i += 1; } _ => break }
         }
-        acc = Value::fix(sum);
+        q.set(0, Value::fix(sum));
     }
     'elems: while let Some(&x0) = c.ary(a.recv().v(c)).get(i) {
-        let mut x = x0;
-        if !blk.is_null() { x = yield1(c, blk, x)?; }
+        q.set(1, x0);
+        if !blk.is_null() { let y = yield1(c, blk, x0)?; q.set(1, y); }
         // the same x again after switching to the float sum: its block must not run twice
         loop {
         if let Some((s2, comp)) = fsum.as_mut() {
-            if let Some(f) = c.num_to_f64(x) {
+            if let Some(f) = c.num_to_f64(q.get(1)) {
                 // CRuby's float_sum: NaN / Inf short-circuit the compensation
                 if s2.is_nan() {}
                 else if f.is_nan() { *s2 = f; }
@@ -1229,17 +1231,21 @@ cfa!(a_sum, |c, a, blk| { a.check_argc(c, 0, 1)?;
                 else { let t = *s2 + f; if s2.abs() >= f.abs() { *comp += (*s2 - t) + f; } else { *comp += (f - t) + *s2; } *s2 = t; }
                 i += 1; continue 'elems;
             }
-            acc = c.float_new(*s2 + *comp); fsum = None;
+            let v = *s2 + *comp;
+            q.set(0, c.float_new(v)); fsum = None;
         }
-        if acc.is_fixnum() && x.is_fixnum() { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { acc = Value::fix(r); i += 1; continue 'elems; } } }
+        let (acc, x) = (q.get(0), q.get(1));
+        if acc.is_fixnum() && x.is_fixnum() { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { q.set(0, Value::fix(r)); i += 1; continue 'elems; } } }
         if is_float(x) && crate::numeric::is_numeric(acc) && fsum.is_none() { fsum = Some((c.num_to_f64(acc).unwrap(), 0.0)); continue; }
-        acc = funcall(c, acc, s::plus, &[x], std::ptr::null())?;
+        let r = funcall(c, acc, s::plus, &[x], std::ptr::null())?;
+        q.set(0, r);
         i += 1;
         continue 'elems;
         }
     }
     if let Some((s2, comp)) = fsum { return Ok(c.float_new(if s2.is_finite() { s2 + comp } else { s2 })); }
-    Ok(acc)
+    Ok(q.get(0))
+    })
 });
 cfa!(a_count, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
