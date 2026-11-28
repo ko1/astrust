@@ -14,6 +14,8 @@ use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 /// Encoding id of a transcoder-side name (case-insensitive, aliases too).
 pub fn enc_id(name: &str) -> Option<u8> { if name.is_empty() { None } else { en::find_enc(name.as_bytes()) } }
@@ -41,7 +43,7 @@ fn set(c: &mut Ctx, e: Value, k: &[u8], v: Value) { ivar_set_raw(c, e, intern(k)
 fn attr(c: &Ctx, v: Value, k: &[u8]) -> Value { let x = ivar_get(c, v, intern(k)); if x == UNDEF { NIL } else { x } }
 
 /// The conversion errors' messages are ASCII-8BIT in CRuby (rb_sprintf of dumped bytes).
-fn bin_message(c: &mut Ctx, e: Value, msg: &str) { let m = c.str_new_enc(msg.as_bytes(), ENC_BINARY); ivar_set_raw(c, e, crate::symbol::s::mesg, m); }
+fn bin_message(c: &mut Ctx, e: &crate::slots::Slot, msg: &str) { let m = c.str_new_enc(msg.as_bytes(), ENC_BINARY); ivar_set_raw(c, e.get(), crate::symbol::s::mesg, m); }
 /// make_econv_exception: the exception for the last error, None if there was none.
 // the exception parked while its message and attribute Strings are made
 pub fn econv_exception(c: &mut Ctx, ec: &Econv) -> Option<Value> { c.park_low(1, |c, q| econv_exception_p(c, ec, &q)) }
@@ -55,13 +57,13 @@ fn econv_exception_p(c: &mut Ctx, ec: &Econv, q: &crate::gc::Park<'_>) -> Option
                       else { format!("{} on {}", d, le.src) };
             let e = make_exception(c, c.vm().c_invalid_byte_seq_error.get(), "");
             q.set(0, e);
-            bin_message(c, e, &msg);
+            bin_message(c, q.slot(0), &msg);
             let b = c.str_new_enc(&le.error_bytes, ENC_BINARY);
-            set(c, e, b"__tc_bytes", b);
+            set(c, q.get(0), b"__tc_bytes", b);
             let ra = if r == Res::IncompleteInput || le.readagain.is_empty() { NIL } else { c.str_new_enc(&le.readagain, ENC_BINARY) };
-            set(c, e, b"__tc_again", ra);
-            set(c, e, b"__tc_incomplete", Value::bool(r == Res::IncompleteInput));
-            e
+            set(c, q.get(0), b"__tc_again", ra);
+            set(c, q.get(0), b"__tc_incomplete", Value::bool(r == Res::IncompleteInput));
+            q.get(0)
         }
         Some(Res::UndefinedConversion) => {
             let b = &le.error_bytes;
@@ -77,22 +79,23 @@ fn econv_exception_p(c: &mut Ctx, ec: &Econv, q: &crate::gc::Park<'_>) -> Option
             };
             let e = make_exception(c, c.vm().c_undef_conv_error.get(), "");
             q.set(0, e);
-            bin_message(c, e, &msg);
+            bin_message(c, q.slot(0), &msg);
             let ch = c.str_new_enc(b, enc_id(le.src).unwrap_or(ENC_BINARY));
-            set(c, e, b"__tc_char", ch);
-            e
+            set(c, q.get(0), b"__tc_char", ch);
+            q.get(0)
         }
         _ => return None,
     };
     // each name stored as soon as it is made (the second allocation could free the first)
+    let _ = e;
     let sn = c.str_new_enc(le.src.as_bytes(), ENC_BINARY);
-    set(c, e, b"__tc_src_name", sn);
+    set(c, q.get(0), b"__tc_src_name", sn);
     let dn = c.str_new_enc(le.dst.as_bytes(), ENC_BINARY);
-    set(c, e, b"__tc_dst_name", dn);
+    set(c, q.get(0), b"__tc_dst_name", dn);
     let (se, de) = (encobj(c, le.src), encobj(c, le.dst));
-    if se != NIL { set(c, e, b"__tc_src", se); }
-    if de != NIL { set(c, e, b"__tc_dst", de); }
-    Some(e)
+    if se != NIL { set(c, q.get(0), b"__tc_src", se); }
+    if de != NIL { set(c, q.get(0), b"__tc_dst", de); }
+    Some(q.get(0))
 }
 pub fn exc_source_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_src")) }
 pub fn exc_destination_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_dst")) }
@@ -138,14 +141,15 @@ fn sym_name(v: Value) -> String { String::from_utf8_lossy(crate::symbol::sym_byt
 fn get(c: &mut Ctx, h: Value, k: &str) -> RV { crate::hash::hash_aref(c, h, sym_value(k)) }
 
 /// econv_opts
-pub fn econv_opts(c: &mut Ctx, h: Value, mut ecflags: u32) -> Result<u32, Esc> {
+pub fn econv_opts(c: &mut Ctx, h: Value, ecflags: u32) -> Result<u32, Esc> { crate::args::rooted(c, h, |c, h| econv_opts_r(c, h, ecflags)) }
+fn econv_opts_r(c: &mut Ctx, h: &crate::slots::Slot, mut ecflags: u32) -> Result<u32, Esc> {
     let rep = sym_value("replace");
-    let v = get(c, h, "invalid")?;
+    let v = get(c, h.get(), "invalid")?;
     if v == rep { ecflags |= ev::INVALID_REPLACE; } else if v != NIL { return arg_err(c, "unknown value for invalid character option"); }
-    let v = get(c, h, "undef")?;
+    let v = get(c, h.get(), "undef")?;
     if v == rep { ecflags |= ev::UNDEF_REPLACE; } else if v != NIL { return arg_err(c, "unknown value for undefined character option"); }
-    if get(c, h, "replace")? != NIL && ecflags & ev::INVALID_REPLACE == 0 { ecflags |= ev::UNDEF_REPLACE; }
-    let v = get(c, h, "xml")?;
+    if get(c, h.get(), "replace")? != NIL && ecflags & ev::INVALID_REPLACE == 0 { ecflags |= ev::UNDEF_REPLACE; }
+    let v = get(c, h.get(), "xml")?;
     if v != NIL {
         if v == sym_value("text") { ecflags |= ev::XML_TEXT_DECORATOR | ev::UNDEF_HEX_CHARREF; }
         else if v == sym_value("attr") { ecflags |= ev::XML_ATTR_CONTENT_DECORATOR | ev::XML_ATTR_QUOTE_DECORATOR | ev::UNDEF_HEX_CHARREF; }
@@ -153,7 +157,7 @@ pub fn econv_opts(c: &mut Ctx, h: Value, mut ecflags: u32) -> Result<u32, Esc> {
         else { return arg_err(c, "unexpected value for xml option"); }
     }
     let mut nlflag = 0;
-    let v = get(c, h, "newline")?;
+    let v = get(c, h.get(), "newline")?;
     if v != NIL {
         nlflag = 2;
         ecflags &= !ev::NEWLINE_DECORATOR_MASK;
@@ -166,7 +170,7 @@ pub fn econv_opts(c: &mut Ctx, h: Value, mut ecflags: u32) -> Result<u32, Esc> {
     }
     let mut setflags = 0;
     for (k, f) in [("universal_newline", ev::UNIVERSAL_NEWLINE_DECORATOR), ("crlf_newline", ev::CRLF_NEWLINE_DECORATOR), ("cr_newline", ev::CR_NEWLINE_DECORATOR), ("lf_newline", ev::LF_NEWLINE_DECORATOR)] {
-        let v = get(c, h, k)?;
+        let v = get(c, h.get(), k)?;
         if v.truthy() { setflags |= f; }
         if v != NIL { nlflag |= 1; }
     }
@@ -180,30 +184,37 @@ pub fn econv_opts(c: &mut Ctx, h: Value, mut ecflags: u32) -> Result<u32, Esc> {
 
 /// rb_econv_prepare_options
 pub fn prepare_options(c: &mut Ctx, h: Value, ecflags: u32) -> Result<(u32, Opts), Esc> {
-    let ecflags = econv_opts(c, h, ecflags)?;
-    let mut o = Opts::default();
-    let v = get(c, h, "replace")?;
-    if v != NIL {
-        let s = expect_str(c, v)?;
-        if !en::is_valid(c.str_enc(s), c.str_bytes(s)) {
-            let d = funcall(c, s, intern(b"dump"), &[], std::ptr::null())?;
-            let d = String::from_utf8_lossy(c.str_bytes(d)).into_owned();
-            return arg_err(c, format!("replacement string is broken: {} as {}", d, en::enc_name(c.str_enc(s))));
+    // q0 the options Hash, q1 the replacement's frozen copy: the lookups and conversions collect
+    c.park(2, |c, q| {
+        q.set(0, h);
+        let ecflags = econv_opts_r(c, q.slot(0), ecflags)?;
+        let v = get(c, q.get(0), "replace")?;
+        if v != NIL {
+            let s = expect_str(c, v)?;
+            if !en::is_valid(c.str_enc(s), c.str_bytes(s)) {
+                return crate::args::rooted(c, s, |c, s| {
+                    let d = funcall(c, s.get(), intern(b"dump"), &[], std::ptr::null())?;
+                    let d = String::from_utf8_lossy(c.str_bytes(d)).into_owned();
+                    arg_err(c, format!("replacement string is broken: {} as {}", d, en::enc_name(c.str_enc(s.get()))))
+                });
+            }
+            let f = c.str_copy(s);
+            obj_set_flags(f, FL_FROZEN);
+            q.set(1, f);
         }
-        let f = c.str_copy(s);
-        obj_set_flags(f, FL_FROZEN);
-        o.replace = Some(f);
-    }
-    let v = get(c, h, "fallback")?;
-    if v != NIL {
-        match crate::hash::check_hash(c, v)? {
-            Some(hh) => o.fallback = Some(hh),
-            None => if is_proc(v) || is_method_obj(v) || respond_to(c, v, intern(b"[]"), false) { o.fallback = Some(v); },
+        let mut o = Opts::default();
+        let v = get(c, q.get(0), "fallback")?;
+        if v != NIL {
+            let fb = crate::args::rooted(c, v, |c, v| Ok(match crate::hash::check_hash(c, v.get())? {
+                Some(hh) => Some(hh),
+                None => { let v = v.get(); if is_proc(v) || is_method_obj(v) || respond_to(c, v, intern(b"[]"), false) { Some(v) } else { None } }
+            }))?;
+            o.fallback = fb;
         }
-    }
-    Ok((ecflags, o))
+        if q.get(1) != NIL { o.replace = Some(q.get(1)); }
+        Ok((ecflags, o))
+    })
 }
-
 /// rb_econv_open_opts
 pub fn open_opts(c: &Ctx, sname: &str, dname: &str, ecflags: u32, o: &Opts) -> Option<Econv> {
     let mut ec = Econv::open(sname, dname, ecflags)?;
@@ -221,38 +232,44 @@ pub fn transcode_loop(c: &mut Ctx, src: &[u8], sname: &str, dname: &str, ecflags
     transcode_loop_src(c, src, sname, dname, ecflags, o, None)
 }
 /// `source`: the String being encoded; a fallback that resizes it raises "string modified" (4.0.10).
+/// The fallback and the source parked: each fallback call collects.
 fn transcode_loop_src(c: &mut Ctx, src: &[u8], sname: &str, dname: &str, ecflags: u32, o: &Opts, source: Option<Value>) -> Result<Vec<u8>, Esc> {
     let source_len = source.map(|v| c.str_bytes(v).len());
     let Some(mut ec) = open_opts(c, sname, dname, ecflags, o) else { return Err(open_exc(c, sname, dname, ecflags)) };
     let max_output = ec.last_tc.map(|i| ec.elems[i].tc.tr.max_out as usize).unwrap_or(1);
-    let mut out = Vec::with_capacity(src.len() + 30);
-    let mut cap = src.len() + 30;
-    let mut ip = 0;
-    loop {
-        let ret = ec.convert(src, &mut ip, &mut out, cap, 0);
-        if let (Some(fb), Res::UndefinedConversion) = (o.fallback, ret) {
-            let le = &ec.last_error;
-            let rep = c.str_new_enc(&le.error_bytes.clone(), enc_id(le.src).unwrap_or(ENC_BINARY));
-            let r = if is_hash(fb) { crate::hash::hash_aref(c, fb, rep)? }
-                    else if is_proc(fb) || is_method_obj(fb) { funcall(c, fb, intern(b"call"), &[rep], std::ptr::null())? }
-                    else { funcall_public(c, fb, intern(b"[]"), &[rep], std::ptr::null())? };
-            if let (Some(v), Some(n)) = (source, source_len) { if c.str_bytes(v).len() != n { return err(c, c.vm().c_runtime_error.get(), "string modified"); } }
-            let r = if r != NIL && r != UNDEF { Some(expect_str(c, r)?) } else { None };
-            if let Some(r) = r {
-                let (b, e) = (c.str_bytes(r).to_vec(), en::enc_name(c.str_enc(r)));
-                if !ec.insert_output(&b, e) { return arg_err(c, "too big fallback string"); }
-                continue;
+    let has_fb = o.fallback.is_some();
+    c.park(2, |c, q| {
+        q.set(0, o.fallback.unwrap_or(NIL)); q.set(1, source.unwrap_or(NIL));
+        let mut out = Vec::with_capacity(src.len() + 30);
+        let mut cap = src.len() + 30;
+        let mut ip = 0;
+        loop {
+            let ret = ec.convert(src, &mut ip, &mut out, cap, 0);
+            if let (true, Res::UndefinedConversion) = (has_fb, ret) {
+                let le = &ec.last_error;
+                let rep = c.str_new_enc(&le.error_bytes.clone(), enc_id(le.src).unwrap_or(ENC_BINARY));
+                let fb = q.get(0);
+                let r = if is_hash(fb) { crate::hash::hash_aref(c, fb, rep)? }
+                        else if is_proc(fb) || is_method_obj(fb) { funcall(c, fb, intern(b"call"), &[rep], std::ptr::null())? }
+                        else { funcall_public(c, fb, intern(b"[]"), &[rep], std::ptr::null())? };
+                if let Some(n) = source_len { if c.str_bytes(q.get(1)).len() != n { return err(c, c.vm().c_runtime_error.get(), "string modified"); } }
+                let r = if r != NIL && r != UNDEF { Some(expect_str(c, r)?) } else { None };
+                if let Some(r) = r {
+                    let (b, e) = (c.str_bytes(r).to_vec(), en::enc_name(c.str_enc(r)));
+                    if !ec.insert_output(&b, e) { return arg_err(c, "too big fallback string"); }
+                    continue;
+                }
+            }
+            match ret {
+                Res::InvalidByteSequence | Res::IncompleteInput | Res::UndefinedConversion => {
+                    let e = econv_exception(c, &ec).unwrap();
+                    return Err(raise_exc(c, e));
+                }
+                Res::DestinationBufferFull => { cap = (out.len() + max_output) * 2; }
+                _ => return Ok(out),
             }
         }
-        match ret {
-            Res::InvalidByteSequence | Res::IncompleteInput | Res::UndefinedConversion => {
-                let e = econv_exception(c, &ec).unwrap();
-                return Err(raise_exc(c, e));
-            }
-            Res::DestinationBufferFull => { cap = (out.len() + max_output) * 2; }
-            _ => return Ok(out),
-        }
-    }
+    })
 }
 
 /// enc_arg: (name, encoding) of an Encoding or a name.
@@ -273,42 +290,49 @@ fn to_encoding_index(c: &mut Ctx, v: Value) -> Option<u8> {
     en::find_enc(c.str_bytes(v))
 }
 
+/// The options of an encode call from their park slots (q0 replace, q1 fallback; nil: none).
+fn opts_of(q: &crate::gc::Park<'_>) -> Opts {
+    let some = |v: Value| if v == NIL { None } else { Some(v) };
+    Opts { replace: some(q.get(0)), fallback: some(q.get(1)) }
+}
 /// str_transcode0: Ok(None) = unchanged (dup), Ok(Some((bytes or None = same bytes, enc))).
-fn str_transcode0(c: &mut Ctx, slf: Value, pos: &[Value], mut ecflags: u32, o: &Opts) -> Result<Option<(Option<Vec<u8>>, u8)>, Esc> {
+fn str_transcode0(c: &mut Ctx, slf: impl Rooted, pos: crate::args::Args<'_>, mut ecflags: u32, q: &crate::gc::Park<'_>) -> Result<Option<(Option<Vec<u8>>, u8)>, Esc> {
     if pos.len() > 2 { return argc_err(c, pos.len(), 0, 2); }
     let mut explicit_invalid = true;
     let arg1 = if pos.is_empty() {
         let a = match en::default_internal() { Some(e) => en::encoding_value(c, e), None => {
             if ecflags == 0 { return Ok(None); }
-            en::encoding_value(c, c.str_enc(slf))
+            en::encoding_value(c, c.str_enc(slf.v(c)))
         } };
         if ecflags & ev::INVALID_MASK == 0 { explicit_invalid = false; }
         ecflags |= ev::INVALID_REPLACE | ev::UNDEF_REPLACE;
         a
-    } else { pos[0] };
-    let arg2 = pos.get(1).copied();
+    } else { pos.arg(0).v(c) };
     let (dname, denc) = enc_arg(c, arg1)?;
-    let src = match arg2 { None => None, Some(v) => Some(enc_arg(c, v)?) };
-    transcode1(c, slf, dname, denc, src, ecflags, explicit_invalid, o)
+    let src = match pos.get(1) { None => None, Some(v) => Some(enc_arg(c, v.v(c))?) };
+    transcode1_r(c, slf, dname, denc, src, ecflags, explicit_invalid, q)
 }
 /// rb_str_encode(str, to, ecflags, ecopts) for IO's do_writeconv: the converted bytes, None when they stay as they are.
 pub fn str_encode(c: &mut Ctx, slf: Value, dname: &str, ecflags: u32, o: &Opts) -> Result<Option<Vec<u8>>, Esc> {
-    Ok(match transcode1(c, slf, dname.to_string(), enc_id(dname), None, ecflags, true, o)? { Some((Some(b), _)) => Some(b), _ => None })
+    let o = *o;
+    c.park(3, |c, q| {
+        q.set(0, o.replace.unwrap_or(NIL)); q.set(1, o.fallback.unwrap_or(NIL)); q.set(2, slf);
+        Ok(match transcode1_r(c, q.slot(2), dname.to_string(), enc_id(dname), None, ecflags, true, &q)? { Some((Some(b), _)) => Some(b), _ => None })
+    })
 }
-/// str_transcode0 after its arguments are read: `src` is the given source encoding, if any.
+/// str_transcode0 after its arguments are read: `src` is the given source encoding, if any; the options in `q`.
 #[allow(clippy::too_many_arguments)]
-fn transcode1(c: &mut Ctx, slf: Value, dname: String, denc: Option<u8>, src: Option<(String, Option<u8>)>, ecflags: u32, explicit_invalid: bool, o: &Opts) -> Result<Option<(Option<Vec<u8>>, u8)>, Esc> {
+fn transcode1_r(c: &mut Ctx, slf: impl Rooted, dname: String, denc: Option<u8>, src: Option<(String, Option<u8>)>, ecflags: u32, explicit_invalid: bool, q: &crate::gc::Park<'_>) -> Result<Option<(Option<Vec<u8>>, u8)>, Esc> {
     let arg2 = if src.is_some() { Some(()) } else { None };
-    let (mut sname, mut senc) = match src { None => { let e = c.str_enc(slf); (en::enc_name(e).to_string(), Some(e)) } Some(x) => x };
+    let (mut sname, mut senc) = match src { None => { let e = c.str_enc(slf.v(c)); (en::enc_name(e).to_string(), Some(e)) } Some(x) => x };
     let dencidx = denc;
-    let mut src = c.str_bytes(slf).to_vec();
+    let mut src = c.str_bytes(slf.v(c)).to_vec();
     let (mut sn, mut dn) = (sname.clone(), dname.clone());
     if ecflags & (ev::NEWLINE_DECORATOR_MASK | ev::XML_TEXT_DECORATOR | ev::XML_ATTR_CONTENT_DECORATOR | ev::XML_ATTR_QUOTE_DECORATOR) == 0 {
         if senc.is_some() && senc == denc {
             if ecflags & ev::INVALID_MASK != 0 && explicit_invalid {
-                let rep = o.replace.unwrap_or(NIL);
-                let s2 = c.str_copy_enc(slf, senc.unwrap());
-                let r = crate::builtins::string_methods::scrub_bytes(c, s2, rep)?;
+                let s2 = c.str_copy_enc(slf.v(c), senc.unwrap());
+                let r = crate::builtins::string_methods::scrub_bytes(c, s2, q.get(0))?;
                 return Ok(Some((r, senc.unwrap())));
             }
             return Ok(if arg2.is_none() { None } else { Some((None, senc.unwrap())) });
@@ -328,41 +352,50 @@ fn transcode1(c: &mut Ctx, slf: Value, dname: String, denc: Option<u8>, src: Opt
         }
         if ev::enc_eq(&sname, &dname) { sn = String::new(); dn = String::new(); }
     }
-    let out = transcode_loop_src(c, &src, &sn, &dn, ecflags, o, Some(slf))?;
+    let out = transcode_loop_src(c, &src, &sn, &dn, ecflags, &opts_of(q), Some(slf.v(c)))?;
     let _ = senc;
     Ok(Some((Some(out), dencidx.unwrap_or(ENC_BINARY))))
 }
 
-/// (positional args, ecflags, opts) of an encode call.
-fn encode_args<'a>(c: &mut Ctx, a: &'a [Value]) -> Result<(&'a [Value], u32, Opts), Esc> {
-    match kw_arg(c, a) {
-        Some(h) => { let (f, o) = prepare_options(c, h, 0)?; Ok((&a[..a.len() - 1], f, o)) }
-        None => Ok((a, 0, Opts::default())),
-    }
+/// The options of an encode call (its keyword Hash `kw`, if any) into q0 / q1; the ecflags.
+fn encode_opts(c: &mut Ctx, kw: Option<crate::args::Arg<'_>>, q: &crate::gc::Park<'_>) -> Result<u32, Esc> {
+    let Some(h) = kw else { return Ok(0) };
+    let (f, o) = prepare_options(c, h.v(c), 0)?;
+    q.set(0, o.replace.unwrap_or(NIL)); q.set(1, o.fallback.unwrap_or(NIL));
+    Ok(f)
 }
-pub fn s_encode(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, f, o) = encode_args(c, a)?;
-    let r = str_transcode0(c, slf, pos, f, &o)?;
-    let v = match r {
-        None => c.str_copy(slf),
-        Some((None, e)) => c.str_copy_enc(slf, e),
-        Some((Some(b), e)) => c.str_from_vec_enc(b, e),
-    };
-    let k = real_class_of(c, slf);
-    if k != c.vm().c_string.get() { obj_set_klass(v, k); }
-    Ok(v)
+/// The positional arguments and the keyword Hash of an encode call.
+fn encode_split<'s>(c: &Ctx, a: crate::args::Args<'s>) -> (crate::args::Args<'s>, Option<crate::args::Arg<'s>>) {
+    if kw_arg(c, &a.vals(c)).is_some() { (a.first_n(a.len() - 1), Some(a.arg(a.len() - 1))) } else { (a, None) }
 }
-pub fn s_encode_bang(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_frozen(c, slf)?;
-    let (pos, f, o) = encode_args(c, a)?;
-    match str_transcode0(c, slf, pos, f, &o)? {
-        None => {}
-        Some((None, e)) => c.rstring_mut(slf).set_enc(e),
-        Some((Some(b), e)) => { let r = c.rstring_mut(slf); r.set_bytes(b.into()); r.set_enc(e); }
-    }
-    Ok(slf)
-}
-
+cfa!(s_encode, |c, a, blk| {
+    let (pos, kw) = encode_split(c, a);
+    c.park(2, |c, q| {
+        let f = encode_opts(c, kw, &q)?;
+        let r = str_transcode0(c, a.recv(), pos, f, &q)?;
+        let v = match r {
+            None => c.str_copy(a.recv().v(c)),
+            Some((None, e)) => c.str_copy_enc(a.recv().v(c), e),
+            Some((Some(b), e)) => c.str_from_vec_enc(b, e),
+        };
+        let k = real_class_of(c, a.recv().v(c));
+        if k != c.vm().c_string.get() { obj_set_klass(v, k); }
+        Ok(v)
+    })
+});
+cfa!(s_encode_bang, |c, a, blk| {
+    check_frozen(c, a.recv().v(c))?;
+    let (pos, kw) = encode_split(c, a);
+    c.park(2, |c, q| {
+        let f = encode_opts(c, kw, &q)?;
+        match str_transcode0(c, a.recv(), pos, f, &q)? {
+            None => {}
+            Some((None, e)) => c.rstring_mut(a.recv().raw()).set_enc(e),
+            Some((Some(b), e)) => { let r = c.rstring_mut(a.recv().raw()); r.set_bytes(b.into()); r.set_enc(e); }
+        }
+        Ok(a.recv().v(c))
+    })
+});
 /// Convert bytes between two encodings with flags/options (for IO, JSON, ...): CRuby's
 /// rb_str_encode path without the String-level shortcuts.
 pub fn convert_bytes(c: &mut Ctx, src: &[u8], from: u8, to: u8, ecflags: u32, o: &Opts) -> Result<Vec<u8>, Esc> {
@@ -666,6 +699,7 @@ fn ec_s_search_convpath(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 
 /// Encoding::Converter, defined on its first reference ("saruby/econv", builtins/prelude.rs).
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(s_encode, s_encode_bang);
     if c.vm().c_econv.get() != NIL { return; }
     let k = define_class_under(c, c.vm().c_encoding.get(), "Converter", c.vm().c_object.get());
     class_set_alloc(c, k, AllocKind::None);

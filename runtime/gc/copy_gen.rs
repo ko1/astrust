@@ -158,6 +158,12 @@ impl<L: GcLang, const CHECK: bool> CopyGen<L, CHECK> {
     /// Entries of the remembered set now.
     pub fn remembered(&self) -> usize { self.remset.len() }
     pub fn fixed_pages(&self) -> usize { self.f.pages.len() }
+    /// Is `p` not an object of the heap as it is now (a released or never-used page, or outside the arena)?
+    /// Same contract as `Copy::is_stale`; only between collections.
+    pub fn is_stale(&self, p: *const L::Obj) -> bool {
+        let pg = (p as usize).wrapping_sub(self.a.base) >> PAGE_SHIFT;
+        !matches!(self.a.state.get(pg), Some(&st) if st == P_YOUNG || st == P_OLD || st == P_FIXED)
+    }
     /// Does `obj` keep its address (the non-moving space, or not in the arena)?
     pub fn is_fixed(&self, obj: NonNull<L::Obj>) -> bool { self.a.page_of(obj.as_ptr() as usize).is_none_or(|pg| self.a.state[pg] == P_FIXED) }
     /// Is the object at `p` old (false: young)?

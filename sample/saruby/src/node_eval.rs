@@ -330,8 +330,10 @@ pub fn EVAL_node_ary_build<D_elems: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, e
     base[0].set(a);
     for i in 0..<D_elems as DispList>::len(elems) {
         let v = <D_elems as DispList>::nth(c, elems, i, fp)?;
-        if kinds[i] == 1 { srb_splat_into(c, a, v)?; } else { c.ary_push(a, v); }
+        // the Array from its slot: the element's evaluation may have moved it
+        if kinds[i] == 1 { srb_splat_into(c, &base[0], v)?; } else { c.ary_push(base[0].get(), v); }
     }
+    let a = base[0].get();
     c.set_sp(base, 0);
     Ok(a)
 }

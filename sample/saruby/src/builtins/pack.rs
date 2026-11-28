@@ -14,6 +14,7 @@ use crate::object::is_string;
 use crate::string::*;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::{Args, Rooted};
 
 const NATSTR: &[u8] = b"sSiIlLqQjJ";
 const TOO_FEW: &str = "too few arguments";
@@ -155,15 +156,19 @@ fn qpencode(out: &mut Vec<u8>, s: &[u8], len: usize) {
 }
 
 /// Split off a trailing keyword hash and read its only allowed key.
-fn one_kw(c: &mut Ctx, a: &[Value], key: &str) -> Result<(usize, Option<Value>), Esc> {
-    let Some(h) = kw_arg(c, a) else { return Ok((a.len(), None)); };
-    let mut val = None; let mut unknown = vec![]; let mut i = 0;
-    while let Some((k, v)) = c.hash_entry_at(h, i) {
+fn one_kw(c: &mut Ctx, a: Args, key: &str) -> Result<(usize, Option<Value>), Esc> {
+    if kw_arg(c, &a.vals(c)).is_none() { return Ok((a.len(), None)); }
+    let h = a.arg(a.len() - 1);
+    let mut unknown = vec![]; let mut i = 0;
+    while let Some((k, _)) = c.hash_entry_at(h.v(c), i) {
         i += 1;
         if k == UNDEF { continue; }
-        if k == sym_value(key) { val = Some(v); } else { unknown.push(inspect_str(c, k)?); }
+        if k != sym_value(key) { unknown.push(inspect_str(c, k)?); }
     }
     if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+    // nothing collects from here to the caller's park of the value
+    let mut val = None; let mut i = 0;
+    while let Some((k, v)) = c.hash_entry_at(h.v(c), i) { i += 1; if k == sym_value(key) { val = Some(v); } }
     Ok((a.len() - 1, val))
 }
 
@@ -183,28 +188,33 @@ fn nil_fill(c: &mut Ctx, ary: Value, avail: usize, extra: usize) -> Result<(), E
 }
 
 pub fn pack(c: &mut Ctx, ary: Value, a: &[Value]) -> RV {
+    crate::args::enter_v(c, ary, a, |c, recv, rest| pack_r(c, recv, Args::of_slots(recv, rest)))
+}
+fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
     let (n, buffer) = one_kw(c, a, "buffer")?;
     if n != 1 { return argc_err(c, n, 1, 1); }
-    let fv = expect_str(c, a[0])?;
+    let fv = expect_str(c, a.arg(0).v(c))?;
     let fmt = c.str_bytes(fv).to_vec();
-    let buffer = match buffer {
-        None | Some(NIL) => None,
+    // slot 0: the buffer String, 1: the associated Strings Array, 2: the result
+    c.park(3, |c, q| {
+    let has_buf = match buffer {
+        None | Some(NIL) => false,
         Some(b) => {
             if !is_string(b) { return type_err(c, format!("buffer must be String, not {}", class_path(c, real_class_of(c, b)))); }
             check_frozen(c, b)?;
-            Some(b)
+            q.set(0, b);
+            true
         }
     };
-    let mut res: Vec<u8> = match buffer { Some(b) => c.str_bytes(b).to_vec(), None => vec![] };
+    let mut res: Vec<u8> = if has_buf { c.str_bytes(q.get(0)).to_vec() } else { vec![] };
     let mut idx = 0usize;
     let mut enc_info = 1;   // 0 BINARY, 1 US-ASCII, 2 UTF-8
     let mut p = 0;
-    let mut assoc = NIL;
-    macro_rules! nextfrom { () => {{ if idx >= c.ary_len(ary) { return arg_err(c, TOO_FEW); } let v = c.ary_get(ary, idx); idx += 1; v }}; }
+    macro_rules! nextfrom { () => {{ if idx >= c.ary_len(ary.v(c)) { return arg_err(c, TOO_FEW); } let v = c.ary_get(ary.v(c), idx); idx += 1; v }}; }
     while let Some(d) = next_dir(c, &fmt, &mut p)? {
         let ty = d.ty;
         let mut len = if d.star {
-            if b"@Xxu".contains(&ty) { 0 } else if b"PMm".contains(&ty) { 1 } else { c.ary_len(ary).saturating_sub(idx) }
+            if b"@Xxu".contains(&ty) { 0 } else if b"PMm".contains(&ty) { 1 } else { c.ary_len(ary.v(c)).saturating_sub(idx) }
         } else { d.len.unwrap_or(1) };
         match ty { b'U' => { if enc_info == 1 { enc_info = 2; } } b'm' | b'M' | b'u' => {} _ => enc_info = 0 }
         if let Some((sz, _, be)) = int_kind(&d) {
@@ -299,8 +309,8 @@ pub fn pack(c: &mut Ctx, ary: Value, a: &[Value]) -> RV {
             },
             b'P' | b'p' => {
                 if ty == b'P' {
-                    if idx >= c.ary_len(ary) { return arg_err(c, TOO_FEW); }
-                    let from = c.ary_get(ary, idx);
+                    if idx >= c.ary_len(ary.v(c)) { return arg_err(c, TOO_FEW); }
+                    let from = c.ary_get(ary.v(c), idx);
                     if from != NIL {
                         let s = expect_str(c, from)?;
                         let n = c.str_len(s);
@@ -311,25 +321,26 @@ pub fn pack(c: &mut Ctx, ary: Value, a: &[Value]) -> RV {
                 for _ in 0..len {
                     let from = nextfrom!();
                     let t = if from == NIL { 0 } else { object_id(expect_str(c, from)?) };
-                    if assoc == NIL { assoc = c.ary_new(); }
-                    c.ary_push(assoc, from);
+                    if q.get(1) == NIL { q.set(1, c.ary_new()); }
+                    let from = c.ary_get(ary.v(c), idx - 1);
+                    c.ary_push(q.get(1), from);
                     res.extend_from_slice(&t.to_le_bytes());
                 }
             }
             _ => return unknown_directive(c, "pack", ty, &fmt),
         }
     }
-    let out = match buffer {
-        Some(b) => {
-            let r = c.str_modify(b)?;
-            r.set_bytes(crate::sbuf::SBuf::from_vec(res));
-            match enc_info { 1 => r.set_enc(crate::object::ENC_ASCII), 2 => r.set_enc(crate::object::ENC_UTF8), _ => {} }
-            b
-        }
-        None => c.str_from_vec_enc(res, match enc_info { 1 => crate::object::ENC_ASCII, 2 => crate::object::ENC_UTF8, _ => crate::object::ENC_BINARY }),
-    };
-    if assoc != NIL { ivar_set_raw(c, out, assoc_sym(), assoc); }
-    Ok(out)
+    if has_buf {
+        let r = c.str_modify(q.get(0))?;
+        r.set_bytes(crate::sbuf::SBuf::from_vec(res));
+        match enc_info { 1 => r.set_enc(crate::object::ENC_ASCII), 2 => r.set_enc(crate::object::ENC_UTF8), _ => {} }
+        q.set(2, q.get(0));
+    } else {
+        q.set(2, c.str_from_vec_enc(res, match enc_info { 1 => crate::object::ENC_ASCII, 2 => crate::object::ENC_UTF8, _ => crate::object::ENC_BINARY }));
+    }
+    if q.get(1) != NIL { ivar_set_raw(c, q.get(2), assoc_sym(), q.get(1)); }
+    Ok(q.get(2))
+    })
 }
 
 fn utf8_to_uv(c: &mut Ctx, s: &[u8]) -> Result<(u64, usize), Esc> {
@@ -353,12 +364,15 @@ enum Mode { Array, Block, One }
 
 /// String#unpack (with or without a block) and String#unpack1.
 pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
+    crate::args::enter_v(c, str, a, |c, recv, rest| unpack_r(c, recv, Args::of_slots(recv, rest), blk, one))
+}
+fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
     let (n, off) = one_kw(c, a, "offset")?;
     if n != 1 { return argc_err(c, n, 1, 1); }
-    let fv = expect_str(c, a[0])?;
+    let fv = expect_str(c, a.arg(0).v(c))?;
     let fmt = c.str_bytes(fv).to_vec();
     let offset = match off { Some(v) => num_to_long(c, v)?, None => 0 };
-    let b = c.str_bytes(str).to_vec();
+    let b = c.str_bytes(str.v(c)).to_vec();
     if offset < 0 { return arg_err(c, "offset can't be negative"); }
     if offset as usize > b.len() { return arg_err(c, "offset outside of string"); }
     let mode = if one { Mode::One } else if !blk.is_null() { Mode::Block } else { Mode::Array };
@@ -371,7 +385,7 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
     let mut p = 0;
     macro_rules! push { ($v:expr) => {{
         let v = $v;
-        match mode { Mode::Block => { yield1(c, blk, v)?; } Mode::Array => c.ary_push(ary, v), Mode::One => return Ok(v) }
+        match mode { Mode::Block => { yield1(c, blk, v)?; } Mode::Array => c.ary_push(q.get(0), v), Mode::One => return Ok(v) }
     }}; }
     while let Some(d) = next_dir(c, &fmt, &mut p)? {
         let ty = d.ty; let star = d.star;
@@ -391,7 +405,7 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
                 let v = if signed { let sh = 64 - sz * 8; c.int_from_i64(((x << sh) as i64) >> sh) } else { c.int_from_i128(x as i128) };
                 push!(v);
             }
-            if mode == Mode::Array && extra > 0 { nil_fill(c, ary, len, extra)?; }
+            if mode == Mode::Array && extra > 0 { nil_fill(c, q.get(0), len, extra)?; }
             continue;
         }
         match ty {
@@ -444,7 +458,7 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
                     };
                     let v = c.float_new(f); push!(v);
                 }
-                if mode == Mode::Array && extra > 0 { nil_fill(c, ary, len, extra)?; }
+                if mode == Mode::Array && extra > 0 { nil_fill(c, q.get(0), len, extra)?; }
             }
             b'U' => {
                 if len > send - s { len = send - s; }
@@ -565,9 +579,9 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
             b'P' => if send - s >= 8 {
                 let t = u64::from_le_bytes(b[s..s + 8].try_into().unwrap()); s += 8;
                 let v = if t == 0 { NIL } else {
-                    let assoc = ivar_get(c, str, assoc_sym());
+                    let assoc = ivar_get(c, str.v(c), assoc_sym());
                     let o = associated_pointer(c, assoc, t)?;
-                    if len < c.str_len(o) { let n = c.str_from_vec_enc(c.str_bytes(o)[..len].to_vec(), crate::object::ENC_BINARY); ivar_set_raw(c, n, assoc_sym(), assoc); n } else { o }
+                    if len < c.str_len(o) { let n = c.str_from_vec_enc(c.str_bytes(o)[..len].to_vec(), crate::object::ENC_BINARY); let assoc = ivar_get(c, str.v(c), assoc_sym()); ivar_set_raw(c, n, assoc_sym(), assoc); n } else { o }
                 };
                 push!(v);
             },
@@ -575,13 +589,13 @@ pub fn unpack(c: &mut Ctx, str: Value, a: &[Value], blk: Blk, one: bool) -> RV {
                 if len > (send - s) / 8 { len = (send - s) / 8; }
                 for _ in 0..len {
                     let t = u64::from_le_bytes(b[s..s + 8].try_into().unwrap()); s += 8;
-                    let v = if t == 0 { NIL } else { let assoc = ivar_get(c, str, assoc_sym()); associated_pointer(c, assoc, t)? };
+                    let v = if t == 0 { NIL } else { let assoc = ivar_get(c, str.v(c), assoc_sym()); associated_pointer(c, assoc, t)? };
                     push!(v);
                 }
             }
             _ => return unknown_directive(c, "unpack", ty, &fmt),
         }
     }
-    Ok(ary)
+    Ok(q.get(0))
     })
 }

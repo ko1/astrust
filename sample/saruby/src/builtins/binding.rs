@@ -13,6 +13,8 @@ use crate::string::expect_str;
 use crate::symbol::sym_str;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::{Fixed, Rooted};
+use crate::{cfa, cfa_pairs};
 
 pub struct RBinding { pub self_: Value, pub env: Value, pub names: Vec<Vec<(Sym, u32, u32)>>, pub cref: *const Cref, pub me: *const MethodEntry, pub file: &'static str, pub line: u32, pub dc: Value,
     pub implicit: Vec<Sym>,   // its own block's numbered parameters / `it` (compile.rs names: _1.. / __it)
@@ -81,20 +83,27 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 /// The main script's own TOPLEVEL_BINDING (it names the constant): replaces one a required file used,
 /// keeping what local_variable_set put there, without a redefinition warning.
 pub fn set_main_toplevel(c: &mut Ctx, b: Value) -> Result<(), Esc> {
+    crate::args::rooted(c, b, |c, bs| set_main_toplevel_r(c, bs))
+}
+fn set_main_toplevel_r(c: &mut Ctx, b: impl Rooted) -> Result<(), Esc> {
     let ob = c.vm().c_object.get();
     let name = crate::symbol::intern(b"TOPLEVEL_BINDING");
     if let Some(old) = const_get_at(c, ob, name) {
-        if c.data::<RBinding>(old).is_some() {
-            let (olds, oenv) = { let o = rbind(c, old); (env_names(&o.names), o.env) };
-            for (n, h, i) in olds {
-                if find_var(rbind(c, b), n).is_some() { continue; }
-                let e = c.env_up(oenv, h);
-                let v = c.env_get(e, i);
-                add_var(c, b, n, v);
+        c.park(1, |c, op| {
+            op.set(0, old);
+            if c.data::<RBinding>(op.get(0)).is_some() {
+                let olds = env_names(&rbind(c, op.get(0)).names);
+                for (n, h, i) in olds {
+                    if find_var(rbind(c, b.v(c)), n).is_some() { continue; }
+                    let e = c.env_up(rbind(c, op.get(0)).env, h);
+                    let v = c.env_get(e, i);
+                    crate::args::rooted(c, v, |c, vs| { add_var(c, b, n, vs); Ok(()) })?;
+                }
             }
-        }
+            Ok(())
+        })?;
     }
-    const_set(c, ob, name, b);
+    const_set(c, ob, name, b.v(c));
     Ok(())
 }
 
@@ -126,11 +135,6 @@ fn iseq_implicit(c: &Ctx, is: *const Iseq) -> Vec<Sym> {
     v.dedup();
     v
 }
-/// The Binding with its frame's block as a Proc: eval'd `yield` after the frame returned runs the copy.
-fn with_block(c: &mut Ctx, (mut b, blk): (RBinding, *const Block)) -> Result<RBinding, Esc> {   // blk-audit: promoted before the frame can return
-    b.blk = block_to_proc(c, blk)?;
-    Ok(b)
-}
 pub fn set_receiver(c: &mut Ctx, b: Value, slf: Value) { rbind_mut(c, b).self_ = slf; }
 /// C methods CRuby runs without a frame of their own (send, Proc#call, Method#call): binding / eval look past them.
 fn frameless_cfunc(c: &Ctx, f: &Frame) -> bool {
@@ -143,31 +147,51 @@ fn frameless_cfunc(c: &Ctx, f: &Frame) -> bool {
         _ => false,
     }
 }
-pub fn binding_of_caller(c: &mut Ctx) -> RV {
-    let mut f = c.caller_frame().expect("binding: no caller frame");
-    while frameless_cfunc(c, f) { match c.prev_frame(f) { Some(p) => f = p, None => break } }
-    let b = frame_binding(c, f);
-    let b = with_block(c, b)?;
-    Ok(new_binding(c, b))
-}
-/// Binding of the frame at `addr` on the current frame chain (TracePoint#binding); nil if it is gone.
-pub fn binding_of_frame_at(c: &mut Ctx, addr: usize) -> RV {
-    let mut f = c.cur_frame();
-    while let Some(x) = f {
-        if x as *const Frame as usize == addr { let b = frame_binding(c, x); let b = with_block(c, b)?; return Ok(new_binding(c, b)); }
-        f = c.prev_frame(x);
+enum At { Caller, Addr(usize) }
+fn find_frame<'a>(c: &'a Ctx, at: &At) -> Option<&'a Frame> {
+    match at {
+        At::Caller => {
+            let mut f = c.caller_frame().expect("binding: no caller frame");
+            while frameless_cfunc(c, f) { match c.prev_frame(f) { Some(p) => f = p, None => break } }
+            Some(f)
+        }
+        At::Addr(addr) => {
+            let mut f = c.cur_frame();
+            while let Some(x) = f { if x as *const Frame as usize == *addr { return Some(x); } f = c.prev_frame(x); }
+            None
+        }
     }
-    Ok(NIL)
 }
-pub fn binding_of_proc(c: &mut Ctx, p: Value) -> RV {
-    let b = c.proc_data(p).blk.clone();
-    let (names, file, line) = match b.kind {
-        BlockKind::Iseq(is) => match c.iseq_ref(is) { Some(i) => (iseq_names(c, is, false), i.info.file, i.info.line), None => (vec![], "(binding)", 0) },
-        _ => (vec![], "(binding)", 0),
-    };
-    // a Proc's outer block was promoted with it
-    let blk = block_to_proc(c, b.outer_blk)?;
-    Ok(new_binding(c, RBinding { self_: b.self_.get(), env: b.env.get(), names: vec![names], cref: b.cref, me: b.me, file, line, dc: b.defined_class.get(), svar: b.home_id, ret: b.home_id, blk, visi: VISI_PUBLIC, implicit: vec![], fkind: (FK_TOP, std::ptr::null()) }))
+/// The frame's Binding with its block as a Proc (eval'd `yield` after the frame returned runs the copy): the Proc is
+/// made first and parked, the frame is read again after it.
+fn binding_at(c: &mut Ctx, at: At) -> RV {
+    let Some(blk) = find_frame(c, &at).map(|f| f.blk) else { return Ok(NIL) };   // blk-audit: promoted before the frame can return
+    let pr = block_to_proc(c, blk)?;
+    c.park(1, |c, p| {
+        p.set(0, pr);
+        let Some(f) = find_frame(c, &at) else { return Ok(NIL) };
+        let (mut b, _) = frame_binding(c, f);
+        b.blk = p.get(0);
+        Ok(new_binding(c, b))
+    })
+}
+pub fn binding_of_caller(c: &mut Ctx) -> RV { binding_at(c, At::Caller) }
+/// Binding of the frame at `addr` on the current frame chain (TracePoint#binding); nil if it is gone.
+pub fn binding_of_frame_at(c: &mut Ctx, addr: usize) -> RV { binding_at(c, At::Addr(addr)) }
+pub fn binding_of_proc(c: &mut Ctx, p: Value) -> RV { crate::args::rooted(c, p, |c, ps| binding_of_proc_r(c, ps)) }
+pub fn binding_of_proc_r(c: &mut Ctx, p: impl Rooted) -> RV {
+    // a Proc's outer block was promoted with it; made first, parked, the Proc is read again after
+    let outer = c.proc_data(p.v(c)).blk.outer_blk;
+    let blk = block_to_proc(c, outer)?;
+    c.park(1, |c, k| {
+        k.set(0, blk);
+        let b = c.proc_data(p.v(c)).blk.clone();
+        let (names, file, line) = match b.kind {
+            BlockKind::Iseq(is) => match c.iseq_ref(is) { Some(i) => (iseq_names(c, is, false), i.info.file, i.info.line), None => (vec![], "(binding)", 0) },
+            _ => (vec![], "(binding)", 0),
+        };
+        Ok(new_binding(c, RBinding { self_: b.self_.get(), env: b.env.get(), names: vec![names], cref: b.cref, me: b.me, file, line, dc: b.defined_class.get(), svar: b.home_id, ret: b.home_id, blk: k.get(0), visi: VISI_PUBLIC, implicit: vec![], fkind: (FK_TOP, std::ptr::null()) }))
+    })
 }
 
 fn env_names(names: &[Vec<(Sym, u32, u32)>]) -> Vec<(Sym, u32, u32)> {
@@ -192,7 +216,7 @@ fn eval_in_binding_p(c: &mut Ctx, bs: &crate::slots::Slot, src: &[u8], enc: u8, 
     let bind = bs.get();
     let b = rbind(c, bind);
     let outer = vec![env_names(&b.names)];
-    let (slf, env, cref, me, dc, svar, blk, visi) = (b.self_, b.env, b.cref, b.me, b.dc, (b.svar, b.ret), b.blk, b.visi);
+    let (cref, me, svar, visi) = (b.cref, b.me, (b.svar, b.ret), b.visi);
     crate::compile::EVAL_NO_YIELD.set(me.is_null());
     let zs = match c.me_ref(me).map(|m| m.kind) { Some(MKind::Iseq(is)) => crate::compile::METHOD_ZSUPER.with(|m| m.borrow().get(&(is as usize)).cloned()).or(Some(vec![])), _ => None };
     crate::compile::EVAL_ZSUPER.with(|z| *z.borrow_mut() = zs);
@@ -209,23 +233,26 @@ fn eval_in_binding_p(c: &mut Ctx, bs: &crate::slots::Slot, src: &[u8], enc: u8, 
         Err(m) => return syntax_err(c, m, file),
     };
     crate::builtins::tracepoint::trace_script_compiled(c, src)?;
-    let mut new_env = NIL;
-    let r = run_eval_iseq_env(c, is, slf, env, cref, me, visi, &mut new_env, dc, svar, blk);
-    // locals the eval introduced stay visible through this Binding
-    if is.env_size > 0 && new_env != NIL {
-        let b = rbind_mut(c, bs.get());
-        let mut names: Vec<(Sym, u32, u32)> = is.local_names.iter().filter(|x| x.2 >= 0).map(|&(n, _, ei)| (n, 0, ei as u32)).collect();
-        for &(n, h, i) in b.names.iter().flatten() { if !names.iter().any(|x| x.0 == n) { names.push((n, h + 1, i)); } }
-        b.names = vec![names];
-        b.env = new_env;
-    }
-    r
+    let (slf, env, dc, blk) = { let b = rbind(c, bs.get()); (b.self_, b.env, b.dc, b.blk) };
+    c.park(1, |c, ne| {
+        let r = run_eval_iseq_env(c, is, slf, env, cref, me, visi, Some(ne.slot(0)), dc, svar, blk);
+        // locals the eval introduced stay visible through this Binding
+        if is.env_size > 0 && ne.get(0) != NIL {
+            let new_env = ne.get(0);
+            let b = rbind_mut(c, bs.get());
+            let mut names: Vec<(Sym, u32, u32)> = is.local_names.iter().filter(|x| x.2 >= 0).map(|&(n, _, ei)| (n, 0, ei as u32)).collect();
+            for &(n, h, i) in b.names.iter().flatten() { if !names.iter().any(|x| x.0 == n) { names.push((n, h + 1, i)); } }
+            b.names = vec![names];
+            b.env = new_env;
+        }
+        r
+    })
 }
 
 
 #[allow(clippy::too_many_arguments)]
 /// `blk`: the block `yield` runs (a Proc, kept alive by the Binding or the caller), or nil.
-fn run_eval_iseq_env(c: &mut Ctx, is: &'static Iseq, slf: Value, env: Value, cref: *const Cref, me: *const MethodEntry, visi: u8, out_env: &mut Value, dc: Value, (svar, ret): (u64, u64), blk: Value) -> RV {
+fn run_eval_iseq_env(c: &mut Ctx, is: &'static Iseq, slf: Value, env: Value, cref: *const Cref, me: *const MethodEntry, visi: u8, out_env: Option<&crate::slots::Slot>, dc: Value, (svar, ret): (u64, u64), blk: Value) -> RV {
     let base = c.top();
     stack_check(c, is.nlocals as usize + 8)?;
     let id = c.cur_frame().map_or(0, |f| f.id);
@@ -244,7 +271,7 @@ fn run_eval_iseq_env(c: &mut Ctx, is: &'static Iseq, slf: Value, env: Value, cre
     let ek = c.vm().c_env.get();
     let e = if is.env_size > 0 { c.alloc(ek, Body::Env(crate::envvals::EnvVals::new(is.env_size as usize), env)) } else { env };
     base[1].set(if e == NIL { c.alloc(ek, Body::Env(crate::envvals::EnvVals::new(0), NIL)) } else { e });
-    *out_env = base[1].get();
+    if let Some(o) = out_env { o.set(base[1].get()); }
     c.frame = &mut fr.h;
     crate::builtins::svar::redirect(c, svar);
     let r = run_body(c, is.body, base);
@@ -257,38 +284,44 @@ fn run_eval_iseq_env(c: &mut Ctx, is: &'static Iseq, slf: Value, env: Value, cre
 /// instance_eval / module_eval with a String: self and the definee are given, locals are the caller's.
 /// `dt`: the cref's def_target, `dc`: the eval frame's definee (rt::def_class).
 #[allow(clippy::too_many_arguments)]
-fn eval_under(c: &mut Ctx, slf: Value, k: Value, dt: Value, dc: Value, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
+fn eval_under(c: &mut Ctx, slf: impl Rooted, k: Value, dt: impl Rooted, dc: Value, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
     let bind = binding_of_caller(c)?;
-    let b = rbind(c, bind);
-    let outer = vec![env_names(&b.names)];
-    let (env, fk, me) = (b.env, b.fkind, b.me);
-    let label = if fk.1.is_null() { None } else { Some(frame_label_of(c, fk.0, me, fk.1)) };
-    crate::compile::EVAL_LABEL.with(|l| *l.borrow_mut() = label);
-    let is = crate::compile::compile_source_enc(src, enc, file, line, IseqKind::Eval, outer);
-    crate::compile::EVAL_LABEL.with(|l| *l.borrow_mut() = None);
-    crate::compile::flush_parse_warnings(c)?;
-    let is = match is { Ok(is) => is, Err(m) => return syntax_err(c, m, file) };
-    crate::builtins::tracepoint::trace_script_compiled(c, src)?;
-    let cur = c.cur_frame().map_or(std::ptr::null(), |f| f.cref());
-    let cref = new_cref_target(k, cur, dt);
-    let blk = rbind(c, bind).blk;
-    let mut e = NIL;
-    run_eval_iseq_env(c, is, slf, env, cref, std::ptr::null(), VISI_PUBLIC, &mut e, dc, (0, 0), blk)
+    // the binding is parked: compiling and the warnings flush allocate; k and dc are classes (they do not move)
+    c.park(1, |c, bp| {
+        bp.set(0, bind);
+        let b = rbind(c, bp.get(0));
+        let outer = vec![env_names(&b.names)];
+        let (fk, me) = (b.fkind, b.me);
+        let label = if fk.1.is_null() { None } else { Some(frame_label_of(c, fk.0, me, fk.1)) };
+        crate::compile::EVAL_LABEL.with(|l| *l.borrow_mut() = label);
+        let is = crate::compile::compile_source_enc(src, enc, file, line, IseqKind::Eval, outer);
+        crate::compile::EVAL_LABEL.with(|l| *l.borrow_mut() = None);
+        crate::compile::flush_parse_warnings(c)?;
+        let is = match is { Ok(is) => is, Err(m) => return syntax_err(c, m, file) };
+        crate::builtins::tracepoint::trace_script_compiled(c, src)?;
+        let cur = c.cur_frame().map_or(std::ptr::null(), |f| f.cref());
+        let cref = new_cref_target(k, cur, dt.v(c));
+        let (env, blk) = { let b = rbind(c, bp.get(0)); (b.env, b.blk) };
+        run_eval_iseq_env(c, is, slf.v(c), env, cref, std::ptr::null(), VISI_PUBLIC, None, dc, (0, 0), blk)
+    })
 }
 /// instance_eval(String). As CRuby 4.0, the cref is the object's class while it has no singleton class
 /// (constants resolve there first); `def` still makes the singleton class.
 pub fn eval_with_self(c: &mut Ctx, slf: Value, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
-    if crate::rt::lacks_singleton(c, slf) { return eval_under(c, slf, class_of(slf), NIL, crate::rt::NO_DEFINEE, src, enc, file, line); }
-    if !slf.is_heap() { return eval_under(c, slf, class_of(slf), NIL, class_of(slf), src, enc, file, line); }
-    let k = class_of(slf);
-    if c.class(k).is_singleton && c.class(k).attached == slf || is_class_or_module(slf) {
-        let s = singleton_class(c, slf);
-        return eval_under(c, slf, s, NIL, NIL, src, enc, file, line);
-    }
-    eval_under(c, slf, class_of(slf), slf, NIL, src, enc, file, line)
+    crate::args::rooted(c, slf, |c, sr| {
+        let nil = Fixed::imm(NIL);
+        if crate::rt::lacks_singleton(c, sr.v(c)) { return eval_under(c, sr, class_of(sr.v(c)), nil, crate::rt::NO_DEFINEE, src, enc, file, line); }
+        if !sr.v(c).is_heap() { return eval_under(c, sr, class_of(sr.v(c)), nil, class_of(sr.v(c)), src, enc, file, line); }
+        let k = class_of(sr.v(c));
+        if c.class(k).is_singleton && c.class(k).attached == sr.v(c) || is_class_or_module(sr.v(c)) {
+            let s = singleton_class(c, sr.v(c));
+            return eval_under(c, sr, s, nil, NIL, src, enc, file, line);
+        }
+        eval_under(c, sr, class_of(sr.v(c)), sr, NIL, src, enc, file, line)
+    })
 }
 pub fn eval_in_class(c: &mut Ctx, k: Value, src: &[u8], enc: u8, file: &'static str, line: i32) -> RV {
-    eval_under(c, k, k, NIL, NIL, src, enc, file, line)
+    eval_under(c, Fixed::class(k), k, Fixed::imm(NIL), NIL, src, enc, file, line)
 }
 
 pub fn local_variables(c: &mut Ctx, b: Value) -> RV {
@@ -303,11 +336,11 @@ pub fn local_variables(c: &mut Ctx, b: Value) -> RV {
 /// _1 .. _9 (rb_numparam_id_p)
 fn numparam(n: Sym) -> bool { matches!(crate::symbol::sym_bytes(n), [b'_', b'1'..=b'9']) }
 /// check_local_id: a numbered parameter is not a local variable of a binding.
-fn check_local_id(c: &mut Ctx, s: Value, n: Sym) -> Result<(), Esc> {
+fn check_local_id(c: &mut Ctx, s: impl Rooted, n: Sym) -> Result<(), Esc> {
     let msg = if numparam(n) { format!("numbered parameter '{}' is not a local variable", sym_str(n)) }
-        else if !local_name(crate::symbol::sym_bytes(n)) { let ins = crate::builtins::kernel::inspect_str(c, s)?; format!("wrong local variable name '{}' for {}", sym_str(n), ins) }
+        else if !local_name(crate::symbol::sym_bytes(n)) { let ins = crate::builtins::kernel::inspect_str(c, s.v(c))?; format!("wrong local variable name '{}' for {}", sym_str(n), ins) }
         else { return Ok(()) };
-    let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(n), s)?;
+    let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(n), s.v(c))?;
     Err(raise_exc(c, e))
 }
 /// rb_is_local_name: a lowercase / `_` / non-ASCII start, then identifier characters only.
@@ -316,12 +349,12 @@ fn local_name(b: &[u8]) -> bool {
     b.iter().all(|&x| x == b'_' || x.is_ascii_alphanumeric() || x >= 0x80)
 }
 /// A new variable of this Binding only (bind_local_variable_set): an env of its own over the binding's.
-fn add_var(c: &mut Ctx, bind: Value, n: Sym, v: Value) {
+fn add_var(c: &mut Ctx, bind: impl Rooted, n: Sym, v: impl Rooted) {
     let ek = c.vm().c_env.get();
-    let parent = rbind(c, bind).env;
+    let parent = rbind(c, bind.v(c)).env;
     let e = c.alloc(ek, Body::Env(crate::envvals::EnvVals::new(1), parent));
-    c.env_set(e, 0, v);
-    let b = rbind_mut(c, bind);
+    c.env_set(e, 0, v.v(c));
+    let b = rbind_mut(c, bind.v(c));
     let mut names = vec![(n, 0, 0)];
     for &(m, h, i) in b.names.iter().flatten() { names.push((m, h + 1, i)); }
     b.names = vec![names];
@@ -331,51 +364,61 @@ fn find_var(b: &RBinding, n: Sym) -> Option<(u32, u32)> {
     for (nm, h, i) in b.names.iter().flatten() { if *nm == n { return Some((*h, *i)); } }
     None
 }
-fn b_lvar_get(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = crate::builtins::object::to_sym_arg(c, a[0])?;
+cfa!(b_lvar_get, |c, a, _b| {
+    let s = a.recv();
+    let n = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?;
     check_local_id(c, s, n)?;
-    let b = rbind(c, s);
+    let b = rbind(c, s.v(c));
     let (var, env) = (find_var(b, n), b.env);
     match var {
         Some((h, i)) => { let e = c.env_up(env, h); Ok(c.env_get(e, i)) }
         None => {
-            let ins = crate::builtins::kernel::inspect_str(c, s)?;
-            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("local variable '{}' is not defined for {}", sym_str(n), ins), Value::sym(n), s)?;
+            let ins = crate::builtins::kernel::inspect_str(c, s.v(c))?;
+            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("local variable '{}' is not defined for {}", sym_str(n), ins), Value::sym(n), s.v(c))?;
             Err(raise_exc(c, e))
         }
     }
-}
-fn b_lvar_set(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = crate::builtins::object::to_sym_arg(c, a[0])?;
+});
+cfa!(b_lvar_set, |c, a, _b| {
+    let s = a.recv();
+    let n = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?;
     check_local_id(c, s, n)?;
-    let b = rbind(c, s);
+    let b = rbind(c, s.v(c));
     let (var, env) = (find_var(b, n), b.env);
     match var {
-        Some((h, i)) => { let e = c.env_up(env, h); c.env_set(e, i, a[1]); }
-        None => add_var(c, s, n, a[1]),
+        Some((h, i)) => { let e = c.env_up(env, h); c.env_set(e, i, a.arg(1).v(c)); }
+        None => add_var(c, s, n, a.arg(1)),
     }
-    Ok(a[1])
-}
-fn b_lvar_defined(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = crate::builtins::object::to_sym_arg(c, a[0])?;
+    Ok(a.arg(1).v(c))
+});
+cfa!(b_lvar_defined, |c, a, _b| {
+    let s = a.recv();
+    let n = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?;
     check_local_id(c, s, n)?;
-    Ok(Value::bool(find_var(rbind(c, s), n).is_some()))
-}
-fn b_receiver(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rbind(c, s).self_) }
-fn b_eval(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 3)?;
-    let src = expect_str(c, a[0])?;
+    Ok(Value::bool(find_var(rbind(c, s.v(c)), n).is_some()))
+});
+cfa!(b_receiver, |c, a, _b| Ok(rbind(c, a.recv().v(c)).self_));
+cfa!(b_eval, |c, a, _b| {
+    a.check_argc(c, 1, 3)?;
+    let src = expect_str(c, a.arg(0).v(c))?;
     // read before eval_file_line allocates (src may be a #to_str result)
     let bytes = c.str_bytes(src).to_vec();
     let enc = c.str_enc(src);
-    let (f, line) = eval_file_line(c, a.get(1).copied(), a.get(2).copied())?;
-    eval_in_binding(c, s, &bytes, enc, f, line)
-}
+    let (f, line) = eval_file_line_r(c, a.get(1), a.get(2))?;
+    eval_in_binding(c, a.recv().v(c), &bytes, enc, f, line)
+});
 /// eval's file and line arguments (StringValue / NUM2INT); no file or nil: "(eval at FILE:LINE)".
 pub fn eval_file_line(c: &mut Ctx, file: Option<Value>, line: Option<Value>) -> Result<(&'static str, i32), Esc> {
+    c.park(2, |c, p| {
+        if let Some(v) = file { p.set(0, v); }
+        if let Some(v) = line { p.set(1, v); }
+        eval_file_line_r(c, file.map(|_| p.slot(0)), line.map(|_| p.slot(1)))
+    })
+}
+fn eval_file_line_r(c: &mut Ctx, file: Option<impl Rooted>, line: Option<impl Rooted>) -> Result<(&'static str, i32), Esc> {
     let f = match file {
-        Some(v) if v != NIL => {
-            let s = expect_str(c, v)?;
+        Some(v) if v.v(c) != NIL => {
+            let s = expect_str(c, v.v(c))?;
             let n = String::from_utf8_lossy(c.str_bytes(s)).into_owned();
             let e = c.str_enc(s);
             if e != crate::object::ENC_UTF8 || crate::compile::file_enc(&n) != e { crate::compile::set_file_enc(&n, e); }
@@ -383,7 +426,7 @@ pub fn eval_file_line(c: &mut Ctx, file: Option<Value>, line: Option<Value>) -> 
         }
         _ => eval_file(c),
     };
-    let l = match line { Some(v) => crate::builtins::numeric_methods::num_to_long(c, v)? as i32, None => 1 };
+    let l = match line { Some(v) => crate::builtins::numeric_methods::num_to_long(c, v.v(c))? as i32, None => 1 };
     Ok((f, l))
 }
 /// File names given to eval, kept once each (frames and iseqs hold them as &'static str).
@@ -392,40 +435,43 @@ fn intern_file(name: String) -> &'static str {
     NAMES.with(|m| { let mut m = m.borrow_mut(); if let Some(s) = m.get(&name) { return *s; } let s: &'static str = Box::leak(name.clone().into_boxed_str()); m.insert(name, s); s })
 }
 /// implicit_parameter_get / _defined?'s name: (as given, compile.rs's name) for _1.._9 / it.
-fn implicit_name(c: &mut Ctx, s: Value, v: Value) -> Result<(Sym, Sym), Esc> {
-    let n = crate::builtins::object::to_sym_arg(c, v)?;
+fn implicit_name(c: &mut Ctx, s: impl Rooted, v: impl Rooted) -> Result<(Sym, Sym), Esc> {
+    let n = crate::builtins::object::to_sym_arg(c, v.v(c))?;
     if numparam(n) { return Ok((n, n)); }
     if crate::symbol::sym_bytes(n) == b"it" { return Ok((n, crate::symbol::intern(b"__it"))); }
-    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("'{}' is not an implicit parameter", sym_str(n)), Value::sym(n), s)?;
+    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("'{}' is not an implicit parameter", sym_str(n)), Value::sym(n), s.v(c))?;
     Err(raise_exc(c, e))
 }
-fn b_implicit_get(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (n, real) = implicit_name(c, s, a[0])?;
-    let b = rbind(c, s);
+cfa!(b_implicit_get, |c, a, _b| {
+    let s = a.recv();
+    let (n, real) = implicit_name(c, s, a.arg(0))?;
+    let b = rbind(c, s.v(c));
     if b.implicit.contains(&real) {
         if let Some((h, i)) = find_var(b, real) { let env = b.env; let e = c.env_up(env, h); return Ok(c.env_get(e, i)); }
     }
-    let ins = crate::builtins::kernel::inspect_str(c, s)?;
-    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("implicit parameter '{}' is not defined for {}", sym_str(n), ins), Value::sym(n), s)?;
+    let ins = crate::builtins::kernel::inspect_str(c, s.v(c))?;
+    let e = make_name_error(c, c.vm().c_name_error.get(), &format!("implicit parameter '{}' is not defined for {}", sym_str(n), ins), Value::sym(n), s.v(c))?;
     Err(raise_exc(c, e))
-}
-fn b_implicit_defined(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (_, real) = implicit_name(c, s, a[0])?;
-    Ok(Value::bool(rbind(c, s).implicit.contains(&real)))
-}
-fn b_implicit_parameters(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(b_implicit_defined, |c, a, _b| {
+    let s = a.recv();
+    let (_, real) = implicit_name(c, s, a.arg(0))?;
+    Ok(Value::bool(rbind(c, s.v(c)).implicit.contains(&real)))
+});
+cfa!(b_implicit_parameters, |c, a, _b| {
     let (it, it_name) = (crate::symbol::intern(b"__it"), crate::symbol::intern(b"it"));
-    let v: Vec<Value> = rbind(c, s).implicit.iter().map(|&n| Value::sym(if n == it { it_name } else { n })).collect();
+    let v: Vec<Value> = rbind(c, a.recv().v(c)).implicit.iter().map(|&n| Value::sym(if n == it { it_name } else { n })).collect();
     Ok(c.ary_from_vec(v))
-}
-fn b_local_variables(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { local_variables(c, s) }
-fn b_source_location(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (file, line) = { let b = rbind(c, s); (b.file, b.line) };
+});
+cfa!(b_local_variables, |c, a, _b| local_variables(c, a.recv().v(c)));
+cfa!(b_source_location, |c, a, _b| {
+    let (file, line) = { let b = rbind(c, a.recv().v(c)); (b.file, b.line) };
     let f = c.str_new(file.as_bytes());
     Ok(c.ary_new_from(&[f, Value::fix(line as i32 as i64)]))
-}
+});
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(b_lvar_get, b_lvar_set, b_lvar_defined, b_receiver, b_eval, b_local_variables, b_source_location, b_implicit_get, b_implicit_defined, b_implicit_parameters);
     let vmr = c.vm();
     let k = vmr.c_binding.get();
     define_cfunc(c, k, "local_variable_get", b_lvar_get, 1);
