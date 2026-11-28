@@ -286,11 +286,15 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
         return Ok(());
     }
     if is_array(v) {
-        if !rec_enter(c, v, s::puts)? { out.extend_from_slice(b"[...]\n"); return Ok(()); }
-        let n = c.ary_len(v);
-        for i in 0..n { let x = c.ary_get(v, i); let r = puts_one(c, x, out); if r.is_err() { rec_leave(c, v, s::puts); return r; } }
-        rec_leave(c, v, s::puts);
-        return Ok(());
+        // the Array is re-read from its slot: an element's #to_s may move it
+        return c.park(1, |c, p| {
+            p.set(0, v);
+            if !rec_enter(c, p.get(0), s::puts)? { out.extend_from_slice(b"[...]\n"); return Ok(()); }
+            let n = c.ary_len(p.get(0));
+            for i in 0..n { let x = c.ary_get(p.get(0), i); let r = puts_one(c, x, out); if r.is_err() { rec_leave(c, p.get(0), s::puts); return r; } }
+            rec_leave(c, p.get(0), s::puts);
+            Ok(())
+        });
     }
     if let Some(a) = crate::array::check_array(c, v)? { return puts_one(c, a, out); }
     let s = to_s_value(c, v)?;
@@ -417,6 +421,13 @@ fn k_sprintf(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
 
 /// Kernel#warn (warning.rb + rb_warn_m).
 fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
+    // the arguments are copies: parked first, and read from their slots at each use
+    c.park(args.len().max(1), |c, q| {
+        for (i, &a) in args.iter().enumerate() { q.set(i, a); }
+        k_warn_in(c, slf, args, &q)
+    })
+}
+fn k_warn_in(c: &mut Ctx, slf: Value, args: &[Value], q: &crate::gc::Park<'_>) -> RV {
     let (args, kw) = match kw_arg(c, args) { Some(h) => (&args[..args.len() - 1], Some(h)), None => (args, None) };
     let (mut uplevel, mut cat) = (NIL, NIL);
     if let Some(h) = kw {
@@ -443,10 +454,10 @@ fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
         if lev < 0 { return arg_err(c, format!("negative level ({})", lev)); }
         loc = Some(crate::vm::backtrace_locs_uplevel(c, 1 + lev as usize).and_then(|v| v.into_iter().next()));
     }
-    let single = args.len() == 1 && uplevel == NIL && is_string(args[0]) && c.str_bytes(args[0]).last() == Some(&b'\n');
-    let out = if single { c.str_bytes(args[0]).to_vec() } else {
+    let single = args.len() == 1 && uplevel == NIL && is_string(q.get(0)) && c.str_bytes(q.get(0)).last() == Some(&b'\n');
+    let out = if single { c.str_bytes(q.get(0)).to_vec() } else {
         let mut pre = match &loc { None => vec![], Some(None) => b"warning: ".to_vec(), Some(Some(l)) => format!("{}:{}: warning: ", l.file, l.line).into_bytes() };
-        pre.extend(puts_bytes(c, args)?);
+        for i in 0..args.len() { puts_one(c, q.get(i), &mut pre)?; }
         pre
     };
     if slf == c.vm().m_warning.get() { return stderr_write(c, &out).map(|_| NIL); }
@@ -903,9 +914,9 @@ fn k_float(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         }
         if v == NIL { return type_err(c, "can't convert nil into Float"); }
         if respond_to(c, v, s::to_f, true) {
+            let cn = class_name_for_err(c, v);   // before the call: v is stale after it
             let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
             if is_float(r) { return Ok(r); }
-            let cn = class_name_for_err(c, v);
             return type_err(c, format!("can't convert {} to Float ({}#to_f gives {})", cn, cn, class_name_for_err(c, r)));
         }
         type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))
@@ -1114,14 +1125,14 @@ fn run_traces(c: &mut Ctx, name: Sym, v: Value) -> Result<(), Esc> {
     // a variable's traces do not run again for an assignment made by one of them (CRuby's block_trace)
     thread_local! { static RUNNING: std::cell::RefCell<Vec<Sym>> = const { std::cell::RefCell::new(vec![]) }; }
     if RUNNING.with(|r| r.borrow().contains(&name)) { return Ok(()); }
-    let Some(l) = traces_of(c, name)? else { return Ok(()) };
-    let cmds: Vec<Value> = c.ary(l).iter().rev().copied().collect();
-    let keep = c.ary_new_from(&cmds);
-    RUNNING.with(|r| r.borrow_mut().push(name));
-    // the commands parked and re-read by index (the Vec copy is no root); v parked too
+    // v is parked before anything allocates; the commands parked and re-read by index (the Vec copy is no root)
     let r = c.park(2, |c, q| {
-        q.set(0, keep);
         q.set(1, v);
+        let Some(l) = traces_of(c, name)? else { return Ok(()) };
+        let cmds: Vec<Value> = c.ary(l).iter().rev().copied().collect();
+        let keep = c.ary_new_from(&cmds);
+        q.set(0, keep);
+        RUNNING.with(|r| r.borrow_mut().push(name));
         let mut r = Ok(());
         for i in 0..c.ary_len(q.get(0)) {
             let (cmd, v) = (c.ary_get(q.get(0), i), q.get(1));
@@ -1129,9 +1140,9 @@ fn run_traces(c: &mut Ctx, name: Sym, v: Value) -> Result<(), Esc> {
                 else { funcall(c, cmd, intern(b"call"), &[v], std::ptr::null()).map(drop) };
             if r.is_err() { break; }
         }
+        RUNNING.with(|r| { let mut r = r.borrow_mut(); if let Some(i) = r.iter().rposition(|&x| x == name) { r.remove(i); } });
         r
     });
-    RUNNING.with(|r| { let mut r = r.borrow_mut(); if let Some(i) = r.iter().rposition(|&x| x == name) { r.remove(i); } });
     r
 }
 /// Kernel#trace_var(name, cmd = block): cmd (a Proc or a String to eval) runs at each assignment.
@@ -1141,12 +1152,17 @@ fn k_trace_var(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
     let name = resolve_gvar(c, name);
     let cmd = if a.len() == 2 { a[1] } else if !b.is_null() { block_to_proc(c, b)? } else { return arg_err(c, "tried to create Proc object without a block"); };
     if cmd == NIL { return untrace(c, name, None); }
-    if TRACES.get(c) == NIL { let h = c.hash_new(); TRACES.set(c, h); }
-    let t = TRACES.get(c);
-    let l = match hash_get_opt(c, t, Value::sym(name))? { Some(l) => l, None => { let l = c.ary_new(); hash_set(c, t, Value::sym(name), l)?; l } };
-    c.ary_push(l, cmd);
-    TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(NIL)
+    // slots: the command, the command list (TRACES is a root; both are read again after each allocation)
+    c.park(2, |c, p| {
+        p.set(0, cmd);
+        if TRACES.get(c) == NIL { let h = c.hash_new(); TRACES.set(c, h); }
+        let t = TRACES.get(c);
+        let l = match hash_get_opt(c, t, Value::sym(name))? { Some(l) => l, None => { let l = c.ary_new(); p.set(1, l); hash_set(c, TRACES.get(c), Value::sym(name), p.get(1))?; p.get(1) } };
+        p.set(1, l);
+        c.ary_push(p.get(1), p.get(0));
+        TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(NIL)
+    })
 }
 /// Kernel#untrace_var(name, cmd = nil): the commands removed (all of them without cmd).
 fn k_untrace_var(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {

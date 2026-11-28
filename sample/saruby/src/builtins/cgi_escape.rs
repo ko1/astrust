@@ -24,8 +24,10 @@ fn call_super(c: &mut Ctx, slf: Value, name: &str, a: &[Value]) -> RV {
 /// A new String of `like`'s class and encoding (rb_str_dup / preserve_original_state).
 fn like(c: &mut Ctx, orig: Value, b: Vec<u8>, keep_class: bool) -> Value {
     let e = c.str_enc(orig);
+    // the class is read before the allocation (orig may move; classes do not)
+    let k = if keep_class { Some(real_class_of(c, orig)) } else { None };
     let n = c.str_from_vec_enc(b, e);
-    if keep_class { obj_set_klass(n, real_class_of(c, orig)); }
+    if let Some(k) = k { obj_set_klass(n, k); }
     n
 }
 

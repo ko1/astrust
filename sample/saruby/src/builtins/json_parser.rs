@@ -453,8 +453,11 @@ impl<'a> M<'a> {
             let src = self.src;
             let v = self.build_string(c, &src[a..b], true, false);
             if n < CACHE_CAPA {
-                // v goes into the Array by the allocation that makes it (no GC point between v and its root)
-                if self.cache() == NIL { let n = c.ary_new_from(&[v]); self.st.cache = n; self.roots.set_cache(n); } else { c.ary_mut(self.cache()).insert(lo, v); }
+                // v goes into the Array by the allocation that makes it (no GC point between v and its root);
+                // the allocation may move it, so the result is read back from the cache
+                if self.cache() == NIL { let n = c.ary_new_from(&[v]); self.st.cache = n; self.roots.set_cache(n); return c.ary_get(self.cache(), 0); }
+                c.ary_mut(self.cache()).insert(lo, v);
+                return c.ary_get(self.cache(), lo);
             }
             return v;
         }

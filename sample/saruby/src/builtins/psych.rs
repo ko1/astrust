@@ -12,6 +12,7 @@ use crate::builtins::numeric_methods::num_to_long;
 use crate::builtins::yaml_emitter::Emitter;
 use crate::builtins::yaml_parser::{self as yp, EventData, Mark, Parser, Source};
 use crate::heap::Global;
+use crate::slots::Slot;
 use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
@@ -83,16 +84,16 @@ fn yopt(c: &mut Ctx, b: &Option<Vec<u8>>) -> Value { match b { Some(b) => ycstr(
 
 // ---- parser -------------------------------------------------------------------------------------
 
-struct Src<'a> { c: &'a mut Ctx, io: Value, s: Vec<u8>, pos: usize, err: Option<Esc> }
+struct Src<'a> { c: &'a mut Ctx, io: &'a Slot, s: Vec<u8>, pos: usize, err: Option<Esc> }
 impl Source for Src<'_> {
     fn read(&mut self, max: usize, out: &mut Vec<u8>) -> bool {
-        if self.io == NIL {
+        if self.io.get() == NIL {
             let n = max.min(self.s.len() - self.pos);
             out.extend_from_slice(&self.s[self.pos..self.pos + n]);
             self.pos += n;
             return true;
         }
-        let r = funcall(self.c, self.io, intern(b"read"), &[Value::fix(max as i64)], std::ptr::null());
+        let r = funcall(self.c, self.io.get(), intern(b"read"), &[Value::fix(max as i64)], std::ptr::null());
         let r = match r { Ok(v) if v == NIL => return true, Ok(v) => expect_str(self.c, v), Err(e) => Err(e) };
         match r { Ok(s) => { out.extend_from_slice(self.c.str_bytes(s)); true } Err(e) => { self.err = Some(e); false } }
     }
@@ -101,10 +102,16 @@ impl Source for Src<'_> {
 fn syntax_error(c: &mut Ctx, e: &yp::YError, path: Value) -> Esc {
     let m = M_PSYCH.get(c);
     let k = match const_get_inherit(c, m, intern(b"SyntaxError")) { Ok(Some(k)) => k, Ok(None) => return raise_msg(c, c.vm().c_runtime_error.get(), e.problem), Err(x) => return x };
-    let problem = c.str_new_enc(e.problem.as_bytes(), ENC_ASCII);
-    let context = match e.context { Some(s) => c.str_new_enc(s.as_bytes(), ENC_ASCII), None => NIL };
-    let args = [path, Value::fix(e.context_mark.line as i64 + 1), Value::fix(e.context_mark.column as i64 + 1), Value::fix(e.problem_offset as i64), problem, context];
-    match funcall(c, k, intern(b"new"), &args, std::ptr::null()) { Ok(x) => raise_exc(c, x), Err(x) => x }
+    // path and the two Strings are re-read from slots as the args are built
+    c.park(3, |c, p| {
+        p.set(0, path);
+        let problem = c.str_new_enc(e.problem.as_bytes(), ENC_ASCII);
+        p.set(1, problem);
+        let context = match e.context { Some(s) => c.str_new_enc(s.as_bytes(), ENC_ASCII), None => NIL };
+        p.set(2, context);
+        let args = [p.get(0), Value::fix(e.context_mark.line as i64 + 1), Value::fix(e.context_mark.column as i64 + 1), Value::fix(e.problem_offset as i64), p.get(1), p.get(2)];
+        Ok(match funcall(c, k, intern(b"new"), &args, std::ptr::null()) { Ok(x) => raise_exc(c, x), Err(x) => x })
+    }).unwrap_or_else(|x| x)
 }
 
 struct Ids { loc: Sym, ss: Sym, es: Sym, sd: Sym, ed: Sym, al: Sym, sc: Sym, sq: Sym, eq: Sym, sm: Sym, em: Sym }
@@ -126,65 +133,76 @@ fn p_native_parse(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     };
     let ids = Ids { loc: intern(b"event_location"), ss: intern(b"start_stream"), es: intern(b"end_stream"), sd: intern(b"start_document"), ed: intern(b"end_document"),
         al: intern(b"alias"), sc: intern(b"scalar"), sq: intern(b"start_sequence"), eq: intern(b"end_sequence"), sm: intern(b"start_mapping"), em: intern(b"end_mapping") };
-    let mut p = Parser::new(Src { c, io, s: bytes, pos: 0, err: None }, enc);
+    c.park(7, |c, q| {
+    q.set(0, slf); q.set(1, handler); q.set(2, io); q.set(3, path);
+    let mut p = Parser::new(Src { c, io: q.slot(2), s: bytes, pos: 0, err: None }, enc);
     loop {
         let r = p.parse();
         let mark = p.mark;
         let c = &mut *p.src.c;
-        if let Some(d) = c.data_mut::<PParser>(slf) { d.mark = mark; }
+        if let Some(d) = c.data_mut::<PParser>(q.get(0)) { d.mark = mark; }
         let ev = match r {
             Ok(Some(ev)) => ev,
-            Ok(None) => { let e = p.error.clone(); match e { Some(e) => return Err(syntax_error(&mut *p.src.c, &e, path)), None => return Ok(slf) } }
+            Ok(None) => { let e = p.error.clone(); match e { Some(e) => return Err(syntax_error(&mut *p.src.c, &e, q.get(3))), None => return Ok(q.get(0)) } }
             Err(()) => {
                 if let Some(x) = p.src.err.take() { return Err(x); }
                 let e = p.error.clone().expect("a parser error");
-                return Err(syntax_error(&mut *p.src.c, &e, path));
+                return Err(syntax_error(&mut *p.src.c, &e, q.get(3)));
             }
         };
         let fx = |n: usize| Value::fix(n as i64);
         let loc = [fx(ev.start.line), fx(ev.start.column), fx(ev.end.line), fx(ev.end.column)];
         // like the rb_protect chain of psych_parser.c, a raise in event_location is dropped
-        if funcall(c, handler, ids.loc, &loc, std::ptr::null()).is_err() { c.esc = EscKind::None; }
+        if funcall(c, q.get(1), ids.loc, &loc, std::ptr::null()).is_err() { c.esc = EscKind::None; }
         let nb = std::ptr::null();
         let mut done = false;
         match &ev.data {
-            EventData::StreamStart { encoding } => { funcall(c, handler, ids.ss, &[Value::fix(*encoding as i64)], nb)?; }
+            EventData::StreamStart { encoding } => { funcall(c, q.get(1), ids.ss, &[Value::fix(*encoding as i64)], nb)?; }
             EventData::DocumentStart { version, tags, implicit } => {
                 let tl = c.ary_new();
+                q.set(4, tl);
                 let ver = match version { Some((ma, mi)) => c.ary_new_from(&[Value::fix(*ma as i64), Value::fix(*mi as i64)]), None => c.ary_new() };
+                q.set(5, ver);
                 for (h, pr) in tags {
                     let hv = ycstr(c, h);
+                    q.set(6, hv);
                     let pv = ycstr(c, pr);
-                    let t = c.ary_new_from(&[hv, pv]);
-                    c.ary_push(tl, t);
+                    let t = c.ary_new_from(&[q.get(6), pv]);
+                    c.ary_push(q.get(4), t);
                 }
-                funcall(c, handler, ids.sd, &[ver, tl, Value::bool(*implicit)], nb)?;
+                funcall(c, q.get(1), ids.sd, &[q.get(5), q.get(4), Value::bool(*implicit)], nb)?;
             }
-            EventData::DocumentEnd { implicit } => { funcall(c, handler, ids.ed, &[Value::bool(*implicit)], nb)?; }
-            EventData::Alias { anchor } => { let a = ycstr(c, anchor); funcall(c, handler, ids.al, &[a], nb)?; }
+            EventData::DocumentEnd { implicit } => { funcall(c, q.get(1), ids.ed, &[Value::bool(*implicit)], nb)?; }
+            EventData::Alias { anchor } => { let a = ycstr(c, anchor); funcall(c, q.get(1), ids.al, &[a], nb)?; }
             EventData::Scalar { anchor, tag, value, plain_implicit, quoted_implicit, style } => {
                 let v = ystr(c, value);
+                q.set(4, v);
                 let an = yopt(c, anchor);
+                q.set(5, an);
                 let tg = yopt(c, tag);
-                funcall(c, handler, ids.sc, &[v, an, tg, Value::bool(*plain_implicit), Value::bool(*quoted_implicit), Value::fix(*style as i64)], nb)?;
+                funcall(c, q.get(1), ids.sc, &[q.get(4), q.get(5), tg, Value::bool(*plain_implicit), Value::bool(*quoted_implicit), Value::fix(*style as i64)], nb)?;
             }
             EventData::SequenceStart { anchor, tag, implicit, style } => {
                 let an = yopt(c, anchor);
+                q.set(4, an);
                 let tg = yopt(c, tag);
-                funcall(c, handler, ids.sq, &[an, tg, Value::bool(*implicit), Value::fix(*style as i64)], nb)?;
+                funcall(c, q.get(1), ids.sq, &[q.get(4), tg, Value::bool(*implicit), Value::fix(*style as i64)], nb)?;
             }
-            EventData::SequenceEnd => { funcall(c, handler, ids.eq, &[], nb)?; }
+            EventData::SequenceEnd => { funcall(c, q.get(1), ids.eq, &[], nb)?; }
             EventData::MappingStart { anchor, tag, implicit, style } => {
                 let an = yopt(c, anchor);
+                q.set(4, an);
                 let tg = yopt(c, tag);
-                funcall(c, handler, ids.sm, &[an, tg, Value::bool(*implicit), Value::fix(*style as i64)], nb)?;
+                funcall(c, q.get(1), ids.sm, &[q.get(4), tg, Value::bool(*implicit), Value::fix(*style as i64)], nb)?;
             }
-            EventData::MappingEnd => { funcall(c, handler, ids.em, &[], nb)?; }
-            EventData::StreamEnd => { funcall(c, handler, ids.es, &[], nb)?; done = true; }
+            EventData::MappingEnd => { funcall(c, q.get(1), ids.em, &[], nb)?; }
+            EventData::StreamEnd => { funcall(c, q.get(1), ids.es, &[], nb)?; done = true; }
         }
-        if done { return Ok(slf); }
+        if done { return Ok(q.get(0)); }
     }
+    })
 }
+
 /// Parser#parse(yaml, path = ...) of psych 4's psych.so (psych 5 defines it in parser.rb).
 fn p_parse(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
@@ -210,14 +228,19 @@ fn emit(c: &mut Ctx, slf: Value, ev: EventData) -> RV {
     let pe = em_mut(c, slf)?;
     let r = pe.em.emit(ev);
     let out = std::mem::take(&mut pe.em.out);
-    let (io, problem) = (pe.io, pe.em.problem);
-    for chunk in out {
-        let s = c.str_new(&chunk);
-        let w = funcall(c, io, intern(b"write"), &[s], std::ptr::null())?;
-        if num_to_long(c, w)? as i32 == 0 { return err(c, c.vm().c_runtime_error.get(), "write error"); }
-    }
-    if r.is_err() { return err(c, c.vm().c_runtime_error.get(), problem.unwrap_or("")); }
-    Ok(slf)
+    let problem = pe.em.problem;
+    // the emitter is re-read from a slot (and its io after the allocation): each write may move them
+    c.park(1, |c, p| {
+        p.set(0, slf);
+        for chunk in out {
+            let s = c.str_new(&chunk);
+            let io = c.data::<PEmitter>(p.get(0)).expect("an emitter").io;
+            let w = funcall(c, io, intern(b"write"), &[s], std::ptr::null())?;
+            if num_to_long(c, w)? as i32 == 0 { return err(c, c.vm().c_runtime_error.get(), "write error"); }
+        }
+        if r.is_err() { return err(c, c.vm().c_runtime_error.get(), problem.unwrap_or("")); }
+        Ok(p.get(0))
+    })
 }
 /// C truthiness of a VALUE: only false is 0.
 fn ctrue(v: Value) -> bool { v != FALSE }

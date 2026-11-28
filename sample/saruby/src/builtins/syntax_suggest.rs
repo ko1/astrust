@@ -65,15 +65,19 @@ pub fn init(c: &mut Ctx) {
 /// syntax_suggest's annotation of the file at `path` before `msg` (core_ext.rb's detailed_message); `msg` when the
 /// search cannot run.  $! and any pending escape are kept as they were.
 pub fn annotate(c: &mut Ctx, path: Value, highlight: bool, msg: Value) -> RV {
-    let saved = (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo);
-    let r = (|| {
-        let f = c.str_new(b"syntax_suggest/saruby");
-        crate::builtins::kernel::require_feature(c, f, false)?;
-        let m = c.vm().m_internal.get();
-        funcall(c, m, intern(b"ss_annotate"), &[path, Value::bool(highlight), msg], std::ptr::null())
-    })();
-    match r {
-        Ok(v) if crate::object::is_string(v) => { c.errinfo = saved.4; Ok(v) }
-        _ => { (c.esc, c.esc_val, c.esc_tag, c.esc_tag_v, c.errinfo) = saved; Ok(msg) }
-    }
+    // slots: the saved raise value / tag value / errinfo, the path, the message (everything below allocates)
+    c.park(5, |c, q| {
+        let saved = (c.esc, c.esc_tag);
+        q.set(0, c.esc_val); q.set(1, c.esc_tag_v); q.set(2, c.errinfo); q.set(3, path); q.set(4, msg);
+        let r = (|| {
+            let f = c.str_new(b"syntax_suggest/saruby");
+            crate::builtins::kernel::require_feature(c, f, false)?;
+            let m = c.vm().m_internal.get();
+            funcall(c, m, intern(b"ss_annotate"), &[q.get(3), Value::bool(highlight), q.get(4)], std::ptr::null())
+        })();
+        match r {
+            Ok(v) if crate::object::is_string(v) => { c.errinfo = q.get(2); Ok(v) }
+            _ => { (c.esc, c.esc_tag) = saved; c.esc_val = q.get(0); c.esc_tag_v = q.get(1); c.errinfo = q.get(2); Ok(q.get(4)) }
+        }
+    })
 }
