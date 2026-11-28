@@ -1474,7 +1474,7 @@ fn q_init(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if let Some(&init) = a.first() {
         if !respond_to(c, init, intern(b"to_a"), true) { return type_err(c, format!("can't convert {} into Array", class_name_for_err(c, init))); }
         let l = funcall(c, init, intern(b"to_a"), &[], std::ptr::null())?;
-        if !is_array(l) { return type_err(c, format!("can't convert {} to Array ({}#to_a gives {})", class_name_for_err(c, init), class_name_for_err(c, init), class_name_for_err(c, l))); }
+        if !is_array(l) { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, init), class_name_for_err(c, init), class_name_for_err(c, l))); }
         let v = c.ary(l).to_vec();
         let items = c.ary_from_vec(v);
         let q = qu_mut(c, s);

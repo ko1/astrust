@@ -375,7 +375,7 @@ fn splat_convert(c: &mut Ctx, v: Value) -> RV {
             if is_array(r) { return Ok(r); }
             let v = p.get(0);
             if r == NIL { return Ok(c.ary_new_from(&[v])); }
-            return type_err(c, format!("can't convert {} to Array ({}#to_a gives {})", class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, r))));
+            return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, v)), class_path(c, real_class_of(c, r))));
         }
         Ok(c.ary_new_from(&[p.get(0)]))
     })
@@ -399,7 +399,7 @@ fn srb_kw_to_hash(c: &mut Ctx, v: Value) -> RV {
         if !is_hash(r) {
             let rc = real_class_of(c, r);
             let cls = class_path(c, real_class_of(c, p.get(0)));
-            return type_err(c, format!("can't convert {} to Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc)));
+            return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", cls, cls, class_path(c, rc)));
         }
         Ok(r)
     })
@@ -1025,7 +1025,7 @@ fn block_by_to_proc(c: &mut Ctx, blkv: Value, holder: &mut Block) -> Result<*con
             // the block points into p, referenced by nothing else: the caller keeps `holder` across the call
             if is_proc(p) { holder.proc_val.set(p); return Ok(proc_block(c, p)); }
             let cls = class_path(c, real_class_of(c, q.get(0)));
-            return type_err(c, format!("can't convert {} to Proc ({}#to_proc gives {})", cls, cls, class_path(c, real_class_of(c, p))));
+            return type_err(c, format!("can't convert {} into Proc ({}#to_proc gives {})", cls, cls, class_path(c, real_class_of(c, p))));
         }
         type_err(c, format!("no implicit conversion of {} into Proc", crate::builtins::kernel::class_name_for_err(c, q.get(0))))
     })
