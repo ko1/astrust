@@ -271,13 +271,13 @@ cfa!(s_match_op, |c, a, b_| {
     }
     funcall(c, p.v(c), s::match_op, &[slf.v(c)], std::ptr::null())
 });
-cfn!(s_match, |c, slf, a, blk| {
+cfa!(s_match, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, 2); }   // more than 2: Regexp#match's check, after get_pat
     // rb_str_match_m: pat.match(self, ...), the String pattern not escaped
-    let p = get_pat_v(c, a[0])?;
+    let p = get_pat(c, a.arg(0))?;
     let re = if is_string(p) { regexp::regcomp(c, p)? } else { p };
-    let mut args = a.to_vec();
-    args[0] = slf;
+    let mut args = a.vals(c).to_vec();
+    args[0] = a.recv().v(c);
     let m = funcall(c, re, intern(b"match"), &args, std::ptr::null())?;
     if m != NIL && !blk.is_null() { return yield1(c, blk, m); }
     Ok(m)
@@ -353,19 +353,18 @@ cfn!(s_aset, |c, slf, a, b_| {
     str_update(c, slf, i, 1, val)?;
     Ok(val)
 });
-cfn!(s_concat, |c, slf, a, b_| {
-    check_frozen(c, slf)?;
+cfa!(s_concat, |c, a, b_| {
+    let slf = a.recv();
+    check_frozen(c, slf.v(c))?;
     // one argument: nothing to keep (no parts Array either)
-    if let [x] = *a { let p = concat_part(c, slf, x)?; str_append_str(c, slf, p)?; return Ok(slf); }
-    // convert everything first: concat(self, self) appends the original contents; the parts in a slot (feature
-    // precise) while the later ones are converted
-    let parts = c.ary_new();
-    crate::gc::result_slot(c, |c, ps| {
-        ps.set(parts);
-        for &x in a { let p = concat_part(c, slf, x)?; c.ary_push(crate::gc::kept(ps, parts), p); }
-        let parts = crate::gc::kept(ps, parts);
-        for i in 0..c.ary_len(parts) { let p = c.ary_get(parts, i); str_append_str(c, slf, p)?; }
-        Ok(slf)
+    if a.len() == 1 { let p = concat_part(c, slf.v(c), a.arg(0).v(c))?; str_append_str(c, slf.v(c), p)?; return Ok(slf.v(c)); }
+    // convert everything first: concat(self, self) appends the original contents; the parts parked while the later
+    // ones are converted
+    c.park(1, |c, ps| {
+        ps.set(0, c.ary_new());
+        for i in 0..a.len() { let p = concat_part(c, slf.v(c), a.arg(i).v(c))?; c.ary_push(ps.get(0), p); }
+        for i in 0..c.ary_len(ps.get(0)) { let p = c.ary_get(ps.get(0), i); str_append_str(c, slf.v(c), p)?; }
+        Ok(slf.v(c))
     })
 });
 /// An argument of #concat as the String appended: an Integer's character, or a copy of the String.
@@ -521,14 +520,14 @@ fn reverse_bytes(bv: &[u8], enc: u8) -> Vec<u8> {
 cfa!(s_reverse, |c, a, b_| { let r = c.rstring(a.recv().v(c)); let nv = reverse_bytes(&r.b, r.enc()); Ok(c.str_new_like(a.recv().v(c), nv)) });
 cfa!(s_reverse_b, |c, a, b_| { let r = c.str_modify(a.recv().v(c))?; let nv = reverse_bytes(&r.b, r.enc()); r.set_bytes(nv.into()); Ok(a.recv().v(c)) });
 cfa!(s_include, |c, a, b_| { let o = expect_str(c, a.arg(0).v(c))?; compat(c, a.recv().v(c), o)?; Ok(Value::bool(find_on_boundary(c, a.recv().v(c), o, 0).is_some())) });
-cfn!(s_start_with, |c, slf, a, b_| {
-    for &x in a {
-        if regexp::is_regexp(c, x) { let md = regexp::prepare(c, x, slf)?; if let Some(g) = regexp::match_at_e(c, x, c.str_bytes(slf), 0, md) { let m = regexp::match_new(c, x, slf, g); crate::builtins::svar::set_last_match(c, m); return Ok(TRUE); } crate::builtins::svar::set_last_match(c, NIL); continue; }
-        let o = expect_str(c, x)?; compat(c, slf, o)?; if c.str_bytes(slf).starts_with(c.str_bytes(o)) && c.char_offsets(slf).binary_search(&c.str_bytes(o).len()).is_ok() { return Ok(TRUE); }
+cfa!(s_start_with, |c, a, b_| {
+    for i in 0..a.len() { let x = a.arg(i);
+        if regexp::is_regexp(c, x.v(c)) { let md = regexp::prepare(c, x.v(c), a.recv().v(c))?; if let Some(g) = regexp::match_at_e(c, x.v(c), c.str_bytes(a.recv().v(c)), 0, md) { let m = regexp::match_new(c, x.v(c), a.recv().v(c), g); crate::builtins::svar::set_last_match(c, m); return Ok(TRUE); } crate::builtins::svar::set_last_match(c, NIL); continue; }
+        let o = expect_str(c, x.v(c))?; compat(c, a.recv().v(c), o)?; if c.str_bytes(a.recv().v(c)).starts_with(c.str_bytes(o)) && c.char_offsets(a.recv().v(c)).binary_search(&c.str_bytes(o).len()).is_ok() { return Ok(TRUE); }
     }
     Ok(FALSE)
 });
-cfn!(s_end_with, |c, slf, a, b_| { for &x in a { let o = expect_str(c, x)?; compat(c, slf, o)?; if c.str_bytes(slf).ends_with(c.str_bytes(o)) && c.char_offsets(slf).binary_search(&(c.str_bytes(slf).len() - c.str_bytes(o).len())).is_ok() { return Ok(TRUE); } } Ok(FALSE) });
+cfa!(s_end_with, |c, a, b_| { for i in 0..a.len() { let x = a.arg(i); let o = expect_str(c, x.v(c))?; compat(c, a.recv().v(c), o)?; if c.str_bytes(a.recv().v(c)).ends_with(c.str_bytes(o)) && c.char_offsets(a.recv().v(c)).binary_search(&(c.str_bytes(a.recv().v(c)).len() - c.str_bytes(o).len())).is_ok() { return Ok(TRUE); } } Ok(FALSE) });
 cfa!(s_index, |c, a, b_| { a.check_argc(c, 1, 2)?;
     let mut st = if a.len() > 1 { num_to_long(c, a.arg(1).v(c))? } else { 0 };
     if st != 0 {
@@ -1308,7 +1307,7 @@ cfa!(s_insert, |c, a, b_| {
     str_update(c, a.recv().v(c), beg, 0, a.arg(1).v(c))?;
     Ok(a.recv().v(c))
 });
-cfn!(s_prepend, |c, slf, a, b_| { let mut pre = vec![]; for &x in a { let o = expect_str(c, x)?; pre.extend_from_slice(c.str_bytes(o)); } c.str_modify(slf)?.b.splice(0..0, pre); Ok(slf) });
+cfa!(s_prepend, |c, a, b_| { let mut pre = vec![]; for i in 0..a.len() { let x = a.arg(i); let o = expect_str(c, x.v(c))?; pre.extend_from_slice(c.str_bytes(o)); } c.str_modify(a.recv().v(c))?.b.splice(0..0, pre); Ok(a.recv().v(c)) });
 cfa!(s_ord, |c, a, b_| {
     let v = c.str_bytes(a.recv().v(c));
     if v.is_empty() { return arg_err(c, "empty string"); }
@@ -1792,17 +1791,17 @@ cfa!(s_undump, |c, a, b_| {
     }
     Ok(c.str_from_vec_enc(out, enc))
 });
-cfn!(s_append_as_bytes, |c, slf, a, b_| {
-    check_frozen(c, slf)?;
+cfa!(s_append_as_bytes, |c, a, b_| {
+    check_frozen(c, a.recv().v(c))?;
     let mut add = vec![];
-    for &x in a {
-        if x.is_fixnum() { add.push(x.as_fix() as u8); }
-        else if is_bignum(x) { let bg = c.big(x); let m = bg.mag.first().copied().unwrap_or(0) as u8; add.push(if bg.neg { m.wrapping_neg() } else { m }); }
-        else if is_string(x) { add.extend_from_slice(c.str_bytes(x)); }
-        else { return type_err(c, format!("wrong argument type {} (expected String or Integer)", class_name_for_err(c, x))); }
+    for i in 0..a.len() { let x = a.arg(i);
+        if x.v(c).is_fixnum() { add.push(x.v(c).as_fix() as u8); }
+        else if is_bignum(x.v(c)) { let bg = c.big(x.v(c)); let m = bg.mag.first().copied().unwrap_or(0) as u8; add.push(if bg.neg { m.wrapping_neg() } else { m }); }
+        else if is_string(x.v(c)) { add.extend_from_slice(c.str_bytes(x.v(c))); }
+        else { return type_err(c, format!("wrong argument type {} (expected String or Integer)", class_name_for_err(c, x.v(c)))); }
     }
-    c.rstring_mut(slf).b.extend_from_slice(&add);
-    Ok(slf)
+    c.rstring_mut(a.recv().v(c)).b.extend_from_slice(&add);
+    Ok(a.recv().v(c))
 });
 /// Byte offset argument check for byteindex/byterindex/bytesplice.
 fn check_char_boundary(c: &mut Ctx, slf: Value, off: usize, what: &str) -> Result<(), Esc> {
@@ -2071,7 +2070,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_length, s_bytesize, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_empty, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
