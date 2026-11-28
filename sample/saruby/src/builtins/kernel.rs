@@ -282,11 +282,15 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
         return Ok(());
     }
     if is_array(v) {
-        if !rec_enter(c, v, s::puts)? { out.extend_from_slice(b"[...]\n"); return Ok(()); }
-        let n = c.ary_len(v);
-        for i in 0..n { let x = c.ary_get(v, i); let r = puts_one(c, x, out); if r.is_err() { rec_leave(c, v, s::puts); return r; } }
-        rec_leave(c, v, s::puts);
-        return Ok(());
+        // the Array is re-read from its slot: an element's #to_s may move it
+        return c.park(1, |c, p| {
+            p.set(0, v);
+            if !rec_enter(c, p.get(0), s::puts)? { out.extend_from_slice(b"[...]\n"); return Ok(()); }
+            let n = c.ary_len(p.get(0));
+            for i in 0..n { let x = c.ary_get(p.get(0), i); let r = puts_one(c, x, out); if r.is_err() { rec_leave(c, p.get(0), s::puts); return r; } }
+            rec_leave(c, p.get(0), s::puts);
+            Ok(())
+        });
     }
     if let Some(a) = crate::array::check_array(c, v)? { return puts_one(c, a, out); }
     let s = to_s_value(c, v)?;

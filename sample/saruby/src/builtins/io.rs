@@ -707,7 +707,7 @@ cfa!(io_puts, |c, a, _b| {
         if a.is_empty() { let rs = c.str_new_enc(b"\n", ENC_ASCII); crate::args::rooted(c, rs, |c, r| io_write_str(c, a.recv(), r))?; }
         return Ok(NIL);
     }
-    let out = puts_bytes(c, &a.vals(c))?; io_write_bytes(c, a.recv().v(c), &out)?; Ok(NIL)
+    let out = crate::builtins::kernel::puts_args(c, a)?; io_write_bytes(c, a.recv().v(c), &out)?; Ok(NIL)
 });
 fn puts_conv(c: &mut Ctx, slf: impl Rooted, x: impl Rooted) -> Result<(), Esc> {
     use crate::args::rooted;
