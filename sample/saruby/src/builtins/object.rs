@@ -221,9 +221,9 @@ fn k_ivar_defined(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     Ok(Value::bool(ivar_defined(c, slf, n)))
 }
 fn k_ivars(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = c.ary_new();
-    for (n, _) in ivar_list(c, slf) { if sym_bytes(n).first() == Some(&b'@') { c.ary_push(a, Value::sym(n)); } }
-    Ok(a)
+    // the names first: the Array is allocated after the object was read
+    let names: Vec<Value> = ivar_list(c, slf).into_iter().filter(|(n, _)| sym_bytes(*n).first() == Some(&b'@')).map(|(n, _)| Value::sym(n)).collect();
+    Ok(c.ary_from_vec(names))
 }
 fn k_remove_ivar(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let n = to_sym_arg(c, a[0])?;
@@ -675,21 +675,28 @@ fn cur_default_visi(c: &Ctx) -> u8 {
 }
 cfa!(m_attr_reader, |c, a, _b| {
     let names = attr_names(c, &a.vals(c))?;
-    let out = c.ary_new();
-    for n in names { def_attr(c, a.recv().v(c), n, true, false)?; c.ary_push(out, Value::sym(n)); }
-    Ok(out)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        for n in names { def_attr(c, a.recv().v(c), n, true, false)?; c.ary_push(q.get(0), Value::sym(n)); }
+        Ok(q.get(0))
+    })
 });
 cfa!(m_attr_writer, |c, a, _b| {
     let names = attr_names(c, &a.vals(c))?;
-    let out = c.ary_new();
-    for n in names { def_attr(c, a.recv().v(c), n, false, true)?; c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
-    Ok(out)
+    // the result parked: def_attr allocates (and may warn)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        for n in names { def_attr(c, a.recv().v(c), n, false, true)?; c.ary_push(q.get(0), Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
+        Ok(q.get(0))
+    })
 });
 cfa!(m_attr_accessor, |c, a, _b| {
     let names = attr_names(c, &a.vals(c))?;
-    let out = c.ary_new();
-    for n in names { def_attr(c, a.recv().v(c), n, true, true)?; c.ary_push(out, Value::sym(n)); c.ary_push(out, Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
-    Ok(out)
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        for n in names { def_attr(c, a.recv().v(c), n, true, true)?; c.ary_push(q.get(0), Value::sym(n)); c.ary_push(q.get(0), Value::sym(intern(format!("{}=", sym_str(n)).as_bytes()))); }
+        Ok(q.get(0))
+    })
 });
 fn m_attr(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if a.len() == 2 && (a[1] == TRUE || a[1] == FALSE) {
@@ -1335,51 +1342,50 @@ fn refinements_of(c: &mut Ctx, m: Value) -> Value {
     ivar_set_raw(c, m, key, l);
     l
 }
-fn m_refine(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let k = a[0];
-    if !is_class_or_module(k) { return type_err(c, format!("wrong argument type {} (expected Class or Module)", class_name_for_err(c, k))); }
+cfa!(m_refine, |c, a, b| {
+    let (slf, k) = (a.recv(), a.arg(0));
+    if !is_class_or_module(k.v(c)) { return type_err(c, format!("wrong argument type {} (expected Class or Module)", class_name_for_err(c, k.v(c)))); }
     if b.is_null() { return arg_err(c, "no block given"); }
-    let list = refinements_of(c, slf);
-    let found = c.ary(list).iter().copied().find(|&r| c.class(r).attached == k);
-    // the refinement module (new: in no table yet) and the Array of the active refinements parked
+    let list = refinements_of(c, slf.v(c));
+    let found = c.ary(list).iter().copied().find(|&r| c.class(r).attached == k.v(c));
+    // parked: 0 the refinement module, 1 the Array of the active refinements; self and the class from their slots
     c.park(2, |c, q| {
-    let r = match found {
-        Some(r) => r,
+    match found {
+        Some(r) => q.set(0, r),
         None => {
-            let r = new_module(c);
-            q.set(0, r);
-            if let Some(rc) = const_get_at(c, c.vm().c_object.get(), intern(b"Refinement")) { obj_set_klass(r, rc); }
-            let cd = c.class_mut(r);
-            cd.refined = true; cd.attached = k;
-            ivar_set_raw(c, r, intern(b"__defined_at__"), slf);
-            // the list again from the module: making r may have moved it (modules themselves do not move)
-            let list = refinements_of(c, slf);
-            c.ary_push(list, r);
+            q.set(0, new_module(c));
+            if let Some(rc) = const_get_at(c, c.vm().c_object.get(), intern(b"Refinement")) { obj_set_klass(q.get(0), rc); }
+            let cd = c.class_mut(q.get(0));
+            cd.refined = true; cd.attached = k.raw();
+            ivar_set_raw(c, q.get(0), intern(b"__defined_at__"), slf.v(c));
+            let list = refinements_of(c, slf.v(c));
+            c.ary_push(list, q.get(0));
             // refine blocks run before see it too (a module's refinements are activated together)
-            let act = ivar_get(c, slf, intern(b"__activated"));
-            if act != NIL { for a in c.ary(act).to_vec() { if !c.ary(a).contains(&r) { c.ary_push(a, r); } } }
-            r
+            let act = ivar_get(c, slf.v(c), intern(b"__activated"));
+            if act != NIL { for x in c.ary(act).to_vec() { if !c.ary(x).contains(&q.get(0)) { c.ary_push(x, q.get(0)); } } }
         }
-    };
+    }
     // the body sees its module's refinements, this one included
     let Some(mut blk) = c.block_copy(b) else { return arg_err(c, "no block given") };
     let outer = cref_refinements(blk.cref);
+    let list = refinements_of(c, slf.v(c));
     let mut v = if outer != NIL { c.ary(outer).to_vec() } else { vec![] };
-    let list = refinements_of(c, slf);
     for &x in c.ary(list) { if !v.contains(&x) { v.push(x); } }
-    q.set(0, r);
-    let active = c.ary_from_vec(v);
-    q.set(1, active);
-    let act = match ivar_get(c, slf, intern(b"__activated")) { NIL => { let a = c.ary_new(); ivar_set_raw(c, slf, intern(b"__activated"), a); a } a => a };
-    c.ary_push(act, active);
-    let cr = new_cref(r, blk.cref);
-    c.cref_set_refinements(cr, active);
+    q.set(1, c.ary_from_vec(v));
+    if ivar_get(c, slf.v(c), intern(b"__activated")) == NIL { let n = c.ary_new(); ivar_set_raw(c, slf.v(c), intern(b"__activated"), n); }
+    let act = ivar_get(c, slf.v(c), intern(b"__activated"));
+    c.ary_push(act, q.get(1));
+    let cr = new_cref(q.get(0), blk.cref);
+    c.cref_set_refinements(cr, q.get(1));
     c.set_refinements_on();
+    // the copy was taken before the allocations above: the block's self / env again from the caller's
+    if let Some(now) = c.block_copy(b) { blk = now; }
     blk.cref = cr;
+    let r = q.get(0);
     yield_with_self(c, &blk, &[r], r, r)?;
-    Ok(r)
+    Ok(q.get(0))
     })
-}
+});
 /// rb_top_main_class: the wrapper module in a wrapped load, else Object.
 fn top_main_class(c: &mut Ctx, method: &str) -> RV {
     let w = crate::builtins::kernel::top_wrapper();
@@ -1727,7 +1733,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
-    cfa_pairs!(c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend);
+    cfa_pairs!(c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);

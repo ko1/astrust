@@ -25,7 +25,7 @@ impl Token {
 fn wrong_kind(v: Value, want: &str) -> ! { panic!("saruby: {:?} is not {}", v, want) }
 
 #[inline(always)]
-fn robj(v: Value) -> *mut RObj { if v.is_heap() { v.ptr() } else { wrong_kind(v, "a heap object") } }
+fn robj(v: Value) -> *mut RObj { if v.is_heap() { crate::gc::live(v, "(used) an object's header or payload is read"); v.ptr() } else { wrong_kind(v, "a heap object") } }
 
 // ---- header: by value, no token ------------------------------------------------------------
 
@@ -462,6 +462,7 @@ impl Ctx {
         let b = if x.is_heap() { body_mut_wb(self, env) } else { body_mut(self, env) };
         #[cfg(not(feature = "gc-copy-gen"))]
         let b = body_mut(self, env);
+        crate::gc::live(x, "env_set: the value");
         match b { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
     }
 }

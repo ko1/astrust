@@ -13,6 +13,8 @@ use crate::heap::no_legacy_str::*;
 use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
+use crate::{cfa, cfa_pairs};
+use crate::args::Rooted;
 use crate::vm::*;
 
 const TCGETS: u64 = 0x5401;
@@ -121,8 +123,8 @@ fn sys_fail(c: &mut Ctx, v: Value, e: i64) -> Esc {
 }
 
 /// ttymode: both descriptors in the mode while `f` runs, then back (a failure to restore wins).
-fn ttymode(c: &mut Ctx, v: Value, s: Setter, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
-    let (r, w) = fds(c, v)?;
+fn ttymode(c: &mut Ctx, v: impl Rooted, s: Setter, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
+    let (r, w) = fds(c, v.v(c))?;
     let (mut saved, mut ok, mut error): ([Option<(i32, Term)>; 2], bool, i64) = ([None, None], false, 0);
     for (i, fd) in [r, w].into_iter().enumerate() {
         if fd == -1 || (i == 1 && fd == r) { continue; }
@@ -135,7 +137,7 @@ fn ttymode(c: &mut Ctx, v: Value, s: Setter, f: impl FnOnce(&mut Ctx) -> RV) -> 
     let mut failed = !ok;
     for (i, sv) in saved.iter().enumerate() {
         let Some((fd, t)) = sv else { continue };
-        let now = fds(c, v)?;
+        let now = fds(c, v.v(c))?;
         if *fd != if i == 0 { now.0 } else { now.1 } { continue; }
         if let Err(e) = setattr(*fd, t) { error = e; failed = true; }
     }
@@ -143,10 +145,10 @@ fn ttymode(c: &mut Ctx, v: Value, s: Setter, f: impl FnOnce(&mut Ctx) -> RV) -> 
     res.unwrap_or(Ok(NIL))
 }
 
-fn m_raw(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let (o, _) = rawmode_opt(c, a, 0)?;
-    ttymode(c, slf, Setter::Raw(o), |c| yield1(c, b, slf))
-}
+cfa!(m_raw, |c, a, b| {
+    let (o, _) = rawmode_opt(c, &a.vals(c), 0)?;
+    ttymode(c, a.recv(), Setter::Raw(o), |c| yield1(c, b, a.recv().v(c)))
+});
 fn set_mode_now(c: &mut Ctx, slf: Value, s: Setter) -> RV {
     let fd = rfd(c, slf)?;
     let mut t = match getattr(fd) { Ok(t) => t, Err(e) => return Err(sys_fail(c, slf, e)) };
@@ -154,32 +156,32 @@ fn set_mode_now(c: &mut Ctx, slf: Value, s: Setter) -> RV {
     if let Err(e) = setattr(fd, &t) { return Err(sys_fail(c, slf, e)); }
     Ok(slf)
 }
-fn m_set_raw(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let (o, _) = rawmode_opt(c, a, 0)?; set_mode_now(c, slf, Setter::Raw(o)) }
-fn m_cooked(c: &mut Ctx, slf: Value, _a: &[Value], b: Blk) -> RV { ttymode(c, slf, Setter::Cooked, |c| yield1(c, b, slf)) }
-fn m_set_cooked(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { set_mode_now(c, slf, Setter::Cooked) }
-fn m_getch(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (o, _) = rawmode_opt(c, a, 0)?;
-    ttymode(c, slf, Setter::Raw(o), |c| funcall(c, slf, intern(b"getc"), &[], Blk::NONE))
-}
-fn m_input_pending(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let io = io::get_io(c, slf)?;
+cfa!(m_set_raw, |c, a, _b| { let (o, _) = rawmode_opt(c, &a.vals(c), 0)?; set_mode_now(c, a.recv().v(c), Setter::Raw(o)) });
+cfa!(m_cooked, |c, _a, b| ttymode(c, _a.recv(), Setter::Cooked, |c| yield1(c, b, _a.recv().v(c))));
+cfa!(m_set_cooked, |c, _a, _b| set_mode_now(c, _a.recv().v(c), Setter::Cooked));
+cfa!(m_getch, |c, a, _b| {
+    let (o, _) = rawmode_opt(c, &a.vals(c), 0)?;
+    ttymode(c, a.recv(), Setter::Raw(o), |c| funcall(c, a.recv().v(c), intern(b"getc"), &[], Blk::NONE))
+});
+cfa!(m_input_pending, |c, _a, _b| {
+    let io = io::get_io(c, _a.recv().v(c))?;
     if io.rpos < io.rbuf.len() { return Ok(TRUE); }
     let fd = io.fd;
-    let r = io::wait_one(c, slf, fd, sys::POLLIN, Some(std::time::Instant::now()), Value::fix(0))?;
+    let r = io::wait_one(c, _a.recv().v(c), fd, sys::POLLIN, Some(std::time::Instant::now()), Value::fix(0))?;
     Ok(Value::bool(r.is_some()))
-}
-fn m_noecho(c: &mut Ctx, slf: Value, _a: &[Value], b: Blk) -> RV { ttymode(c, slf, Setter::NoEcho, |c| yield1(c, b, slf)) }
-fn m_set_echo(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let fd = rfd(c, slf)?;
-    let mut t = match getattr(fd) { Ok(t) => t, Err(e) => return Err(sys_fail(c, slf, e)) };
-    apply(&mut t, if a[0].truthy() { Setter::Echo } else { Setter::NoEcho });
-    if let Err(e) = setattr(fd, &t) { return Err(sys_fail(c, slf, e)); }
-    Ok(slf)
-}
-fn m_echo_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let fd = rfd(c, slf)?;
-    match getattr(fd) { Ok(t) => Ok(Value::bool(echo_p(&t))), Err(e) => Err(sys_fail(c, slf, e)) }
-}
+});
+cfa!(m_noecho, |c, _a, b| ttymode(c, _a.recv(), Setter::NoEcho, |c| yield1(c, b, _a.recv().v(c))));
+cfa!(m_set_echo, |c, a, _b| {
+    let fd = rfd(c, a.recv().v(c))?;
+    let mut t = match getattr(fd) { Ok(t) => t, Err(e) => return Err(sys_fail(c, a.recv().v(c), e)) };
+    apply(&mut t, if a.arg(0).v(c).truthy() { Setter::Echo } else { Setter::NoEcho });
+    if let Err(e) = setattr(fd, &t) { return Err(sys_fail(c, a.recv().v(c), e)); }
+    Ok(a.recv().v(c))
+});
+cfa!(m_echo_p, |c, _a, _b| {
+    let fd = rfd(c, _a.recv().v(c))?;
+    match getattr(fd) { Ok(t) => Ok(Value::bool(echo_p(&t))), Err(e) => Err(sys_fail(c, _a.recv().v(c), e)) }
+});
 
 // ---- IO::Console::Mode ----------------------------------------------------------------------
 
@@ -199,78 +201,78 @@ fn mode_get(c: &mut Ctx, v: Value) -> Result<Term, Esc> {
 }
 fn mode_put(c: &mut Ctx, v: Value, t: &Term) { let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, v, term_sym(), s); }
 fn mode_new(c: &mut Ctx, k: Value, t: &Term) -> RV { let v = crate::builtins::object::alloc_instance(c, k)?; mode_put(c, v, t); Ok(v) }
-fn mode_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { mode_get(c, slf)?; let t = mode_get(c, a[0])?; mode_put(c, slf, &t); Ok(slf) }
-fn mode_echo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let t = mode_get(c, slf)?; Ok(Value::bool(echo_p(&t))) }
-fn mode_set_echo(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut t = mode_get(c, slf)?;
-    apply(&mut t, if a[0].truthy() { Setter::Echo } else { Setter::NoEcho });
-    mode_put(c, slf, &t);
-    Ok(slf)
-}
-fn mode_set_raw(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut t = mode_get(c, slf)?;
-    let (o, _) = rawmode_opt(c, a, 0)?;
+cfa!(mode_init_copy, |c, a, _b| { mode_get(c, a.recv().v(c))?; let t = mode_get(c, a.arg(0).v(c))?; mode_put(c, a.recv().v(c), &t); Ok(a.recv().v(c)) });
+cfa!(mode_echo, |c, _a, _b| { let t = mode_get(c, _a.recv().v(c))?; Ok(Value::bool(echo_p(&t))) });
+cfa!(mode_set_echo, |c, a, _b| {
+    let mut t = mode_get(c, a.recv().v(c))?;
+    apply(&mut t, if a.arg(0).v(c).truthy() { Setter::Echo } else { Setter::NoEcho });
+    mode_put(c, a.recv().v(c), &t);
+    Ok(a.recv().v(c))
+});
+cfa!(mode_set_raw, |c, a, _b| {
+    let mut t = mode_get(c, a.recv().v(c))?;
+    let (o, _) = rawmode_opt(c, &a.vals(c), 0)?;
     apply(&mut t, Setter::Raw(o));
-    mode_put(c, slf, &t);
-    Ok(slf)
-}
-fn mode_raw(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut t = mode_get(c, slf)?;
-    let (o, _) = rawmode_opt(c, a, 0)?;
+    mode_put(c, a.recv().v(c), &t);
+    Ok(a.recv().v(c))
+});
+cfa!(mode_raw, |c, a, _b| {
+    let mut t = mode_get(c, a.recv().v(c))?;
+    let (o, _) = rawmode_opt(c, &a.vals(c), 0)?;
     apply(&mut t, Setter::Raw(o));
-    let k = real_class_of(c, slf);
+    let k = real_class_of(c, a.recv().v(c));
     mode_new(c, k, &t)
-}
-fn mode_min(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let t = mode_get(c, slf)?; Ok(Value::fix(t[CC + VMIN] as i64)) }
-fn mode_set_min(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut t = mode_get(c, slf)?;
-    t[CC + VMIN] = if a[0] == NIL { 1 } else { clamp_uchar(num_to_int32(c, a[0])?) };
-    mode_put(c, slf, &t);
-    Ok(a[0])
-}
-fn mode_time(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let t = mode_get(c, slf)?;
+});
+cfa!(mode_min, |c, _a, _b| { let t = mode_get(c, _a.recv().v(c))?; Ok(Value::fix(t[CC + VMIN] as i64)) });
+cfa!(mode_set_min, |c, a, _b| {
+    let mut t = mode_get(c, a.recv().v(c))?;
+    t[CC + VMIN] = if a.arg(0).v(c) == NIL { 1 } else { clamp_uchar(num_to_int32(c, a.arg(0).v(c))?) };
+    mode_put(c, a.recv().v(c), &t);
+    Ok(a.arg(0).v(c))
+});
+cfa!(mode_time, |c, _a, _b| {
+    let t = mode_get(c, _a.recv().v(c))?;
     Ok(crate::builtins::rational::rat_new(c, Value::fix(t[CC + VTIME] as i64), Value::fix(10)))
-}
-fn mode_set_time(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut t = mode_get(c, slf)?;
-    t[CC + VTIME] = if a[0] == NIL { 0 } else { let x = to_vtime(c, a[0])?; clamp_uchar(x) };
-    mode_put(c, slf, &t);
-    Ok(a[0])
-}
-fn m_console_mode(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let fd = rfd(c, slf)?;
-    let t = match getattr(fd) { Ok(t) => t, Err(e) => return Err(sys_fail(c, slf, e)) };
+});
+cfa!(mode_set_time, |c, a, _b| {
+    let mut t = mode_get(c, a.recv().v(c))?;
+    t[CC + VTIME] = if a.arg(0).v(c) == NIL { 0 } else { let x = to_vtime(c, a.arg(0).v(c))?; clamp_uchar(x) };
+    mode_put(c, a.recv().v(c), &t);
+    Ok(a.arg(0).v(c))
+});
+cfa!(m_console_mode, |c, _a, _b| {
+    let fd = rfd(c, _a.recv().v(c))?;
+    let t = match getattr(fd) { Ok(t) => t, Err(e) => return Err(sys_fail(c, _a.recv().v(c), e)) };
     let Some(k) = mode_class(c) else { return Ok(NIL) };
     mode_new(c, k, &t)
-}
-fn m_set_console_mode(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let fd = rfd(c, slf)?;
-    let t = mode_get(c, a[0])?;
-    if let Err(e) = setattr(fd, &t) { return Err(sys_fail(c, slf, e)); }
-    Ok(a[0])
-}
+});
+cfa!(m_set_console_mode, |c, a, _b| {
+    let fd = rfd(c, a.recv().v(c))?;
+    let t = mode_get(c, a.arg(0).v(c))?;
+    if let Err(e) = setattr(fd, &t) { return Err(sys_fail(c, a.recv().v(c), e)); }
+    Ok(a.arg(0).v(c))
+});
 
 // ---- window size, flushing ------------------------------------------------------------------
 
-fn m_winsize(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let fd = wfd(c, slf)?;
+cfa!(m_winsize, |c, _a, _b| {
+    let fd = wfd(c, _a.recv().v(c))?;
     let mut b = [0u8; 64];
-    if sys::ioctl_buf(fd, TIOCGWINSZ, &mut b) < 0 { let e = sys::errno(); return Err(sys_fail(c, slf, e)); }
+    if sys::ioctl_buf(fd, TIOCGWINSZ, &mut b) < 0 { let e = sys::errno(); return Err(sys_fail(c, _a.recv().v(c), e)); }
     let (r, col) = (u16::from_ne_bytes([b[0], b[1]]), u16::from_ne_bytes([b[2], b[3]]));
     Ok(c.ary_new_from(&[Value::fix(r as i64), Value::fix(col as i64)]))
-}
+});
 /// NUM2UINT: an unsigned int, negative values wrapping
 fn num2uint(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
     let n = num_to_long(c, v)?;
     if n > u32::MAX as i64 || n < i32::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'unsigned int'", n, if n < 0 { "small" } else { "big" })); }
     Ok(n as u32)
 }
-fn m_set_winsize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(m_set_winsize, |c, a, _b| {
     // parked: 0 = self, 1.. = the elements as they are now (CRuby reads them before converting any; to_int runs Ruby code)
     c.park(5, |c, q| {
-        q.set(0, slf);
-        let size = crate::builtins::kernel::k_array(c, NIL, &[a[0]], Blk::NONE)?;
+        q.set(0, a.recv().v(c));
+        let size = crate::builtins::kernel::k_array(c, NIL, &[a.arg(0).v(c)], Blk::NONE)?;
         let n = c.ary_len(size);
         if n != 2 && n != 4 { return arg_err(c, format!("wrong number of arguments (given {}, expected 2 or 4)", n)); }
         for i in 0..n { q.set(1 + i, c.ary_get(size, i)); }
@@ -280,32 +282,32 @@ fn m_set_winsize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         if sys::ioctl_buf(fd, TIOCSWINSZ, &mut b) < 0 { let e = sys::errno(); return Err(sys_fail(c, q.get(0), e)); }
         Ok(q.get(0))
     })
-}
+});
 fn tcflush(c: &mut Ctx, slf: Value, fd: i32, q: i64) -> Result<(), Esc> {
     if sys::ioctl_int(fd, TCFLSH, q) < 0 { let e = sys::errno(); return Err(sys_fail(c, slf, e)); }
     Ok(())
 }
-fn m_iflush(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let fd = rfd(c, slf)?; tcflush(c, slf, fd, 0)?; Ok(slf) }
-fn m_oflush(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let fd = wfd(c, slf)?; tcflush(c, slf, fd, 1)?; Ok(slf) }
-fn m_ioflush(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (r, w) = fds(c, slf)?;
-    if w != -1 && r != w { tcflush(c, slf, r, 0)?; tcflush(c, slf, w, 1)?; } else { tcflush(c, slf, r, 2)?; }
-    Ok(slf)
-}
-fn m_beep(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let fd = wfd(c, slf)?;
-    if sys::write(fd, b"\x07") < 0 { let e = sys::errno(); return Err(sys_fail(c, slf, e)); }
-    Ok(slf)
-}
+cfa!(m_iflush, |c, _a, _b| { let fd = rfd(c, _a.recv().v(c))?; tcflush(c, _a.recv().v(c), fd, 0)?; Ok(_a.recv().v(c)) });
+cfa!(m_oflush, |c, _a, _b| { let fd = wfd(c, _a.recv().v(c))?; tcflush(c, _a.recv().v(c), fd, 1)?; Ok(_a.recv().v(c)) });
+cfa!(m_ioflush, |c, _a, _b| {
+    let (r, w) = fds(c, _a.recv().v(c))?;
+    if w != -1 && r != w { tcflush(c, _a.recv().v(c), r, 0)?; tcflush(c, _a.recv().v(c), w, 1)?; } else { tcflush(c, _a.recv().v(c), r, 2)?; }
+    Ok(_a.recv().v(c))
+});
+cfa!(m_beep, |c, _a, _b| {
+    let fd = wfd(c, _a.recv().v(c))?;
+    if sys::write(fd, b"\x07") < 0 { let e = sys::errno(); return Err(sys_fail(c, _a.recv().v(c), e)); }
+    Ok(_a.recv().v(c))
+});
 
 // ---- VT escape sequences --------------------------------------------------------------------
 
 fn write_str(c: &mut Ctx, io: Value, s: &str) -> Result<(), Esc> { let v = c.str_new(s.as_bytes()); funcall(c, io, intern(b"write"), &[v], Blk::NONE)?; Ok(()) }
-fn m_goto(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (y, x) = (num2uint(c, a[0])?, num2uint(c, a[1])?);
-    write_str(c, slf, &format!("{}{};{}H", CSI, y.wrapping_add(1) as i32, x.wrapping_add(1) as i32))?;
-    Ok(slf)
-}
+cfa!(m_goto, |c, a, _b| {
+    let (y, x) = (num2uint(c, a.arg(0).v(c))?, num2uint(c, a.arg(1).v(c))?);
+    write_str(c, a.recv().v(c), &format!("{}{};{}H", CSI, y.wrapping_add(1) as i32, x.wrapping_add(1) as i32))?;
+    Ok(a.recv().v(c))
+});
 fn console_move(c: &mut Ctx, io: Value, y: i32, x: i32) -> RV {
     if x != 0 || y != 0 {
         let mut s = String::new();
@@ -317,15 +319,15 @@ fn console_move(c: &mut Ctx, io: Value, y: i32, x: i32) -> RV {
     Ok(io)
 }
 fn int_arg(c: &mut Ctx, v: Value) -> Result<i32, Esc> { Ok(num_to_int32(c, v)? as i32) }
-fn m_cursor_up(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_move(c, slf, n.wrapping_neg(), 0) }
-fn m_cursor_down(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_move(c, slf, n, 0) }
-fn m_cursor_left(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_move(c, slf, 0, n.wrapping_neg()) }
-fn m_cursor_right(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_move(c, slf, 0, n) }
-fn m_goto_column(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let x = num2uint(c, a[0])?;
-    write_str(c, slf, &format!("{}{}G", CSI, x.wrapping_add(1) as i32))?;
-    Ok(slf)
-}
+cfa!(m_cursor_up, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_move(c, a.recv().v(c), n.wrapping_neg(), 0) });
+cfa!(m_cursor_down, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_move(c, a.recv().v(c), n, 0) });
+cfa!(m_cursor_left, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_move(c, a.recv().v(c), 0, n.wrapping_neg()) });
+cfa!(m_cursor_right, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_move(c, a.recv().v(c), 0, n) });
+cfa!(m_goto_column, |c, a, _b| {
+    let x = num2uint(c, a.arg(0).v(c))?;
+    write_str(c, a.recv().v(c), &format!("{}{}G", CSI, x.wrapping_add(1) as i32))?;
+    Ok(a.recv().v(c))
+});
 fn mode_in_range(c: &mut Ctx, v: Value, high: i64, name: &str) -> Result<i64, Esc> {
     if v == NIL { return Ok(0); }
     let bad = |c: &mut Ctx| -> Result<i64, Esc> { let s = crate::rt::srb_tostr(c, v)?; let m = format!("wrong {} mode: {}", name, String::from_utf8_lossy(c.str_bytes(s))); arg_err(c, m) };
@@ -334,20 +336,20 @@ fn mode_in_range(c: &mut Ctx, v: Value, high: i64, name: &str) -> Result<i64, Es
     if m < 0 || m > high { return bad(c); }
     Ok(m)
 }
-fn m_erase_line(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let m = mode_in_range(c, a[0], 2, "line erase")?; write_str(c, slf, &format!("{}{}K", CSI, m))?; Ok(slf) }
-fn m_erase_screen(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let m = mode_in_range(c, a[0], 3, "screen erase")?; write_str(c, slf, &format!("{}{}J", CSI, m))?; Ok(slf) }
+cfa!(m_erase_line, |c, a, _b| { let m = mode_in_range(c, a.arg(0).v(c), 2, "line erase")?; write_str(c, a.recv().v(c), &format!("{}{}K", CSI, m))?; Ok(a.recv().v(c)) });
+cfa!(m_erase_screen, |c, a, _b| { let m = mode_in_range(c, a.arg(0).v(c), 3, "screen erase")?; write_str(c, a.recv().v(c), &format!("{}{}J", CSI, m))?; Ok(a.recv().v(c)) });
 fn console_scroll(c: &mut Ctx, io: Value, line: i32) -> RV {
     if line != 0 { write_str(c, io, &format!("{}{}{}", CSI, line.unsigned_abs() as i32, if line < 0 { 'T' } else { 'S' }))?; }
     Ok(io)
 }
-fn m_scroll_forward(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_scroll(c, slf, n) }
-fn m_scroll_backward(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = int_arg(c, a[0])?; console_scroll(c, slf, n.wrapping_neg()) }
-fn m_clear_screen(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    m_erase_screen(c, slf, &[Value::fix(2)], Blk::NONE)?;
-    m_goto(c, slf, &[Value::fix(0), Value::fix(0)], Blk::NONE)
-}
-fn m_hide_cursor(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { write_str(c, slf, "\x1b[?25l")?; Ok(slf) }
-fn m_show_cursor(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { write_str(c, slf, "\x1b[?25h")?; Ok(slf) }
+cfa!(m_scroll_forward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n) });
+cfa!(m_scroll_backward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n.wrapping_neg()) });
+cfa!(m_clear_screen, |c, _a, _b| {
+    m_erase_screen(c, _a.recv().v(c), &[Value::fix(2)], Blk::NONE)?;
+    m_goto(c, _a.recv().v(c), &[Value::fix(0), Value::fix(0)], Blk::NONE)
+});
+cfa!(m_hide_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25l")?; Ok(_a.recv().v(c)) });
+cfa!(m_show_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25h")?; Ok(_a.recv().v(c)) });
 /// read_vt_response: "\e[" numbers separated by ';' and a final byte.
 fn read_vt_response(c: &mut Ctx, io: Value, query: &str) -> RV {
     if io::is_io(c, io) { write_str(c, io, query)?; funcall(c, io, intern(b"flush"), &[], Blk::NONE)?; } else { return Ok(NIL); }
@@ -368,8 +370,8 @@ fn read_vt_response(c: &mut Ctx, io: Value, query: &str) -> RV {
     c.ary_push(res, last);
     Ok(res)
 }
-fn m_cursor(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let resp = ttymode(c, slf, Setter::Raw(None), |c| read_vt_response(c, slf, "\x1b[6n"))?;
+cfa!(m_cursor, |c, _a, _b| {
+    let resp = ttymode(c, _a.recv(), Setter::Raw(None), |c| read_vt_response(c, _a.recv().v(c), "\x1b[6n"))?;
     if !is_array(resp) || c.ary_len(resp) != 3 { return Ok(NIL); }
     let term = c.ary_get(resp, 2);
     if !is_string(term) || c.str_bytes(term) != b"R" { return Ok(NIL); }
@@ -377,49 +379,54 @@ fn m_cursor(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let (r, col) = (num2uint(c, r)?.wrapping_sub(1), num2uint(c, col)?.wrapping_sub(1));
     let (rv, cv) = (c.int_from_i64(r as i64), c.int_from_i64(col as i64));
     Ok(c.ary_new_from(&[rv, cv]))
-}
-fn m_set_cursor(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let Some(p) = crate::array::check_array(c, a[0])? else {
-        return type_err(c, format!("no implicit conversion of {} into Array", crate::builtins::kernel::class_name_for_err(c, a[0])));
+});
+cfa!(m_set_cursor, |c, a, _b| {
+    let Some(p) = crate::array::check_array(c, a.arg(0).v(c))? else {
+        return type_err(c, format!("no implicit conversion of {} into Array", crate::builtins::kernel::class_name_for_err(c, a.arg(0).v(c))));
     };
     if c.ary_len(p) != 2 { return arg_err(c, "expected 2D coordinate"); }
     let (y, x) = (c.ary_get(p, 0), c.ary_get(p, 1));
-    m_goto(c, slf, &[y, x], Blk::NONE)
-}
+    m_goto(c, a.recv().v(c), &[y, x], Blk::NONE)
+});
 fn not_impl(c: &mut Ctx, name: &str) -> RV { err(c, c.vm().c_not_impl_error.get(), format!("{}() function is unimplemented on this machine", name)) }
-fn m_pressed(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { not_impl(c, "pressed?") }
-fn m_input_events(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { not_impl(c, "console_input_events") }
-fn m_winsize_changed(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { not_impl(c, "check_winsize_changed") }
+cfa!(m_pressed, |c, _a, _b| not_impl(c, "pressed?"));
+cfa!(m_input_events, |c, _a, _b| not_impl(c, "console_input_events"));
+cfa!(m_winsize_changed, |c, _a, _b| not_impl(c, "check_winsize_changed"));
 
 // ---- getpass, ttyname, IO.console -----------------------------------------------------------
 
 fn default_rs(c: &mut Ctx) -> Value { c.str_new_enc(b"\n", crate::object::ENC_ASCII) }
-fn m_getpass(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    // the write IO; STDIN prompts on STDERR
-    let wio = if slf == c.vm().stdin.get() { c.vm().stderr.get() } else { slf };
-    if let Some(&p) = a.first().filter(|&&p| p != NIL) {
-        let s = expect_str(c, p)?;
+cfa!(m_getpass, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    // the write IO (STDIN prompts on STDERR) is read from the receiver at each use
+    let wio = |c: &Ctx| if a.recv().v(c) == c.vm().stdin.get() { c.vm().stderr.get() } else { a.recv().v(c) };
+    if let Some(p) = a.get(0).filter(|p| p.v(c) != NIL) {
+        let s = expect_str(c, p.v(c))?;
         if c.str_bytes(s).contains(&0) { return arg_err(c, "string contains null byte"); }
-        funcall(c, wio, intern(b"write"), &[s], Blk::NONE)?;
+        funcall(c, wio(c), intern(b"write"), &[s], Blk::NONE)?;
     }
-    funcall(c, wio, intern(b"flush"), &[], Blk::NONE)?;
-    let r = ttymode(c, slf, Setter::NoEcho, |c| funcall(c, slf, intern(b"gets"), &[], Blk::NONE));
-    let rs = default_rs(c);
-    funcall(c, wio, intern(b"write"), &[rs], Blk::NONE)?;
-    let r = r?;
-    if r != NIL { funcall(c, r, intern(b"chomp!"), &[rs], Blk::NONE)?; }
-    Ok(r)
-}
-fn m_ttyname(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let fd = rfd(c, slf)?;
+    funcall(c, wio(c), intern(b"flush"), &[], Blk::NONE)?;
+    let r = ttymode(c, a.recv(), Setter::NoEcho, |c| funcall(c, a.recv().v(c), intern(b"gets"), &[], Blk::NONE));
+    // the line (0) and the newline (1) are parked across the writes
+    c.park(2, |c, q| {
+        if let Ok(v) = r { q.set(0, v); }
+        let rs = default_rs(c);
+        q.set(1, rs);
+        funcall(c, wio(c), intern(b"write"), &[q.get(1)], Blk::NONE)?;
+        r?;
+        if q.get(0) != NIL { funcall(c, q.get(0), intern(b"chomp!"), &[q.get(1)], Blk::NONE)?; }
+        Ok(q.get(0))
+    })
+});
+cfa!(m_ttyname, |c, _a, _b| {
+    let fd = rfd(c, _a.recv().v(c))?;
     if sys::isatty(fd) != 1 { return Ok(NIL); }
     // ttyname_r reads the same link
     match std::fs::read_link(format!("/proc/self/fd/{}", fd)) {
         Ok(p) => { use std::os::unix::ffi::OsStrExt; let s = c.str_new_enc(p.as_os_str().as_bytes(), crate::object::ENC_ASCII); obj_set_flags(s, FL_FROZEN); Ok(s) }
         Err(e) => Err(crate::builtins::exception::raise_errno_plain(c, crate::builtins::exception::io_err_to_errno(&e), &format!("ttyname_r({})", fd))),
     }
-}
+});
 fn console_sym() -> Sym { intern(b"__console_dev") }
 fn s_console(c: &mut Ctx, klass: Value, a: &[Value], _b: Blk) -> RV {
     let sym = match a.first() {
@@ -460,6 +467,7 @@ fn platform_tty_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 }
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(m_raw, m_set_raw, m_cooked, m_set_cooked, m_getch, m_input_pending, m_noecho, m_set_echo, m_echo_p, mode_init_copy, mode_echo, mode_set_echo, mode_set_raw, mode_raw, mode_min, mode_set_min, mode_time, mode_set_time, m_console_mode, m_set_console_mode, m_winsize, m_set_winsize, m_iflush, m_oflush, m_ioflush, m_beep, m_goto, m_cursor_up, m_cursor_down, m_cursor_left, m_cursor_right, m_goto_column, m_erase_line, m_erase_screen, m_scroll_forward, m_scroll_backward, m_clear_screen, m_hide_cursor, m_show_cursor, m_cursor, m_set_cursor, m_pressed, m_input_events, m_winsize_changed, m_ttyname, m_getpass);
     let io = c.vm().c_io.get();
     let con = define_module_under(c, io, "Console");
     let ms: &[(&str, CFunc, i32)] = &[("raw", m_raw, -1), ("raw!", m_set_raw, -1), ("cooked", m_cooked, 0), ("cooked!", m_set_cooked, 0),
@@ -480,11 +488,16 @@ pub fn init(c: &mut Ctx) {
     crate::builtins::stringio::init_console(c);
     let ver = c.str_new(b"0.9.5");
     obj_set_flags(ver, FL_FROZEN);
-    const_set(c, con, intern(b"VERSION"), ver);
-    let ob = c.vm().c_object.get();
-    let mode = define_class_under(c, con, "Mode", ob);
-    const_set(c, io, intern(b"ConsoleMode"), mode);
-    const_set(c, mode, intern(b"VERSION"), ver);
+    // the VERSION String is parked: defining Mode allocates
+    let Ok(mode) = c.park(1, |c, q| -> Result<Value, Esc> {
+        q.set(0, ver);
+        const_set(c, con, intern(b"VERSION"), q.get(0));
+        let ob = c.vm().c_object.get();
+        let mode = define_class_under(c, con, "Mode", ob);
+        const_set(c, io, intern(b"ConsoleMode"), mode);
+        const_set(c, mode, intern(b"VERSION"), q.get(0));
+        Ok(mode)
+    }) else { return };
     let _ = funcall(c, io, intern(b"deprecate_constant"), &[sym_value("ConsoleMode")], Blk::NONE);
     let _ = funcall(c, mode, intern(b"deprecate_constant"), &[sym_value("VERSION")], Blk::NONE);
     let _ = funcall(c, mode, intern(b"undef_method"), &[sym_value("initialize")], Blk::NONE);

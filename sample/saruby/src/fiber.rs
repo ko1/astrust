@@ -304,9 +304,14 @@ fn resume_kw(c: &mut Ctx, f: Value, v: Value, a: &[Value], exc: bool) -> RV {
         else { "" };
     if !e.is_empty() { return fiber_err(c, e); }
     let d = if started && (v != UNDEF || a.len() <= 1) { d } else {
-        let v2 = if v != UNDEF { v } else if started { args_value(c, a) } else { start_args(c, a) };
-        if !started { start(c, f)?; }
-        return resume_started(c, cur, f, v2, exc);
+        // the two fibers and the value parked: the argument Array and the new stack are allocated
+        return c.park(3, |c, q| {
+            q.set(0, f); q.set(1, cur);
+            let v2 = if v != UNDEF { v } else if started { args_value(c, a) } else { start_args(c, a) };
+            q.set(2, v2);
+            if !started { start(c, q.get(0))?; }
+            resume_started(c, q.get(1), q.get(0), q.get(2), exc)
+        });
     };
     let v = if v != UNDEF { v } else { a.first().copied().unwrap_or(NIL) };
     d.prev = cur; d.yielding = false;
@@ -511,12 +516,16 @@ fn enum_feed(c: &mut Ctx, e: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
 fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
     let blk = Block::cfunc(c, enum_feed, e);
     let r = crate::builtins::enumerator::enum_each_with(c, e, Blk::of(&blk))?;
-    let k = c.vm().c_stop_iteration.get();
-    let ex = make_exception_rb(c, k, "iteration reached an end");
-    ivar_set_raw(c, ex, crate::symbol::intern(b"result"), r);
-    let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
-    c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
-    Ok(UNDEF)
+    // the iteration's result parked while the StopIteration is made
+    c.park(1, |c, q| {
+        q.set(0, r);
+        let k = c.vm().c_stop_iteration.get();
+        let ex = make_exception_rb(c, k, "iteration reached an end");
+        ivar_set_raw(c, ex, crate::symbol::intern(b"result"), q.get(0));
+        let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
+        c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
+        Ok(UNDEF)
+    })
 }
 /// Feature precise: the Enumerator `e` of the running #next fiber read again from that fiber's Proc (a root): a
 /// Rust local holding it is not updated by a moving collection while the fiber is switched out (the default build's

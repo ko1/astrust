@@ -455,15 +455,20 @@ fn wm_delete(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
 }
 /// The pairs of the table, slot by slot (the block may change it; a collection may prune it).
 fn wm_walk(c: &mut Ctx, s: Value, mut f: impl FnMut(&mut Ctx, Value, Value) -> Result<(), Esc>) -> Result<(), Esc> {
-    let h = table(c, s);
-    let mut i = 0;
-    while let Some((k, v)) = c.hash_entry_at(h, i) { if k != UNDEF { f(c, k, v)?; } i += 1; }
-    Ok(())
+    // the table parked: f may collect
+    c.park(1, |c, q| {
+        let h = table(c, s);
+        q.set(0, h);
+        let mut i = 0;
+        while let Some((k, v)) = c.hash_entry_at(q.get(0), i) { if k != UNDEF { f(c, k, v)?; } i += 1; }
+        Ok(())
+    })
 }
 fn wm_list(c: &mut Ctx, s: Value, vals: bool) -> RV {
-    let r = c.ary_new();
-    wm_walk(c, s, |c, k, v| { c.ary_push(r, if vals { v } else { k }); Ok(()) })?;
-    Ok(r)
+    // the pairs first, then the Array: nothing allocates while the table is walked
+    let mut out = vec![];
+    wm_walk(c, s, |_c, k, v| { out.push(if vals { v } else { k }); Ok(()) })?;
+    Ok(c.ary_from_vec(out))
 }
 fn wm_keys(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { wm_list(c, s, false) }
 fn wm_values(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { wm_list(c, s, true) }
