@@ -15,6 +15,8 @@ use crate::builtins::numeric_methods::num_to_long;
 use crate::symbol::{intern, s, sym_bytes};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 pub const LZ_HIDE: u8 = 1;    // Enumerable#lazy: no ":each" in #inspect (@method false)
 pub const LZ_GEN: u8 = 2;     // Lazy.new: `gen` runs per element of recv.each (lazy_init_block_i)
@@ -506,7 +508,7 @@ pub fn dup_with_args(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
 // ---- Enumerator::Lazy's methods -----------------------------------------------------------------
 
 /// lazy_add_method: a new Lazy of the same root with one more stage.
-fn add(c: &mut Ctx, slf: Value, kind: Kind, blk: Blk, memo: Value, args: Value, name: &str) -> RV {
+fn add(c: &mut Ctx, slf: impl Rooted, kind: Kind, blk: Blk, memo: Value, args: Value, name: &str) -> RV {
     // the Proc, the new procs Array, and memo / args (often new: the callers' Arrays) parked while the Proc,
     // the entry and the Lazy are allocated
     c.park(4, |c, p| {
@@ -514,17 +516,20 @@ fn add(c: &mut Ctx, slf: Value, kind: Kind, blk: Blk, memo: Value, args: Value, 
         let mid = this_mid(c, intern(name.as_bytes()));
         let proc_ = block_to_proc(c, blk)?;
         p.set(0, proc_);
-        let en = renum(c, slf);
+        let en = renum(c, slf.v(c));
         if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
         // enumerator_init_copy(enumerator_allocate(rb_cLazy), obj)
         let k = c.vm().c_lazy.get();
-        if real_class_of(c, slf) != k { return type_err(c, "initialize_copy should take same class object"); }
-        if crate::fiber::enum_fiber_live(c, slf) { return type_err(c, "can't copy execution context"); }
-        let (root, procs) = if en.procs != NIL && en.lz & LZ_DUP == 0 { let pr = c.ary(en.procs).to_vec(); (en.recv, c.ary_from_vec(pr)) } else { (slf, c.ary_new()) };
+        if real_class_of(c, slf.v(c)) != k { return type_err(c, "initialize_copy should take same class object"); }
+        if crate::fiber::enum_fiber_live(c, slf.v(c)) { return type_err(c, "can't copy execution context"); }
+        let chained = en.procs != NIL && en.lz & LZ_DUP == 0;
+        let procs = if chained { let pr = c.ary(en.procs).to_vec(); c.ary_from_vec(pr) } else { c.ary_new() };
         p.set(1, procs);
         let ok = c.vm().c_object.get();
         let ent = c.alloc(ok, Body::Data(Box::new(Entry { proc_: p.get(0), memo: p.get(2), kind, mid, args: p.get(3) })));
         c.ary_push(p.get(1), ent);
+        // the root read after the allocations above
+        let root = if chained { renum(c, slf.v(c)).recv } else { slf.v(c) };
         let l = new_enum(c, k, root, s::each, &[], NIL);
         renum_mut(c, l).procs = p.get(1);
         Ok(l)
@@ -533,48 +538,48 @@ fn add(c: &mut Ctx, slf: Value, kind: Kind, blk: Blk, memo: Value, args: Value, 
 macro_rules! need_block {
     ($c:expr, $b:expr, $name:literal) => { if $b.is_null() { return arg_err($c, concat!("tried to call lazy ", $name, " without a block")); } };
 }
-fn lazy_map(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "map"); add(c, slf, Kind::Map, blk, NIL, FALSE, "map") }
-fn lazy_flat_map(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "flat_map"); add(c, slf, Kind::FlatMap, blk, NIL, FALSE, "flat_map") }
-fn lazy_select(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "select"); add(c, slf, Kind::Select, blk, NIL, FALSE, "select") }
-fn lazy_filter_map(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "filter_map"); add(c, slf, Kind::FilterMap, blk, NIL, FALSE, "filter_map") }
-fn lazy_reject(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "reject"); add(c, slf, Kind::Reject, blk, NIL, FALSE, "reject") }
-fn lazy_take_while(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "take_while"); add(c, slf, Kind::TakeWhile, blk, NIL, FALSE, "take_while") }
-fn lazy_drop_while(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { need_block!(c, blk, "drop_while"); add(c, slf, Kind::DropWhile, blk, FALSE, FALSE, "drop_while") }
-fn lazy_grep(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let args = c.ary_new_from(&a[..1]);
-    add(c, slf, if blk.is_null() { Kind::Grep } else { Kind::GrepIter }, blk, a[0], args, "grep")
-}
-fn lazy_grep_v(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let args = c.ary_new_from(&a[..1]);
-    add(c, slf, if blk.is_null() { Kind::GrepV } else { Kind::GrepVIter }, blk, a[0], args, "grep_v")
-}
-fn lazy_uniq(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { add(c, slf, if blk.is_null() { Kind::Uniq } else { Kind::UniqIter }, blk, NIL, FALSE, "uniq") }
-fn lazy_compact(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV { add(c, slf, Kind::Compact, blk, NIL, FALSE, "compact") }
-fn lazy_take(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let len = num_to_long(c, a[0])?;
+cfa!(lazy_map, |c, _a, blk| { need_block!(c, blk, "map"); add(c, _a.recv(), Kind::Map, blk, NIL, FALSE, "map") });
+cfa!(lazy_flat_map, |c, _a, blk| { need_block!(c, blk, "flat_map"); add(c, _a.recv(), Kind::FlatMap, blk, NIL, FALSE, "flat_map") });
+cfa!(lazy_select, |c, _a, blk| { need_block!(c, blk, "select"); add(c, _a.recv(), Kind::Select, blk, NIL, FALSE, "select") });
+cfa!(lazy_filter_map, |c, _a, blk| { need_block!(c, blk, "filter_map"); add(c, _a.recv(), Kind::FilterMap, blk, NIL, FALSE, "filter_map") });
+cfa!(lazy_reject, |c, _a, blk| { need_block!(c, blk, "reject"); add(c, _a.recv(), Kind::Reject, blk, NIL, FALSE, "reject") });
+cfa!(lazy_take_while, |c, _a, blk| { need_block!(c, blk, "take_while"); add(c, _a.recv(), Kind::TakeWhile, blk, NIL, FALSE, "take_while") });
+cfa!(lazy_drop_while, |c, _a, blk| { need_block!(c, blk, "drop_while"); add(c, _a.recv(), Kind::DropWhile, blk, FALSE, FALSE, "drop_while") });
+cfa!(lazy_grep, |c, a, blk| {
+    let args = c.ary_new_from(&a.first_n(1).vals(c));
+    add(c, a.recv(), if blk.is_null() { Kind::Grep } else { Kind::GrepIter }, blk, a.arg(0).v(c), args, "grep")
+});
+cfa!(lazy_grep_v, |c, a, blk| {
+    let args = c.ary_new_from(&a.first_n(1).vals(c));
+    add(c, a.recv(), if blk.is_null() { Kind::GrepV } else { Kind::GrepVIter }, blk, a.arg(0).v(c), args, "grep_v")
+});
+cfa!(lazy_uniq, |c, _a, blk| { add(c, _a.recv(), if blk.is_null() { Kind::Uniq } else { Kind::UniqIter }, blk, NIL, FALSE, "uniq") });
+cfa!(lazy_compact, |c, _a, blk| { add(c, _a.recv(), Kind::Compact, blk, NIL, FALSE, "compact") });
+cfa!(lazy_take, |c, a, blk| {
+    let len = num_to_long(c, a.arg(0).v(c))?;
     if len < 0 { return arg_err(c, "attempt to take negative size"); }
     let n = c.int_from_i64(len);   // no more conversion
     let args = c.ary_new_from(&[n]);
-    add(c, slf, Kind::Take, blk, n, args, "take")
-}
-fn lazy_drop(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let len = num_to_long(c, a[0])?;
+    add(c, a.recv(), Kind::Take, blk, n, args, "take")
+});
+cfa!(lazy_drop, |c, a, blk| {
+    let len = num_to_long(c, a.arg(0).v(c))?;
     if len < 0 { return arg_err(c, "attempt to drop negative size"); }
-    let args = c.ary_new_from(&a[..1]);
-    add(c, slf, Kind::Drop, blk, a[0], args, "drop")
-}
+    let args = c.ary_new_from(&a.first_n(1).vals(c));
+    add(c, a.recv(), Kind::Drop, blk, a.arg(0).v(c), args, "drop")
+});
 fn lazy_with_index(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     let memo = match a.first() { Some(&m) if m != NIL => m, _ => Value::fix(0) };
     let args = c.ary_new_from(&[memo]);
-    add(c, slf, Kind::WithIndex, blk, memo, args, "with_index")
+    crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::WithIndex, blk, memo, args, "with_index"))
 }
-/// lazy_each_with_index (4.0.10): with_index(0) without a block, the eager super with one.
-fn lazy_each_with_index(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
-    if !blk.is_null() { return lazy_super_call(c, slf, intern(b"each_with_index"), &[], blk); }
+// lazy_each_with_index (4.0.10): with_index(0) without a block, the eager super with one.
+cfa!(lazy_each_with_index, |c, _a, blk| {
+    if !blk.is_null() { return lazy_super_call(c, _a.recv().v(c), intern(b"each_with_index"), &[], blk); }
     let args = c.ary_new_from(&[Value::fix(0)]);
-    add(c, slf, Kind::WithIndex, blk, Value::fix(0), args, "each_with_index")
-}
+    add(c, _a.recv(), Kind::WithIndex, blk, Value::fix(0), args, "each_with_index")
+});
 fn lazy_zip(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if !blk.is_null() { return lazy_super_call(c, slf, intern(b"zip"), a, blk); }
     let ary = c.ary_new_capa(a.len());
@@ -597,26 +602,26 @@ fn lazy_zip(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
         }
         Ok(crate::gc::kept(xs, ary))
     })?;
-    if ary == NIL { let all = c.ary_new_from(a); return add(c, slf, Kind::Zip, blk, all, all, "zip"); }
-    add(c, slf, Kind::ZipArrays, blk, ary, ary, "zip")
+    if ary == NIL { let all = c.ary_new_from(a); return crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::Zip, blk, all, all, "zip")); }
+    crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::ZipArrays, blk, ary, ary, "zip"))
 }
 fn lazy_lazy(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
-fn lazy_eager(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(lazy_eager, |c, _a, _b| {
     let k = c.vm().c_enumerator.get();
-    Ok(new_enum(c, k, slf, s::each, &[], TRUE))
-}
+    Ok(new_enum(c, k, _a.recv().v(c), s::each, &[], TRUE))
+});
 /// lazy_use_super_method: to_enum(:map) and co. iterate with Enumerable's eager method.
 const SUPER_NAMES: [&str; 19] = ["map", "collect", "flat_map", "collect_concat", "select", "find_all", "filter", "filter_map", "reject",
                                  "grep", "grep_v", "zip", "take", "take_while", "drop", "drop_while", "uniq", "with_index", "each_with_index"];
-fn lazy_to_enum(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let mut meth = if a.is_empty() { s::each } else { crate::builtins::object::to_sym_arg(c, a[0])? };
+cfa!(lazy_to_enum, |c, a, blk| {
+    let mut meth = if a.is_empty() { s::each } else { crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))? };
     if SUPER_NAMES.iter().any(|n| n.as_bytes() == sym_bytes(meth)) { meth = intern(format!("_enumerable_{}", crate::symbol::sym_str(meth)).as_bytes()); }
     let size = block_to_proc(c, blk)?;
     let k = c.vm().c_lazy.get();
-    let l = new_enum(c, k, slf, meth, if a.is_empty() { &[] } else { &a[1..] }, size);
+    let l = new_enum(c, k, a.recv().v(c), meth, &a.from(1).vals(c), size);
     renum_mut(c, l).lz = SIZE_EXACT;
     Ok(l)
-}
+});
 fn lazy_initialize(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
     need_block!(c, blk, "new");
@@ -641,19 +646,21 @@ fn lazy_super(c: &mut Ctx, slf: Value, name: &str, a: &[Value], blk: Blk) -> RV 
     Ok(enumerable_lazy(c, r))
 }
 
-fn en_lazy(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(enumerable_lazy(c, slf)) }
-/// Enumerable.__chain(enums): new_enum_chain, lazy when one of them is.
-fn en_chain(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let enums = c.ary(a[0]).to_vec();
+cfa!(en_lazy, |c, _a, _b| { Ok(enumerable_lazy(c, _a.recv().v(c))) });
+// Enumerable.__chain(enums): new_enum_chain, lazy when one of them is.
+cfa!(en_chain, |c, a, _b| {
+    let enums = c.ary(a.arg(0).v(c)).to_vec();
     // decided before the call: the Vec copy is stale after it (docs/gc_moving.md 2.4)
     let lazy = enums.iter().any(|&e| is_lazy(c, e));
     let k = c.vm().c_chain.get();
     let ch = funcall(c, k, s::new, &enums, Blk::NONE)?;
     if lazy { return Ok(enumerable_lazy(c, ch)); }
     Ok(ch)
-}
+});
 
 pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
+    cfa_pairs!(lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
+               lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain);
     define_cfunc(c, enumerable, "lazy", en_lazy, 0);
     define_singleton_cfunc(c, c.vm().m_internal.get(), "__chain", en_chain, 1);
     macro_rules! enumerable_alias {
