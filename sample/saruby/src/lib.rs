@@ -291,7 +291,7 @@ fn run_main(o: Opts) -> i32 {
         esc: EscKind::None, esc_val: NIL, esc_tag: 0, esc_tag_v: NIL, serial: 0, errinfo: NIL, last_match: NIL,
         native_limit: 0, in_ensure: 0, cblk_kw: false, redef: 0, call_me: std::ptr::null(), call_blk: std::ptr::null(),
         // SAFETY: the main context; fibers run instead of it, never beside it
-        tok: unsafe { heap::Token::mint() },
+        tok: unsafe { heap::Token::mint() }, held_blks: Vec::new(),
     };
     // the value stack grows up from the 64-byte line above `c` (the hottest native-stack data), the native stack
     // down: their lines alias mod 4096 (store-to-load stalls) only when the two hot depths add up to a page
