@@ -20,6 +20,8 @@ use crate::symbol::{intern, s};
 use crate::array::*;
 use crate::value::*;
 use crate::vm::*;
+use crate::{cfa, cfa_pairs};
+use crate::args::Rooted;
 
 static M_JSON: Global = Global::new();
 static C_STATE: Global = Global::new();
@@ -445,7 +447,7 @@ impl G {
         let mut first = true;
         let mut first_type = 0u8;
         let mut mixed = false;
-        each_pair(c, h, |c, k, x| self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed))?;
+        c.park(1, |c, q| { q.set(0, h); each_pair(c, q.get(0), |c, k, x| { let h = q.get(0); self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed) }) })?;
         self.depth -= 1;
         if self.s.object_nl != NIL {
             let n = self.s.object_nl;
@@ -456,37 +458,40 @@ impl G {
     }
     #[allow(clippy::too_many_arguments)]
     fn pair(&mut self, c: &mut Ctx, h: Value, key: Value, x: Value, first: &mut bool, first_type: &mut u8, mixed: &mut bool) -> Result<(), Esc> {
+        // 0 the Hash, 1 the key, 2 the value: read from the park after every output step
+        c.park(3, |c, q| { q.set(0, h); q.set(1, key); q.set(2, x); self.pair_in(c, q, first, first_type, mixed) })
+    }
+    fn pair_in(&mut self, c: &mut Ctx, q: crate::gc::Park<'_>, first: &mut bool, first_type: &mut u8, mixed: &mut bool) -> Result<(), Esc> {
         // key kinds as rb_type sees them: 1 String, 2 Symbol, 3 anything else
         let kind = |k: Value| if is_string(k) { 1u8 } else if k.is_sym() { 2 } else { 3 };
-        let mut kt = kind(key);
+        let mut kt = kind(q.get(1));
         if *first { *first = false; *first_type = kt; } else { self.out.ch(c, b',')?; }
         if self.s.object_nl != NIL { let n = self.s.object_nl; self.out.str(c, n)?; }
         if self.s.indent != NIL { let (ind, d) = (self.s.indent, self.depth); self.out.repeat(c, ind, d)?; }
-        let mut key = key;
         let mut as_json_called = false;
         let key_s = loop {
             match kt {
                 1 => {
-                    if !self.v2 && *first_type != 1 { self.mixed_keys(c, h, mixed)?; }
-                    break if real_class_of(c, key) == c.vm().c_string.get() { key } else { self.string_subclass_key(c, key)? };
+                    if !self.v2 && *first_type != 1 { self.mixed_keys(c, q.get(0), mixed)?; }
+                    break if real_class_of(c, q.get(1)) == c.vm().c_string.get() { q.get(1) } else { self.string_subclass_key(c, q.get(1))? };
                 }
                 2 => {
-                    if !self.v2 && *first_type != 2 { self.mixed_keys(c, h, mixed)?; }
-                    break c.str_new_enc(crate::symbol::sym_bytes(key.as_sym()), sym_enc(key));
+                    if !self.v2 && *first_type != 2 { self.mixed_keys(c, q.get(0), mixed)?; }
+                    break c.str_new_enc(crate::symbol::sym_bytes(q.get(1).as_sym()), sym_enc(q.get(1)));
                 }
                 _ => {
                     if !self.v2 && self.s.strict {
                         if self.s.as_json.truthy() && !as_json_called {
-                            key = self.call_as_json(c, key, true)?;
-                            kt = kind(key);
+                            let nk = self.call_as_json(c, q.get(1), true)?; q.set(1, nk);
+                            kt = kind(q.get(1));
                             as_json_called = true;
                             continue;
                         }
-                        let m = format!("{} not allowed as object key in JSON", class_path(c, class_of(key)));
-                        return Err(gen_error(c, key, m.as_bytes()));
+                        let m = format!("{} not allowed as object key in JSON", class_path(c, class_of(q.get(1))));
+                        return Err(gen_error(c, q.get(1), m.as_bytes()));
                     }
-                    let t = funcall(c, key, intern(b"to_s"), &[], std::ptr::null())?;
-                    if !is_string(t) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, key)), class_path(c, real_class_of(c, t)))); }
+                    let t = funcall(c, q.get(1), intern(b"to_s"), &[], std::ptr::null())?;
+                    if !is_string(t) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_path(c, real_class_of(c, q.get(1))), class_path(c, real_class_of(c, q.get(1))), class_path(c, real_class_of(c, t)))); }
                     break t;
                 }
             }
@@ -500,7 +505,7 @@ impl G {
         if self.s.space_before != NIL { let n = self.s.space_before; self.out.str(c, n)?; }
         self.out.ch(c, b':')?;
         if self.s.space != NIL { let n = self.s.space; self.out.str(c, n)?; }
-        self.value(c, x, true)
+        self.value(c, q.get(2), true)
     }
     fn string_subclass_key(&mut self, c: &mut Ctx, key: Value) -> RV {
         let t = funcall(c, key, intern(b"to_s"), &[], std::ptr::null())?;
@@ -738,7 +743,7 @@ fn empty_frozen(c: &mut Ctx) -> Value { let v = c.str_new(b""); crate::heap::obj
 macro_rules! str_attr {
     ($get:ident, $set:ident, $f:ident) => {
         fn $get(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let v = cfg_of(c, slf).$f; Ok(if v == NIL { empty_frozen(c) } else { v }) }
-        fn $set(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; let v = string_config(c, a[0])?; cfg_mut(c, slf).$f = v; Ok(NIL) }
+        cfa!($set, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let v = string_config(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).$f = v; Ok(NIL) });
     };
 }
 str_attr!(st_indent, st_set_indent, indent);
@@ -749,58 +754,58 @@ str_attr!(st_array_nl, st_set_array_nl, array_nl);
 macro_rules! bool_attr {
     ($get:ident, $set:ident, $f:ident) => {
         fn $get(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cfg_of(c, slf).$f)) }
-        fn $set(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; cfg_mut(c, slf).$f = a[0].truthy(); Ok(NIL) }
+        cfa!($set, |c, a, _b| { frozen_check(c, a.recv().v(c))?; cfg_mut(c, a.recv().v(c)).$f = a.arg(0).v(c).truthy(); Ok(NIL) });
     };
 }
 bool_attr!(st_script_safe, st_set_script_safe, script_safe);
 bool_attr!(st_strict, st_set_strict, strict);
 bool_attr!(st_allow_nan, st_set_allow_nan, allow_nan);
 bool_attr!(st_ascii_only, st_set_ascii_only, ascii_only);
-fn st_as_json(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(cfg_of(c, slf).as_json) }
-fn st_set_as_json(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; let p = as_json_config(c, a[0])?; cfg_mut(c, slf).as_json = p; Ok(NIL) }
-fn st_check_circular(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cfg_of(c, slf).max_nesting != 0)) }
-fn st_max_nesting(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(cfg_of(c, slf).max_nesting)) }
-fn st_set_max_nesting(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; let n = long_config(c, a[0])?; cfg_mut(c, slf).max_nesting = n; Ok(NIL) }
-fn st_depth(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(cfg_of(c, slf).depth)) }
-fn st_set_depth(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; let n = depth_config(c, a[0])?; cfg_mut(c, slf).depth = n; Ok(NIL) }
-fn st_buffer_initial_length(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(cfg_of(c, slf).buffer_initial_length)) }
-fn st_set_buffer_initial_length(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    frozen_check(c, slf)?;
-    let mut s = cfg_of(c, slf);
-    buffer_initial_length_set(c, &mut s, a[0])?;
-    cfg_mut(c, slf).buffer_initial_length = s.buffer_initial_length;
+cfa!(st_as_json, |c, _a, _b| { Ok(cfg_of(c, _a.recv().v(c)).as_json) });
+cfa!(st_set_as_json, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let p = as_json_config(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).as_json = p; Ok(NIL) });
+cfa!(st_check_circular, |c, _a, _b| { Ok(Value::bool(cfg_of(c, _a.recv().v(c)).max_nesting != 0)) });
+cfa!(st_max_nesting, |c, _a, _b| { Ok(Value::fix(cfg_of(c, _a.recv().v(c)).max_nesting)) });
+cfa!(st_set_max_nesting, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let n = long_config(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).max_nesting = n; Ok(NIL) });
+cfa!(st_depth, |c, _a, _b| { Ok(Value::fix(cfg_of(c, _a.recv().v(c)).depth)) });
+cfa!(st_set_depth, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let n = depth_config(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).depth = n; Ok(NIL) });
+cfa!(st_buffer_initial_length, |c, _a, _b| { Ok(Value::fix(cfg_of(c, _a.recv().v(c)).buffer_initial_length)) });
+cfa!(st_set_buffer_initial_length, |c, a, _b| {
+    frozen_check(c, a.recv().v(c))?;
+    let mut s = cfg_of(c, a.recv().v(c));
+    buffer_initial_length_set(c, &mut s, a.arg(0).v(c))?;
+    cfg_mut(c, a.recv().v(c)).buffer_initial_length = s.buffer_initial_length;
     Ok(NIL)
-}
-fn st_sort_keys(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(cfg_of(c, slf).sort_keys) }
-fn st_set_sort_keys(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; let p = normalize_sort_keys(c, a[0])?; cfg_mut(c, slf).sort_keys = p; Ok(p) }
-fn st_rfc8785(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cfg_of(c, slf).rfc8785)) }
-fn st_set_rfc8785(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { frozen_check(c, slf)?; cfg_mut(c, slf).rfc8785 = a[0].truthy(); Ok(Value::bool(a[0].truthy())) }
-fn st_allow_duplicate_key(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(match cfg_of(c, slf).allow_duplicate_key { Some(b) => Value::bool(b), None => FALSE }) }
-fn st_initialize(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(st_sort_keys, |c, _a, _b| { Ok(cfg_of(c, _a.recv().v(c)).sort_keys) });
+cfa!(st_set_sort_keys, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let p = normalize_sort_keys(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).sort_keys = p; Ok(p) });
+cfa!(st_rfc8785, |c, _a, _b| { Ok(Value::bool(cfg_of(c, _a.recv().v(c)).rfc8785)) });
+cfa!(st_set_rfc8785, |c, a, _b| { frozen_check(c, a.recv().v(c))?; cfg_mut(c, a.recv().v(c)).rfc8785 = a.arg(0).v(c).truthy(); Ok(Value::bool(a.arg(0).v(c).truthy())) });
+cfa!(st_allow_duplicate_key, |c, _a, _b| { Ok(match cfg_of(c, _a.recv().v(c)).allow_duplicate_key { Some(b) => Value::bool(b), None => FALSE }) });
+cfa!(st_initialize, |c, _a, _b| {
     rb_warn(c, "The json gem extension was loaded with the stdlib ruby code. You should upgrade rubygems with `gem update --system`")?;
-    Ok(slf)
-}
-fn st_configure(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    frozen_check(c, slf)?;
-    let mut s = cfg_of(c, slf);
-    configure(c, &mut s, a[0])?;
-    *cfg_mut(c, slf) = s;
-    Ok(slf)
-}
-fn st_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if slf == a[0] { return Ok(slf); }
-    if !is_state(c, a[0]) { return type_err(c, format!("wrong argument type {} (expected JSON/Generator/State)", class_name_for_err(c, a[0]))); }
-    let s = cfg_of(c, a[0]);
-    *cfg_mut(c, slf) = s;
-    Ok(slf)
-}
-fn st_s_from_state(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if is_kind_of(c, o, slf) { return Ok(o); }
-    if is_hash(o) { return funcall(c, slf, intern(b"new"), &[o], std::ptr::null()); }
+    Ok(_a.recv().v(c))
+});
+cfa!(st_configure, |c, a, _b| {
+    frozen_check(c, a.recv().v(c))?;
+    let mut s = cfg_of(c, a.recv().v(c));
+    configure(c, &mut s, a.arg(0).v(c))?;
+    *cfg_mut(c, a.recv().v(c)) = s;
+    Ok(a.recv().v(c))
+});
+cfa!(st_init_copy, |c, a, _b| {
+    if a.recv().v(c) == a.arg(0).v(c) { return Ok(a.recv().v(c)); }
+    if !is_state(c, a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected JSON/Generator/State)", class_name_for_err(c, a.arg(0).v(c)))); }
+    let s = cfg_of(c, a.arg(0).v(c));
+    *cfg_mut(c, a.recv().v(c)) = s;
+    Ok(a.recv().v(c))
+});
+cfa!(st_s_from_state, |c, a, _b| {
+    let o = a.arg(0);
+    if is_kind_of(c, o.v(c), a.recv().v(c)) { return Ok(o.v(c)); }
+    if is_hash(o.v(c)) { return funcall(c, a.recv().v(c), intern(b"new"), &[o.v(c)], std::ptr::null()); }
     let k = C_STATE.get(c);
     funcall(c, k, intern(b"new"), &[], std::ptr::null())
-}
+});
 fn from_state(c: &mut Ctx, o: Value) -> RV { let k = C_STATE.get(c); st_s_from_state(c, k, &[o], Blk::NONE) }
 fn set_proc_once(c: &mut Ctx, g: &Global, p: Value, name: &str) -> RV {
     if !is_proc(p) { return type_err(c, format!("{} must be a Proc", name)); }
@@ -808,9 +813,9 @@ fn set_proc_once(c: &mut Ctx, g: &Global, p: Value, name: &str) -> RV {
     g.set(c, p);
     Ok(p)
 }
-fn st_s_default_sort_keys(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { set_proc_once(c, &P_SORT_KEYS, a[0], "sort_key_proc") }
-fn st_s_rfc_number(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { set_proc_once(c, &P_RFC_NUMBER, a[0], "rfc8785_number_formatter_proc") }
-fn st_s_rfc_sort(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { set_proc_once(c, &P_RFC_SORT, a[0], "rfc8785_sort_keys_proc") }
+cfa!(st_s_default_sort_keys, |c, a, _b| { set_proc_once(c, &P_SORT_KEYS, a.arg(0).v(c), "sort_key_proc") });
+cfa!(st_s_rfc_number, |c, a, _b| { set_proc_once(c, &P_RFC_NUMBER, a.arg(0).v(c), "rfc8785_number_formatter_proc") });
+cfa!(st_s_rfc_sort, |c, a, _b| { set_proc_once(c, &P_RFC_SORT, a.arg(0).v(c), "rfc8785_sort_keys_proc") });
 fn st_generate(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
     let io = a.get(1).copied().filter(|v| v.truthy()).unwrap_or(NIL);
@@ -821,17 +826,17 @@ fn st_generate_no_fallback(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV 
     let io = a.get(1).copied().filter(|v| v.truthy()).unwrap_or(NIL);
     partial_generate(c, slf, a[0], Top::NoFallback, io)
 }
-fn st_s_generate(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let io = if a[2].truthy() { a[2] } else { NIL }; m_generate(c, a[0], a[1], io, Top::Value) }
-fn st_s_generate_no_fallback(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let io = if a[2].truthy() { a[2] } else { NIL }; m_generate(c, a[0], a[1], io, Top::NoFallback) }
+cfa!(st_s_generate, |c, a, _b| { let io = if a.arg(2).v(c).truthy() { a.arg(2).v(c) } else { NIL }; m_generate(c, a.arg(0).v(c), a.arg(1).v(c), io, Top::Value) });
+cfa!(st_s_generate_no_fallback, |c, a, _b| { let io = if a.arg(2).v(c).truthy() { a.arg(2).v(c) } else { NIL }; m_generate(c, a.arg(0).v(c), a.arg(1).v(c), io, Top::NoFallback) });
 
 // ---- json 2.x GeneratorMethods ------------------------------------------------------------------
 
 fn gm_state(c: &mut Ctx, a: &[Value]) -> RV { check_argc(c, a, 0, 1)?; from_state(c, a.first().copied().unwrap_or(NIL)) }
-fn gm_hash(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let st = gm_state(c, a)?; partial_generate(c, st, slf, Top::Object, NIL) }
-fn gm_array(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let st = gm_state(c, a)?; partial_generate(c, st, slf, Top::Array, NIL) }
-fn gm_integer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let st = gm_state(c, a)?; partial_generate(c, st, slf, Top::Integer, NIL) }
-fn gm_float(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let st = gm_state(c, a)?; partial_generate(c, st, slf, Top::Float, NIL) }
-fn gm_string(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let st = gm_state(c, a)?; partial_generate(c, st, slf, Top::String, NIL) }
+cfa!(gm_hash, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Object, NIL) });
+cfa!(gm_array, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Array, NIL) });
+cfa!(gm_integer, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Integer, NIL) });
+cfa!(gm_float, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Float, NIL) });
+cfa!(gm_string, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::String, NIL) });
 fn gm_object(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let t = funcall(c, slf, intern(b"to_s"), &[], std::ptr::null())?;
     if a.len() > 1 { check_argc(c, a, 0, 1)?; }
@@ -840,35 +845,34 @@ fn gm_object(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     partial_generate(c, st, t, Top::String, NIL)
 }
 fn gm_lit(c: &mut Ctx, a: &[Value], s: &[u8]) -> RV { check_argc(c, a, 0, 1)?; Ok(c.str_new(s)) }
-fn gm_true(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { gm_lit(c, a, b"true") }
-fn gm_false(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { gm_lit(c, a, b"false") }
-fn gm_nil(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { gm_lit(c, a, b"null") }
-fn gm_raw_object(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(gm_true, |c, a, _b| { gm_lit(c, &a.vals(c), b"true") });
+cfa!(gm_false, |c, a, _b| { gm_lit(c, &a.vals(c), b"false") });
+cfa!(gm_nil, |c, a, _b| { gm_lit(c, &a.vals(c), b"null") });
+cfa!(gm_raw_object, |c, _a, _b| {
     let h = c.hash_new();
     let m = M_JSON.get(c);
     let id = funcall(c, m, intern(b"create_id"), &[], std::ptr::null())?;
-    let n = c.str_new_enc(class_path(c, real_class_of(c, slf)).as_bytes(), ENC_ASCII);
+    let n = c.str_new_enc(class_path(c, real_class_of(c, _a.recv().v(c))).as_bytes(), ENC_ASCII);
     hash_aset(c, h, id, n)?;
     let f = c.str_new(b"C*");
-    let ary = funcall(c, slf, intern(b"unpack"), &[f], std::ptr::null())?;
+    let ary = funcall(c, _a.recv().v(c), intern(b"unpack"), &[f], std::ptr::null())?;
     let k = c.str_new(b"raw");
     hash_aset(c, h, k, ary)?;
     Ok(h)
-}
-fn gm_raw(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { let h = gm_raw_object(c, slf, &[], b)?; gm_hash(c, h, a, b) }
-fn gm_string_included(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(gm_raw, |c, a, b| { let h = gm_raw_object(c, a.recv().v(c), &[], b)?; gm_hash(c, h, &a.vals(c), b) });
+cfa!(gm_string_included, |c, a, _b| {
     let ext = M_STRING_EXTEND.get(c);
-    let r = funcall(c, a[0], intern(b"extend"), &[ext], std::ptr::null())?;
-    let _ = slf;
+    let r = funcall(c, a.arg(0).v(c), intern(b"extend"), &[ext], std::ptr::null())?;
     Ok(r)
-}
-fn gm_json_create(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_hash(a[0]) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, a[0]))); }
+});
+cfa!(gm_json_create, |c, a, _b| {
+    if !is_hash(a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, a.arg(0).v(c)))); }
     let k = c.str_new(b"raw");
-    let ary = hash_aref(c, a[0], k)?;
+    let ary = hash_aref(c, a.arg(0).v(c), k)?;
     let f = c.str_new(b"C*");
     funcall(c, ary, intern(b"pack"), &[f], std::ptr::null())
-}
+});
 
 // ---- allocation and init ----------------------------------------------------------------------
 
@@ -886,6 +890,7 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 
 /// Init_generator, run by `require "json/ext/generator"`.
 pub fn init(c: &mut Ctx) -> RV {
+    cfa_pairs!(st_set_indent, st_set_space, st_set_space_before, st_set_object_nl, st_set_array_nl, st_set_script_safe, st_set_strict, st_set_allow_nan, st_set_ascii_only, st_as_json, st_set_as_json, st_check_circular, st_max_nesting, st_set_max_nesting, st_depth, st_set_depth, st_buffer_initial_length, st_set_buffer_initial_length, st_sort_keys, st_set_sort_keys, st_rfc8785, st_set_rfc8785, st_allow_duplicate_key, st_initialize, st_configure, st_init_copy, st_s_from_state, st_s_default_sort_keys, st_s_rfc_number, st_s_rfc_sort, st_s_generate, st_s_generate_no_fallback, gm_hash, gm_array, gm_integer, gm_float, gm_string, gm_true, gm_false, gm_nil, gm_raw_object, gm_raw, gm_string_included, gm_json_create);
     let f = c.str_new(b"json/common");
     require_feature(c, f, false)?;
     let o = c.vm().c_object.get();
