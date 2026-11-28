@@ -1084,16 +1084,16 @@ fn call1(c: &mut Ctx, o: Value, m: &str, x: Value) -> RV { funcall(c, o, intern(
 // slots: getutc's Time, year, nano, the String, the offset (the parts are results of Ruby calls)
 fn time_dump(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
-    c.park(5, |c, p| time_dump_p(c, slf, p))
+    c.park(6, |c, p| { p.set(5, slf); time_dump_p(c, p) })
 }
-fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
-    let utc = call0(c, slf, "utc?")?.truthy();
-    ps.set(0, call0(c, slf, "getutc")?);
+fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
+    let utc = call0(c, ps.get(5), "utc?")?.truthy();
+    ps.set(0, call0(c, ps.get(5), "getutc")?);
     let mut f = [0i64; 6];
     ps.set(1, call0(c, ps.get(0), "year")?);
     for (i, m) in ["year", "mon", "mday", "hour", "min", "sec"].iter().enumerate().skip(1) { let x = call0(c, ps.get(0), m)?; f[i] = num_to_long(c, x)?; }
     // nano = subsec * 10**9: whole ns (usec + nsec) and the rest
-    let sub = call0(c, slf, "subsec")?;
+    let sub = call0(c, ps.get(5), "subsec")?;
     let nano = call1(c, sub, "*", Value::fix(1_000_000_000))?;
     let dm = call1(c, nano, "divmod", Value::fix(1))?;
     let (whole, subnano) = (c.ary_get(dm, 0), c.ary_get(dm, 1));
@@ -1120,7 +1120,7 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
     }
     ps.set(3, c.str_from_vec_enc(buf, ENC_BINARY));
     let str = ps.get(3);
-    for (n, x) in ivar_list(c, slf) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, str, n, x); } }
+    for (n, x) in ivar_list(c, ps.get(5)) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, str, n, x); } }
     let nano = ps.get(2);
     let (num, den) = if crate::builtins::rational::is_rational(c, nano) { crate::builtins::rational::rat_parts(c, nano) } else { (nano, Value::fix(1)) };
     if num != Value::fix(0) {
@@ -1135,13 +1135,13 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
         ivar_set_raw(c, ps.get(3), intern(b"submicro"), smv);
     }
     if !utc {
-        ps.set(4, call0(c, slf, "utc_offset")?);
+        ps.set(4, call0(c, ps.get(5), "utc_offset")?);
         let dm = call1(c, ps.get(4), "divmod", Value::fix(1))?;
         let off = if c.ary_get(dm, 1) == Value::fix(0) { c.ary_get(dm, 0) } else { ps.get(4) };
         ivar_set_raw(c, ps.get(3), intern(b"offset"), off);
     }
     // a zone object by its #name (NoMethodError without one)
-    let mut zone = call0(c, slf, "zone")?;
+    let mut zone = call0(c, ps.get(5), "zone")?;
     if zone != NIL && !is_string(zone) { zone = call0(c, zone, "name")?; }
     else if is_string(zone) && is_ascii(c.str_bytes(zone)) { zone = c.str_copy_enc(zone, ENC_ASCII); }
     ivar_set_raw(c, ps.get(3), intern(b"zone"), zone);
@@ -1151,7 +1151,8 @@ fn time_dump_p(c: &mut Ctx, slf: Value, ps: crate::gc::Park<'_>) -> RV {
 // the ivars taken off the String are held only here: slots nano_num nano_den submicro offset zone year ns t
 fn time_load(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
     let str = expect_str(c, a[0])?;
-    c.park(8, |c, p| {
+    c.park(9, |c, p| {
+        p.set(8, str);
         for (i, n) in [&b"nano_num"[..], b"nano_den", b"submicro", b"offset", b"zone", b"year"].into_iter().enumerate() { p.set(i, ivar_remove(c, str, intern(n)).unwrap_or(NIL)); }
         time_load_p(c, k, str, p)
     })
@@ -1208,9 +1209,10 @@ fn time_load_p(c: &mut Ctx, k: Value, str: Value, ps: crate::gc::Park<'_>) -> RV
     ps.set(7, t);
     if offset != NIL { call1(c, ps.get(7), "localtime", ps.get(3))?; }
     if zone != NIL { crate::builtins::time::mload_zone(c, ps.get(7), ps.get(4))?; }
-    let t = ps.get(7);
-    for (n, x) in ivar_list(c, str) { ivar_set_raw(c, t, n, x); }
-    Ok(t)
+    // the String (slot 8) and the Time (slot 7) are read again at each step: setting an ivar may collect
+    let mut i = 0;
+    while let Some(&(n, x)) = ivar_list(c, ps.get(8)).get(i) { ivar_set_raw(c, ps.get(7), n, x); i += 1; }
+    Ok(ps.get(7))
 }
 
 /// Defines Marshal and returns it (boot).
