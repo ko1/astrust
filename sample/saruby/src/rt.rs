@@ -1738,8 +1738,10 @@ pub fn srb_call_kw(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, k: usize, c
         // the literal block was made before the Hash and no frame shows it to the collector yet: its self / env /
         // class from the frame again
         if let Some(b) = c.block_ref(blk) {
-            b.self_.set(fp[0].get()); b.env.set(fp[1].get());
-            b.defined_class.set(c.frame().defined_class());
+            use crate::heap::MemberOps;
+            let w = crate::heap::Wb::no_holder();   // wb-audit: `lit`, a Block on this function's stack
+            b.self_.set_wb(w, fp[0].get()); b.env.set_wb(w, fp[1].get());
+            b.defined_class.set_wb(w, c.frame().defined_class());
         }
         call_cached(c, cc, mid, base, npos as u32 + 1, blk, flags | CF_KW)
     };
