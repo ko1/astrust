@@ -386,17 +386,20 @@ fn os_dump_all(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let since = if a[2] == NIL { None } else { Some(a[2].as_fix().max(0) as usize) };
     let roots: Vec<String> = crate::gc::exact_roots(c).into_iter().map(addr).collect();
     let r = format!("{{\"type\":\"ROOT\", \"root\":\"vm\", \"references\":[{}]}}\n", roots.join(", "));
-    emit(c, out, r.as_bytes())?;
-    // dumped first, written after: writing allocates, and the list must not see its own strings
-    let mut text = String::new();
-    for v in all_objects() {
-        if matches!(c.body_of(v), Body::Free(_)) || obj_flags(v) & (FL_WEAK_KEYS | FL_WEAK_VALS) != 0 { continue; }
-        if let Some(g) = since { if with_info(v, |i| i.generation).is_none_or(|x| x < g) { continue; } }
-        text.push_str(&dump_obj(c, v));
-        text.push('\n');
-    }
-    emit(c, out, text.as_bytes())?;
-    Ok(out)
+    // the output rooted: each write allocates
+    crate::args::rooted(c, out, |c, out| {
+        emit(c, out.get(), r.as_bytes())?;
+        // dumped first, written after: writing allocates, and the list must not see its own strings
+        let mut text = String::new();
+        for v in all_objects() {
+            if matches!(c.body_of(v), Body::Free(_)) || obj_flags(v) & (FL_WEAK_KEYS | FL_WEAK_VALS) != 0 { continue; }
+            if let Some(g) = since { if with_info(v, |i| i.generation).is_none_or(|x| x < g) { continue; } }
+            text.push_str(&dump_obj(c, v));
+            text.push('\n');
+        }
+        emit(c, out.get(), text.as_bytes())?;
+        Ok(out.get())
+    })
 }
 // ObjectSpace._dump_shapes(out, since): saruby has no shapes
 fn os_dump_shapes(_c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(a[0]) }

@@ -731,15 +731,21 @@ impl Loader<'_> {
                             let kn = class_path(c, class_of(v));
                             return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
                         }
-                        let sk = singleton_class(c, v);
-                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
+                        // the object parked: its singleton class and each extend allocate
+                        return crate::args::rooted(c, v, |c, vs| {
+                            let sk = singleton_class(c, vs.get());
+                            while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
+                            Ok(vs.get())
+                        });
                     } else {
                         c.ary_push(extmod, m);
                         let extmod = crate::gc::kept(es, extmod);
                         v = self.object0(c, true, None, extmod)?;
-                        while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, v, m2)?; }
+                        return crate::args::rooted(c, v, |c, vs| {
+                            while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, vs.get(), m2)?; }
+                            Ok(vs.get())
+                        });
                     }
-                    Ok(v)
                 })?;
                 self.leave(c, v, partial)?
             }
