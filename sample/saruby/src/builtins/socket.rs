@@ -20,7 +20,7 @@ use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::{cfa, cfa_pairs};
-use crate::args::{Arg, Rooted};
+use crate::args::{Arg, Args, Rooted};
 
 static C_BASIC: Global = Global::new();
 static C_SOCKET: Global = Global::new();
@@ -728,42 +728,46 @@ fn ai_s_unix(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let ai = unix_ai(c, a[0], st)?;
     addrinfo_new(c, ai)
 }
-fn ai_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if is_addrinfo(c, slf) { return type_err(c, "already initialized socket address"); }
-    check_argc(c, a, 1, 4)?;
-    let g = |i: usize| a.get(i).copied().unwrap_or(NIL);
-    let pf = if g(1) == NIL { AF_UNSPEC } else { family_arg(c, g(1))? };
-    let st = if g(2) == NIL { 0 } else { socktype_arg(c, g(2))? };
-    let pr = if g(3) == NIL { 0 } else { to_i32(c, g(3))? };
-    if let Some(ary) = check_array(c, a[0])? {
-        let fam = expect_str(c, c.ary_get(ary, 0))?;
-        let fb = c.str_bytes(fam).to_vec();
-        let af = match name_to_int(&G_FAMILY, &fb) { Some(x) => x, None => { let n = String::from_utf8_lossy(&fb).into_owned(); return socket_error(c, format!("unknown address family: {}", n)); } };
-        let ai = match af {
-            AF_INET | AF_INET6 => {
-                let svc = c.ary_get(ary, 1);
-                let service = Value::fix(to_i32(c, svc)? as i64);
-                let nodename = c.ary_get(ary, 2);
-                if nodename != NIL { expect_str(c, nodename)?; }
-                let numeric = expect_str(c, c.ary_get(ary, 3))?;
-                let flags = k("AI_NUMERICHOST") | k("AI_NUMERICSERV");
-                let res = call_getaddrinfo(c, numeric, service, Value::fix(if pf != 0 { pf } else { af } as i64), Value::fix(st as i64), Value::fix(pr as i64), Value::fix(flags as i64), true)?;
-                let same = is_string(nodename) && c.str_bytes(nodename) == c.str_bytes(numeric);
-                let iname = if same { NIL } else { make_inspectname(c, nodename, service, res.first())? };
-                let cn = canon(c, &res[0]);
-                Ai { sa: res[0].4.clone(), pfamily: if pf != 0 { pf } else { af }, socktype: st, protocol: pr, canonname: cn, inspectname: iname }
-            }
-            AF_UNIX => { let p = c.ary_get(ary, 1); let p = expect_str(c, p)?; let mut ai = unix_ai(c, p, SOCK_STREAM)?; ai.pfamily = AF_UNIX; ai }
-            _ => return socket_error(c, "unexpected address family"),
-        };
-        set_ai(c, slf, ai)?;
-    } else {
-        let s = expect_str(c, a[0])?;
-        let sa = c.str_bytes(s).to_vec();
-        set_ai(c, slf, ai_simple(sa, pf, st, pr))?;
-    }
-    Ok(slf)
-}
+// slots: 0 the [..] Array, 1 nodename, 2 numeric host, 3 inspectname, 4 canonname
+cfa!(ai_initialize, |c, a, _b| {
+    if is_addrinfo(c, a.recv().v(c)) { return type_err(c, "already initialized socket address"); }
+    a.check_argc(c, 1, 4)?;
+    let pf = match a.get(1) { Some(x) if x.v(c) != NIL => family_arg(c, x.v(c))?, _ => AF_UNSPEC };
+    let st = match a.get(2) { Some(x) if x.v(c) != NIL => socktype_arg(c, x.v(c))?, _ => 0 };
+    let pr = match a.get(3) { Some(x) if x.v(c) != NIL => to_i32(c, x.v(c))?, _ => 0 };
+    c.park(5, |c, q| {
+        if let Some(ary) = check_array(c, a.arg(0).v(c))? {
+            q.set(0, ary);
+            let fam = expect_str(c, c.ary_get(q.get(0), 0))?;
+            let fb = c.str_bytes(fam).to_vec();
+            let af = match name_to_int(&G_FAMILY, &fb) { Some(x) => x, None => { let n = String::from_utf8_lossy(&fb).into_owned(); return socket_error(c, format!("unknown address family: {}", n)); } };
+            let mut ai = match af {
+                AF_INET | AF_INET6 => {
+                    let service = Value::fix(to_i32(c, c.ary_get(q.get(0), 1))? as i64);
+                    q.set(1, c.ary_get(q.get(0), 2));
+                    if q.get(1) != NIL { expect_str(c, q.get(1))?; }
+                    let numeric = expect_str(c, c.ary_get(q.get(0), 3))?;
+                    q.set(2, numeric);
+                    let flags = k("AI_NUMERICHOST") | k("AI_NUMERICSERV");
+                    let res = call_getaddrinfo(c, q.get(2), service, Value::fix(if pf != 0 { pf } else { af } as i64), Value::fix(st as i64), Value::fix(pr as i64), Value::fix(flags as i64), true)?;
+                    let same = is_string(q.get(1)) && c.str_bytes(q.get(1)) == c.str_bytes(q.get(2));
+                    if !same { let n = make_inspectname(c, q.get(1), service, res.first())?; q.set(3, n); }
+                    let cn = canon(c, &res[0]); q.set(4, cn);
+                    Ai { sa: res[0].4.clone(), pfamily: if pf != 0 { pf } else { af }, socktype: st, protocol: pr, canonname: NIL, inspectname: NIL }
+                }
+                AF_UNIX => { let p = expect_str(c, c.ary_get(q.get(0), 1))?; let mut ai = unix_ai(c, p, SOCK_STREAM)?; ai.pfamily = AF_UNIX; ai }
+                _ => return socket_error(c, "unexpected address family"),
+            };
+            ai.canonname = q.get(4); ai.inspectname = q.get(3);
+            set_ai(c, a.recv().v(c), ai)?;
+        } else {
+            let s = expect_str(c, a.arg(0).v(c))?;
+            let sa = c.str_bytes(s).to_vec();
+            set_ai(c, a.recv().v(c), ai_simple(sa, pf, st, pr))?;
+        }
+        Ok(a.recv().v(c))
+    })
+});
 fn ai_int(c: &mut Ctx, slf: Value, f: fn(&Ai) -> i32) -> RV { let ai = get_ai(c, slf)?; Ok(Value::fix(f(&ai) as i64)) }
 cfa!(ai_afamily, |c, _a, _b| { ai_int(c, _a.recv().v(c), |a| afamily(&a.sa)) });
 cfa!(ai_pfamily, |c, _a, _b| { ai_int(c, _a.recv().v(c), |a| a.pfamily) });
@@ -1129,22 +1133,23 @@ fn send_all(c: &mut Ctx, s: Value, msg: &[u8], flags: i32, to: &[u8]) -> Result<
         return Ok(Err(e));
     }
 }
-fn bs_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 3)?;
-    let m0 = expect_str(c, a[0])?;
+fn bs_send_a(c: &mut Ctx, a: Args, _b: Blk) -> RV {
+    a.check_argc(c, 2, 3)?;
+    let m0 = expect_str(c, a.arg(0).v(c))?;
     // the message parked while the destination and the flags are converted
     let (to, flags, msg) = c.park(1, |c, q| -> Result<(Vec<u8>, i32, Vec<u8>), Esc> {
         q.set(0, m0);
-        let to = match a.get(2) { Some(&t) if t != NIL => sockaddr_arg(c, t)?.0, _ => vec![] };
-        sfd(c, s)?;
-        let flags = to_i32(c, a[1])?;
+        let to = match a.get(2) { Some(t) if t.v(c) != NIL => sockaddr_arg(c, t.v(c))?.0, _ => vec![] };
+        sfd(c, a.recv().v(c))?;
+        let flags = to_i32(c, a.arg(1).v(c))?;
         Ok((to, flags, c.str_bytes(q.get(0)).to_vec()))
     })?;
-    match send_all(c, s, &msg, flags, &to)? {
+    match send_all(c, a.recv().v(c), &msg, flags, &to)? {
         Ok(n) => Ok(Value::fix(n as i64)),
         Err(e) => Err(sys_fail(c, e, if to.is_empty() { "send(2)" } else { "sendto(2)" })),
     }
 }
+cfa!(bs_send, |c, a, b| { bs_send_a(c, a, b) });
 #[derive(Clone, Copy, PartialEq)]
 enum From { Recv, Ip, Unix, Socket }
 fn strbuf_len(c: &mut Ctx, v: Value) -> Result<usize, Esc> {
@@ -1158,62 +1163,71 @@ fn check_outbuf(c: &mut Ctx, v: Option<&Value>) -> Result<Option<Value>, Esc> {
         _ => Ok(None),
     }
 }
-fn recv_result(c: &mut Ctx, sock: Value, from: From, str: Value, sa: &[u8], alen: usize) -> RV {
+fn recv_result(c: &mut Ctx, sock: impl Rooted, from: From, str: Value, sa: &[u8], alen: usize) -> RV {
     match from {
         From::Recv => Ok(str),
-        From::Ip => ary_pair_with(c, str, |c| if alen != 0 && alen != SS_LEN { let nr = sock_norev(c, sock); ipaddr_ary(c, &sa[..alen], nr) } else { Ok(NIL) }),
+        From::Ip => ary_pair_with(c, str, |c| if alen != 0 && alen != SS_LEN { let nr = sock_norev(c, sock.v(c)); ipaddr_ary(c, &sa[..alen], nr) } else { Ok(NIL) }),
         From::Unix => ary_pair_with(c, str, |c| Ok(unixaddr(c, &sa[..alen]))),
-        From::Socket => ary_pair_with(c, str, |c| { let fd = sfd(c, sock)?; fd_socket_addrinfo(c, fd, &sa[..alen]) }),
+        From::Socket => ary_pair_with(c, str, |c| { let fd = sfd(c, sock.v(c))?; fd_socket_addrinfo(c, fd, &sa[..alen]) }),
     }
 }
 /// rsock_s_recvfrom.
-fn s_recvfrom(c: &mut Ctx, sock: Value, a: &[Value], from: From) -> RV {
-    check_argc(c, a, 1, 3)?;
-    let flags = match a.get(1) { Some(&f) if f != NIL => to_i32(c, f)?, _ => 0 };
-    let len = strbuf_len(c, a[0])?;
-    let out = check_outbuf(c, a.get(2))?;
-    let io = io::get_io(c, sock)?;
-    if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "recv for buffered IO"); }
-    let mut buf = vec![0u8; len];
-    let mut sa = [0u8; SS_LEN];
-    let (n, alen) = loop {
-        let fd = sfd(c, sock)?;
-        match sys::recvfrom(fd, &mut buf, flags, &mut sa) {
-            Ok(r) => break r,
-            Err(e) if e == sys::EAGAIN => wait(c, sock, sys::POLLIN, "recvfrom(2)")?,
-            Err(e) if e == sys::EINTR => {}
-            Err(e) => return Err(sys_fail(c, e, "recvfrom(2)")),
-        }
-    };
-    let fd = sfd(c, sock)?;
-    if n == 0 && !is_dgram(c, fd)? { return Ok(NIL); }
-    buf.truncate(n);
-    let str = io::into_outbuf(c, out, buf, ENC_BINARY)?;
-    recv_result(c, sock, from, str, &sa, alen.min(SS_LEN))
+fn s_recvfrom(c: &mut Ctx, a: Args, from: From) -> RV {
+    let sock = a.recv();
+    a.check_argc(c, 1, 3)?;
+    let flags = match a.get(1) { Some(f) if f.v(c) != NIL => to_i32(c, f.v(c))?, _ => 0 };
+    let len = strbuf_len(c, a.arg(0).v(c))?;
+    // the out buffer (to_str may have made it) parked across the waits
+    c.park(1, |c, q| {
+        if let Some(o) = check_outbuf(c, a.get(2).map(|x| x.v(c)).as_ref())? { q.set(0, o); }
+        let io = io::get_io(c, sock.v(c))?;
+        if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "recv for buffered IO"); }
+        let mut buf = vec![0u8; len];
+        let mut sa = [0u8; SS_LEN];
+        let (n, alen) = loop {
+            let fd = sfd(c, sock.v(c))?;
+            match sys::recvfrom(fd, &mut buf, flags, &mut sa) {
+                Ok(r) => break r,
+                Err(e) if e == sys::EAGAIN => wait_r(c, sock, sys::POLLIN, "recvfrom(2)")?,
+                Err(e) if e == sys::EINTR => {}
+                Err(e) => return Err(sys_fail(c, e, "recvfrom(2)")),
+            }
+        };
+        let fd = sfd(c, sock.v(c))?;
+        if n == 0 && !is_dgram(c, fd)? { return Ok(NIL); }
+        buf.truncate(n);
+        let out = if q.get(0) != NIL { Some(q.get(0)) } else { None };
+        let str = io::into_outbuf(c, out, buf, ENC_BINARY)?;
+        recv_result(c, sock, from, str, &sa, alen.min(SS_LEN))
+    })
 }
 /// rsock_s_recvfrom_nonblock.
-fn s_recvfrom_nonblock(c: &mut Ctx, sock: Value, a: &[Value], from: From) -> RV {
-    let flags = to_i32(c, a[1])? | k("MSG_DONTWAIT");
-    let len = strbuf_len(c, a[0])?;
-    let out = check_outbuf(c, Some(&a[2]))?;
-    let io = io::get_io(c, sock)?;
-    if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "recvfrom for buffered IO"); }
-    let fd = io.fd;
-    let mut buf = vec![0u8; len];
-    let mut sa = [0u8; SS_LEN];
-    let (n, alen) = match sys::recvfrom(fd, &mut buf, flags, &mut sa) {
-        Ok(r) => r,
-        Err(e) if e == sys::EAGAIN => { if a[3] == FALSE { return Ok(sym_value("wait_readable")); } return Err(rw_fail(c, true, e, "recvfrom(2) would block")); }
-        Err(e) => return Err(sys_fail(c, e, "recvfrom(2)")),
-    };
-    if n == 0 && !is_dgram(c, fd)? { return Ok(NIL); }
-    buf.truncate(n);
-    let str = io::into_outbuf(c, out, buf, ENC_BINARY)?;
-    if from == From::Ip && !(alen != 0 && alen != SS_LEN) { return Ok(ary2(c, str, NIL)); }
-    recv_result(c, sock, from, str, &sa, alen.min(SS_LEN))
+fn s_recvfrom_nonblock(c: &mut Ctx, a: Args, from: From) -> RV {
+    let sock = a.recv();
+    let flags = to_i32(c, a.arg(1).v(c))? | k("MSG_DONTWAIT");
+    let len = strbuf_len(c, a.arg(0).v(c))?;
+    c.park(1, |c, q| {
+        if let Some(o) = check_outbuf(c, Some(&a.arg(2).v(c)))? { q.set(0, o); }
+        let io = io::get_io(c, sock.v(c))?;
+        if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "recvfrom for buffered IO"); }
+        let fd = io.fd;
+        let mut buf = vec![0u8; len];
+        let mut sa = [0u8; SS_LEN];
+        let (n, alen) = match sys::recvfrom(fd, &mut buf, flags, &mut sa) {
+            Ok(r) => r,
+            Err(e) if e == sys::EAGAIN => { if a.arg(3).v(c) == FALSE { return Ok(sym_value("wait_readable")); } return Err(rw_fail(c, true, e, "recvfrom(2) would block")); }
+            Err(e) => return Err(sys_fail(c, e, "recvfrom(2)")),
+        };
+        if n == 0 && !is_dgram(c, fd)? { return Ok(NIL); }
+        buf.truncate(n);
+        let out = if q.get(0) != NIL { Some(q.get(0)) } else { None };
+        let str = io::into_outbuf(c, out, buf, ENC_BINARY)?;
+        if from == From::Ip && !(alen != 0 && alen != SS_LEN) { return Ok(ary2(c, str, NIL)); }
+        recv_result(c, sock, from, str, &sa, alen.min(SS_LEN))
+    })
 }
-cfa!(bs_recv, |c, a, _b| { s_recvfrom(c, a.recv().v(c), &a.vals(c), From::Recv) });
-cfa!(bs_recv_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a.recv().v(c), &a.vals(c), From::Recv) });
+cfa!(bs_recv, |c, a, _b| { s_recvfrom(c, a, From::Recv) });
+cfa!(bs_recv_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a, From::Recv) });
 fn bs_read_nonblock(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let len = num_to_long(c, a[0])?;
     if len < 0 { return arg_err(c, format!("negative length {} given", len)); }
@@ -1458,7 +1472,7 @@ fn ip_addr_common(c: &mut Ctx, s: Value, a: &[Value], peer: bool) -> RV {
 }
 cfa!(ip_addr, |c, a, _b| { ip_addr_common(c, a.recv().v(c), &a.vals(c), false) });
 cfa!(ip_peeraddr, |c, a, _b| { ip_addr_common(c, a.recv().v(c), &a.vals(c), true) });
-cfa!(ip_recvfrom, |c, a, _b| { s_recvfrom(c, a.recv().v(c), &a.vals(c), From::Ip) });
+cfa!(ip_recvfrom, |c, a, _b| { s_recvfrom(c, a, From::Ip) });
 cfa!(ip_s_getaddress, |c, a, _b| {
     let r = addrinfo_list(c, a.arg(0).v(c), NIL, AF_UNSPEC, SOCK_STREAM, 0)?;
     let sa = r[0].4.clone();
@@ -1608,7 +1622,7 @@ cfa!(udp_bind, |c, a, _b| {
     Err(fail_host_port(c, last, "bind(2)", a.arg(0).v(c), a.arg(1).v(c)))
 });
 cfa!(udp_send, |c, a, b| {
-    if a.len() == 2 || a.len() == 3 { return bs_send(c, a.recv().v(c), &a.vals(c), b); }
+    if a.len() == 2 || a.len() == 3 { return bs_send_a(c, a, b); }
     a.check_argc(c, 4, 4)?;
     let m0 = expect_str(c, a.arg(0).v(c))?;
     // the message parked while the flags and the address are converted
@@ -1624,7 +1638,7 @@ cfa!(udp_send, |c, a, b| {
     for r in &res { match send_all(c, a.recv().v(c), &msg, flags, &r.4)? { Ok(n) => return Ok(Value::fix(n as i64)), Err(e) => last = e } }
     Err(fail_host_port(c, last, "sendto(2)", a.arg(2).v(c), a.arg(3).v(c)))
 });
-cfa!(udp_recvfrom_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a.recv().v(c), &a.vals(c), From::Ip) });
+cfa!(udp_recvfrom_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a, From::Ip) });
 
 // UNIXSocket / UNIXServer
 fn unix_path_value(c: &mut Ctx, v: Value) -> Result<Vec<u8>, Esc> {
@@ -1673,7 +1687,7 @@ fn unix_addr_common(c: &mut Ctx, s: Value, peer: bool) -> RV {
 }
 cfa!(unix_addr, |c, _a, _b| { unix_addr_common(c, _a.recv().v(c), false) });
 cfa!(unix_peeraddr, |c, _a, _b| { unix_addr_common(c, _a.recv().v(c), true) });
-cfa!(unix_recvfrom, |c, a, _b| { s_recvfrom(c, a.recv().v(c), &a.vals(c), From::Unix) });
+cfa!(unix_recvfrom, |c, a, _b| { s_recvfrom(c, a, From::Unix) });
 cfa!(unix_send_io, |c, a, _b| {
     let v = a.arg(0);
     let fd = if io::is_io(c, v.v(c)) { io::get_io(c, v.v(c))?.fd } else if v.v(c).is_fixnum() { v.v(c).as_fix() as i32 } else { return type_err(c, "neither IO nor file descriptor"); };
@@ -1809,8 +1823,8 @@ cfa!(sock_sysaccept, |c, _a, _b| {
     let ai = fd_socket_addrinfo(c, fd, &sa)?;
     Ok(ary2(c, Value::fix(fd as i64), ai))
 });
-cfa!(sock_recvfrom, |c, a, _b| { s_recvfrom(c, a.recv().v(c), &a.vals(c), From::Socket) });
-cfa!(sock_recvfrom_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a.recv().v(c), &a.vals(c), From::Socket) });
+cfa!(sock_recvfrom, |c, a, _b| { s_recvfrom(c, a, From::Socket) });
+cfa!(sock_recvfrom_nonblock, |c, a, _b| { s_recvfrom_nonblock(c, a, From::Socket) });
 cfa!(sock_s_gethostname, |c, _a, _b| {
     match sys::nodename() { Ok(b) => Ok(bin(c, &b)), Err(e) => Err(sys_fail(c, e, "gethostname(3)")) }
 });
@@ -2387,7 +2401,7 @@ cfa!(resolution_error_code, |c, _a, _b| { Ok(ivar_get(c, _a.recv().v(c), intern(
 /// require "socket.so".
 pub fn init(c: &mut Ctx) {
     if C_SOCKET.get(c) != NIL { return; }
-    cfa_pairs!(tcp_initialize, ai_s_getaddrinfo, anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
+    cfa_pairs!(bs_send, ai_initialize, tcp_initialize, ai_s_getaddrinfo, anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
     let (c_obj, io_k, std_err) = (c.vm().c_object.get(), c.vm().c_io.get(), c.vm().c_standard_error.get());
     // core classes of CRuby 4.0 that saruby's IO does not define yet
     io::timeout_error_class(c);
