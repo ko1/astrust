@@ -650,23 +650,28 @@ fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
     }
 }
 
-fn k_throw(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 2)?;
-    let tag = args[0];
-    let val = if args.len() > 1 { args[1] } else { NIL };
+cfa!(k_throw, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let tag = a.arg(0).v(c);
     let th = crate::builtins::thread::current_thread(c);
     let found = CATCH_TAGS.with(|t| t.borrow().iter().any(|&x| x == (th, tag)));
     if !found {
-        let e = make_exception_rb(c, c.vm().c_uncaught_throw_error.get(), "uncaught throw %p");
-        ivar_set_raw(c, e, intern(b"tag"), tag);
-        ivar_set_raw(c, e, intern(b"value"), val);
-        return Err(raise_exc(c, e));
+        // tag, value and the exception parked: making the exception and setting its ivars allocate
+        let val = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
+        return c.park(3, |c, p| {
+            p.set(0, tag); p.set(1, val);
+            let e = make_exception_rb(c, c.vm().c_uncaught_throw_error.get(), "uncaught throw %p");
+            p.set(2, e);
+            ivar_set_raw(c, p.get(2), intern(b"tag"), p.get(0));
+            ivar_set_raw(c, p.get(2), intern(b"value"), p.get(1));
+            Err(raise_exc(c, p.get(2)))
+        });
     }
     c.esc = EscKind::Throw;
-    c.esc_val = val;
+    c.esc_val = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
     c.esc_tag_v = tag;
     Err(Esc)
-}
+});
 
 fn k_block_given(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
     // the cfunc frame's caller
@@ -1809,7 +1814,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_print, k_p, k_puts, k_eval, h_s_r2k_hash);
+    cfa_pairs!(k_print, k_p, k_puts, k_eval, h_s_r2k_hash, k_throw);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);
