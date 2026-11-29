@@ -253,11 +253,10 @@ fn r_less(c: &mut Ctx, a: Value, b: Value) -> Result<i64, Esc> {
 }
 /// range.c r_cover_p.
 fn cover_in(c: &mut Ctx, b: Value, e: Value, excl: bool, v: Value) -> Result<bool, Esc> {
-    if !b.is_heap() && !e.is_heap() && !v.is_heap() {
-        if b == NIL || r_less(c, b, v)? <= 0 {
-            if e == NIL || r_less(c, v, e)? <= -(excl as i64) { return Ok(true); }
-        }
-        return Ok(false);
+    // Fixnum / nil only: no call, so nothing to park
+    if (b == NIL || b.is_fixnum()) && (e == NIL || e.is_fixnum()) && v.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_CMP) {
+        let x = v.as_fix();
+        return Ok((b == NIL || b.as_fix() <= x) && (e == NIL || if excl { x < e.as_fix() } else { x <= e.as_fix() }));
     }
     c.park(3, |c, p| {
         p.set(0, b); p.set(1, e); p.set(2, v);
@@ -324,8 +323,11 @@ fn cover_range(c: &mut Ctx, slf: impl Rooted, val: impl Rooted) -> Result<bool, 
     let cmp_end = if ve != NIL && e != NIL {
         let r = funcall(c, e, s::cmp, &[ve], std::ptr::null())?;
         if r == NIL { return Ok(false); }
-        let (_, e, _, _, ve, _) = rd(c);
-        crate::builtins::array_methods::cmp_result(c, r, e, ve)?
+        c.park(1, |c, p| {
+            p.set(0, r);
+            let (_, e, _, _, ve, _) = rd(c);
+            crate::builtins::array_methods::cmp_result(c, p.get(0), e, ve)
+        })?
     } else { r_less(c, e, ve)? };
     if excl == vx { return Ok(cmp_end >= 0); }
     if excl { return Ok(cmp_end > 0); }
@@ -542,11 +544,13 @@ cfa!(r_sum, |c, a, blk| {
         let lo = b.as_fix() as i128; let hi = (if x { e.as_fix() - 1 } else { e.as_fix() }) as i128;
         if hi < lo { return Ok(init(c)); }
         let s2 = (lo + hi) * (hi - lo + 1) / 2;
-        let n = c.int_from_i128(s2);
-        let init = init(c);
-        // int_range_sum: rb_int_plus, no call of a redefined Integer#+
-        if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[n], Blk::NONE); }
-        return funcall(c, init, s::plus, &[n], std::ptr::null());
+        return c.park(1, |c, p| {
+            p.set(0, c.int_from_i128(s2));
+            let init = init(c);
+            // int_range_sum: rb_int_plus, no call of a redefined Integer#+
+            if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[p.get(0)], Blk::NONE); }
+            funcall(c, init, s::plus, &[p.get(0)], std::ptr::null())
+        });
     }
     if blk.is_null() && is_integer(b) && is_integer(e) {
         // int_range_sum with a bignum end: (hi - lo + 1) * (hi + lo) / 2
@@ -555,10 +559,12 @@ cfa!(r_sum, |c, a, blk| {
         if x { hi = hi.sub(&BigInt::from_i64(1)); }
         if hi.cmp(&lo) == std::cmp::Ordering::Less { return Ok(init(c)); }
         let s2 = hi.sub(&lo).add(&BigInt::from_i64(1)).mul(&hi.add(&lo)).divmod(&BigInt::from_i64(2)).0;
-        let n = c.big_to_value(s2);
-        let init = init(c);
-        if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[n], Blk::NONE); }
-        return funcall(c, init, s::plus, &[n], std::ptr::null());
+        return c.park(1, |c, p| {
+            p.set(0, c.big_to_value(s2));
+            let init = init(c);
+            if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[p.get(0)], Blk::NONE); }
+            funcall(c, init, s::plus, &[p.get(0)], std::ptr::null())
+        });
     }
     let arr = r_to_a(c, slf.v(c), &[], Blk::NONE)?;
     crate::builtins::array_methods::a_sum(c, arr, &a.vals(c), blk)
@@ -827,13 +833,14 @@ cfa!(r_to_set, |c, a, blk| {
 });
 /// Defines the methods of Range `k`; the entry of Range#each, for `vm.ids`.
 pub fn init(c: &mut Ctx, k: Value) -> *const MethodEntry {
+    let k = crate::args::Fixed::class(k);   // Range never moves
     cfa_pairs!(r_initialize, r_begin, r_end, r_excl, r_each, r_reverse_each, r_to_a, r_size, r_count, r_include, r_cover, r_eqq, r_eq, r_eql,
         r_hash, r_to_s, r_inspect, r_first, r_last, r_min, r_max, r_minmax, r_sum, r_step, r_pct, r_bsearch, r_overlap, r_to_set);
-    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
-    define_private_cfunc(c, k, "initialize", r_initialize, -1);
+    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k.v(c), n, f, a);
+    define_private_cfunc(c, k.v(c), "initialize", r_initialize, -1);
     d(c, "begin", r_begin, 0); d(c, "first", r_first, -1); d(c, "end", r_end, 0); d(c, "last", r_last, -1); d(c, "exclude_end?", r_excl, 0);
     d(c, "each", r_each, 0);
-    let each = search_method(c, k, s::each);
+    let each = search_method(c, k.v(c), s::each);
     d(c, "reverse_each", r_reverse_each, 0); d(c, "to_a", r_to_a, 0); d(c, "entries", r_to_a, 0); d(c, "size", r_size, 0); d(c, "count", r_count, -1);
     d(c, "include?", r_include, 1); d(c, "member?", r_include, 1); d(c, "cover?", r_cover, 1); d(c, "===", r_eqq, 1); d(c, "==", r_eq, 1); d(c, "eql?", r_eql, 1);
     d(c, "hash", r_hash, 0); d(c, "to_s", r_to_s, 0); d(c, "inspect", r_inspect, 0); d(c, "min", r_min, -1); d(c, "minmax", r_minmax, 0); d(c, "max", r_max, -1);

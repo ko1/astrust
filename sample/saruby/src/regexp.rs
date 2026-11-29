@@ -731,13 +731,15 @@ pub fn search_timed(c: &mut Ctx, re: Value, s: Value, start: usize) -> Result<Op
             if start > bytes.len() { return Ok(None); }
             engine_run(rx, bytes, start, e, deadline(r), false)
         }
-        p => {
+        p => c.park(2, |c, pk| {
+            // prep_raise may run Ruby code (a warning hook): re / s are read again from their slots
+            pk.set(0, re); pk.set(1, s);
             let e = prep_raise(c, p)?;
-            let (r, bytes) = (rregexp(c, re).unwrap(), c.str_bytes(s));
-            let Some(rx) = r.re.as_ref() else { return Ok(None) };
-            if start > bytes.len() { return Ok(None); }
-            engine_run(rx, bytes, start, e, deadline(r), false)
-        }
+            let (r, bytes) = (rregexp(c, pk.get(0)).unwrap(), c.str_bytes(pk.get(1)));
+            let Some(rx) = r.re.as_ref() else { return Ok(Ok(None)) };
+            if start > bytes.len() { return Ok(Ok(None)); }
+            Ok(engine_run(rx, bytes, start, e, deadline(r), false))
+        })?,
     };
     match r {
         Ok(g) => Ok(g),
@@ -750,12 +752,16 @@ pub fn search_timed(c: &mut Ctx, re: Value, s: Value, start: usize) -> Result<Op
 
 /// Search re in str from byte `start`; returns a MatchData or NIL, and sets $~.
 pub fn search(c: &mut Ctx, re: Value, s: Value, start: usize, set_last: bool) -> RV {
-    let groups = search_timed(c, re, s, start)?;
-    let Some(groups) = groups else { if set_last { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL) };
-    let m = match_new(c, re, s, groups);
-    if !set_last { return Ok(m); }
-    // the MatchData parked: storing $~ may allocate the frame's special-variable storage
-    crate::args::rooted(c, m, |c, m| { crate::builtins::svar::set_last_match(c, m.get()); Ok(m.get()) })
+    // slots: the Regexp, the subject (the search may raise through Ruby code)
+    c.park(2, |c, p| {
+        p.set(0, re); p.set(1, s);
+        let groups = search_timed(c, re, s, start)?;
+        let Some(groups) = groups else { if set_last { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL) };
+        let m = match_new(c, p.get(0), p.get(1), groups);
+        if !set_last { return Ok(m); }
+        // the MatchData parked: storing $~ may allocate the frame's special-variable storage
+        crate::args::rooted(c, m, |c, m| { crate::builtins::svar::set_last_match(c, m.get()); Ok(m.get()) })
+    })
 }
 
 /// Raw search without allocating: group spans (subject read as UTF-8 unless the pattern is fixed).

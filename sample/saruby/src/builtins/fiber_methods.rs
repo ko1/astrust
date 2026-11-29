@@ -46,9 +46,14 @@ fn f_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
     }
     if b.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
-    let p = block_to_proc(c, b)?;
-    let st = if st == UNDEF || st == TRUE { inherited_storage(c)? } else { validate(c, st)?; dup(c, st)? };
-    Ok(crate::fiber::new_user_fiber(c, slf, p, blocking, st))
+    // slots: the class, the Proc, the storage (st read from the keyword Hash is parked too)
+    c.park(3, |c, ps| {
+        ps.set(0, slf); ps.set(2, st);
+        ps.set(1, block_to_proc(c, b)?);
+        let st = if st == UNDEF || st == TRUE { inherited_storage(c)? } else { validate(c, ps.get(2))?; dup(c, ps.get(2))? };
+        ps.set(2, st);
+        Ok(crate::fiber::new_user_fiber(c, ps.get(0), ps.get(1), blocking, ps.get(2)))
+    })
 }
 
 fn f_s_aref(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
@@ -88,11 +93,15 @@ fn f_storage_set(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         let msg = format!("{}:{}: warning: Fiber#storage= is experimental and may be removed in the future!\n", frame_file(f), f.line());
         warn_str(c, &msg);
     }
-    same_fiber(c, slf)?;
-    validate(c, a[0])?;
-    let h = dup(c, a[0])?;
-    set_storage(c, slf, h);
-    Ok(a[0])
+    // slots: the fiber, the argument
+    c.park(2, |c, p| {
+        p.set(0, slf); p.set(1, a[0]);
+        same_fiber(c, p.get(0))?;
+        validate(c, p.get(1))?;
+        let h = dup(c, p.get(1))?;
+        set_storage(c, p.get(0), h);
+        Ok(p.get(1))
+    })
 }
 
 fn f_blocking_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(crate::fiber::is_blocking(c, slf))) }

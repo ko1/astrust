@@ -8,6 +8,7 @@ src/bignum.rs
 src/builtins/binding.rs
 src/builtins/blop.rs
 src/builtins/case_tables.rs
+src/builtins/cgi_escape.rs
 src/builtins/complex.rs
 src/builtins/coverage.rs
 src/builtins/crypt.rs
@@ -20,6 +21,8 @@ src/builtins/enum_native.rs
 src/builtins/env.rs
 src/builtins/error_highlight.rs
 src/builtins/etc.rs
+src/builtins/extras.rs
+src/builtins/fiber_methods.rs
 src/builtins/file.rs
 src/builtins/io_conv.rs
 src/builtins/json_fpconv.rs
@@ -31,7 +34,9 @@ src/builtins/prelude.rs
 src/builtins/proc.rs
 src/builtins/pty.rs
 src/builtins/random.rs
+src/builtins/range_methods.rs
 src/builtins/rational.rs
+src/builtins/regexp_methods.rs
 src/builtins/socket_consts.rs
 src/builtins/sprintf.rs
 src/builtins/stringio.rs
@@ -80,6 +85,7 @@ src/prism_ast.rs
 src/prism_generic.rs
 src/prism_opts.rs
 src/regex_engine.rs
+src/regexp.rs
 src/sbuf.rs
 src/slots.rs
 src/stack.rs
