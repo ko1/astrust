@@ -10,6 +10,7 @@ use crate::heap::no_legacy_hn::*;
 use crate::heap::no_legacy_str::*;
 use crate::builtins::kernel::*;
 use crate::builtins::thread::key_sym;
+use crate::args::Rooted;
 use crate::fiber::{current, storage, set_storage};
 use crate::hash::*;
 use crate::heap::is_frozen;
@@ -122,8 +123,8 @@ fn f_s_blocking(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
     r
 }
 
-/// Fiber.set_scheduler(s): the old one is closed first.
-fn f_s_set_scheduler(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { crate::builtins::thread::set_scheduler(c, a[0]) }
+// Fiber.set_scheduler(s): the old one is closed first.
+crate::cfa!(f_s_set_scheduler, |c, a, _b| crate::builtins::thread::set_scheduler(c, a.arg(0).v(c)));
 fn f_s_scheduler(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(crate::builtins::thread::thread_scheduler(c)) }
 fn f_s_current_scheduler(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(crate::builtins::thread::scheduler_current(c)) }
 /// Fiber.schedule(*args, &b): the scheduler's #fiber makes and starts the fiber (rb_fiber_s_schedule).
@@ -155,6 +156,7 @@ pub fn init(c: &mut Ctx) {
     define_singleton_cfunc(c, k, "[]=", f_s_aset, 2);
     define_singleton_cfunc(c, k, "blocking?", f_s_blocking_p, 0);
     define_singleton_cfunc(c, k, "blocking", f_s_blocking, 0);
+    crate::cfa_pairs!(f_s_set_scheduler);
     define_singleton_cfunc(c, k, "set_scheduler", f_s_set_scheduler, 1);
     define_singleton_cfunc(c, k, "scheduler", f_s_scheduler, 0);
     define_singleton_cfunc(c, k, "current_scheduler", f_s_current_scheduler, 0);

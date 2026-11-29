@@ -664,15 +664,15 @@ fn set_thread_scheduler(c: &mut Ctx, t: Value, s: Value) {
 }
 /// rb_fiber_scheduler_set: the old one is closed first (and dropped even if close raises).
 pub fn set_scheduler(c: &mut Ctx, s: Value) -> RV {
-    if s != NIL {
-        for m in ["block", "unblock", "kernel_sleep", "io_wait"] {
-            if !respond_to(c, s, intern(m.as_bytes()), false) { return arg_err(c, format!("Scheduler must implement #{}", m)); }
-        }
-        if !respond_to(c, s, intern(b"fiber_interrupt"), false) { gvar_warn(c, "Scheduler should implement #fiber_interrupt", false)?; }
-    }
-    // the new scheduler and the old one are parked; the current thread is read again from its root
+    // the new scheduler and the old one are parked (the checks may allocate); the current thread is read again from its root
     c.park(2, |c, q| {
         q.set(0, s);
+        if s != NIL {
+            for m in ["block", "unblock", "kernel_sleep", "io_wait"] {
+                if !respond_to(c, q.get(0), intern(m.as_bytes()), false) { return arg_err(c, format!("Scheduler must implement #{}", m)); }
+            }
+            if !respond_to(c, q.get(0), intern(b"fiber_interrupt"), false) { gvar_warn(c, "Scheduler should implement #fiber_interrupt", false)?; }
+        }
         let old = th(c, cur(c)).scheduler;
         q.set(1, old);
         if old != NIL {
