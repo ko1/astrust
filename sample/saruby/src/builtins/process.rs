@@ -686,16 +686,22 @@ fn k_backtick(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let mut out = vec![]; let mut buf = [0u8; 65536];
     let coop = crate::builtins::thread::active(c);
     // a non-blocking fiber waits for the pipe in its scheduler's io_wait (CRuby reads a popen IO)
-    let sch = crate::builtins::thread::scheduler_current(c);
-    let pio = if sch != NIL { crate::builtins::io::io_for_fd_noclose(c, p[0], true, false) } else { NIL };
-    loop {
-        if sch != NIL && !crate::builtins::io::fd_ready(p[0], sys::POLLIN) {
-            if let Err(e) = crate::builtins::thread::sched_io_wait(c, sch, pio, sys::POLLIN, NIL) { sys::close(p[0]); return Err(e); }
-        } else if coop { if let Err(e) = crate::builtins::thread::wait_readable(c, p[0]) { sys::close(p[0]); return Err(e); } }
-        match sys::read_fd(p[0], &mut buf) { Ok(0) | Err(_) => break, Ok(n) => out.extend_from_slice(&buf[..n]) }
-    }
+    let has_sch = crate::builtins::thread::scheduler_current(c) != NIL;
+    // the popen IO is parked and the scheduler read again at each use (each allocation and each wait may move them)
+    let rd = c.park(1, |c, q| {
+        if has_sch { q.set(0, crate::builtins::io::io_for_fd_noclose(c, p[0], true, false)); }
+        loop {
+            if has_sch && !crate::builtins::io::fd_ready(p[0], sys::POLLIN) {
+                let sch = crate::builtins::thread::scheduler_current(c);
+                if let Err(e) = crate::builtins::thread::sched_io_wait(c, sch, q.get(0), sys::POLLIN, NIL) { sys::close(p[0]); return Err(e); }
+            } else if coop { if let Err(e) = crate::builtins::thread::wait_readable(c, p[0]) { sys::close(p[0]); return Err(e); } }
+            match sys::read_fd(p[0], &mut buf) { Ok(0) | Err(_) => break, Ok(n) => out.extend_from_slice(&buf[..n]) }
+        }
+        Ok(())
+    });
+    rd?;
     // the scheduler may close the descriptor itself (io_close), as for the popen IO CRuby reads
-    let closed = sch != NIL && crate::builtins::thread::sched_hook(c, sch, "io_close", &[Value::fix(p[0] as i64)])?.is_some_and(|r| r.truthy());
+    let closed = has_sch && { let sch = crate::builtins::thread::scheduler_current(c); crate::builtins::thread::sched_hook(c, sch, "io_close", &[Value::fix(p[0] as i64)])?.is_some_and(|r| r.truthy()) };
     if !closed { sys::close(p[0]); }
     let (rp, st) = waitpid_q(c, pid, 0, true)?;
     // `` leaves no status when there was no child to wait for
