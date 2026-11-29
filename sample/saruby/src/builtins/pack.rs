@@ -615,7 +615,7 @@ fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
                 let v = if t == 0 { NIL } else {
                     let assoc = ivar_get(c, str.v(c), assoc_sym());
                     let o = associated_pointer(c, assoc, t)?;
-                    if len < c.str_len(o) { let n = c.str_from_vec_enc(c.str_bytes(o)[..len].to_vec(), crate::object::ENC_BINARY); let assoc = ivar_get(c, str.v(c), assoc_sym()); ivar_set_raw(c, n, assoc_sym(), assoc); n } else { o }
+                    if len < c.str_len(o) { let n = c.str_from_vec_enc(c.str_bytes(o)[..len].to_vec(), crate::object::ENC_BINARY); c.park(1, |c, p| { p.set(0, n); let assoc = ivar_get(c, str.v(c), assoc_sym()); ivar_set_raw(c, p.get(0), assoc_sym(), assoc); Ok(p.get(0)) })? } else { o }
                 };
                 push!(v);
             },
