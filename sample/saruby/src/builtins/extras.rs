@@ -8,6 +8,8 @@ use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::array::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::builtins::numeric_methods::num_to_long;
 use crate::builtins::object::to_sym_arg;
 use crate::builtins::sys;
@@ -17,29 +19,30 @@ use crate::value::*;
 use crate::vm::*;
 
 fn m_deprecate_constant(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+    let s = crate::args::Fixed::class(s);   // a Module never moves
     for &x in a {
         let n = to_sym_arg(c, x)?;
-        if !c.class(s).consts.contains_key(&n) {
-            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("constant {}::{} not defined", class_path(c, s), sym_str(n)), Value::sym(n), s)?;
+        if !c.class(s.v(c)).consts.contains_key(&n) {
+            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("constant {}::{} not defined", class_path(c, s.v(c)), sym_str(n)), Value::sym(n), s.v(c))?;
             return Err(raise_exc(c, e));
         }
-        if !c.class(s).is_deprecated(n) { c.class_mut(s).cx_mut().deprecated.push(n); }
+        if !c.class(s.v(c)).is_deprecated(n) { c.class_mut(s.v(c)).cx_mut().deprecated.push(n); }
         CONST_VIS.store(true, std::sync::atomic::Ordering::Relaxed);
         c.vm().const_serial.set(c.vm().const_serial.get() + 1);
     }
-    Ok(s)
+    Ok(s.v(c))
 }
-fn m_remove_cvar(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = to_sym_arg(c, a[0])?;
+cfa!(m_remove_cvar, |c, a, _b| {
+    let n = to_sym_arg(c, a.arg(0).v(c))?;
     if !sym_bytes(n).starts_with(b"@@") {
-        let e = make_name_error(c, c.vm().c_name_error.get(), &format!("wrong class variable name {}", sym_str(n)), a[0], s)?;
+        let e = make_name_error(c, c.vm().c_name_error.get(), &format!("wrong class variable name {}", sym_str(n)), a.arg(0).v(c), a.recv().v(c))?;
         return Err(raise_exc(c, e));
     }
-    match c.class_mut(s).cvars.remove(&n) {
+    match c.class_mut(a.recv().v(c)).cvars.remove(&n) {
         Some(v) => Ok(v),
-        None => { let e = make_name_error(c, c.vm().c_name_error.get(), &format!("class variable {} not defined for {}", sym_str(n), class_path(c, s)), Value::sym(n), s)?; Err(raise_exc(c, e)) }
+        None => { let e = make_name_error(c, c.vm().c_name_error.get(), &format!("class variable {} not defined for {}", sym_str(n), class_path(c, a.recv().v(c))), Value::sym(n), a.recv().v(c))?; Err(raise_exc(c, e)) }
     }
-}
+});
 fn m_undefined_instance_methods(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let names: Vec<Value> = c.class(s).mtbl.iter().filter(|(_, me)| matches!(c.me_ref(**me).map(|m| &m.kind), Some(MKind::Undef))).map(|(n, _)| Value::sym(*n)).collect();
     Ok(c.ary_from_vec(names))
@@ -50,6 +53,9 @@ fn sig_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     // esignal_init: a signal number takes a name too, a name alone
     if a.is_empty() || (!a[0].is_fixnum() && a.len() > 1) { return argc_err(c, a.len(), 1, 1); }
     if a.len() > 2 { return argc_err(c, a.len(), 1, 2); }
+    // slots: the exception, the message argument
+    c.park(2, |c, p| {
+    p.set(0, s); if let Some(&m) = a.get(1) { p.set(1, m); }
     let (no, name) = if a[0].is_fixnum() {
         let n = a[0].as_fix();
         let nm = match a.get(1) { Some(&m) => to_rstring(c, m)?, None => match crate::builtins::process::signame(n as i32) { Some(x) => format!("SIG{}", x), None => return arg_err(c, format!("invalid signal number ({})", n)) } };
@@ -59,16 +65,20 @@ fn sig_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         let n = crate::builtins::process::signo_arg(c, a[0])?;
         (n as i64, format!("SIG{}", crate::builtins::process::signame(n).unwrap_or("")))
     };
-    ivar_set_raw(c, s, intern(b"signo"), Value::fix(no));
-    let m = match a.get(1) { Some(&m) if a[0].is_fixnum() && is_string(m) => m, _ => c.str_new(name.as_bytes()) };
-    ivar_set_raw(c, s, crate::symbol::s::mesg, m);
+    ivar_set_raw(c, p.get(0), intern(b"signo"), Value::fix(no));
+    let m = match a.get(1) { Some(_) if a[0].is_fixnum() && is_string(p.get(1)) => p.get(1), _ => c.str_new(name.as_bytes()) };
+    ivar_set_raw(c, p.get(0), crate::symbol::s::mesg, m);
     Ok(NIL)
+    })
 }
 /// interrupt_init: SignalException#initialize(SIGINT, message = "Interrupt").
 fn interrupt_init(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
-    let m = match a.first() { Some(&m) => m, None => c.str_new_enc(b"Interrupt", crate::object::ENC_ASCII) };
-    sig_initialize(c, s, &[Value::fix(2), m], b)
+    c.park(1, |c, p| {
+        p.set(0, s);
+        let m = match a.first() { Some(&m) => m, None => c.str_new_enc(b"Interrupt", crate::object::ENC_ASCII) };
+        sig_initialize(c, p.get(0), &[Value::fix(2), m], b)
+    })
 }
 fn sig_signo(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, s, intern(b"signo"))) }
 use crate::builtins::math::{num_to_dbl, domain_err};
@@ -113,9 +123,11 @@ fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         b'b' => "blockdev?", b'c' => "chardev?", b'u' => "setuid?", b'g' => "setgid?", b'k' => "sticky?", b'o' => "owned?", b'O' => "owned?", b'G' => "grpowned?",
         b'M' => "mtime", b'A' => "atime", b'C' => "ctime", b'-' => "identical?",
         b'=' | b'<' | b'>' => {
-            let t1 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[1..2], std::ptr::null())?;
-            let t2 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[2..3], std::ptr::null())?;
-            return funcall(c, t1, intern(if cmd == b'=' { b"==" } else if cmd == b'<' { b"<" } else { b">" }), &[t2], std::ptr::null());
+            return c.park(1, |c, p| {
+                p.set(0, funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[1..2], std::ptr::null())?);
+                let t2 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[2..3], std::ptr::null())?;
+                funcall(c, p.get(0), intern(if cmd == b'=' { b"==" } else if cmd == b'<' { b"<" } else { b">" }), &[t2], std::ptr::null())
+            });
         }
         _ => return arg_err(c, format!("unknown command '{}'", cmd as char)),
     };
@@ -123,6 +135,9 @@ fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 fn io_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     // wait(events, timeout) or wait(timeout = nil, mode = :read)
+    // slots: the IO, the timeout
+    c.park(2, |c, p| {
+    p.set(0, s);
     let (fd, buffered) = { let io = crate::builtins::io::get_io(c, s)?; (io.fd, io.rpos < io.rbuf.len()) };
     // io.c io_wait: two non-Symbol arguments are (events, timeout); otherwise modes and at most one timeout
     let int_form = a.len() == 2 && !a[0].is_sym() && !a[1].is_sym();
@@ -144,28 +159,31 @@ fn io_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         }
         if events == 0 { events = 1; }
     }
-    if events & 1 != 0 && buffered { return Ok(if int_form { Value::fix(1) } else { s }); }
+    p.set(1, timeout);
+    if events & 1 != 0 && buffered { return Ok(if int_form { Value::fix(1) } else { p.get(0) }); }
     let dl = crate::builtins::io::wait_deadline(c, if timeout == NIL { None } else { Some(&timeout) })?;
     let ev = (if events & 1 != 0 { sys::POLLIN } else { 0 }) | (if events & 4 != 0 { sys::POLLOUT } else { 0 }) | (if events & 2 != 0 { 2 } else { 0 });
-    let Some(rev) = crate::builtins::io::wait_one(c, s, fd, ev, dl, timeout)? else { return Ok(NIL) };
-    crate::builtins::io::get_io(c, s)?;
-    if !int_form { return Ok(s); }
+    let Some(rev) = crate::builtins::io::wait_one(c, p.get(0), fd, ev, dl, p.get(1))? else { return Ok(NIL) };
+    crate::builtins::io::get_io(c, p.get(0))?;
+    if !int_form { return Ok(p.get(0)); }
     let mut r = 0;
     if rev & (sys::POLLIN | sys::POLLHUP) != 0 { r |= 1; }
     if rev & sys::POLLOUT != 0 { r |= 4; }
     Ok(Value::fix(r & events.max(1)))
+    })
 }
-fn io_each_codepoint(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, s, intern(b"each_codepoint"), a, NIL); }
+cfa!(io_each_codepoint, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_codepoint"), &a.vals(c), NIL); }
     loop {
-        let ch = funcall(c, s, intern(b"getc"), &[], std::ptr::null())?;
+        let ch = funcall(c, a.recv().v(c), intern(b"getc"), &[], std::ptr::null())?;
         if ch == NIL { break; }
         let cp = funcall(c, ch, intern(b"ord"), &[], std::ptr::null())?;
         yield1(c, blk, cp)?;
     }
-    Ok(s)
-}
+    Ok(a.recv().v(c))
+});
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(m_remove_cvar, io_each_codepoint);
     let vmr = c.vm();
     let md = vmr.c_module.get();
     define_cfunc(c, md, "deprecate_constant", m_deprecate_constant, -1);
