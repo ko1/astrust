@@ -161,8 +161,12 @@ fn deliver_interrupt(c: &mut Ctx, t: Value, blocking: bool) -> Result<(), Esc> {
     if c.ary_len(q) == 0 { th_mut(c, t).pending = NIL; }
     if e == kill_mark() { return Err(kill_exc(c)); }
     // the target makes its own with #exception (rb_threadptr_execute_interrupts)
-    let e = if respond_to(c, e, intern(b"exception"), true) { let x = funcall(c, e, intern(b"exception"), &[], std::ptr::null())?; if is_exception(c, x) { x } else { e } } else { e };
-    Err(raise_exc(c, e))
+    // e is off the queue now: parked while #exception runs
+    c.park(1, |c, p| {
+        p.set(0, e);
+        let x = if respond_to(c, p.get(0), intern(b"exception"), true) { let x = funcall(c, p.get(0), intern(b"exception"), &[], std::ptr::null())?; if is_exception(c, x) { x } else { p.get(0) } } else { p.get(0) };
+        Err(raise_exc(c, x))
+    })
 }
 fn check_interrupt(c: &mut Ctx, t: Value) -> Result<(), Esc> { check_interrupt_at(c, t, true) }
 /// Interrupts queued in all threads: lets a blocking IO call skip the queue test.
@@ -568,9 +572,10 @@ pub fn poll(c: &mut Ctx) -> Result<(), Esc> {
         if main { blop::pump(c, false); run_pass(c)?; } else { crate::fiber::thread_switch_out(c); }
         slice_start();
     }
-    let me = if crate::gc::PRECISE { cur(c) } else { me };   // feature precise: `me` may have moved while the others ran
     if main && crate::builtins::process::signals_pending() { crate::builtins::process::run_pending_signals(c)?; }
     crate::builtins::misc::run_finalizer_queue(c, crate::builtins::misc::FinAt::Here);
+    // the current thread read again: trap handlers and finalizers ran Ruby code
+    let me = cur(c);
     check_interrupt_at(c, me, false)
 }
 
@@ -930,7 +935,10 @@ fn thread_setup(c: &mut Ctx, t: Value, a: crate::args::Args<'_>, b: Blk) -> Resu
     c.park(4, |c, q| {
         q.set(2, t);
         q.set(0, block_to_proc(c, b)?);
-        q.set(1, crate::fiber::start_args(c, &a.vals(c)));
+        // fiber::start_args reads its slice after the allocation: built here from fresh reads
+        let sa = c.ary_new_from(&a.vals(c));
+        if a.kw(c).is_some() { crate::heap::obj_set_flags(sa, crate::object::FL_KWHASH); }
+        q.set(1, sa);
         // the new thread gets a copy of the creating fiber's storage (rb_fiber_inherit_storage)
         let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
         let start = c.ary_new_from(&[q.get(0), q.get(1), storage]);
@@ -1145,6 +1153,18 @@ cfa!(th_keys, |c, _a, _b| {
     let h = locals(c, _a.recv().v(c))?;
     let v: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).filter(|&k| k != recursive_key()).collect();
     Ok(c.ary_from_vec(v))
+});
+cfa!(th_fetch, |c, a, b| {
+    a.check_argc(c, 1, 2)?;
+    if !b.is_null() && a.len() == 2 { gvar_warn(c, "block supersedes default value argument", false)?; }
+    let k = key_sym(c, a.arg(0).v(c))?;
+    let h = locals(c, a.recv().v(c))?;
+    match hash_get_opt(c, h, k)? {
+        Some(v) => Ok(v),
+        None if !b.is_null() => yield1(c, b, a.arg(0).v(c)),
+        None if a.len() > 1 => Ok(a.arg(1).v(c)),
+        None => { let d = inspect_str(c, k)?; err(c, c.vm().c_key_error.get(), format!("key not found: {}", d)) }
+    }
 });
 cfa!(th_tv_get, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL)) });
 cfa!(th_tv_set, |c, a, _b| {
@@ -1377,6 +1397,7 @@ fn sleep_wait(c: &mut Ctx, token: &crate::slots::Slot, t: &crate::slots::Slot, d
     let key = if token.get() == NIL { None } else { Some(wkey(token.get())) };
     block_on_by(c, hook, ublocker.get(), |c| Ok((token.get() != NIL && c.ary_get(token.get(), 0).truthy()) || std::mem::take(&mut th_mut(c, cur(c)).wake)), key, deadline, true)
 }
+cfa!(mon_new_cond, |c, a, b| { let f = c.str_new(b"monitor"); crate::builtins::kernel::require_feature(c, f, false)?; funcall(c, a.recv().v(c), intern(b"new_cond"), &a.vals(c), b) });
 cfa!(mon_check_owner, |c, _a, _b| {
     if lk(c, _a.recv().v(c)).owner != cur_fiber(c) { return err(c, c.vm().c_thread_error.get(), "current fiber not owner"); }
     Ok(NIL)
@@ -1645,7 +1666,7 @@ pub fn init(c: &mut Ctx) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, th, n, f, a);
     define_private_cfunc(c, th, "initialize", th_initialize, -1);
     TH_INIT.store(lookup_method(c, th, crate::symbol::s::initialize) as usize, Relaxed);
-    crate::cfa_pairs!(mx_sleep, cv_wait, q_init, q_push, th_join, th_value, th_s_handle_interrupt, th_priority, th_set_priority, th_s_new, th_s_start, th_initialize, th_current, th_main, th_list, th_pass, th_stop, th_kill, th_s_kill, th_s_exit, th_raise, th_wakeup, th_run, th_alive, th_stop_p, th_status, th_inspect, th_aref, th_aset, th_key_p, th_keys, th_tv_get, th_tv_set, th_tv_p, th_tvs, th_name, th_set_name, th_report, th_set_report, th_abort, th_set_abort, th_group, tg_list, tg_add, mx_lock, mx_unlock, mx_try_lock, mx_locked, mx_owned, mx_sync, mon_sync, mon_check_owner, mon_wait_for_cond, cv_signal, cv_broadcast, sq_init, q_pop, q_size, q_empty, q_clear, q_close, q_closed, q_num_waiting, q_freeze, sq_max, sq_set_max, cant_dump);
+    crate::cfa_pairs!(th_fetch, mon_new_cond, mx_sleep, cv_wait, q_init, q_push, th_join, th_value, th_s_handle_interrupt, th_priority, th_set_priority, th_s_new, th_s_start, th_initialize, th_current, th_main, th_list, th_pass, th_stop, th_kill, th_s_kill, th_s_exit, th_raise, th_wakeup, th_run, th_alive, th_stop_p, th_status, th_inspect, th_aref, th_aset, th_key_p, th_keys, th_tv_get, th_tv_set, th_tv_p, th_tvs, th_name, th_set_name, th_report, th_set_report, th_abort, th_set_abort, th_group, tg_list, tg_add, mx_lock, mx_unlock, mx_try_lock, mx_locked, mx_owned, mx_sync, mon_sync, mon_check_owner, mon_wait_for_cond, cv_signal, cv_broadcast, sq_init, q_pop, q_size, q_empty, q_clear, q_close, q_closed, q_num_waiting, q_freeze, sq_max, sq_set_max, cant_dump);
     d(c, "join", th_join, -1); d(c, "value", th_value, 0); d(c, "[]", th_aref, 1); d(c, "[]=", th_aset, 2); d(c, "key?", th_key_p, 1); d(c, "keys", th_keys, 0);
     d(c, "thread_variable_get", th_tv_get, 1); d(c, "thread_variable_set", th_tv_set, 2); d(c, "thread_variable?", th_tv_p, 1); d(c, "thread_variables", th_tvs, 0);
     d(c, "alive?", th_alive, 0); d(c, "stop?", th_stop_p, 0); d(c, "status", th_status, 0); d(c, "to_s", th_inspect, 0); crate::builtins::object::alias_builtin(c, th, "inspect", "to_s");
@@ -1657,7 +1678,7 @@ pub fn init(c: &mut Ctx) {
     // as under CRuby's M:N scheduler: only the running thread is on a native thread
     d(c, "native_thread_id", |c, s, _a, _b| { thr(c, s)?; Ok(if s == cur(c) { Value::fix(crate::builtins::sys::getpid() as i64) } else { NIL }) }, 0);
     d(c, "pending_interrupt?", |c, s, a, _b| { thr(c, s)?; pending_interrupt_p(c, s, a) }, -1);
-    d(c, "fetch", |c, s, a, b| { check_argc(c, a, 1, 2)?; if !b.is_null() && a.len() == 2 { gvar_warn(c, "block supersedes default value argument", false)?; } let k = key_sym(c, a[0])?; let h = locals(c, s)?; match hash_get_opt(c, h, k)? { Some(v) => Ok(v), None if !b.is_null() => yield1(c, b, a[0]), None if a.len() > 1 => Ok(a[1]), None => { let d = inspect_str(c, k)?; err(c, c.vm().c_key_error.get(), format!("key not found: {}", d)) } } }, -1);
+    d(c, "fetch", th_fetch, -1);
     for n in ["Mutex", "Queue", "SizedQueue", "ConditionVariable"] { crate::builtins::prelude::lazy_const(c, th, n, "saruby/sync"); crate::builtins::prelude::lazy_const(c, ob, n, "saruby/sync"); }
     crate::builtins::prelude::lazy_const(c, ob, "Monitor", "saruby/sync");
     crate::builtins::prelude::lazy_const(c, ob, "ThreadGroup", "saruby/sync");
@@ -1719,7 +1740,7 @@ pub fn init_sync(c: &mut Ctx) {
     }
     define_cfunc(c, mx, "lock", mx_lock, 0); define_cfunc(c, mx, "unlock", mx_unlock, 0); define_cfunc(c, mx, "try_lock", mx_try_lock, 0); define_cfunc(c, mx, "sleep", mx_sleep, -1);
     define_cfunc(c, mon, "enter", mx_lock, 0); define_cfunc(c, mon, "exit", mx_unlock, 0); define_cfunc(c, mon, "try_enter", mx_try_lock, 0);
-    define_cfunc(c, mon, "new_cond", |c, s, a, b| { let f = c.str_new(b"monitor"); crate::builtins::kernel::require_feature(c, f, false)?; funcall(c, s, intern(b"new_cond"), a, b) }, 0);
+    define_cfunc(c, mon, "new_cond", mon_new_cond, 0);
     define_cfunc(c, mon, "mon_synchronize", mon_sync, 0); define_cfunc(c, mon, "mon_check_owner", mon_check_owner, 0); define_cfunc(c, mon, "wait_for_cond", mon_wait_for_cond, 2);
     // Queue / SizedQueue / ConditionVariable
     let q = define_class_under(c, th, "Queue", ob);
