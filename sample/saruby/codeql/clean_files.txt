@@ -20,6 +20,7 @@ src/builtins/enum_native.rs
 src/builtins/env.rs
 src/builtins/error_highlight.rs
 src/builtins/etc.rs
+src/builtins/file.rs
 src/builtins/io_conv.rs
 src/builtins/json_fpconv.rs
 src/builtins/math.rs

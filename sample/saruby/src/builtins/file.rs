@@ -298,9 +298,12 @@ cfa!(f_s_mkfifo, |c, a, _b| {
 });
 fn timespec_arg(c: &mut Ctx, v: Value) -> Result<sys::Timespec, Esc> {
     if v == NIL { return Ok(sys::Timespec { sec: 0, nsec: (1 << 30) - 1 }); } // UTIME_NOW
-    if let Some((s, ns)) = crate::builtins::time::time_to_ns(c, v) { return Ok(sys::Timespec { sec: s, nsec: ns }); }
-    let f = crate::builtins::numeric_methods::to_f(c, v)?;
-    Ok(sys::Timespec { sec: f.floor() as i64, nsec: ((f - f.floor()) * 1e9) as i64 })
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some((s, ns)) = crate::builtins::time::time_to_ns(c, p.get(0)) { return Ok(sys::Timespec { sec: s, nsec: ns }); }
+        let f = crate::builtins::numeric_methods::to_f(c, p.get(0))?;
+        Ok(sys::Timespec { sec: f.floor() as i64, nsec: ((f - f.floor()) * 1e9) as i64 })
+    })
 }
 fn utime_impl(c: &mut Ctx, a: crate::args::Args<'_>, nofollow: bool) -> RV {
     if a.len() < 2 { return argc_err(c, a.len(), 2, -1); }
@@ -1191,7 +1194,7 @@ cfa!(d_initialize, |c, a, _b| {
         q.set(v0);
         let penc = if is_string(pos.arg(0).v(c)) { c.str_enc(pos.arg(0).v(c)) } else { crate::builtins::encoding::default_external() };
         let ps = c.str_new_enc(p.as_bytes(), penc);
-        dir_setup(c, a.recv().v(c), ps, crate::gc::kept(q, v0), NIL);
+        dir_setup(c, a.recv().v(c), ps, q.get(), NIL);
         Ok(NIL)
     })
 });
@@ -1208,7 +1211,7 @@ cfa!(d_s_for_fd, |c, a, _b| {
         let v0 = strs(c, l, crate::builtins::encoding::default_external());
         q.set(v0);
         let d = new_object(c, a.recv().v(c));
-        dir_setup(c, d, NIL, crate::gc::kept(q, v0), Value::fix(fd as i64));
+        dir_setup(c, d, NIL, q.get(), Value::fix(fd as i64));
         Ok(d)
     })
 });
@@ -1254,9 +1257,9 @@ cfa!(d_children, |c, _a, _b| {
         q.set(v0);
         let mut i = 0;
         // the entries Array is re-read from the Dir at each use: the dups collect
-        while i < c.ary_len(d_ents(c, _a.recv().v(c))) { let x = c.ary_get(d_ents(c, _a.recv().v(c)), i); i += 1; if c.str_bytes(x) != b"." && c.str_bytes(x) != b".." { let d = c.str_dup(x); c.ary_push(crate::gc::kept(q, v0), d); } }
+        while i < c.ary_len(d_ents(c, _a.recv().v(c))) { let x = c.ary_get(d_ents(c, _a.recv().v(c)), i); i += 1; if c.str_bytes(x) != b"." && c.str_bytes(x) != b".." { let d = c.str_dup(x); c.ary_push(q.get(), d); } }
         ivar_set_raw(c, _a.recv().v(c), iv("@pos"), Value::fix(c.ary_len(d_ents(c, _a.recv().v(c))) as i64));
-        Ok(crate::gc::kept(q, v0))
+        Ok(q.get())
     })
 });
 cfa!(d_each_child, |c, a, blk| {
