@@ -14,9 +14,9 @@ pub fn num_to_dbl(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     if !v.is_heap() || !is_kind_of(c, v, c.vm().c_numeric.get()) {
         return type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)));
     }
+    let cls = class_name_for_err(c, v);
     let r = funcall(c, v, crate::symbol::s::to_f, &[], std::ptr::null())?;
     if let Some(f) = c.num_to_f64(r).filter(|_| crate::object::is_float(r)) { return Ok(f); }
-    let cls = class_name_for_err(c, v);
     type_err(c, format!("can't convert {} into Float ({}#to_f gives {})", cls, cls, class_name_for_err(c, r)))
 }
 pub fn domain_err<T>(c: &mut Ctx, nm: &str) -> Result<T, Esc> { err(c, c.vm().c_math_domain_error.get(), format!("Numerical argument is out of domain - {}", nm)) }
@@ -108,14 +108,14 @@ fn m_frexp(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 
 /// Defines the functions and constants of Math `m`.
-pub fn init(c: &mut Ctx, m: Value) {
-    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_module_function(c, m, n, f, a);
+pub fn init(c: &mut Ctx, m: impl crate::args::Rooted) {
+    let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_module_function(c, m.v(c), n, f, a);
     d(c, "sin", m_sin, 1); d(c, "cos", m_cos, 1); d(c, "tan", m_tan, 1); d(c, "asin", m_asin, 1); d(c, "acos", m_acos, 1); d(c, "atan", m_atan, 1);
     d(c, "exp", m_exp, 1); d(c, "sqrt", m_sqrt, 1); d(c, "cbrt", m_cbrt, 1); d(c, "sinh", m_sinh, 1); d(c, "cosh", m_cosh, 1); d(c, "tanh", m_tanh, 1);
     d(c, "asinh", m_asinh, 1); d(c, "acosh", m_acosh, 1); d(c, "atanh", m_atanh, 1); d(c, "log2", m_log2, 1); d(c, "log10", m_log10, 1); d(c, "log", m_log, -1);
     d(c, "atan2", m_atan2, 2); d(c, "hypot", m_hypot, 2); d(c, "ldexp", m_ldexp, 2); d(c, "frexp", m_frexp, 1); d(c, "log1p", m_log1p, 1);
     // both are flonums: nothing is allocated
     for (nm, v) in [("PI", std::f64::consts::PI), ("E", std::f64::consts::E)] {
-        const_set(c, m, crate::symbol::intern(nm.as_bytes()), Value::flonum(v).expect("a flonum"));
+        const_set(c, m.v(c), crate::symbol::intern(nm.as_bytes()), Value::flonum(v).expect("a flonum"));
     }
 }
