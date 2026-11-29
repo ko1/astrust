@@ -442,17 +442,26 @@ fn econv_args(c: &mut Ctx, a: &[Value]) -> Result<(String, String, Option<u8>, O
     let kw = kw_arg(c, a);
     let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
     if pos.len() < 2 || pos.len() > 3 { return argc_err(c, pos.len(), 2, 3); }
-    let (ecflags, o) = if pos.len() == 3 && pos[2] != NIL {
-        if kw.is_some() { return argc_err(c, pos.len() + 1, 2, 3); }
-        let f = to_int_val(c, pos[2])?;
-        (f as u32, Opts::default())
-    } else if let Some(h) = kw { prepare_options(c, h, 0)? } else { (0, Opts::default()) };
-    let one = |c: &mut Ctx, v: Value| -> Result<(String, Option<u8>), Esc> {
-        match to_encoding_index(c, v) { Some(e) => Ok((en::enc_name(e).to_string(), Some(e))), None => { let s = expect_str(c, v)?; Ok((String::from_utf8_lossy(c.str_bytes(s)).into_owned(), None)) } }
-    };
-    let (sn, se) = one(c, pos[0])?;
-    let (dn, de) = one(c, pos[1])?;
-    Ok((sn, dn, se, de, ecflags, o))
+    // the two encodings parked (q0 / q1), and the options' Values (q2 / q3): the flags' #to_int, the options and
+    // each #to_str run Ruby code
+    let (p0, p1, p2) = (pos[0], pos[1], pos.get(2).copied());
+    c.park(4, |c, q| {
+        q.set(0, p0); q.set(1, p1);
+        let (ecflags, o) = if let Some(f) = p2.filter(|&f| f != NIL) {
+            if kw.is_some() { return argc_err(c, pos.len() + 1, 2, 3); }
+            let f = to_int_val(c, f)?;
+            (f as u32, Opts::default())
+        } else if let Some(h) = kw { prepare_options(c, h, 0)? } else { (0, Opts::default()) };
+        let (has_r, has_f) = (o.replace.is_some(), o.fallback.is_some());
+        q.set(2, o.replace.unwrap_or(NIL)); q.set(3, o.fallback.unwrap_or(NIL));
+        let one = |c: &mut Ctx, v: Value| -> Result<(String, Option<u8>), Esc> {
+            match to_encoding_index(c, v) { Some(e) => Ok((en::enc_name(e).to_string(), Some(e))), None => { let s = expect_str(c, v)?; Ok((String::from_utf8_lossy(c.str_bytes(s)).into_owned(), None)) } }
+        };
+        let (sn, se) = one(c, q.get(0))?;
+        let (dn, de) = one(c, q.get(1))?;
+        let o = Opts { replace: has_r.then(|| q.get(2)), fallback: has_f.then(|| q.get(3)) };
+        Ok((sn, dn, se, de, ecflags, o))
+    })
 }
 fn to_int_val(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     let i = if v.is_fixnum() { v } else { funcall(c, v, intern(b"to_int"), &[], std::ptr::null())? };
@@ -460,51 +469,56 @@ fn to_int_val(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     Ok(i.as_fix())
 }
 
+// parked: q0 self, q1 the convpath Array (each element's conversion runs Ruby code)
 fn ec_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if c.data::<REconv>(slf).is_some_and(|r| r.ec.is_some()) { return type_err(c, "already initialized"); }
-    let convpath = if a.len() == 1 { crate::array::check_array(c, a[0])? } else { None };
-    let (ec, senc, denc) = if let Some(cp) = convpath {
-        let mut ec = Econv::empty();
-        let (mut senc, mut denc) = (None, None);
-        let mut sname = String::new();
-        let mut dname = String::new();
-        let mut first = true;
-        let n = c.ary(cp).len();
-        for i in 0..n {
-            let elt = c.ary(cp).get(i).copied().unwrap_or(NIL);
-            let (sn, dn, se, de) = if let Some(pair) = crate::array::check_array(c, elt)? {
-                if c.ary(pair).len() != 2 { return arg_err(c, "not a 2-element array in convpath"); }
-                let (p0, p1) = (c.ary(pair)[0], c.ary(pair)[1]);
-                let (sn, se) = enc_arg(c, p0)?;
-                let (dn, de) = enc_arg(c, p1)?;
-                (sn, dn, se, de)
-            } else {
-                let s = expect_str(c, elt)?;
-                (String::new(), String::from_utf8_lossy(c.str_bytes(s)).into_owned(), None, None)
-            };
-            if sn.is_empty() {
-                let n = ec.elems.len();
-                if !ec.add_converter("", &dn, n) { return arg_err(c, format!("decoration failed: {}", dn)); }
-            } else {
-                let j = ec.elems.len();
-                let path = ev::search_path(&sn, &dn);
-                let ok = match path { Some(p) => p.iter().all(|tr| { let n = ec.elems.len(); ec.add_converter(tr.src, tr.dst, n) }), None => false };
-                if !ok { return arg_err(c, format!("adding conversion failed: {} to {}", sn, dn)); }
-                if first { first = false; senc = se; sname = ec.elems[j].tc.tr.src.to_string(); }
-                denc = de;
-                dname = ec.elems[ec.elems.len() - 1].tc.tr.dst.to_string();
+    c.park(2, |c, q| {
+        q.set(0, slf);
+        if c.data::<REconv>(q.get(0)).is_some_and(|r| r.ec.is_some()) { return type_err(c, "already initialized"); }
+        let convpath = if a.len() == 1 { crate::array::check_array(c, a[0])? } else { None };
+        let (ec, senc, denc) = if let Some(cp) = convpath {
+            q.set(1, cp);
+            let mut ec = Econv::empty();
+            let (mut senc, mut denc) = (None, None);
+            let mut sname = String::new();
+            let mut dname = String::new();
+            let mut first = true;
+            let n = c.ary(q.get(1)).len();
+            for i in 0..n {
+                let elt = c.ary(q.get(1)).get(i).copied().unwrap_or(NIL);
+                let (sn, dn, se, de) = if let Some(pair) = crate::array::check_array(c, elt)? {
+                    if c.ary(pair).len() != 2 { return arg_err(c, "not a 2-element array in convpath"); }
+                    let (p0, p1) = (c.ary(pair)[0], c.ary(pair)[1]);
+                    let (sn, se) = enc_arg(c, p0)?;
+                    let (dn, de) = enc_arg(c, p1)?;
+                    (sn, dn, se, de)
+                } else {
+                    let s = expect_str(c, elt)?;
+                    (String::new(), String::from_utf8_lossy(c.str_bytes(s)).into_owned(), None, None)
+                };
+                if sn.is_empty() {
+                    let n = ec.elems.len();
+                    if !ec.add_converter("", &dn, n) { return arg_err(c, format!("decoration failed: {}", dn)); }
+                } else {
+                    let j = ec.elems.len();
+                    let path = ev::search_path(&sn, &dn);
+                    let ok = match path { Some(p) => p.iter().all(|tr| { let n = ec.elems.len(); ec.add_converter(tr.src, tr.dst, n) }), None => false };
+                    if !ok { return arg_err(c, format!("adding conversion failed: {} to {}", sn, dn)); }
+                    if first { first = false; senc = se; sname = ec.elems[j].tc.tr.src.to_string(); }
+                    denc = de;
+                    dname = ec.elems[ec.elems.len() - 1].tc.tr.dst.to_string();
+                }
             }
-        }
-        if first { senc = None; denc = None; }
-        ec.sname = sname; ec.dname = dname;
-        (ec, senc, denc)
-    } else {
-        let (sn, dn, se, de, f, o) = econv_args(c, a)?;
-        match open_opts(c, &sn, &dn, f, &o) { Some(ec) => (ec, se, de), None => return Err(open_exc(c, &sn, &dn, f)) }
-    };
-    let (senc, denc) = if ec.sname.is_empty() && ec.dname.is_empty() { (senc, denc) } else { (senc.or(enc_id(&ec.sname)), denc.or(enc_id(&ec.dname))) };
-    *c.data_mut::<REconv>(slf).unwrap() = REconv { ec: Some(ec), senc, denc };
-    Ok(slf)
+            if first { senc = None; denc = None; }
+            ec.sname = sname; ec.dname = dname;
+            (ec, senc, denc)
+        } else {
+            let (sn, dn, se, de, f, o) = econv_args(c, a)?;
+            match open_opts(c, &sn, &dn, f, &o) { Some(ec) => (ec, se, de), None => return Err(open_exc(c, &sn, &dn, f)) }
+        };
+        let (senc, denc) = if ec.sname.is_empty() && ec.dname.is_empty() { (senc, denc) } else { (senc.or(enc_id(&ec.sname)), denc.or(enc_id(&ec.dname))) };
+        *c.data_mut::<REconv>(q.get(0)).unwrap() = REconv { ec: Some(ec), senc, denc };
+        Ok(q.get(0))
+    })
 }
 
 fn ec_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
@@ -517,12 +531,15 @@ fn ec_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn ec_convpath(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let items: Vec<(&'static str, &'static str)> = ec_of(c, slf)?.elems.iter().map(|e| (e.tc.tr.src, e.tc.tr.dst)).collect();
-    let out = c.ary_new();
-    for (s, d) in items {
-        let v = if s.is_empty() { c.str_new_enc(d.as_bytes(), ENC_BINARY) } else { let (a, b) = (encobj(c, s), encobj(c, d)); c.ary_from_vec(vec![a, b]) };
-        c.ary_push(out, v);
-    }
-    Ok(out)
+    // the result parked while each entry is made
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new());
+        for (s, d) in items {
+            let v = if s.is_empty() { c.str_new_enc(d.as_bytes(), ENC_BINARY) } else { let (a, b) = (encobj(c, s), encobj(c, d)); c.ary_from_vec(vec![a, b]) };
+            c.ary_push(q.get(0), v);
+        }
+        Ok(q.get(0))
+    })
 }
 fn ec_source_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let e = ecm(c, slf)?.senc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) }
 fn ec_destination_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let e = ecm(c, slf)?.denc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) }

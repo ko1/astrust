@@ -397,7 +397,7 @@ cfa!(m_extend_object, |c, a, _b| {
     let k = singleton_class(c, a.arg(0).v(c));
     if k == NIL { return type_err(c, "can't define singleton"); }
     include_module_c(c, k, a.recv().v(c));
-    c.class_mut(a.recv().v(c)).extended_by.push(a.arg(0).raw());
+    crate::gc::live(a.arg(0).raw(), "a module's extended_by"); c.class_mut(a.recv().v(c)).extended_by.push(a.arg(0).raw());
     Ok(a.arg(0).v(c))
 });
 fn k_display(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {

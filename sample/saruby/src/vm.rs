@@ -2142,14 +2142,16 @@ pub fn raise_stack_overflow(c: &mut Ctx) -> Esc {
     c.sp_reset(m);
     Esc
 }
-// not even 2 slots left: rooted by the machine-stack scan only
+// not even 2 slots left: the message and the backtrace Array wait in the context's esc_tag_v / esc_val (roots the
+// collector visits; nothing is pending while a raise is being made) until the exception holds them
 #[cold]
 fn raise_stack_overflow_unrooted(c: &mut Ctx) -> Esc {
+    c.esc_tag_v = c.str_new(b"stack level too deep");
+    c.esc_val = c.ary_new();
     let e = new_object(c, vm().c_system_stack_error.get());
-    let msg = c.str_new(b"stack level too deep");
-    ivar_set_raw(c, e, s::mesg, msg);
-    let bt = c.ary_new();
-    ivar_set_raw(c, e, s::bt, bt);
+    ivar_set_raw(c, e, s::mesg, c.esc_tag_v);
+    ivar_set_raw(c, e, s::bt, c.esc_val);
+    c.esc_tag_v = NIL;
     c.esc = EscKind::Raise;
     c.esc_val = e;
     Esc

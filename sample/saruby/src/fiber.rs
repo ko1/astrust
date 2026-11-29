@@ -500,8 +500,8 @@ fn f_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     if !d.started { fdm(c, slf).done = true; return Ok(slf); }
     let kill = KILL.get(c);
     if slf == CUR.get(c) { return received(c, (kill, true)); }
-    raise_in(c, slf, kill)?;
-    Ok(slf)
+    // the fiber parked: its ensure clauses run (and allocate) before it is returned
+    crate::args::rooted(c, slf, |c, s| { raise_in(c, s.get(), kill)?; Ok(s.get()) })
 }
 
 // ---- Enumerator#next / #peek ----------------------------------------------------------------

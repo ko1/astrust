@@ -121,15 +121,17 @@ fn find_timezone(c: &mut Ctx, t: Value, zone: Value) -> RV {
     Ok(crate::string::check_funcall_args(c, k, intern(b"find_timezone"), &[zone])?.unwrap_or(NIL))
 }
 /// the system zone's offset, dst and name cached in a LOCAL time
-fn cache_local(c: &mut Ctx, t: Value) {
+/// The Time read again from its slot is returned (the zone name's allocation moves it).
+fn cache_local(c: &mut Ctx, t: Value) -> Value {
     let r = rt(c, t);
-    if r.mode != LOCAL || r.off != NIL { return; }
+    if r.mode != LOCAL || r.off != NIL { return t; }
     // t parked while the seconds of a Rational w and the zone name are made (Time.local's t is new)
     c.park_low(1, |c, p| {
         p.set(0, t);
         let (o, d, z) = local_info(secs_floor(c, r.w));
         let zs = c.str_new_enc(z.as_bytes(), crate::object::ENC_ASCII);
         let r = rt_mut(c, p.get(0)); r.off = Value::fix(o); r.dst = d; r.zone = zs;
+        p.get(0)
     })
 }
 /// (seconds, nanoseconds) of a Time (subnanosecond part dropped)
@@ -352,7 +354,7 @@ fn args_to_w_p(c: &mut Ctx, a: &Args, l: i128, off: Option<Value>, sub: Value, p
 fn t_mk(c: &mut Ctx, slf: Value, a: &[Value], utc: bool) -> RV {
     let args = time_arg(c, a)?;
     if utc { let w = args_to_w(c, &args, Some(Value::fix(0))); Ok(new_time(c, slf, w, UTC, NIL)) }
-    else { let w = args_to_w(c, &args, None); let t = new_time(c, slf, w, LOCAL, NIL); cache_local(c, t); Ok(t) }
+    else { let w = args_to_w(c, &args, None); let t = new_time(c, slf, w, LOCAL, NIL); Ok(cache_local(c, t)) }
 }
 fn t_local(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { t_mk(c, slf, a, false) }
 fn t_utc_s(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { t_mk(c, slf, a, true) }
@@ -509,8 +511,7 @@ fn init_vtm_done(c: &mut Ctx, slf: Value, a: Args, off: Option<Off>) -> RV {
     };
     let w = args_to_w(c, &a, o);
     let t = rt_mut(c, slf); t.w = w; t.mode = mode; t.off = if mode == FIXED { o.unwrap_or(NIL) } else { NIL };
-    cache_local(c, slf);
-    Ok(slf)
+    Ok(cache_local(c, slf))
 }
 fn init_vtm_p(c: &mut Ctx, slf: Value, mut a: Args, p: crate::gc::Park<'_>) -> RV {
     a.isdst = None;
@@ -708,8 +709,7 @@ fn t_localtime(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     } }
     // time_localtime: a LOCAL time keeps what it has
     if rt(c, slf).mode != LOCAL { modify(c, slf)?; set_mode(c, slf, LOCAL, NIL); }
-    cache_local(c, slf);
-    Ok(slf)
+    Ok(cache_local(c, slf))
 }
 fn t_getlocal(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     // time_dup, then localtime
@@ -1134,8 +1134,9 @@ pub fn mload_zone(c: &mut Ctx, t: Value, zone: Value) -> Result<(), Esc> {
     let name = if is_string(z) { z } else { zone };
     if !is_string(name) { return Ok(()); }
     let m = rt(c, t).mode;
-    if m == LOCAL { cache_local(c, t); }
-    if m == LOCAL || m == FIXED { rt_mut(c, t).zone = name; }
+    // the zone name parked while cache_local allocates (t comes back from its slot)
+    if m == LOCAL { let (t, name) = c.park_low(1, |c, p| { p.set(0, name); let t = cache_local(c, t); (t, p.get(0)) }); rt_mut(c, t).zone = name; return Ok(()); }
+    if m == FIXED { rt_mut(c, t).zone = name; }
     Ok(())
 }
 fn t_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {

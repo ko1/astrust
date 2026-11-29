@@ -623,34 +623,37 @@ fn bt_lines(c: &mut Ctx, e: Value) -> Result<Vec<Vec<u8>>, Esc> {
     Ok(c.ary(bt).iter().map_while(|&l| if is_string(l) { Some(c.str_bytes(l).to_vec()) } else { None }).collect())
 }
 /// rb_get_detailed_message
+// e and opt parked: respond_to? may run respond_to_missing?
 fn get_detailed_message(c: &mut Ctx, e: Value, opt: Value) -> RV {
-    if !respond_to(c, e, s::detailed_message, true) { return Ok(NIL); }
-    let m = funcall_kw(c, e, s::detailed_message, &[opt], std::ptr::null(), true)?;
-    check_str(c, m)
+    c.park(2, |c, q| {
+        q.set(0, e); q.set(1, opt);
+        if !respond_to(c, q.get(0), s::detailed_message, true) { return Ok(NIL); }
+        let m = funcall_kw(c, q.get(0), s::detailed_message, &[q.get(1)], std::ptr::null(), true)?;
+        check_str(c, m)
+    })
 }
 /// show_cause
 /// `shown`: slot 0 of a park holds the Array of the exceptions printed so far (compared by identity).
+/// Parked: p0 the cause, p1 the options, p2 its message (each step runs Ruby code).
 fn show_cause(c: &mut Ctx, o: &mut Vec<u8>, e: Value, opt: Value, highlight: bool, reverse: bool, shown: &crate::gc::Park<'_>) -> Result<(), Esc> {
     let cause = ivar_get(c, e, s::cause);
     if cause == NIL || !is_exception(c, cause) || c.ary(shown.get(0)).contains(&cause) { return Ok(()); }
-    c.ary_push(shown.get(0), cause);
-    let bt = bt_lines(c, cause)?;
-    let m = get_detailed_message(c, cause, opt)?;
-    if reverse {
-        // the message parked while the causes below are printed
-        c.park(1, |c, p| {
-            p.set(0, m);
-            show_cause(c, o, cause, opt, highlight, reverse, shown)?;
-            print_backtrace(c, o, cause, &bt, true);
-            print_errinfo(c, o, cause, &bt, p.get(0), highlight);
-            Ok(())
-        })?;
-    } else {
-        print_errinfo(c, o, cause, &bt, m, highlight);
-        print_backtrace(c, o, cause, &bt, false);
-        show_cause(c, o, cause, opt, highlight, reverse, shown)?;
-    }
-    Ok(())
+    c.park(3, |c, p| {
+        p.set(0, cause); p.set(1, opt);
+        c.ary_push(shown.get(0), p.get(0));
+        let bt = bt_lines(c, p.get(0))?;
+        p.set(2, get_detailed_message(c, p.get(0), p.get(1))?);
+        if reverse {
+            show_cause(c, o, p.get(0), p.get(1), highlight, reverse, shown)?;
+            print_backtrace(c, o, p.get(0), &bt, true);
+            print_errinfo(c, o, p.get(0), &bt, p.get(2), highlight);
+        } else {
+            print_errinfo(c, o, p.get(0), &bt, p.get(2), highlight);
+            print_backtrace(c, o, p.get(0), &bt, false);
+            show_cause(c, o, p.get(0), p.get(1), highlight, reverse, shown)?;
+        }
+        Ok(())
+    })
 }
 /// rb_error_write
 // slots: the Array of shown exceptions, e, opt, the message (e and opt may be held only by the caller's locals)
