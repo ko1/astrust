@@ -32,6 +32,7 @@ src/builtins/prelude.rs
 src/builtins/proc.rs
 src/builtins/pty.rs
 src/builtins/random.rs
+src/builtins/range_methods.rs
 src/builtins/rational.rs
 src/builtins/socket_consts.rs
 src/builtins/sprintf.rs
