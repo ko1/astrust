@@ -9,6 +9,7 @@
 - 照合先（oracle）: CRuby master `~/ruby/install/master/bin/ruby`（koruby と同じ。nightly `~/.local/bin/ruby-master-nightly` が毎朝ビルドし、sp3 / sp4 にも配る）。二番目の確認は 4.0.10
 - ビルド構成: `make`（default）/ `make FEATURES=gc_check` / `make GC=bitmap` / `make FEATURES=raw_stack`（sample/saruby で）。release は codegen-units = 1
 - 関門（コマンド）:
+  - GC・rooting を触るもの: CodeQL の ratchet `sh sample/saruby/codeql/gate.sh` を変更の前後で（exit 0。user 2026-11-29「CodeQL なり検査器が使えるようなら…活用してみてください（とくに sonnet とかで）」）
   - 警告: 各ビルドのログで `grep -c '^warning'` が 0
   - t/hand: rubyharness の `t/hand`（`~/ruby/rubyharness`、Makefile の `-include $(RUBYHARNESS)/harness.mk`）を master と比べる
   - AOT と `--plain` の比較、`reuse_test` / `aot_fork_test`
@@ -27,7 +28,7 @@
 - 比べたい兄弟の実装: koruby_precise（`~/ruby/astro/sample/koruby_precise`）。呼び名は「saruby (ASTrust)」「koruby (ASTro)」。GC の方針（閾値・倍率・昇格年齢・環境変数）は koruby に揃える
 - タイムゾーン: JST（マシンは UTC）
 - このプロジェクト特有の注意:
-  - 安いモデルの agent には、性能・GC/root の設計・hot path（呼び出し経路・node.def・astrustgen のテンプレート）を渡さない
+  - agent はなるべく Sonnet（user 2026-11-29「なるべく sonnet で agent 動かすようにしといて」「sonnet でも解決できるならいいんだけど。変なコード返して来たら leader が頑張る」）。GC・hot path も Sonnet に出してよい。品質は lead の監査で担保する（差分を全部読む・関門を自分で回す）。おかしな結果は lead が直すか、その部分だけ強いモデルに回す
   - OS やプロセスのメモリとのやり取りは、safe な手段が無ければ unsafe 可（user 2026-11-25）
   - 性能の数字は codegen-units = 1（9d71e1d）以前と以後で別の系列
   - テストは他の実装（CRuby / koruby）でも動くように書く
