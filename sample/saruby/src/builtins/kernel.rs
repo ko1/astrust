@@ -124,8 +124,12 @@ pub fn inspect_value(c: &mut Ctx, v: Value) -> RV {
     }
     let r = funcall(c, v, s::inspect, &[], std::ptr::null())?;
     let r = if is_string(r) { r } else {
-        let t = funcall(c, r, s::to_s, &[], std::ptr::null())?;
-        if is_string(t) { t } else { c.str_new(any_to_s_str(c, r).as_bytes()) }
+        // r parked: the to_s call is a GC point and the fallback reads r again
+        c.park(1, |c, p| {
+            p.set(0, r);
+            let t = funcall(c, p.get(0), s::to_s, &[], std::ptr::null())?;
+            Ok(if is_string(t) { t } else { let d = any_to_s_str(c, p.get(0)); c.str_new(d.as_bytes()) })
+        })?
     };
     // rb_inspect: a result not in the default internal / external encoding is escaped
     use crate::builtins::encoding as en;

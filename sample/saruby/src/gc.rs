@@ -712,7 +712,7 @@ pub fn check_rooting(c: &mut Ctx, _s: Value, a: &[Value], _b: crate::vm::Blk) ->
 
 // ---- precise zones (docs/gc_moving.md section 11) ---------------------------------------------
 // The running stack is scanned conservatively only outside precise zones: converted code keeps no
-// root in Rust locals, so its frames (and those it calls, until a `conservative` zone) are skipped.
+// root in Rust locals, so its frames (and those it calls, are skipped.
 
 #[cfg(feature = "gc_check")]
 thread_local! {
@@ -725,13 +725,6 @@ thread_local! {
 #[inline(always)]
 pub fn precise<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
     #[cfg(feature = "gc_check")] { zone(c, true, f) }
-    #[cfg(not(feature = "gc_check"))] { f(c) }
-}
-
-/// Inside a precise zone, run code that is not converted (its frames are scanned again).
-#[inline(always)]
-pub fn conservative<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
-    #[cfg(feature = "gc_check")] { zone(c, false, f) }
     #[cfg(not(feature = "gc_check"))] { f(c) }
 }
 

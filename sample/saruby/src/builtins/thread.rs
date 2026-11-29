@@ -1174,7 +1174,7 @@ fn tg_list(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
         let mut i = 0;
         while let Some(&t) = c.ary(p.get(1)).get(i) {
             i += 1;
-            if crate::gc::conservative(c, |c| group_of(c, t)) == p.get(0) { let t = c.ary_get(p.get(1), i - 1); c.ary_push(p.get(2), t); }
+            if group_of(c, t) == p.get(0) { let t = c.ary_get(p.get(1), i - 1); c.ary_push(p.get(2), t); }
         }
         Ok(p.get(2))
     })

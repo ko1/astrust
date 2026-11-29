@@ -549,8 +549,7 @@ cfa!(h_transform_keys_b, |c, a, blk| {
     let has_map = !a.is_empty();
     // Precise: p0 self, p1 the map, p2 the pairs' snapshot [k0, v0, ...], p3 new keys, p4 the new key
     c.precise_cfunc(a.recv().v(c), &[a.get(0).map_or(NIL, |x| x.v(c)), NIL, NIL, NIL], |c, p| {
-        use crate::gc::conservative as cons;
-        if has_map { let m = cons(c, |c| to_hash_conv(c, p.slot(1)))?; p.set(1, m); }
+        if has_map { let m = to_hash_conv(c, p.slot(1))?; p.set(1, m); }
         modify(c, p.get(0))?;
         // rb_hash_transform_keys_bang: over a snapshot of the pairs; a key is dropped unless it is already a new key
         let pairs = c.hash_pairs(p.get(0));
@@ -561,15 +560,15 @@ cfa!(h_transform_keys_b, |c, a, blk| {
         p.set(3, new_keys);
         let key = |c: &Ctx, i: usize| c.ary_get(p.get(2), 2 * i);
         for i in 0..n {
-            let nk = cons(c, |c| {
+            let nk = {
                 let k = key(c, i);
-                if !has_map { return yield1(c, blk, k); }
-                match hash_get_opt(c, p.get(1), k)? { Some(x) => Ok(x), None => if blk.is_null() { Ok(key(c, i)) } else { let k = key(c, i); yield1(c, blk, k) } }
-            })?;
+                if !has_map { yield1(c, blk, k)? }
+                else { match hash_get_opt(c, p.get(1), k)? { Some(x) => x, None => if blk.is_null() { key(c, i) } else { let k = key(c, i); yield1(c, blk, k)? } } }
+            };
             p.set(4, nk);
-            if cons(c, |c| hash_get_opt(c, p.get(3), key(c, i)))?.is_none() { cons(c, |c| hash_delete(c, p.get(0), key(c, i)))?; }
-            cons(c, |c| hash_aset(c, p.get(0), p.get(4), c.ary_get(p.get(2), 2 * i + 1)))?;
-            cons(c, |c| hash_aset(c, p.get(3), p.get(4), NIL))?;
+            if hash_get_opt(c, p.get(3), key(c, i))?.is_none() { hash_delete(c, p.get(0), key(c, i))?; }
+            hash_aset(c, p.get(0), p.get(4), c.ary_get(p.get(2), 2 * i + 1))?;
+            hash_aset(c, p.get(3), p.get(4), NIL)?;
         }
         Ok(p.get(0))
     })
