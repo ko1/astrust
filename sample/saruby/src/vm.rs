@@ -3592,13 +3592,29 @@ pub fn visit_ctx<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, c: &mut Ctx) {
     #[cfg(feature = "gc_check")] crate::gc::who::frames(c);
     crate::gc::visit_slots(m, c.live());
     #[cfg(feature = "gc_check")] crate::gc::who::phase("a context's esc_val / errinfo / last_match, or a frame's method entry / block");
-    m.visit(&mut c.esc_val); m.visit(&mut c.errinfo); m.visit(&mut c.last_match); m.visit(&mut c.esc_tag_v);
+    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.esc_val");
+    m.visit(&mut c.esc_val);
+    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.errinfo");
+    m.visit(&mut c.errinfo);
+    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.last_match");
+    m.visit(&mut c.last_match);
+    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.esc_tag_v");
+    m.visit(&mut c.esc_tag_v);
     // running frames' entries (one replaced in its class while it runs is in no class table) and blocks
     // (a caller's stack Block: gc_moving.md 12.4)
     let mut f = c.cur_frame();
     while let Some(fr) = f {
+        #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG frame.me");
         visit_me(m, fr.me);
-        for b in [fr.blk, fr.self_blk()] { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
+        for (i, b) in [fr.blk, fr.self_blk()].into_iter().enumerate() { if let Some(b) = c.block_ref(b) {
+            for (n, f) in [("self_", &b.self_), ("env", &b.env), ("proc_val", &b.proc_val), ("defined_class", &b.defined_class), ("data", &b.data)] {
+                #[cfg(feature = "gc_check")] crate::gc::who::phase(Box::leak(format!("DIAG frame.{}.{}", if i == 0 { "blk" } else { "self_blk" }, n).into_boxed_str()));
+                f.visit(m);
+            }
+            #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG frame blk outer/me");
+            if let Some(ob) = unsafe { b.outer_blk.as_ref() } { ob.proc_val.visit_unless(m, UNDEF); }
+            if !b.me.is_null() { visit_me(m, b.me); }
+        } }
         f = c.prev_frame(fr);
     }
     for &b in c.held_blks.iter() { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
