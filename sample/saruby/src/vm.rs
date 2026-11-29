@@ -3281,15 +3281,15 @@ pub fn block_to_proc_raw(c: &mut Ctx, blk: *const Block) -> RV {
     let b = unsafe { &*blk };
     if b.proc_val.get() != UNDEF { return Ok(b.proc_val.get()); }
     if let BlockKind::Proc = b.kind { return Ok(b.data.get()); }
-    let outer = if b.outer_blk.is_null() { std::ptr::null() } else { let op = block_to_proc(c, b.outer_blk)?; proc_block(c, op) };
+    let (outer, outer_p) = if b.outer_blk.is_null() { (std::ptr::null(), NIL) } else { let op = block_to_proc(c, b.outer_blk)?; (proc_block(c, op), op) };
     let is_lambda = matches!(b.kind, BlockKind::Iseq(is) if unsafe { (*is).kind } == IseqKind::Lambda) || matches!(b.kind, BlockKind::Method);
     // copied from *b into the box, then patched there: a Block patched on the stack first was
     // read back with wide loads straddling the patch (a store-forwarding stall per Proc)
     // a Cfunc block keeps its outer proc in from_method (Enumerable#map's Proc#arity reads it)
-    let cfunc = matches!(b.kind, BlockKind::Cfunc(..));
-    // the copy is made inside the closure: the collection of the allocation moves what `b` holds, a copy made before it kept the old addresses
-    let p = c.alloc_with(vm().c_proc.get(), move || { let mut pd = Box::new(ProcData { blk: b.clone(), is_lambda, from_method: NIL }); pd.blk.outer_blk = outer; Body::Proc(pd) });
-    if cfunc { if let Some(o) = c.block_ref(b.outer_blk) { let op = o.proc_val.get(); c.proc_data_mut(p).from_method = op; } }
+    let from_method = if matches!(b.kind, BlockKind::Cfunc(..)) { outer_p } else { NIL };
+    let mut pd = Box::new(ProcData { blk: b.clone(), is_lambda, from_method });
+    pd.blk.outer_blk = outer;
+    let p = c.alloc_with(vm().c_proc.get(), move || Body::Proc(pd));
     c.proc_data_mut(p).blk.proc_val.set(p);
     b.proc_val.set_wb(crate::heap::Wb::no_holder(), p);   // wb-audit: proc_val was UNDEF, so not a Proc's block
     Ok(p)
