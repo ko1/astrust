@@ -76,10 +76,25 @@ cfa!(cmp_clamp, |c, a, blk| {
 });
 /// obj's #each collected (enum_to_a).
 fn collect(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
+    if !args.is_empty() { return collect_args(c, obj, args); }
     let d = c.ary_new();
     crate::args::rooted(c, d, |c, ds| {
         run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, args, Blk::NONE)?;
         Ok(ds.get())
+    })
+}
+/// collect with #each's arguments: parked, they are read again after the data Array is made (a GC point).
+#[cold]
+#[inline(never)]
+fn collect_args(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
+    c.park(args.len(), |c, p| {
+        for (i, &x) in args.iter().enumerate() { p.set(i, x); }
+        let d = c.ary_new();
+        crate::args::rooted(c, d, |c, ds| {
+            let a: Vec<Value> = (0..args.len()).map(|i| p.get(i)).collect();
+            run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, &a, Blk::NONE)?;
+            Ok(ds.get())
+        })
     })
 }
 // Enumerable.__to_a(obj): obj's #each collected (enum_to_a), for the Enumerable methods that sort

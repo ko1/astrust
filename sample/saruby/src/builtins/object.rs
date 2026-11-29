@@ -344,11 +344,12 @@ fn clone_singleton(c: &mut Ctx, k: Value, n: Value) {
 #[cold]
 #[inline(never)]
 fn call_init_clone_kw(c: &mut Ctx, n: Value, slf: Value, mid: Sym, f: bool) -> Result<(), Esc> {
-    c.park(1, |c, p| {
-        p.set(0, n);
+    c.park(3, |c, p| {
+        p.set(0, n); p.set(1, slf);
         let h = c.hash_new();
-        hash_aset(c, h, crate::vm::sym_value("freeze"), Value::bool(f))?;
-        funcall_kw(c, p.get(0), mid, &[slf, h], std::ptr::null(), true)?;
+        p.set(2, h);
+        hash_aset(c, p.get(2), crate::vm::sym_value("freeze"), Value::bool(f))?;
+        funcall_kw(c, p.get(0), mid, &[p.get(1), p.get(2)], std::ptr::null(), true)?;
         Ok(())
     })
 }
