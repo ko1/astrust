@@ -189,7 +189,7 @@ pub fn make_shareable(c: &mut Ctx, v: Value) -> RV {
             q.set(2, x);
             if !frozen_shareable_kind(c, x) {
                 match c.body_of(x) {
-                    Body::Proc(_) => { proc_make_shareable(c, x)?; c.ary_push(q.get(1), q.get(2)); continue; }
+                    Body::Proc(_) => { proc_make_shareable(c, q.slot(2))?; c.ary_push(q.get(1), q.get(2)); continue; }
                     Body::Method(m) => {
                         let recv = m.recv;
                         if shareable(c, recv) { obj_set_flags(x, FL_FROZEN); c.ary_push(q.get(1), x); continue; }
@@ -215,29 +215,34 @@ pub fn make_shareable(c: &mut Ctx, v: Value) -> RV {
 }
 
 /// rb_proc_ractor_make_shareable: self and the outer variables it reads must be shareable.
-fn proc_make_shareable(c: &mut Ctx, p: Value) -> Result<(), Esc> {
-    let b = c.proc_data(p).blk.clone();
+fn proc_make_shareable(c: &mut Ctx, p: impl crate::args::Rooted) -> Result<(), Esc> {
+    let b = c.proc_data(p.v(c)).blk.clone();
     // Method#to_proc, Hash#to_proc, ... (CRuby: block_type is not iseq / symbol)
     if matches!(b.kind, BlockKind::Method | BlockKind::Cfunc(..) | BlockKind::Proc) { return err(c, c.vm().c_runtime_error.get(), "not supported yet"); }
     if !shareable(c, b.self_.get()) {
-        let s = inspect_str(c, p)?;
+        let s = inspect_str(c, p.v(c))?;
         return isolation(c, format!("Proc's self is not shareable: {}", s));
     }
     if let BlockKind::Iseq(is) = b.kind {
         let ov: Vec<Sym> = c.iseq_ref(is).map(|i| i.outer_vars.clone()).unwrap_or_default();
         if ov.contains(&s::yield_) { return arg_err(c, "can not make a Proc shareable because it uses 'yield'."); }
         if !ov.is_empty() {
-            let bind = crate::builtins::binding::binding_of_proc(c, p)?;
-            for n in ov {
-                let v = funcall(c, bind, intern(b"local_variable_get"), &[Value::sym(n)], std::ptr::null())?;
-                if !shareable(c, v) {
-                    let s = inspect_str(c, v)?;
-                    return isolation(c, format!("cannot make a shareable Proc because it can refer unshareable object {} from variable '{}'", s, sym_str(n)));
+            let bind = crate::builtins::binding::binding_of_proc(c, p.v(c))?;
+            // the Binding parked: each local_variable_get is a GC point
+            c.park(1, |c, q| {
+                q.set(0, bind);
+                for n in ov {
+                    let v = funcall(c, q.get(0), intern(b"local_variable_get"), &[Value::sym(n)], std::ptr::null())?;
+                    if !shareable(c, v) {
+                        let s = inspect_str(c, v)?;
+                        return isolation(c, format!("cannot make a shareable Proc because it can refer unshareable object {} from variable '{}'", s, sym_str(n)));
+                    }
                 }
-            }
+                Ok(())
+            })?;
         }
     }
-    obj_set_flags(p, FL_FROZEN);
+    obj_set_flags(p.v(c), FL_FROZEN);
     Ok(())
 }
 
@@ -743,15 +748,20 @@ fn shareable_proc(c: &mut Ctx, a: &[Value], b: Blk, lambda: bool) -> RV {
     let mut slf = NIL;
     if let Some(h) = kw_arg(c, a) { if let Some(v) = hash_get_opt(c, h, sym_value("self"))? { slf = v; } }
     if !shareable(c, slf) { let s = inspect_str(c, slf)?; return isolation(c, format!("self should be shareable: {}", s)); }
-    let p = block_to_proc(c, b)?;
-    let blk = c.proc_data(p).blk.clone();
-    let k = c.vm().c_proc.get();
-    let n = c.alloc_with(k, move || Body::Proc(Box::new(ProcData { blk, is_lambda: lambda, from_method: NIL })));
-    let pd = c.proc_data_mut(n);
-    pd.blk.proc_val.set(n); pd.blk.self_.set(slf);
-    proc_make_shareable(c, n)?;
-    obj_set_flags(n, FL_SHAREABLE);
-    Ok(n)
+    // q0 the new Proc, q1 self: the allocations move them
+    c.park(2, |c, q| {
+        q.set(1, slf);
+        let p = block_to_proc(c, b)?;
+        let blk = c.proc_data(p).blk.clone();
+        let k = c.vm().c_proc.get();
+        let n = c.alloc_with(k, move || Body::Proc(Box::new(ProcData { blk, is_lambda: lambda, from_method: NIL })));
+        q.set(0, n);
+        let pd = c.proc_data_mut(q.get(0));
+        pd.blk.proc_val.set(q.get(0)); pd.blk.self_.set(q.get(1));
+        proc_make_shareable(c, q.slot(0))?;
+        obj_set_flags(q.get(0), FL_SHAREABLE);
+        Ok(q.get(0))
+    })
 }
 
 // ---- isolation checks (multi() is true; called from rt.rs / vm.rs / object.rs slow paths) ----
