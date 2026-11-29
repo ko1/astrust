@@ -22,21 +22,36 @@ impl Ctx {
 }
 fn is_nan_float(v: Value) -> bool { crate::heap::is_float(v) && crate::heap::float_val(v).is_nan() }
 /// range_init's check: the ends must be comparable.
-pub fn range_check(c: &mut Ctx, b: Value, e: Value) -> Result<(), Esc> {
-    let ok = (b.is_fixnum() && e.is_fixnum()) || b == NIL || e == NIL
+#[inline(always)]
+fn range_ends_plain(b: Value, e: Value) -> bool {
+    (b.is_fixnum() && e.is_fixnum()) || b == NIL || e == NIL
         || (crate::numeric::is_numeric(b) && crate::numeric::is_numeric(e) && !is_nan_float(b) && !is_nan_float(e))   // NaN <=> x is nil
-        || (is_string(b) && is_string(e));
-    if !ok {
+        || (is_string(b) && is_string(e))
+}
+pub fn range_check(c: &mut Ctx, b: Value, e: Value) -> Result<(), Esc> {
+    if !range_ends_plain(b, e) {
         let r = funcall(c, b, crate::symbol::s::cmp, &[e], std::ptr::null())?;
         if r == NIL { return arg_err(c, "bad value for range"); }
     }
     Ok(())
 }
 pub fn range_new_checked(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {
-    range_check(c, b, e)?;
+    if !range_ends_plain(b, e) { return range_new_cmp(c, b, e, excl); }
     let r = c.range_new(b, e, excl);
     obj_set_flags(r, FL_FROZEN);
     Ok(r)
+}
+/// The ends compared by a #<=> of their own (Ruby code): parked, as they are read again after it.
+#[cold]
+#[inline(never)]
+fn range_new_cmp(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {
+    c.park(2, |c, p| {
+        p.set(0, b); p.set(1, e);
+        range_check(c, p.get(0), p.get(1))?;
+        let r = c.range_new(p.get(0), p.get(1), excl);
+        obj_set_flags(r, FL_FROZEN);
+        Ok(r)
+    })
 }
 
 /// Resolve a range against a length (for Array#[] / String#[]): (start, len), None if out of range.
