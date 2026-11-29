@@ -99,14 +99,15 @@ pub fn init_comparable(c: &mut Ctx, m: Value) {
 
 // Enumerable.__ivget / __ivset: hidden (non-@) instance slots for Data members; set ignores frozen.
 fn e_ivget(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, a[0], a[1].as_sym())) }
-cfa!(e_ivset, |c, a, blk| {
+fn ivset_do(c: &mut Ctx, a: crate::args::Args) -> RV {
     if !a.arg(0).v(c).is_heap() || !a.arg(1).v(c).is_sym() { return type_err(c, "bad hidden ivar"); }
     ivar_set_raw(c, a.arg(0).v(c), a.arg(1).v(c).as_sym(), a.arg(2).v(c));
     Ok(a.arg(2).v(c))
-});
+}
+cfa!(e_ivset, |c, a, blk| ivset_do(c, a));
 
 // __ivinit: __ivset for an initialize (a frozen receiver is a FrozenError).
-fn e_ivinit(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { check_frozen(c, a[0])?; e_ivset(c, s, a, b) }
+cfa!(e_ivinit, |c, a, blk| { check_frozen(c, a.arg(0).v(c))?; ivset_do(c, a) });
 
 /// Does recv's #each differ from `native` (a subclass or singleton overrode it)?
 pub fn each_overridden(c: &Ctx, recv: Value, native: CFunc) -> bool {
@@ -804,7 +805,7 @@ cfa!(e_set_eq, |c, a, blk| {
 });
 
 fn define_enumerable_natives(c: &mut Ctx, m: Value) {
-    cfa_pairs!(e_hash, e_to_a, e_ivset, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
+    cfa_pairs!(e_hash, e_to_a, e_ivset, e_ivinit, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
                en_min_by, en_max_by, en_group_by, en_map, en_flat_map, en_filter_map, en_to_a, en_each_with_index, en_include, en_inject,
                en_sort_by, en_each_slice, en_each_cons, en_partition, en_tally, en_take, en_first, e_each, e_set_init, e_set_like, e_set_merge, e_set_eq);
     define_cfunc(c, m, "partition", en_partition, 0); define_cfunc(c, m, "tally", en_tally, -1);
