@@ -120,11 +120,16 @@ fn gc_stat_heap(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         ("force_major_gc_count", v(0)), ("force_incremental_marking_finish_count", v(0)), ("total_allocated_objects", v(h.allocated as i64)), ("total_freed_objects", v(h.freed as i64))];
     match a.first().copied() {
         None | Some(NIL) => {
-            let all = if let Some(&x) = a.get(1) { if !is_hash(x) { return type_err(c, "non-hash given"); } x } else { c.hash_new() };
-            let one = c.hash_new();
-            stat_reply(c, Some(one), pairs)?;
-            hash_set(c, all, Value::fix(0), one)?;
-            Ok(all)
+            // both Hashes parked across the allocations
+            c.park(2, |c, p| {
+                let all = if let Some(&x) = a.get(1) { if !is_hash(x) { return type_err(c, "non-hash given"); } x } else { c.hash_new() };
+                p.set(0, all);
+                let one = c.hash_new();
+                p.set(1, one);
+                stat_reply(c, Some(p.get(1)), pairs)?;
+                hash_set(c, p.get(0), Value::fix(0), p.get(1))?;
+                Ok(p.get(0))
+            })
         }
         Some(i) if i == Value::fix(0) => stat_reply(c, a.get(1).copied(), pairs),
         Some(i) if i.is_fixnum() => arg_err(c, "size pool index out of range"),

@@ -209,9 +209,13 @@ fn exc_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 fn exc_s_exception(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { crate::builtins::object::c_new(c, slf, a, b) }
 fn exc_exception(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
     if a.is_empty() || a[0] == slf { return Ok(slf); }
-    // the message and the copy parked: the copy allocates
+    exc_copy_with(c, slf, a[0])
+}
+/// The message and the copy parked: the copy allocates.
+#[inline(never)]
+fn exc_copy_with(c: &mut Ctx, slf: Value, m: Value) -> RV {
     c.park(2, |c, p| {
-        p.set(0, a[0]);
+        p.set(0, m);
         let e = crate::builtins::object::obj_dup(c, slf, true, None)?;
         p.set(1, e);
         ivar_set_raw(c, p.get(1), s::mesg, p.get(0));

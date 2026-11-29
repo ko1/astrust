@@ -1592,16 +1592,24 @@ fn random_kw_n(c: &mut Ctx, a: &[Value], maxpos: usize) -> RV {
     if npos > maxpos { return argc_err(c, npos, 0, maxpos as i32); }
     let Some(h) = kw else { return Ok(c.vm().c_random.get()) };
     let key = Value::sym(intern(b"random"));
-    let mut gen = c.vm().c_random.get();
-    let mut unknown = vec![];
-    let mut i = 0;
-    while let Some((k, v)) = c.hash_entry_at(h, i) {
-        i += 1;
-        if k == UNDEF { continue; }
-        if k == key { gen = v; } else { unknown.push(inspect_str(c, k)?); }
-    }
-    if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
-    Ok(gen)
+    random_kw_hash(c, h, key)
+}
+/// The Hash (slot 0) and the generator (slot 1) parked: #inspect of an unknown key runs Ruby code.
+#[inline(never)]
+fn random_kw_hash(c: &mut Ctx, h: Value, key: Value) -> RV {
+    c.park(2, |c, p| {
+        p.set(0, h);
+        p.set(1, c.vm().c_random.get());
+        let mut unknown = vec![];
+        let mut i = 0;
+        while let Some((k, v)) = c.hash_entry_at(p.get(0), i) {
+            i += 1;
+            if k == UNDEF { continue; }
+            if k == key { p.set(1, v); } else { unknown.push(inspect_str(c, k)?); }
+        }
+        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+        Ok(p.get(1))
+    })
 }
 cfa!(a_shuffle, |c, a, blk| {
     let gen = random_kw(c, &a.vals(c))?;

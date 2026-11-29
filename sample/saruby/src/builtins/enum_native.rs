@@ -76,7 +76,7 @@ cfa!(cmp_clamp, |c, a, blk| {
 });
 /// obj's #each collected (enum_to_a).
 fn collect(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
-    if !args.is_empty() { return collect_args(c, obj, args); }
+    if crate::gc::PRECISE && !args.is_empty() { return collect_args(c, obj, args); }
     let d = c.ary_new();
     crate::args::rooted(c, d, |c, ds| {
         run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, args, Blk::NONE)?;

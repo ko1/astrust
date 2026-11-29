@@ -1585,6 +1585,96 @@ fn pm_responds(c: &mut Ctx, v: Value, name: &[u8]) -> Result<bool, Esc> {
     Ok(funcall(c, v, intern(b"respond_to?"), &[Value::sym(intern(name))], std::ptr::null())?.truthy())
 }
 
+// The pattern-matching specials that run Ruby code: out of line, their parks stay out of srb_special.
+#[cold]
+#[inline(never)]
+fn special_nomatch_msg(c: &mut Ctx, v: Value) -> RV {
+    c.park(2, |c, p| {
+        // v parked (slot 0): its elements are read again after the inspect; the exception in slot 1
+        p.set(0, v);
+        let subj = c.ary_get(p.get(0), 0);
+        let s = crate::builtins::kernel::inspect_str(c, subj)?;
+        let why = c.ary_get(p.get(0), 1);
+        if is_array(why) {
+            // [message, matchee, key]: a missing Hash key
+            let msg = format!("{}: {}", s, String::from_utf8_lossy(c.str_bytes(c.ary(why)[0])));
+            let e = make_exception(c, vm().c_no_matching_pattern_key_error.get(), &msg);
+            p.set(1, e);
+            let recv = c.ary(c.ary_get(p.get(0), 1))[1];
+            ivar_set_raw(c, p.get(1), s::receiver, recv);
+            let key = c.ary(c.ary_get(p.get(0), 1))[2];
+            ivar_set_raw(c, p.get(1), s::key, key);
+            return Err(raise_exc(c, p.get(1)));
+        }
+        let msg = if why == NIL { s } else { format!("{}: {}", s, String::from_utf8_lossy(c.str_bytes(why))) };
+        err(c, vm().c_no_matching_pattern_error.get(), msg)
+    })
+}
+#[cold]
+#[inline(never)]
+fn special_hash_except(c: &mut Ctx, v: Value) -> RV {
+    c.park(2, |c, p| {
+        // v (slot 0) and the result (slot 1) parked: hash_new and each hash_aset are GC points
+        p.set(0, v);
+        let out = c.hash_new();
+        p.set(1, out);
+        if is_hash(c.ary_get(p.get(0), 0)) {
+            let mut i = 0;
+            while let Some((k, x)) = c.hash_entry_at(c.ary_get(p.get(0), 0), i) {
+                i += 1;
+                if k == UNDEF || c.ary(c.ary_get(p.get(0), 1)).contains(&k) { continue; }
+                hash_aset(c, p.get(1), k, x)?;
+            }
+        }
+        Ok(p.get(1))
+    })
+}
+#[cold]
+#[inline(never)]
+fn special_deconstruct(c: &mut Ctx, v: Value) -> RV {
+    c.park(1, |c, p| {
+        // v parked: it is used again after #respond_to? ran
+        p.set(0, v);
+        let mid = intern(b"deconstruct");
+        // a refinement's #deconstruct is used; an Array whose #deconstruct is Array's own is itself
+        if let Some(r) = funcall_refined(c, std::ptr::null(), v, mid, &[], std::ptr::null(), 0) {
+            let r = r?;
+            if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
+            return Ok(r);
+        }
+        if is_array(v) && c.me_ref(lookup_method(c, class_of(v), mid)).is_some_and(|m| m.owner == vm().c_array.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(v); }
+        if pm_responds(c, v, b"deconstruct")? {
+            let r = funcall(c, p.get(0), intern(b"deconstruct"), &[], std::ptr::null())?;
+            if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
+            return Ok(r);
+        }
+        Ok(NIL)
+    })
+}
+#[cold]
+#[inline(never)]
+fn special_deconstruct_keys(c: &mut Ctx, v: Value) -> RV {
+    c.park(1, |c, p| {
+        // v parked: subj and keys are read from it again after #respond_to? ran
+        p.set(0, v);
+        let subj = c.ary(v)[0]; let keys = c.ary(v)[1];
+        let mid = intern(b"deconstruct_keys");
+        if let Some(r) = funcall_refined(c, std::ptr::null(), subj, mid, &[keys], std::ptr::null(), 0) {
+            let r = r?;
+            if !is_hash(r) { return type_err(c, "deconstruct_keys must return Hash"); }
+            return Ok(r);
+        }
+        if is_hash(subj) && c.me_ref(lookup_method(c, class_of(subj), mid)).is_some_and(|m| m.owner == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(subj); }
+        if pm_responds(c, subj, b"deconstruct_keys")? {
+            let (subj, keys) = (c.ary_get(p.get(0), 0), c.ary_get(p.get(0), 1));
+            let r = funcall(c, subj, intern(b"deconstruct_keys"), &[keys], std::ptr::null())?;
+            if !is_hash(r) { return type_err(c, "deconstruct_keys must return Hash"); }
+            return Ok(r);
+        }
+        Ok(NIL)
+    })
+}
+
 pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: NodePtr) -> RV {
     let v = D::call(c, arg, fp)?;
     match kind {
@@ -1593,26 +1683,7 @@ pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: No
             let s = crate::builtins::kernel::inspect_str(c, v)?;
             err(c, vm().c_no_matching_pattern_error.get(), s)
         }
-        SP_NOMATCH_MSG => c.park(2, |c, p| {
-            // v parked (slot 0): its elements are read again after the inspect; the exception in slot 1
-            p.set(0, v);
-            let subj = c.ary_get(p.get(0), 0);
-            let s = crate::builtins::kernel::inspect_str(c, subj)?;
-            let why = c.ary_get(p.get(0), 1);
-            if is_array(why) {
-                // [message, matchee, key]: a missing Hash key
-                let msg = format!("{}: {}", s, String::from_utf8_lossy(c.str_bytes(c.ary(why)[0])));
-                let e = make_exception(c, vm().c_no_matching_pattern_key_error.get(), &msg);
-                p.set(1, e);
-                let recv = c.ary(c.ary_get(p.get(0), 1))[1];
-                ivar_set_raw(c, p.get(1), s::receiver, recv);
-                let key = c.ary(c.ary_get(p.get(0), 1))[2];
-                ivar_set_raw(c, p.get(1), s::key, key);
-                return Err(raise_exc(c, p.get(1)));
-            }
-            let msg = if why == NIL { s } else { format!("{}: {}", s, String::from_utf8_lossy(c.str_bytes(why))) };
-            err(c, vm().c_no_matching_pattern_error.get(), msg)
-        }),
+        SP_NOMATCH_MSG => special_nomatch_msg(c, v),
         SP_TOPLEVEL_BINDING => { crate::builtins::binding::set_main_toplevel(c, v)?; Ok(NIL) }
         SP_EVAL_RETURN => srb_eval_return(c, v),
         SP_SPLAT_ANY => {
@@ -1653,49 +1724,14 @@ pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: No
             if m == NIL { return Ok(NIL); }
             Ok(crate::regexp::named_match(c, m, v.as_sym()))
         }
-        SP_DECONSTRUCT => c.park(1, |c, p| {
-            // v parked: it is used again after #respond_to? ran
-            p.set(0, v);
-            let mid = intern(b"deconstruct");
-            // a refinement's #deconstruct is used; an Array whose #deconstruct is Array's own is itself
-            if let Some(r) = funcall_refined(c, std::ptr::null(), v, mid, &[], std::ptr::null(), 0) {
-                let r = r?;
-                if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
-                return Ok(r);
-            }
-            if is_array(v) && c.me_ref(lookup_method(c, class_of(v), mid)).is_some_and(|m| m.owner == vm().c_array.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(v); }
-            if pm_responds(c, v, b"deconstruct")? {
-                let r = funcall(c, p.get(0), intern(b"deconstruct"), &[], std::ptr::null())?;
-                if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
-                return Ok(r);
-            }
-            Ok(NIL)
-        }),
+        SP_DECONSTRUCT => special_deconstruct(c, v),
         SP_LEN_EQ | SP_LEN_GE => {
             let a = c.ary(v)[0]; let k = c.ary(v)[1].as_fix() as usize;
             if !is_array(a) { return Ok(FALSE); }
             let n = c.ary(a).len();
             Ok(Value::bool(if kind == SP_LEN_EQ { n == k } else { n >= k }))
         }
-        SP_DECONSTRUCT_KEYS => c.park(1, |c, p| {
-            // v parked: subj and keys are read from it again after #respond_to? ran
-            p.set(0, v);
-            let subj = c.ary(v)[0]; let keys = c.ary(v)[1];
-            let mid = intern(b"deconstruct_keys");
-            if let Some(r) = funcall_refined(c, std::ptr::null(), subj, mid, &[keys], std::ptr::null(), 0) {
-                let r = r?;
-                if !is_hash(r) { return type_err(c, "deconstruct_keys must return Hash"); }
-                return Ok(r);
-            }
-            if is_hash(subj) && c.me_ref(lookup_method(c, class_of(subj), mid)).is_some_and(|m| m.owner == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(subj); }
-            if pm_responds(c, subj, b"deconstruct_keys")? {
-                let (subj, keys) = (c.ary_get(p.get(0), 0), c.ary_get(p.get(0), 1));
-                let r = funcall(c, subj, intern(b"deconstruct_keys"), &[keys], std::ptr::null())?;
-                if !is_hash(r) { return type_err(c, "deconstruct_keys must return Hash"); }
-                return Ok(r);
-            }
-            Ok(NIL)
-        }),
+        SP_DECONSTRUCT_KEYS => special_deconstruct_keys(c, v),
         SP_HASH_HAS => {
             let h = c.ary(v)[0]; let k = c.ary(v)[1];
             if !is_hash(h) { return Ok(FALSE); }
@@ -1706,21 +1742,7 @@ pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: No
             }
             Ok(Value::bool(hash_get_opt(c, h, k)?.is_some()))
         }
-        SP_HASH_EXCEPT => c.park(2, |c, p| {
-            // v (slot 0) and the result (slot 1) parked: hash_new and each hash_aset are GC points
-            p.set(0, v);
-            let out = c.hash_new();
-            p.set(1, out);
-            if is_hash(c.ary_get(p.get(0), 0)) {
-                let mut i = 0;
-                while let Some((k, x)) = c.hash_entry_at(c.ary_get(p.get(0), 0), i) {
-                    i += 1;
-                    if k == UNDEF || c.ary(c.ary_get(p.get(0), 1)).contains(&k) { continue; }
-                    hash_aset(c, p.get(1), k, x)?;
-                }
-            }
-            Ok(p.get(1))
-        }),
+        SP_HASH_EXCEPT => special_hash_except(c, v),
         SP_EMPTY_P => Ok(Value::bool(is_hash(v) && c.hash(v).live == 0)),
 
         SP_FOR_UNPACK => {
