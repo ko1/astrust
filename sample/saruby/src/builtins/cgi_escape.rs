@@ -1,6 +1,8 @@
 // cgi/escape.so (ext/cgi/escape/escape.c): CGI::EscapeExt, prepended to CGI::Escape (cgi/escape.rb).
 #![forbid(unsafe_code)]
 use crate::array::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::builtins::encoding as en;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
@@ -127,7 +129,8 @@ fn escape(c: &mut Ctx, s: Value, plus: bool) -> Value {
 }
 /// optimized_unescape
 fn unescape(c: &mut Ctx, s: Value, encv: Value, plus: bool) -> RV {
-    let enc = en::to_enc(c, encv)?;
+    // to_enc may run Ruby code (Encoding.find): s is read from its slot after it
+    let (s, enc) = c.park(1, |c, p| { p.set(0, s); let enc = en::to_enc(c, encv)?; Ok((p.get(0), enc)) })?;
     let b = c.str_bytes(s).to_vec();
     let len = b.len();
     let hexv = |x: u8| (x as char).to_digit(16).unwrap_or(0) as u8;
@@ -164,36 +167,36 @@ fn accept_charset(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     }
 }
 fn ascii(c: &Ctx, s: Value) -> bool { en::ascii_compat(c.str_enc(s)) }
-fn e_escape_html(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    if ascii(c, s) { Ok(escape_html(c, s)) } else { call_super(c, slf, "escapeHTML", &[s]) }
-}
-fn e_unescape_html(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    if ascii(c, s) { Ok(unescape_html(c, s)) } else { call_super(c, slf, "unescapeHTML", &[s]) }
-}
-fn e_escape(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    if ascii(c, s) { Ok(escape(c, s, true)) } else { call_super(c, slf, "escape", &[s]) }
-}
-fn e_escape_uri(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    if ascii(c, s) { Ok(escape(c, s, false)) } else { call_super(c, slf, "escapeURIComponent", &[s]) }
-}
-fn e_unescape(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let s = expect_str(c, a[0])?;
-    if !ascii(c, s) { return call_super(c, slf, "unescape", a); }
-    let e = accept_charset(c, slf, a)?;
+cfa!(e_escape_html, |c, a, _b| {
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if ascii(c, s) { Ok(escape_html(c, s)) } else { call_super(c, a.recv().v(c), "escapeHTML", &[s]) }
+});
+cfa!(e_unescape_html, |c, a, _b| {
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if ascii(c, s) { Ok(unescape_html(c, s)) } else { call_super(c, a.recv().v(c), "unescapeHTML", &[s]) }
+});
+cfa!(e_escape, |c, a, _b| {
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if ascii(c, s) { Ok(escape(c, s, true)) } else { call_super(c, a.recv().v(c), "escape", &[s]) }
+});
+cfa!(e_escape_uri, |c, a, _b| {
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if ascii(c, s) { Ok(escape(c, s, false)) } else { call_super(c, a.recv().v(c), "escapeURIComponent", &[s]) }
+});
+cfa!(e_unescape, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if !ascii(c, s) { return call_super(c, a.recv().v(c), "unescape", &a.vals(c)); }
+    let e = accept_charset(c, a.recv().v(c), &a.vals(c))?;
     unescape(c, s, e, true)
-}
-fn e_unescape_uri(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let s = expect_str(c, a[0])?;
-    if !ascii(c, s) { return call_super(c, slf, "unescapeURIComponent", a); }
-    let e = accept_charset(c, slf, a)?;
+});
+cfa!(e_unescape_uri, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if !ascii(c, s) { return call_super(c, a.recv().v(c), "unescapeURIComponent", &a.vals(c)); }
+    let e = accept_charset(c, a.recv().v(c), &a.vals(c))?;
     unescape(c, s, e, false)
-}
+});
 /// InitVM_escape (after cgi/escape.rb has defined the Ruby versions).
 pub fn init(c: &mut Ctx) -> Result<(), Esc> {
     let ob = c.vm().c_object.get();
@@ -207,6 +210,7 @@ pub fn init(c: &mut Ctx) -> Result<(), Esc> {
             ivar_set_raw(c, ext, intern(format!("__super_{}", n).as_bytes()), um);
         }
     }
+    cfa_pairs!(e_escape_html, e_unescape_html, e_escape, e_escape_uri, e_unescape, e_unescape_uri);
     let d = |c: &mut Ctx, n: &str, f: CFunc, ar: i32| define_cfunc(c, ext, n, f, ar);
     d(c, "escapeHTML", e_escape_html, 1); d(c, "unescapeHTML", e_unescape_html, 1);
     d(c, "escapeURIComponent", e_escape_uri, 1); d(c, "escape_uri_component", e_escape_uri, 1);

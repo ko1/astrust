@@ -8,6 +8,7 @@ src/bignum.rs
 src/builtins/binding.rs
 src/builtins/blop.rs
 src/builtins/case_tables.rs
+src/builtins/cgi_escape.rs
 src/builtins/complex.rs
 src/builtins/coverage.rs
 src/builtins/crypt.rs
