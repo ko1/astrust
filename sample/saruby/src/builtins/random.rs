@@ -238,8 +238,8 @@ fn limited_big_rand(c: &mut Ctx, ob: impl Rooted, limit: &BigInt) -> RV {
 pub fn ulong_limited(c: &mut Ctx, ob: Value, limit: u64) -> Result<u64, Esc> {
     if let Some(r) = get_rnd(c, ob) { return Ok(limited_rand_mt(&mut rr(c, r).mt, limit)); }
     if limit == 0 { return Ok(0); }
-    let lim = c.int_from_i128(limit as i128 + 1);
-    let v = funcall_public(c, ob, intern(b"rand"), &[lim], std::ptr::null())?;
+    // ob parked: the limit may be a Bignum
+    let v = c.park(1, |c, p| { p.set(0, ob); let lim = c.int_from_i128(limit as i128 + 1); funcall_public(c, p.get(0), intern(b"rand"), &[lim], std::ptr::null()) })?;
     if is_bignum(v) && c.big(v).to_i64().is_none() { return err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'unsigned long'"); }
     let r = crate::builtins::numeric_methods::num_to_long(c, v)?;
     if r < 0 { return err(c, c.vm().c_range_error.get(), format!("random number too small {}", r)); }
