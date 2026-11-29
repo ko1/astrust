@@ -9,6 +9,7 @@ pub struct NodeKind {
     pub default_dispatcher: DispatchFn,
     pub hash_func: fn(NodePtr) -> u64,
     pub profile: fn(&mut ProfCtx, NodePtr) -> u64,
+    pub holes: usize,   // bound operands (@hole) of the node itself
     pub specializer: fn(&mut SpecCtx, NodePtr) -> String,
     pub dumper: fn(&mut String, NodePtr),
     pub replacer: fn(NodePtr, NodePtr, NodePtr),
@@ -127,6 +128,18 @@ pub fn profile_node(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     if n.is_null() || !pc.seen.insert(n as usize) { return 0; }
     (node_kind(n).profile)(pc, n)
 }
+/// Bound operands (@hole) in the whole subtree at n: what the entry's binding descriptor would list.
+pub fn nholes_node(n: NodePtr) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        if x.is_null() { continue; }
+        let k = node_kind(x);
+        total += k.holes;
+        (k.children)(x, false, &mut |c| stack.push(*c));
+    }
+    total
+}
 pub fn hash_node_list(ns: NodeList) -> u64 {
     let mut h = hash_u64(ns.len() as u64);
     for x in ns.iter() { h = hash_merge(h, hash_node(*x)); }
@@ -144,6 +157,9 @@ pub fn specialize_node(sc: &mut SpecCtx, n: NodePtr) -> String {
     if n.is_null() { return "Dyn".to_string(); }
     let f = node_flags(n);
     if f & NF_NO_INLINE != 0 || (f & NF_SPECIALIZING != 0 && sc.reenter == 0) { return "Dyn".to_string(); }
+    // past the entry's node budget a child stays a dispatcher call (as in runtime/astro_code_store.c)
+    if sc.budget == 0 { return "Dyn".to_string(); }
+    sc.budget -= 1;
     node_set_flags(n, f | NF_SPECIALIZING);
     let t = (node_kind(n).specializer)(sc, n);
     node_set_flags(n, node_flags(n) & !NF_SPECIALIZING);
@@ -165,9 +181,12 @@ pub fn specialize_open(sc: &mut SpecCtx, n: NodePtr) -> String {
 pub fn specialize_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     let fname = format!("SD_{:016x}", sc.entry_name(hash_node(n)));
     if sc.emitted.contains(&fname) { return fname; }
+    // too many holes: not baked, the entry stays on the interpreter (as in runtime/astro_code_store.c)
+    if nholes_node(n) > ASTRO_SD_MAX_HOLES { sc.emitted.insert(fname.clone()); return fname; }
     sc.holes.clear();
     sc.begin_entry(n as usize, hash_node(n));
     sc.tag = rec_tag(sc, n);
+    sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;   // the entry itself is not counted
     let t = specialize_node(sc, n);
     let p = sc.rec_suffix(hash_node(n));
     let s = format!("S_{:016x}{}{}", hash_node(n), sc.tag, p);
@@ -230,6 +249,7 @@ pub fn specialize_finish(sc: &mut SpecCtx) {
         let q = q as NodePtr;
         let s = format!("S_{:016x}{}", hash_node(q), tag);
         if sc.emitted.contains(&s) { continue; }
+        sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;
         let t = specialize_node(sc, q);
         specialize_run(sc, &s, &t);
     }
@@ -448,6 +468,7 @@ pub static KIND_node_num: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_num,
     hash_func: HASH_node_num,
     profile: PROF_node_num,
+    holes: 0,
     specializer: SPECIALIZE_node_num,
     dumper: DUMP_node_num,
     replacer: REPLACE_node_num,
@@ -464,6 +485,7 @@ pub static KIND_node_add: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_add,
     hash_func: HASH_node_add,
     profile: PROF_node_add,
+    holes: 0,
     specializer: SPECIALIZE_node_add,
     dumper: DUMP_node_add,
     replacer: REPLACE_node_add,
@@ -480,6 +502,7 @@ pub static KIND_node_sub: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_sub,
     hash_func: HASH_node_sub,
     profile: PROF_node_sub,
+    holes: 0,
     specializer: SPECIALIZE_node_sub,
     dumper: DUMP_node_sub,
     replacer: REPLACE_node_sub,
@@ -496,6 +519,7 @@ pub static KIND_node_mul: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_mul,
     hash_func: HASH_node_mul,
     profile: PROF_node_mul,
+    holes: 0,
     specializer: SPECIALIZE_node_mul,
     dumper: DUMP_node_mul,
     replacer: REPLACE_node_mul,
@@ -512,6 +536,7 @@ pub static KIND_node_mod: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_mod,
     hash_func: HASH_node_mod,
     profile: PROF_node_mod,
+    holes: 0,
     specializer: SPECIALIZE_node_mod,
     dumper: DUMP_node_mod,
     replacer: REPLACE_node_mod,
@@ -528,6 +553,7 @@ pub static KIND_node_var: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_var,
     hash_func: HASH_node_var,
     profile: PROF_node_var,
+    holes: 0,
     specializer: SPECIALIZE_node_var,
     dumper: DUMP_node_var,
     replacer: REPLACE_node_var,
@@ -544,6 +570,7 @@ pub static KIND_node_set: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_set,
     hash_func: HASH_node_set,
     profile: PROF_node_set,
+    holes: 0,
     specializer: SPECIALIZE_node_set,
     dumper: DUMP_node_set,
     replacer: REPLACE_node_set,
@@ -560,6 +587,7 @@ pub static KIND_node_seq: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_seq,
     hash_func: HASH_node_seq,
     profile: PROF_node_seq,
+    holes: 0,
     specializer: SPECIALIZE_node_seq,
     dumper: DUMP_node_seq,
     replacer: REPLACE_node_seq,
@@ -576,6 +604,7 @@ pub static KIND_node_times: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_times,
     hash_func: HASH_node_times,
     profile: PROF_node_times,
+    holes: 0,
     specializer: SPECIALIZE_node_times,
     dumper: DUMP_node_times,
     replacer: REPLACE_node_times,

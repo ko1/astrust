@@ -9,6 +9,7 @@ pub struct NodeKind {
     pub default_dispatcher: DispatchFn,
     pub hash_func: fn(NodePtr) -> u64,
     pub profile: fn(&mut ProfCtx, NodePtr) -> u64,
+    pub holes: usize,   // bound operands (@hole) of the node itself
     pub specializer: fn(&mut SpecCtx, NodePtr) -> String,
     pub dumper: fn(&mut String, NodePtr),
     pub replacer: fn(NodePtr, NodePtr, NodePtr),
@@ -127,6 +128,18 @@ pub fn profile_node(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     if n.is_null() || !pc.seen.insert(n as usize) { return 0; }
     (node_kind(n).profile)(pc, n)
 }
+/// Bound operands (@hole) in the whole subtree at n: what the entry's binding descriptor would list.
+pub fn nholes_node(n: NodePtr) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        if x.is_null() { continue; }
+        let k = node_kind(x);
+        total += k.holes;
+        (k.children)(x, false, &mut |c| stack.push(*c));
+    }
+    total
+}
 pub fn hash_node_list(ns: NodeList) -> u64 {
     let mut h = hash_u64(ns.len() as u64);
     for x in ns.iter() { h = hash_merge(h, hash_node(*x)); }
@@ -144,6 +157,9 @@ pub fn specialize_node(sc: &mut SpecCtx, n: NodePtr) -> String {
     if n.is_null() { return "Dyn".to_string(); }
     let f = node_flags(n);
     if f & NF_NO_INLINE != 0 || (f & NF_SPECIALIZING != 0 && sc.reenter == 0) { return "Dyn".to_string(); }
+    // past the entry's node budget a child stays a dispatcher call (as in runtime/astro_code_store.c)
+    if sc.budget == 0 { return "Dyn".to_string(); }
+    sc.budget -= 1;
     node_set_flags(n, f | NF_SPECIALIZING);
     let t = (node_kind(n).specializer)(sc, n);
     node_set_flags(n, node_flags(n) & !NF_SPECIALIZING);
@@ -165,9 +181,12 @@ pub fn specialize_open(sc: &mut SpecCtx, n: NodePtr) -> String {
 pub fn specialize_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     let fname = format!("SD_{:016x}", sc.entry_name(hash_node(n)));
     if sc.emitted.contains(&fname) { return fname; }
+    // too many holes: not baked, the entry stays on the interpreter (as in runtime/astro_code_store.c)
+    if nholes_node(n) > ASTRO_SD_MAX_HOLES { sc.emitted.insert(fname.clone()); return fname; }
     sc.holes.clear();
     sc.begin_entry(n as usize, hash_node(n));
     sc.tag = rec_tag(sc, n);
+    sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;   // the entry itself is not counted
     let t = specialize_node(sc, n);
     let p = sc.rec_suffix(hash_node(n));
     let s = format!("S_{:016x}{}{}", hash_node(n), sc.tag, p);
@@ -230,6 +249,7 @@ pub fn specialize_finish(sc: &mut SpecCtx) {
         let q = q as NodePtr;
         let s = format!("S_{:016x}{}", hash_node(q), tag);
         if sc.emitted.contains(&s) { continue; }
+        sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;
         let t = specialize_node(sc, q);
         specialize_run(sc, &s, &t);
     }
@@ -864,6 +884,7 @@ pub static KIND_node_re_succ: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_succ,
     hash_func: HASH_node_re_succ,
     profile: PROF_node_re_succ,
+    holes: 0,
     specializer: SPECIALIZE_node_re_succ,
     dumper: DUMP_node_re_succ,
     replacer: REPLACE_node_re_succ,
@@ -880,6 +901,7 @@ pub static KIND_node_re_sub_succ: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_sub_succ,
     hash_func: HASH_node_re_sub_succ,
     profile: PROF_node_re_sub_succ,
+    holes: 0,
     specializer: SPECIALIZE_node_re_sub_succ,
     dumper: DUMP_node_re_sub_succ,
     replacer: REPLACE_node_re_sub_succ,
@@ -896,6 +918,7 @@ pub static KIND_node_re_sub_succ_at: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_sub_succ_at,
     hash_func: HASH_node_re_sub_succ_at,
     profile: PROF_node_re_sub_succ_at,
+    holes: 0,
     specializer: SPECIALIZE_node_re_sub_succ_at,
     dumper: DUMP_node_re_sub_succ_at,
     replacer: REPLACE_node_re_sub_succ_at,
@@ -912,6 +935,7 @@ pub static KIND_node_re_byte: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_byte,
     hash_func: HASH_node_re_byte,
     profile: PROF_node_re_byte,
+    holes: 0,
     specializer: SPECIALIZE_node_re_byte,
     dumper: DUMP_node_re_byte,
     replacer: REPLACE_node_re_byte,
@@ -928,6 +952,7 @@ pub static KIND_node_re_lit: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_lit,
     hash_func: HASH_node_re_lit,
     profile: PROF_node_re_lit,
+    holes: 0,
     specializer: SPECIALIZE_node_re_lit,
     dumper: DUMP_node_re_lit,
     replacer: REPLACE_node_re_lit,
@@ -944,6 +969,7 @@ pub static KIND_node_re_one: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_one,
     hash_func: HASH_node_re_one,
     profile: PROF_node_re_one,
+    holes: 0,
     specializer: SPECIALIZE_node_re_one,
     dumper: DUMP_node_re_one,
     replacer: REPLACE_node_re_one,
@@ -960,6 +986,7 @@ pub static KIND_node_re_grapheme: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_grapheme,
     hash_func: HASH_node_re_grapheme,
     profile: PROF_node_re_grapheme,
+    holes: 0,
     specializer: SPECIALIZE_node_re_grapheme,
     dumper: DUMP_node_re_grapheme,
     replacer: REPLACE_node_re_grapheme,
@@ -976,6 +1003,7 @@ pub static KIND_node_re_rep1: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_rep1,
     hash_func: HASH_node_re_rep1,
     profile: PROF_node_re_rep1,
+    holes: 0,
     specializer: SPECIALIZE_node_re_rep1,
     dumper: DUMP_node_re_rep1,
     replacer: REPLACE_node_re_rep1,
@@ -992,6 +1020,7 @@ pub static KIND_node_re_assert: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_assert,
     hash_func: HASH_node_re_assert,
     profile: PROF_node_re_assert,
+    holes: 0,
     specializer: SPECIALIZE_node_re_assert,
     dumper: DUMP_node_re_assert,
     replacer: REPLACE_node_re_assert,
@@ -1008,6 +1037,7 @@ pub static KIND_node_re_keep: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_keep,
     hash_func: HASH_node_re_keep,
     profile: PROF_node_re_keep,
+    holes: 0,
     specializer: SPECIALIZE_node_re_keep,
     dumper: DUMP_node_re_keep,
     replacer: REPLACE_node_re_keep,
@@ -1024,6 +1054,7 @@ pub static KIND_node_re_open: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_open,
     hash_func: HASH_node_re_open,
     profile: PROF_node_re_open,
+    holes: 0,
     specializer: SPECIALIZE_node_re_open,
     dumper: DUMP_node_re_open,
     replacer: REPLACE_node_re_open,
@@ -1040,6 +1071,7 @@ pub static KIND_node_re_open_nr: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_open_nr,
     hash_func: HASH_node_re_open_nr,
     profile: PROF_node_re_open_nr,
+    holes: 0,
     specializer: SPECIALIZE_node_re_open_nr,
     dumper: DUMP_node_re_open_nr,
     replacer: REPLACE_node_re_open_nr,
@@ -1056,6 +1088,7 @@ pub static KIND_node_re_close: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_close,
     hash_func: HASH_node_re_close,
     profile: PROF_node_re_close,
+    holes: 0,
     specializer: SPECIALIZE_node_re_close,
     dumper: DUMP_node_re_close,
     replacer: REPLACE_node_re_close,
@@ -1072,6 +1105,7 @@ pub static KIND_node_re_backref: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_backref,
     hash_func: HASH_node_re_backref,
     profile: PROF_node_re_backref,
+    holes: 0,
     specializer: SPECIALIZE_node_re_backref,
     dumper: DUMP_node_re_backref,
     replacer: REPLACE_node_re_backref,
@@ -1088,6 +1122,7 @@ pub static KIND_node_re_open_rec: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_open_rec,
     hash_func: HASH_node_re_open_rec,
     profile: PROF_node_re_open_rec,
+    holes: 0,
     specializer: SPECIALIZE_node_re_open_rec,
     dumper: DUMP_node_re_open_rec,
     replacer: REPLACE_node_re_open_rec,
@@ -1104,6 +1139,7 @@ pub static KIND_node_re_close_rec: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_close_rec,
     hash_func: HASH_node_re_close_rec,
     profile: PROF_node_re_close_rec,
+    holes: 0,
     specializer: SPECIALIZE_node_re_close_rec,
     dumper: DUMP_node_re_close_rec,
     replacer: REPLACE_node_re_close_rec,
@@ -1120,6 +1156,7 @@ pub static KIND_node_re_call: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_call,
     hash_func: HASH_node_re_call,
     profile: PROF_node_re_call,
+    holes: 0,
     specializer: SPECIALIZE_node_re_call,
     dumper: DUMP_node_re_call,
     replacer: REPLACE_node_re_call,
@@ -1136,6 +1173,7 @@ pub static KIND_node_re_ret: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_ret,
     hash_func: HASH_node_re_ret,
     profile: PROF_node_re_ret,
+    holes: 0,
     specializer: SPECIALIZE_node_re_ret,
     dumper: DUMP_node_re_ret,
     replacer: REPLACE_node_re_ret,
@@ -1152,6 +1190,7 @@ pub static KIND_node_re_backref_lv: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_backref_lv,
     hash_func: HASH_node_re_backref_lv,
     profile: PROF_node_re_backref_lv,
+    holes: 0,
     specializer: SPECIALIZE_node_re_backref_lv,
     dumper: DUMP_node_re_backref_lv,
     replacer: REPLACE_node_re_backref_lv,
@@ -1168,6 +1207,7 @@ pub static KIND_node_re_cond: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_cond,
     hash_func: HASH_node_re_cond,
     profile: PROF_node_re_cond,
+    holes: 0,
     specializer: SPECIALIZE_node_re_cond,
     dumper: DUMP_node_re_cond,
     replacer: REPLACE_node_re_cond,
@@ -1184,6 +1224,7 @@ pub static KIND_node_re_alt: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_alt,
     hash_func: HASH_node_re_alt,
     profile: PROF_node_re_alt,
+    holes: 0,
     specializer: SPECIALIZE_node_re_alt,
     dumper: DUMP_node_re_alt,
     replacer: REPLACE_node_re_alt,
@@ -1200,6 +1241,7 @@ pub static KIND_node_re_opt: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_opt,
     hash_func: HASH_node_re_opt,
     profile: PROF_node_re_opt,
+    holes: 0,
     specializer: SPECIALIZE_node_re_opt,
     dumper: DUMP_node_re_opt,
     replacer: REPLACE_node_re_opt,
@@ -1216,6 +1258,7 @@ pub static KIND_node_re_rep: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_rep,
     hash_func: HASH_node_re_rep,
     profile: PROF_node_re_rep,
+    holes: 0,
     specializer: SPECIALIZE_node_re_rep,
     dumper: DUMP_node_re_rep,
     replacer: REPLACE_node_re_rep,
@@ -1232,6 +1275,7 @@ pub static KIND_node_re_rep_cont: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_rep_cont,
     hash_func: HASH_node_re_rep_cont,
     profile: PROF_node_re_rep_cont,
+    holes: 0,
     specializer: SPECIALIZE_node_re_rep_cont,
     dumper: DUMP_node_re_rep_cont,
     replacer: REPLACE_node_re_rep_cont,
@@ -1248,6 +1292,7 @@ pub static KIND_node_re_look: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_look,
     hash_func: HASH_node_re_look,
     profile: PROF_node_re_look,
+    holes: 0,
     specializer: SPECIALIZE_node_re_look,
     dumper: DUMP_node_re_look,
     replacer: REPLACE_node_re_look,
@@ -1264,6 +1309,7 @@ pub static KIND_node_re_absent: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_re_absent,
     hash_func: HASH_node_re_absent,
     profile: PROF_node_re_absent,
+    holes: 0,
     specializer: SPECIALIZE_node_re_absent,
     dumper: DUMP_node_re_absent,
     replacer: REPLACE_node_re_absent,
@@ -1280,6 +1326,7 @@ pub static KIND_node_search: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_search,
     hash_func: HASH_node_search,
     profile: PROF_node_search,
+    holes: 0,
     specializer: SPECIALIZE_node_search,
     dumper: DUMP_node_search,
     replacer: REPLACE_node_search,
@@ -1296,6 +1343,7 @@ pub static KIND_node_search_memchr: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_search_memchr,
     hash_func: HASH_node_search_memchr,
     profile: PROF_node_search_memchr,
+    holes: 0,
     specializer: SPECIALIZE_node_search_memchr,
     dumper: DUMP_node_search_memchr,
     replacer: REPLACE_node_search_memchr,
@@ -1312,6 +1360,7 @@ pub static KIND_node_search_memmem: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_search_memmem,
     hash_func: HASH_node_search_memmem,
     profile: PROF_node_search_memmem,
+    holes: 0,
     specializer: SPECIALIZE_node_search_memmem,
     dumper: DUMP_node_search_memmem,
     replacer: REPLACE_node_search_memmem,
@@ -1328,6 +1377,7 @@ pub static KIND_node_search_byteset: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_search_byteset,
     hash_func: HASH_node_search_byteset,
     profile: PROF_node_search_byteset,
+    holes: 0,
     specializer: SPECIALIZE_node_search_byteset,
     dumper: DUMP_node_search_byteset,
     replacer: REPLACE_node_search_byteset,
@@ -1344,6 +1394,7 @@ pub static KIND_node_match_at: NodeKind = NodeKind {
     default_dispatcher: DISPATCH_node_match_at,
     hash_func: HASH_node_match_at,
     profile: PROF_node_match_at,
+    holes: 0,
     specializer: SPECIALIZE_node_match_at,
     dumper: DUMP_node_match_at,
     replacer: REPLACE_node_match_at,

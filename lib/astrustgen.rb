@@ -425,6 +425,7 @@ module ASTrustGen
             default_dispatcher: DISPATCH_#{@name},
             hash_func: HASH_#{@name},
             profile: PROF_#{@name},
+            holes: #{@operands.count(&:hole?)},
             specializer: SPECIALIZE_#{@name},
             dumper: DUMP_#{@name},
             replacer: REPLACE_#{@name},
@@ -715,6 +716,7 @@ module ASTrustGen
           pub default_dispatcher: DispatchFn,
           pub hash_func: fn(NodePtr) -> u64,
           pub profile: fn(&mut ProfCtx, NodePtr) -> u64,
+          pub holes: usize,   // bound operands (@hole) of the node itself
           pub specializer: fn(&mut SpecCtx, NodePtr) -> String,
           pub dumper: fn(&mut String, NodePtr),
           pub replacer: fn(NodePtr, NodePtr, NodePtr),
@@ -833,6 +835,18 @@ module ASTrustGen
           if n.is_null() || !pc.seen.insert(n as usize) { return 0; }
           (node_kind(n).profile)(pc, n)
       }
+      /// Bound operands (@hole) in the whole subtree at n: what the entry's binding descriptor would list.
+      pub fn nholes_node(n: NodePtr) -> usize {
+          let mut total = 0usize;
+          let mut stack = vec![n];
+          while let Some(x) = stack.pop() {
+              if x.is_null() { continue; }
+              let k = node_kind(x);
+              total += k.holes;
+              (k.children)(x, false, &mut |c| stack.push(*c));
+          }
+          total
+      }
       pub fn hash_node_list(ns: NodeList) -> u64 {
           let mut h = hash_u64(ns.len() as u64);
           for x in ns.iter() { h = hash_merge(h, hash_node(*x)); }
@@ -850,6 +864,9 @@ module ASTrustGen
           if n.is_null() { return "Dyn".to_string(); }
           let f = node_flags(n);
           if f & NF_NO_INLINE != 0 || (f & NF_SPECIALIZING != 0 && sc.reenter == 0)#{n.contiguous? ? ' || f & NF_LAID == 0' : ''} { return "Dyn".to_string(); }
+          // past the entry's node budget a child stays a dispatcher call (as in runtime/astro_code_store.c)
+          if sc.budget == 0 { return "Dyn".to_string(); }
+          sc.budget -= 1;
           node_set_flags(n, f | NF_SPECIALIZING);
           let t = (node_kind(n).specializer)(sc, n);
           node_set_flags(n, node_flags(n) & !NF_SPECIALIZING);
@@ -871,9 +888,12 @@ module ASTrustGen
       pub fn specialize_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
           let fname = format!("SD_{:016x}", sc.entry_name(hash_node(n)));
           if sc.emitted.contains(&fname)#{n.contiguous? ? ' || !node_laid(n)' : ''} { return fname; }
+          // too many holes: not baked, the entry stays on the interpreter (as in runtime/astro_code_store.c)
+          if nholes_node(n) > ASTRO_SD_MAX_HOLES { sc.emitted.insert(fname.clone()); return fname; }
           sc.holes.clear();
           sc.begin_entry(n as usize, hash_node(n));
           sc.tag = rec_tag(sc, n);
+          sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;   // the entry itself is not counted
           let t = specialize_node(sc, n);
           let p = sc.rec_suffix(hash_node(n));
           let s = format!("S_{:016x}{}{}", hash_node(n), sc.tag, p);
@@ -930,6 +950,7 @@ module ASTrustGen
               let q = q as NodePtr;
               let s = format!("S_{:016x}{}", hash_node(q), tag);
               if sc.emitted.contains(&s) { continue; }
+              sc.budget = ASTRO_SPEC_NODE_BUDGET + 1;
               let t = specialize_node(sc, q);
               specialize_run(sc, &s, &t);
           }
