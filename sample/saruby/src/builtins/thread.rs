@@ -305,21 +305,21 @@ fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
         return Ok(());
     }
     th_mut(c, me).waiting = true;
-    let r = schedule(c, me, id);
+    let r = schedule(c, id);
     let me = if crate::gc::PRECISE { cur(c) } else { me };
     th_mut(c, me).waiting = false;
     r
 }
 /// The main thread's loop while it waits on `id`: trap handlers, the runnable threads, and the
 /// engine's pump (the only place the interpreter sleeps) when nobody can run.
-fn schedule(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
+fn schedule(c: &mut Ctx, id: Id) -> Result<(), Esc> {
     loop {
-        let me = if crate::gc::PRECISE { cur(c) } else { me };
+        // the current thread is read from its root at each test: unblock hooks and trap handlers run Ruby code
         run_unblocks(c)?;
-        if blop::is_done(c, id) || th(c, me).interrupted(c) { return Ok(()); }
+        if blop::is_done(c, id) || th(c, cur(c)).interrupted(c) { return Ok(()); }
         if crate::builtins::process::signals_pending() {
             crate::builtins::process::run_pending_signals(c)?;
-            if blop::is_done(c, id) || th(c, me).interrupted(c) { return Ok(()); }
+            if blop::is_done(c, id) || th(c, cur(c)).interrupted(c) { return Ok(()); }
         }
         if run_pass(c)? { blop::pump(c, false); continue; }
         if !blop::can_finish_alone(c) && !IGNORE_DEADLOCK.load(Relaxed) { let m = deadlock_message(c, id); return err(c, C_FATAL.get(c), m); }
