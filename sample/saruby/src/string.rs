@@ -475,25 +475,34 @@ fn respond_to_arity1_warn(c: &mut Ctx, v: Value, rt: *const MethodEntry, mid: Sy
 }
 /// rb_check_funcall with arguments.
 pub fn check_funcall_args(c: &mut Ctx, v: Value, mid: Sym, args: &[Value]) -> Result<Option<Value>, Esc> {
-    let k = class_of(v);
+    // slot 0: v, 1..: args (respond_to? / respond_to_missing? / method_missing may collect)
+    c.park(1 + args.len(), |c, p| {
+        p.set(0, v);
+        for (i, &x) in args.iter().enumerate() { p.set(1 + i, x); }
+        check_funcall_parked(c, &p, mid, args.len())
+    })
+}
+fn check_funcall_parked(c: &mut Ctx, p: &crate::gc::Park<'_>, mid: Sym, n: usize) -> Result<Option<Value>, Esc> {
+    let args_now = |p: &crate::gc::Park<'_>| -> Vec<Value> { (0..n).map(|i| p.get(1 + i)).collect() };
+    let k = class_of(p.get(0));
     let rt = lookup_method(c, k, s::respond_to_p);
     // a NoMethodError from method_missing is raised when respond_to? / respond_to_missing? said yes
     let mut said_yes = false;
     if c.me_ref(rt).is_some_and(|m| m.owner != c.vm().m_kernel.get()) {
-        if !ask_respond_to(c, v, rt, mid)? { return Ok(None); }
+        if !ask_respond_to(c, p.get(0), rt, mid)? { return Ok(None); }
         said_yes = true;
     }
-    if respond_to(c, v, mid, true) { return funcall(c, v, mid, args, std::ptr::null()).map(Some); }
+    if respond_to(c, p.get(0), mid, true) { let a = args_now(p); return funcall(c, p.get(0), mid, &a, std::ptr::null()).map(Some); }
     // check_funcall_missing: a respond_to_missing? of its own is asked first
     let rm = lookup_method(c, k, s::respond_to_missing_p);
     if c.me_ref(rm).is_some_and(|m| m.owner != c.vm().c_object.get() && m.owner != c.vm().m_kernel.get() && m.owner != c.vm().c_basic_object.get()) {
-        if !funcall(c, v, s::respond_to_missing_p, &[Value::sym(mid), TRUE], std::ptr::null())?.truthy() { return Ok(None); }
+        if !funcall(c, p.get(0), s::respond_to_missing_p, &[Value::sym(mid), TRUE], std::ptr::null())?.truthy() { return Ok(None); }
         said_yes = true;
     }
     let mm = lookup_method(c, k, s::method_missing);
     if !c.me_ref(mm).is_some_and(|m| m.owner != c.vm().c_basic_object.get()) { return Ok(None); }
-    let mut ma = vec![Value::sym(mid)]; ma.extend_from_slice(args);
-    match funcall(c, v, s::method_missing, &ma, std::ptr::null()) {
+    let mut ma = vec![Value::sym(mid)]; ma.extend(args_now(p));
+    match funcall(c, p.get(0), s::method_missing, &ma, std::ptr::null()) {
         Ok(r) => Ok(Some(r)),
         Err(e) => {
             if !said_yes && c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_no_method_error.get()) { c.esc = EscKind::None; return Ok(None); }
