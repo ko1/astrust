@@ -429,12 +429,17 @@ fn check_owner(c: &mut Ctx, owner: Value) -> Result<(), Esc> {
 }
 /// Take a message (None: closed and empty).
 fn take(c: &mut Ctx, owner: Value, id: u64) -> Option<Value> { queue_mut(c, owner, id).and_then(|q| q.q.pop_front()) }
+// the port parked: other threads / ractors run (and may collect) during the wait; owner re-read from it
 fn port_receive(c: &mut Ctx, pt: Value) -> RV {
-    let (o, id) = port(c, pt);
-    check_owner(c, o)?;
-    let k = evt(c);
-    thread::block_on(c, |c| Ok(port_ready(c, o, id)), Some(k), None, false)?;
-    match take(c, o, id) { Some(v) => Ok(v), None => closed_err(c) }
+    c.park(1, |c, q| {
+        q.set(0, pt);
+        let (o, _) = port(c, q.get(0));
+        check_owner(c, o)?;
+        let k = evt(c);
+        thread::block_on(c, |c| { let (o, id) = port(c, q.get(0)); Ok(port_ready(c, o, id)) }, Some(k), None, false)?;
+        let (o, id) = port(c, q.get(0));
+        match take(c, o, id) { Some(v) => Ok(v), None => closed_err(c) }
+    })
 }
 fn port_close(c: &mut Ctx, pt: Value) -> RV {
     let (o, id) = port(c, pt);
@@ -621,9 +626,10 @@ fn r_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     Ok(c.str_new(t.as_bytes()))
 }
 /// Wait for the end; the value (or RemoteError) for the successor only.
-fn wait_end(c: &mut Ctx, r: Value) -> Result<(), Esc> {
+// r in the caller's slot: other ractors run during the wait
+fn wait_end(c: &mut Ctx, r: &crate::slots::Slot) -> Result<(), Esc> {
     let k = evt(c);
-    thread::block_on(c, |c| Ok(rr(c, r).done), Some(k), None, false)?;
+    thread::block_on(c, |c| Ok(rr(c, r.get()).done), Some(k), None, false)?;
     Ok(())
 }
 fn take_value(c: &mut Ctx, r: Value) -> RV {
@@ -633,22 +639,32 @@ fn take_value(c: &mut Ctx, r: Value) -> RV {
     if x.successor != me { return error(c, &E_ERROR, "Only the successor ractor can take a value"); }
     let (v, aborted) = (x.value, x.aborted);
     if aborted {
-        let e = make_exception(c, E_REMOTE.get(c), "thrown by remote Ractor.");
-        ivar_set_raw(c, e, intern(b"@ractor"), r);
-        ivar_set_raw(c, e, s::cause, v);
-        return Err(raise_exc(c, e));
+        // r, v, the exception parked across the allocations
+        return c.park(3, |c, q| {
+            q.set(0, r); q.set(1, v);
+            let k = E_REMOTE.get(c);
+            q.set(2, make_exception(c, k, "thrown by remote Ractor."));
+            ivar_set_raw(c, q.get(2), intern(b"@ractor"), q.get(0));
+            ivar_set_raw(c, q.get(2), s::cause, q.get(1));
+            Err(raise_exc(c, q.get(2)))
+        });
     }
     Ok(v)
 }
 /// CRuby's join / select make a Port in the caller to monitor with: its id is used up.
 fn burn_port_id(c: &mut Ctx) { let me = current(c); rr_mut(c, me).next_port += 1; }
 fn r_join(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    burn_port_id(c);
-    wait_end(c, s)?;
-    if rr(c, s).aborted { take_value(c, s)?; }
-    Ok(s)
+    c.park(1, |c, q| {
+        q.set(0, s);
+        burn_port_id(c);
+        wait_end(c, q.slot(0))?;
+        if rr(c, q.get(0)).aborted { take_value(c, q.get(0))?; }
+        Ok(q.get(0))
+    })
 }
-fn r_value(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { burn_port_id(c); wait_end(c, s)?; take_value(c, s) }
+fn r_value(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+    c.park(1, |c, q| { q.set(0, s); burn_port_id(c); wait_end(c, q.slot(0))?; take_value(c, q.get(0)) })
+}
 fn r_monitor(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     if !is_port(c, a[0]) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
     let x = rr(c, s);
@@ -669,12 +685,17 @@ fn r_s_select(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let me = current(c);
     for &x in a { if is_ractor(c, x) { burn_port_id(c); } }
     for &x in a { if is_port(c, x) { let (o, _) = port(c, x); if o != me { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); } } }
-    let ready = |c: &Ctx| a.iter().position(|&x| if is_ractor(c, x) { rr(c, x).done } else { let (o, id) = port(c, x); port_ready(c, o, id) });
-    let k = evt(c);
-    thread::block_on(c, |c| Ok(ready(c).is_some()), Some(k), None, false)?;
-    let x = a[ready(c).expect("a ready port")];
-    let v = if is_ractor(c, x) { take_value(c, x)? } else { let (o, id) = port(c, x); match take(c, o, id) { Some(v) => v, None => return closed_err(c) } };
-    Ok(c.ary_new_from(&[x, v]))
+    // the arguments parked (slot i): other ractors run during the wait
+    c.park(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        let ready = |c: &Ctx| (0..a.len()).position(|i| { let x = q.get(i); if is_ractor(c, x) { rr(c, x).done } else { let (o, id) = port(c, x); port_ready(c, o, id) } });
+        let k = evt(c);
+        thread::block_on(c, |c| Ok(ready(c).is_some()), Some(k), None, false)?;
+        let i = ready(c).expect("a ready port");
+        let x = q.get(i);
+        let v = if is_ractor(c, x) { take_value(c, x)? } else { let (o, id) = port(c, x); match take(c, o, id) { Some(v) => v, None => return closed_err(c) } };
+        Ok(c.ary_new_from(&[q.get(i), v]))
+    })
 }
 fn local_key(c: &mut Ctx, k: Value) -> RV { thread::key_sym(c, k) }
 fn r_aref(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
