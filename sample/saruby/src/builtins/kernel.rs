@@ -652,14 +652,13 @@ fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
 
 cfa!(k_throw, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
-    let tag = a.arg(0).v(c);
     let th = crate::builtins::thread::current_thread(c);
-    let found = CATCH_TAGS.with(|t| t.borrow().iter().any(|&x| x == (th, tag)));
+    let found = CATCH_TAGS.with(|t| t.borrow().iter().any(|&x| x == (th, a.arg(0).v(c))));
     if !found {
         // tag, value and the exception parked: making the exception and setting its ivars allocate
         let val = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
         return c.park(3, |c, p| {
-            p.set(0, tag); p.set(1, val);
+            p.set(0, a.arg(0).v(c)); p.set(1, val);
             let e = make_exception_rb(c, c.vm().c_uncaught_throw_error.get(), "uncaught throw %p");
             p.set(2, e);
             ivar_set_raw(c, p.get(2), intern(b"tag"), p.get(0));
@@ -669,7 +668,7 @@ cfa!(k_throw, |c, a, _b| {
     }
     c.esc = EscKind::Throw;
     c.esc_val = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
-    c.esc_tag_v = tag;
+    c.esc_tag_v = a.arg(0).v(c);
     Err(Esc)
 });
 

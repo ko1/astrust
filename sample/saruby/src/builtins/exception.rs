@@ -365,12 +365,14 @@ fn exc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn exc_backtrace(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(exc_bt(c, slf)) }
 cfa!(exc_set_backtrace, |c, a, _b| {
-    let (slf, v) = (a.recv().v(c), a.arg(0).v(c));
     // a captured backtrace still tells NameError#local_variables where it was raised
-    let old = ivar_get(c, slf, s::bt);
-    if c.data::<RawBt>(old).is_some() { keep_raw_bt(c, slf, old); }
-    let v = a.arg(0).v(c);
-    let bt = if is_string(v) { c.ary_new_from(&[v]) } else if v == NIL || is_array(v) { v } else { return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location"); };
+    let old = ivar_get(c, a.recv().v(c), s::bt);
+    if c.data::<RawBt>(old).is_some() { keep_raw_bt(c, a.recv().v(c), old); }
+    let bt = match a.arg(0).v(c) {
+        v if is_string(v) => c.ary_new_from(&[v]),
+        v if v == NIL || is_array(v) => v,
+        _ => return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location"),
+    };
     let loc = c.vm().c_location.get();
     if is_array(bt) && !c.ary(bt).iter().all(|&x| is_string(x)) && !c.ary(bt).iter().all(|&x| x.is_heap() && is_kind_of(c, x, loc)) {
         return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
