@@ -682,14 +682,14 @@ fn addrinfo_firstonly(c: &mut Ctx, node: Value, service: Value, family: i32, soc
         addrinfo_new(c, Ai { sa: r.4.clone(), pfamily: r.1, socktype: r.2, protocol: r.3, canonname: cn, inspectname: crate::gc::kept(q, iname) })
     })
 }
-fn ai_s_getaddrinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (a, _kw) = kw_split(c, a);
-    check_argc(c, a, 2, 6)?;
-    let g = |i: usize| a.get(i).copied().unwrap_or(NIL);
-    let res = call_getaddrinfo(c, a[0], a[1], g(2), g(3), g(4), g(5), false)?;
-    // parked: 0 the inspect name, 1 the result, 2 the canonical name being stored
+cfa!(ai_s_getaddrinfo, |c, a, _b| {
+    let (a, _kw) = a.kw_split(c);
+    a.check_argc(c, 2, 6)?;
+    let g = |c: &Ctx, i: usize| a.get(i).map_or(NIL, |x| x.v(c));
+    let res = call_getaddrinfo(c, a.arg(0).v(c), a.arg(1).v(c), g(c, 2), g(c, 3), g(c, 4), g(c, 5), false)?;
+    // parked: 0 the inspect name, 1 the result, 2 the canonical name being stored; node / service read from their slots
     c.park(3, |c, q| {
-        q.set(0, make_inspectname(c, a[0], a[1], res.first())?);
+        q.set(0, make_inspectname(c, a.arg(0).v(c), a.arg(1).v(c), res.first())?);
         q.set(1, c.ary_new());
         for r in &res {
             q.set(2, canon(c, r));
@@ -698,7 +698,7 @@ fn ai_s_getaddrinfo(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
         Ok(q.get(1))
     })
-}
+});
 cfa!(ai_s_ip, |c, a, _b| {
     let v = addrinfo_firstonly(c, a.arg(0).v(c), NIL, AF_UNSPEC, 0, 0)?;
     let ad = c.data_mut::<RAddr>(v).unwrap(); ad.socktype = 0; ad.protocol = 0;
@@ -2376,7 +2376,7 @@ cfa!(resolution_error_code, |c, _a, _b| { Ok(ivar_get(c, _a.recv().v(c), intern(
 /// require "socket.so".
 pub fn init(c: &mut Ctx) {
     if C_SOCKET.get(c) != NIL { return; }
-    cfa_pairs!(anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
+    cfa_pairs!(ai_s_getaddrinfo, anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
     let (c_obj, io_k, std_err) = (c.vm().c_object.get(), c.vm().c_io.get(), c.vm().c_standard_error.get());
     // core classes of CRuby 4.0 that saruby's IO does not define yet
     io::timeout_error_class(c);
