@@ -66,16 +66,16 @@ fn f_s_aref(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 
 fn f_s_aset(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     // v parked first (key_sym may run Ruby code) and across the storage Hash allocation; the fiber and its storage are read again from CUR
-    c.park(1, |c, q| {
+    c.park(2, |c, q| {
         q.set(0, a[1]);
-        let k = key_sym(c, a[0])?;
+        let ksym = key_sym(c, a[0])?; q.set(1, ksym);
         if storage(c, current(c)) == NIL {
             if q.get(0) == NIL { return Ok(NIL); }
             let h = c.hash_new();
             set_storage(c, current(c), h);
         }
-        if q.get(0) == NIL { return Ok(hash_delete(c, storage(c, current(c)), k)?.unwrap_or(NIL)); }
-        hash_aset(c, storage(c, current(c)), k, q.get(0))?;
+        if q.get(0) == NIL { return Ok(hash_delete(c, storage(c, current(c)), q.get(1))?.unwrap_or(NIL)); }
+        hash_aset(c, storage(c, current(c)), q.get(1), q.get(0))?;
         Ok(q.get(0))
     })
 }
