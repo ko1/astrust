@@ -2829,10 +2829,13 @@ thread_local! {
 #[cold]
 pub fn visibility_raise(c: &mut Ctx, visi: u8, name: Sym, recv: Value) -> RV {
     let kind = if visi == VISI_PROTECTED { "protected" } else { "private" };
-    let desc = crate::builtins::kernel::nomethod_desc(c, recv)?;
-    let msg = format!("{} method '{}' called for {}", kind, sym_str(name), desc);
-    let e = make_name_error(c, vm().c_no_method_error.get(), &msg, Value::sym(name), recv)?;
-    Err(raise_exc(c, e))
+    // recv parked: nomethod_desc may run #inspect
+    crate::args::rooted(c, recv, |c, recv| {
+        let desc = crate::builtins::kernel::nomethod_desc(c, recv.get())?;
+        let msg = format!("{} method '{}' called for {}", kind, sym_str(name), desc);
+        let e = make_name_error(c, vm().c_no_method_error.get(), &msg, Value::sym(name), recv.get())?;
+        Err(raise_exc(c, e))
+    })
 }
 /// BasicObject#method_missing: the visibility of a private / protected call that reached it (rb_method_missing's last call status).
 pub fn mm_reason_take() -> Option<u8> { let r = MM_REASON.with(|m| m.replace(0)); (r & MM_VISI != 0).then_some(r & !MM_VISI) }
