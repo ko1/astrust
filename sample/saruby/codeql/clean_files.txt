@@ -46,6 +46,7 @@ src/builtins/symbol_methods.rs
 src/builtins/syntax_suggest.rs
 src/builtins/sys.rs
 src/builtins/syslog.rs
+src/builtins/time.rs
 src/builtins/tracepoint.rs
 src/builtins/trans_tables.rs
 src/builtins/transcode.rs
