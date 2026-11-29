@@ -1338,7 +1338,7 @@ node_method_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, f
     }
     let mut i = 2 + nparams;
     while i < nlocals { slot(fp, i).set(NIL); i += 1; }
-    if flags & ME_ENV != 0 { make_env(c, unsafe { &*fr.iseq() }, fp, NIL); }
+    if flags & ME_ENV != 0 { { let is = unsafe { &*fr.iseq() }; crate::vm::with_block_held(c, blk, |c| make_env(c, is, fp, NIL)); } }
     c.frame = &mut *fr;
     let r = EVAL_ARG!(c, body);
     // compiled in and no call in the body: `prev` stays in a register and the reload of fr.prev (a store-load
@@ -1373,7 +1373,7 @@ node_block_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, fl
     let mut i = 2 + nparams;
     while i < nlocals { slot(fp, i).set(NIL); i += 1; }
     enter_base(c, fp, nlocals)?;
-    if flags & ME_ENV != 0 { make_env(c, unsafe { &*fr.h.iseq() }, fp, b.env.get()); }
+    if flags & ME_ENV != 0 { { let is = unsafe { &*fr.h.iseq() }; let env = b.env.get(); crate::vm::with_block_held(c, b, |c| make_env(c, is, fp, env)); } }
     if !shared { c.frame = &mut fr.h; }
     let mut r = EVAL_ARG!(c, body);
     // redo runs the body again out of line (a second inline copy would double the block's code)

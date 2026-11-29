@@ -1561,7 +1561,7 @@ pub fn EVAL_node_method_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut
     }
     let mut i = 2 + nparams;
     while i < nlocals { slot(fp, i).set(NIL); i += 1; }
-    if flags & ME_ENV != 0 { make_env(c, unsafe { &*fr.iseq() }, fp, NIL); }
+    if flags & ME_ENV != 0 { { let is = unsafe { &*fr.iseq() }; crate::vm::with_block_held(c, blk, |c| make_env(c, is, fp, NIL)); } }
     c.frame = &mut *fr;
     let r = <D_body as Disp>::call(c, body, fp);
     // compiled in and no call in the body: `prev` stays in a register and the reload of fr.prev (a store-load
@@ -1595,7 +1595,7 @@ pub fn EVAL_node_block_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut 
     let mut i = 2 + nparams;
     while i < nlocals { slot(fp, i).set(NIL); i += 1; }
     enter_base(c, fp, nlocals)?;
-    if flags & ME_ENV != 0 { make_env(c, unsafe { &*fr.h.iseq() }, fp, b.env.get()); }
+    if flags & ME_ENV != 0 { { let is = unsafe { &*fr.h.iseq() }; let env = b.env.get(); crate::vm::with_block_held(c, b, |c| make_env(c, is, fp, env)); } }
     if !shared { c.frame = &mut fr.h; }
     let mut r = <D_body as Disp>::call(c, body, fp);
     // redo runs the body again out of line (a second inline copy would double the block's code)
