@@ -3288,7 +3288,8 @@ pub fn block_to_proc_raw(c: &mut Ctx, blk: *const Block) -> RV {
     // a Cfunc block keeps its outer proc in from_method (Enumerable#map's Proc#arity reads it)
     let cfunc = matches!(b.kind, BlockKind::Cfunc(..));
     // the copy is made inside the closure: the collection of the allocation moves what `b` holds, a copy made before it kept the old addresses
-    let p = c.alloc_with(vm().c_proc.get(), move || { let from_method = if cfunc { unsafe { b.outer_blk.as_ref() }.map_or(NIL, |o| o.proc_val.get()) } else { NIL }; let mut pd = Box::new(ProcData { blk: b.clone(), is_lambda, from_method }); pd.blk.outer_blk = outer; Body::Proc(pd) });
+    let p = c.alloc_with(vm().c_proc.get(), move || { let mut pd = Box::new(ProcData { blk: b.clone(), is_lambda, from_method: NIL }); pd.blk.outer_blk = outer; Body::Proc(pd) });
+    if cfunc { if let Some(o) = c.block_ref(b.outer_blk) { let op = o.proc_val.get(); c.proc_data_mut(p).from_method = op; } }
     c.proc_data_mut(p).blk.proc_val.set(p);
     b.proc_val.set_wb(crate::heap::Wb::no_holder(), p);   // wb-audit: proc_val was UNDEF, so not a Proc's block
     Ok(p)
@@ -3591,29 +3592,13 @@ pub fn visit_ctx<V: RootVisitor<Saruby> + ?Sized>(m: &mut V, c: &mut Ctx) {
     #[cfg(feature = "gc_check")] crate::gc::who::frames(c);
     crate::gc::visit_slots(m, c.live());
     #[cfg(feature = "gc_check")] crate::gc::who::phase("a context's esc_val / errinfo / last_match, or a frame's method entry / block");
-    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.esc_val");
-    m.visit(&mut c.esc_val);
-    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.errinfo");
-    m.visit(&mut c.errinfo);
-    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.last_match");
-    m.visit(&mut c.last_match);
-    #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG ctx.esc_tag_v");
-    m.visit(&mut c.esc_tag_v);
+    m.visit(&mut c.esc_val); m.visit(&mut c.errinfo); m.visit(&mut c.last_match); m.visit(&mut c.esc_tag_v);
     // running frames' entries (one replaced in its class while it runs is in no class table) and blocks
     // (a caller's stack Block: gc_moving.md 12.4)
     let mut f = c.cur_frame();
     while let Some(fr) = f {
-        #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG frame.me");
         visit_me(m, fr.me);
-        for (i, b) in [fr.blk, fr.self_blk()].into_iter().enumerate() { if let Some(b) = c.block_ref(b) {
-            for (n, f) in [("self_", &b.self_), ("env", &b.env), ("proc_val", &b.proc_val), ("defined_class", &b.defined_class), ("data", &b.data)] {
-                #[cfg(feature = "gc_check")] crate::gc::who::phase(Box::leak(format!("DIAG frame.{}.{}", if i == 0 { "blk" } else { "self_blk" }, n).into_boxed_str()));
-                f.visit(m);
-            }
-            #[cfg(feature = "gc_check")] crate::gc::who::phase("DIAG frame blk outer/me");
-            if let Some(ob) = unsafe { b.outer_blk.as_ref() } { ob.proc_val.visit_unless(m, UNDEF); }
-            if !b.me.is_null() { visit_me(m, b.me); }
-        } }
+        for b in [fr.blk, fr.self_blk()] { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
         f = c.prev_frame(fr);
     }
     for &b in c.held_blks.iter() { if let Some(b) = c.block_ref(b) { visit_block(m, b); } }
