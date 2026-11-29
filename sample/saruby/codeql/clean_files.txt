@@ -83,6 +83,7 @@ src/prism_ast.rs
 src/prism_generic.rs
 src/prism_opts.rs
 src/regex_engine.rs
+src/regexp.rs
 src/sbuf.rs
 src/slots.rs
 src/stack.rs
