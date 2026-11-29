@@ -445,9 +445,13 @@ pub fn is_root(c: &Ctx, f: Value) -> bool { let d = fd(c, f); d.main || d.owner 
 pub fn locals(c: &mut Ctx, f: Value) -> Value {
     let l = fd(c, f).locals;
     if l != NIL { return l; }
-    let h = c.hash_new();
-    fdm(c, f).locals = h;
-    h
+    // f parked: the Hash allocation may move it
+    c.park_low(1, |c, p| {
+        p.set(0, f);
+        let h = c.hash_new();
+        fdm(c, p.get(0)).locals = h;
+        h
+    })
 }
 /// The main thread's running fiber while a green thread runs (the scheduler's), else the current one.
 pub fn main_thread_fiber(c: &Ctx) -> Value { if THREAD_ROOT.get(c) == MAIN_ROOT.get(c) { CUR.get(c) } else { SCHED.get(c) } }

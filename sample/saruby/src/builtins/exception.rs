@@ -364,32 +364,34 @@ fn exc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     })
 }
 fn exc_backtrace(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(exc_bt(c, slf)) }
-pub fn exc_set_backtrace(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let v = a[0];
+cfa!(exc_set_backtrace, |c, a, _b| {
+    let (slf, v) = (a.recv().v(c), a.arg(0).v(c));
     // a captured backtrace still tells NameError#local_variables where it was raised
     let old = ivar_get(c, slf, s::bt);
     if c.data::<RawBt>(old).is_some() { keep_raw_bt(c, slf, old); }
+    let v = a.arg(0).v(c);
     let bt = if is_string(v) { c.ary_new_from(&[v]) } else if v == NIL || is_array(v) { v } else { return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location"); };
     let loc = c.vm().c_location.get();
     if is_array(bt) && !c.ary(bt).iter().all(|&x| is_string(x)) && !c.ary(bt).iter().all(|&x| x.is_heap() && is_kind_of(c, x, loc)) {
         return type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
     }
-    if is_array(bt) && c.ary_len(bt) > 0 && c.ary(bt).iter().all(|&x| x.is_heap() && is_kind_of(c, x, loc)) {
-        // the Strings' Array parked while each Location's #to_s runs (bt is the argument)
-        return c.park(1, |c, p| {
-            p.set(0, c.ary_new());
+    // the backtrace and the Strings' Array parked; the exception is read from its slot at each use
+    c.park(2, |c, p| {
+        p.set(0, bt);
+        if is_array(bt) && c.ary_len(bt) > 0 && c.ary(bt).iter().all(|&x| x.is_heap() && is_kind_of(c, x, loc)) {
+            p.set(1, c.ary_new());
             let mut i = 0;
-            while let Some(&x) = c.ary(bt).get(i) { let s = funcall(c, x, s::to_s, &[], std::ptr::null())?; c.ary_push(p.get(0), s); i += 1; }
-            ivar_set_raw(c, slf, s::bt, p.get(0));
-            ivar_set_raw(c, slf, intern(b"__bt_locs"), bt);
-            Ok(bt)
-        });
-    }
-    ivar_set_raw(c, slf, s::bt, bt);
-    ivar_set_raw(c, slf, intern(b"__bt_locs"), NIL);
-    ivar_set_raw(c, slf, intern(b"__bt_set"), TRUE);
-    Ok(bt)
-}
+            while let Some(&x) = c.ary(p.get(0)).get(i) { let s = funcall(c, x, s::to_s, &[], std::ptr::null())?; c.ary_push(p.get(1), s); i += 1; }
+            ivar_set_raw(c, a.recv().v(c), s::bt, p.get(1));
+            ivar_set_raw(c, a.recv().v(c), intern(b"__bt_locs"), p.get(0));
+            return Ok(p.get(0));
+        }
+        ivar_set_raw(c, a.recv().v(c), s::bt, p.get(0));
+        ivar_set_raw(c, a.recv().v(c), intern(b"__bt_locs"), NIL);
+        ivar_set_raw(c, a.recv().v(c), intern(b"__bt_set"), TRUE);
+        Ok(p.get(0))
+    })
+});
 pub fn exc_locations(c: &mut Ctx, slf: Value) -> Value { exc_backtrace_locations(c, slf, &[], Blk::NONE).unwrap_or(NIL) }
 fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let locs = ivar_get(c, slf, intern(b"__bt_locs"));
@@ -516,9 +518,13 @@ fn th_each_caller_location(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV
     let a = locations_from_locs(c, locs);
     // the missing block is found at the first yield (nothing to yield: no error)
     if b.is_null() && c.ary_len(a) > 0 { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let mut i = 0;
-    while let Some(&l) = c.ary(a).get(i) { i += 1; yield1(c, b, l)?; }
-    Ok(NIL)
+    // the Array is parked: each yield may move it
+    c.park(1, |c, p| {
+        p.set(0, a);
+        let mut i = 0;
+        while let Some(&l) = c.ary(p.get(0)).get(i) { i += 1; yield1(c, b, l)?; }
+        Ok(NIL)
+    })
 }
 /// caller / caller_locations arguments: (start = 1, length = nil) or (range, resolved against `size()` frames
 /// like rb_range_beg_len); None: the range starts past the frames.
@@ -909,7 +915,7 @@ cfa!(syscallerr_init, |c, a, _b| {
 fn syscallerr_errno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::errno)) }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(name_err_init, exc_full_message, syntax_err_detailed_message, syscallerr_init);
+    cfa_pairs!(name_err_init, exc_set_backtrace, exc_full_message, syntax_err_detailed_message, syscallerr_init);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);
