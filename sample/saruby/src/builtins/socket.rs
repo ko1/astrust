@@ -20,7 +20,7 @@ use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::{cfa, cfa_pairs};
-use crate::args::Rooted;
+use crate::args::{Arg, Rooted};
 
 static C_BASIC: Global = Global::new();
 static C_SOCKET: Global = Global::new();
@@ -182,8 +182,14 @@ fn timeout_error(c: &mut Ctx, msg: &str) -> Esc {
 }
 /// rsock_syserr_fail_host_port: "<mesg> for <host.inspect> port <port>".
 fn fail_host_port(c: &mut Ctx, e: i64, mesg: &str, host: Value, port: Value) -> Esc {
-    let h = match inspect_str(c, host) { Ok(h) => h, Err(x) => return x };
-    let p = match to_s_value(c, port) { Ok(p) => String::from_utf8_lossy(c.str_bytes(p)).into_owned(), Err(x) => return x };
+    // the port is read after host.inspect ran: keep it in a slot
+    let r = c.park(1, |c, q| {
+        q.set(0, port);
+        let h = inspect_str(c, host)?;
+        let p = to_s_value(c, q.get(0))?;
+        Ok((h, String::from_utf8_lossy(c.str_bytes(p)).into_owned()))
+    });
+    let (h, p) = match r { Ok(x) => x, Err(x) => return x };
     let m = format!("{} for {} port {}", mesg, h, p);
     if e == ETIMEDOUT { return timeout_error(c, &m); }
     sys_fail(c, e, &m)
@@ -359,17 +365,21 @@ fn port_str(c: &mut Ctx, port: Value, flags: &mut i32) -> Result<Option<Vec<u8>>
     Ok(Some(b))
 }
 /// rsock_getaddrinfo; hints = (flags, family, socktype, protocol).
-fn getaddrinfo(c: &mut Ctx, host: Value, port: Value, mut h: (i32, i32, i32, i32), socktype_hack: bool, reason: &str) -> Result<Vec<sys::AddrInfo>, Esc> {
+fn getaddrinfo(c: &mut Ctx, host: Value, port: Value, h: (i32, i32, i32, i32), socktype_hack: bool, reason: &str) -> Result<Vec<sys::AddrInfo>, Esc> {
+    // host / port are read after host_str ran (to_str may allocate): keep them in slots
+    c.park(2, |c, q| { q.set(0, host); q.set(1, port); getaddrinfo_in(c, q.slot(0), q.slot(1), h, socktype_hack, reason) })
+}
+fn getaddrinfo_in(c: &mut Ctx, host: &crate::slots::Slot, port: &crate::slots::Slot, mut h: (i32, i32, i32, i32), socktype_hack: bool, reason: &str) -> Result<Vec<sys::AddrInfo>, Esc> {
     let mut extra = 0;
-    let hp = host_str(c, host, &mut extra)?;
-    let pp = port_str(c, port, &mut extra)?;
+    let hp = host_str(c, host.v(c), &mut extra)?;
+    let pp = port_str(c, port.v(c), &mut extra)?;
     if socktype_hack && h.2 == 0 && pp.as_ref().is_some_and(|p| !p.is_empty() && p.iter().all(|b| b.is_ascii_digit())) { h.2 = SOCK_DGRAM; }
     h.0 |= extra;
     if let Some(r) = numeric_getaddrinfo(hp.as_deref(), pp.as_deref(), h) { return Ok(r); }
     // a non-blocking fiber's scheduler resolves the name (address_resolve), each address then numerically
     let s = crate::builtins::thread::scheduler_current(c);
     if s != NIL && hp.is_some() && h.0 & k("AI_NUMERICHOST") == 0 {
-        if let Some(res) = crate::builtins::thread::sched_hook(c, s, "address_resolve", &[host])? {
+        if let Some(res) = crate::builtins::thread::sched_hook(c, s, "address_resolve", &[host.v(c)])? {
             let mut out = vec![];
             // the addresses re-read by index from the parked result (host_str's to_str runs Ruby code)
             if is_array(res) {
@@ -1456,22 +1466,24 @@ cfa!(ip_s_getaddress, |c, a, _b| {
 });
 
 // TCPSocket / TCPServer (init_inetsock_internal)
+fn ov(c: &Ctx, a: Option<Arg>) -> Value { a.map_or(NIL, |x| x.v(c)) }
 fn timeout_deadline(c: &mut Ctx, t: Value) -> Result<Option<std::time::Instant>, Esc> { if t == NIL { Ok(None) } else { io::wait_deadline(c, Some(&t)) } }
-fn init_inetsock(c: &mut Ctx, slf: Value, rhost: Value, rserv: Value, lhost: Value, lserv: Value, server: bool, kw: Option<Value>) -> RV {
-    let resolv_t = kwget(c, kw, "resolv_timeout")?;
-    let connect_t = kwget(c, kw, "connect_timeout")?;
-    let open_t = kwget(c, kw, "open_timeout")?;
+/// Every Value is read from its root at each use (the names may be Ruby objects whose to_str allocates).
+fn init_inetsock(c: &mut Ctx, slf: Arg, rhost: Option<Arg>, rserv: Arg, lhost: Option<Arg>, lserv: Option<Arg>, server: bool, kw: Option<Arg>) -> RV {
+    let resolv_t = kwget(c, kw.map(|k| k.v(c)), "resolv_timeout")?;
+    let connect_t = kwget(c, kw.map(|k| k.v(c)), "connect_timeout")?;
+    let open_t = kwget(c, kw.map(|k| k.v(c)), "open_timeout")?;
     if open_t != NIL && (resolv_t != NIL || connect_t != NIL) { return arg_err(c, "Cannot specify open_timeout along with connect_timeout or resolv_timeout"); }
     let start = std::time::Instant::now();
     let open_dl = timeout_deadline(c, open_t)?;
     // the fast-fallback path (a host name, not an address) reports resolution errors as getaddrinfo(3)
     let mut fl = 0;
-    let named = !server && host_str(c, rhost, &mut fl)?.is_some_and(|h| { let h = String::from_utf8_lossy(&h).into_owned(); !is_ip_text(&h) });
-    let ff = kwget(c, kw, "fast_fallback")?;
+    let named = !server && host_str(c, ov(c, rhost), &mut fl)?.is_some_and(|h| { let h = String::from_utf8_lossy(&h).into_owned(); !is_ip_text(&h) });
+    let ff = kwget(c, kw.map(|k| k.v(c)), "fast_fallback")?;
     let ff = if ff == NIL { let s = C_SOCKET.get(c); ivar_get(c, s, intern(b"tcp_fast_fallback")) != FALSE } else { ff.truthy() };
     let reason = if named && ff { "getaddrinfo(3)" } else { "getaddrinfo" };
-    let res = getaddrinfo(c, rhost, rserv, (if server { k("AI_PASSIVE") } else { 0 }, AF_UNSPEC, SOCK_STREAM, 0), true, reason)?;
-    let lres = if !server && (lhost != NIL || lserv != NIL) { Some(getaddrinfo(c, lhost, lserv, (0, AF_UNSPEC, SOCK_STREAM, 0), true, reason)?) } else { None };
+    let res = getaddrinfo(c, ov(c, rhost), rserv.v(c), (if server { k("AI_PASSIVE") } else { 0 }, AF_UNSPEC, SOCK_STREAM, 0), true, reason)?;
+    let lres = if !server && (ov(c, lhost) != NIL || ov(c, lserv) != NIL) { Some(getaddrinfo(c, ov(c, lhost), ov(c, lserv), (0, AF_UNSPEC, SOCK_STREAM, 0), true, reason)?) } else { None };
     let _ = start;
     let (mut status, mut local, mut error, mut syscall) = (0i32, 0i32, 0i64, "");
     let mut ok = false;
@@ -1487,7 +1499,7 @@ fn init_inetsock(c: &mut Ctx, slf: Value, rhost: Value, rserv: Value, lhost: Val
         let fd = rsock_socket(r.1, r.2, r.3);
         syscall = "socket(2)";
         if fd < 0 { error = sys::errno(); status = -1; continue; }
-        init_sock(c, slf, fd)?;
+        init_sock(c, slf.v(c), fd)?;
         if server {
             sys::setsockopt(fd, SOL_SOCKET, k("SO_REUSEADDR"), &1i32.to_ne_bytes());
             status = sys::bind(fd, &r.4); syscall = "bind(2)";
@@ -1502,37 +1514,36 @@ fn init_inetsock(c: &mut Ctx, slf: Value, rhost: Value, rserv: Value, lhost: Val
             if status >= 0 {
                 let dl = if open_dl.is_some() { open_dl } else { timeout_deadline(c, connect_t)? };
                 if let Some(d) = open_dl { if std::time::Instant::now() >= d {
-                    let s = inspect_sockaddr(c, &r.4)?; io::close_io(c, slf)?;
+                    let s = inspect_sockaddr(c, &r.4)?; io::close_io(c, slf.v(c))?;
                     return Err(timeout_error(c, &format!("user specified timeout for {}", String::from_utf8_lossy(&s))));
                 } }
                 syscall = "connect(2)";
-                match do_connect_v(c, slf, &r.4, dl, if open_dl.is_some() { UNDEF } else { connect_t }) {
+                match do_connect_v(c, slf.v(c), &r.4, dl, if open_dl.is_some() { UNDEF } else { connect_t }) {
                     Ok(Ok(())) => status = 0,
                     Ok(Err(e)) => { status = -1; error = e; }
-                    Err(x) => { let _ = io::close_io(c, slf); return Err(x); }
+                    Err(x) => { let _ = io::close_io(c, slf.v(c)); return Err(x); }
                 }
             }
         }
-        if status < 0 { io::close_io(c, slf)?; continue; }
+        if status < 0 { io::close_io(c, slf.v(c))?; continue; }
         ok = true;
         break;
     }
     if !ok {
-        let (h, p) = if local < 0 { (lhost, lserv) } else { (rhost, rserv) };
-        return Err(fail_host_port(c, error, syscall, h, p));
+        let (h, p) = if local < 0 { (lhost, lserv) } else { (rhost, Some(rserv)) };
+        return Err(fail_host_port(c, error, syscall, ov(c, h), ov(c, p)));
     }
     if server {
-        let fd = sfd(c, slf)?;
-        if sys::listen(fd, k("SOMAXCONN")) < 0 { let e = sys::errno(); io::close_io(c, slf)?; return Err(sys_fail(c, e, "listen(2)")); }
+        let fd = sfd(c, slf.v(c))?;
+        if sys::listen(fd, k("SOMAXCONN")) < 0 { let e = sys::errno(); io::close_io(c, slf.v(c))?; return Err(sys_fail(c, e, "listen(2)")); }
     }
-    Ok(slf)
+    Ok(slf.v(c))
 }
-fn tcp_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (a, kw) = kw_split(c, a);
-    check_argc(c, a, 2, 4)?;
-    let g = |i: usize| a.get(i).copied().unwrap_or(NIL);
-    init_inetsock(c, slf, a[0], a[1], g(2), g(3), false, kw)
-}
+cfa!(tcp_initialize, |c, a, _b| {
+    let (a, kw) = a.kw_split(c);
+    a.check_argc(c, 2, 4)?;
+    init_inetsock(c, a.recv(), Some(a.arg(0)), a.arg(1), a.get(2), a.get(3), false, kw)
+});
 cfa!(tcp_s_gethostbyname, |c, a, _b| {
     rb_warn(c, "TCPSocket.gethostbyname is deprecated; use Addrinfo.getaddrinfo instead.")?;
     make_hostent(c, a.arg(0).v(c), false)
@@ -1558,8 +1569,8 @@ fn make_hostent(c: &mut Ctx, host: Value, raw: bool) -> RV {
 }
 cfa!(tcp_svr_initialize, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
-    let (h, p) = if a.len() == 2 { (a.arg(0).v(c), a.arg(1).v(c)) } else { (NIL, a.arg(0).v(c)) };
-    init_inetsock(c, a.recv().v(c), h, p, NIL, NIL, true, None)
+    let (h, p) = if a.len() == 2 { (Some(a.arg(0)), a.arg(1)) } else { (None, a.arg(0)) };
+    init_inetsock(c, a.recv(), h, p, None, None, true, None)
 });
 cfa!(tcp_accept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv())?; let k = C_TCPSOCKET.get(c); new_sock(c, k, fd) });
 cfa!(tcp_accept_nonblock, |c, a, _b| {
@@ -1621,24 +1632,24 @@ fn unix_path_value(c: &mut Ctx, v: Value) -> Result<Vec<u8>, Esc> {
     let p = io::path_arg(c, v)?;
     Ok(p.0)
 }
-fn init_unixsock(c: &mut Ctx, slf: Value, path: Value, server: bool) -> RV {
-    let p = unix_path_value(c, path)?;
+fn init_unixsock(c: &mut Ctx, slf: Arg, path: Arg, server: bool) -> RV {
+    let p = unix_path_value(c, path.v(c))?;
     let sa = make_sockaddr_un(c, &p, "init")?;
     let fd = rsock_socket(AF_UNIX, SOCK_STREAM, 0);
     if fd < 0 { return Err(fail_path(c, sys::errno(), "socket(2)", Some(&p))); }
-    init_sock(c, slf, fd)?;
+    init_sock(c, slf.v(c), fd)?;
     let r = if server { if sys::bind(fd, &sa) == 0 { Ok(()) } else { Err(sys::errno()) } } else {
-        match do_connect_v(c, slf, &sa, None, UNDEF) { Ok(r) => r, Err(x) => { let _ = io::close_io(c, slf); return Err(x); } }
+        match do_connect_v(c, slf.v(c), &sa, None, UNDEF) { Ok(r) => r, Err(x) => { let _ = io::close_io(c, slf.v(c)); return Err(x); } }
     };
-    if let Err(e) = r { io::close_io(c, slf)?; return Err(fail_path(c, e, "connect(2)", Some(&p))); }
+    if let Err(e) = r { io::close_io(c, slf.v(c))?; return Err(fail_path(c, e, "connect(2)", Some(&p))); }
     if server {
-        if sys::listen(fd, k("SOMAXCONN")) < 0 { let e = sys::errno(); io::close_io(c, slf)?; return Err(fail_path(c, e, "listen(2)", Some(&p))); }
-        let io = c.data_mut::<RIo>(slf).unwrap(); io.path = p; io.has_path = true;
+        if sys::listen(fd, k("SOMAXCONN")) < 0 { let e = sys::errno(); io::close_io(c, slf.v(c))?; return Err(fail_path(c, e, "listen(2)", Some(&p))); }
+        let io = c.data_mut::<RIo>(slf.v(c)).unwrap(); io.path = p; io.has_path = true;
     }
-    Ok(slf)
+    Ok(slf.v(c))
 }
-cfa!(unix_initialize, |c, a, _b| { init_unixsock(c, a.recv().v(c), a.arg(0).v(c), false) });
-cfa!(unix_svr_initialize, |c, a, _b| { init_unixsock(c, a.recv().v(c), a.arg(0).v(c), true) });
+cfa!(unix_initialize, |c, a, _b| { init_unixsock(c, a.recv(), a.arg(0), false) });
+cfa!(unix_svr_initialize, |c, a, _b| { init_unixsock(c, a.recv(), a.arg(0), true) });
 cfa!(unix_path_m, |c, _a, _b| {
     let io = io::get_io(c, _a.recv().v(c))?;
     if !io.has_path {
@@ -2376,7 +2387,7 @@ cfa!(resolution_error_code, |c, _a, _b| { Ok(ivar_get(c, _a.recv().v(c), intern(
 /// require "socket.so".
 pub fn init(c: &mut Ctx) {
     if C_SOCKET.get(c) != NIL { return; }
-    cfa_pairs!(ai_s_getaddrinfo, anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
+    cfa_pairs!(tcp_initialize, ai_s_getaddrinfo, anc_s_unix_rights, anc_s_ip_pktinfo, sock_s_getnameinfo, ai_inspect, ai_inspect_sockaddr, ai_s_ip, ai_s_tcp, ai_s_udp, ai_afamily, ai_pfamily, ai_socktype, ai_protocol, ai_to_sockaddr, ai_canonname, ai_ip_p, ai_ipv4_p, ai_ipv6_p, ai_unix_p, ai_ip_unpack, ai_ip_address, ai_ip_port, ai_ipv6_to_ipv4, ai_unix_path, ai_mdump, ai_mload, bs_s_for_fd, bs_s_new, bs_s_norev, bs_norev, bs_set_norev, bs_close_read, bs_close_write, bs_setsockopt, bs_getsockopt, bs_getsockname, bs_getpeername, bs_local_address, bs_remote_address, bs_getpeereid, bs_recv, bs_recv_nonblock, bs_write_nonblock, bs_sendmsg, bs_sendmsg_nonblock, bs_recvmsg, bs_recvmsg_nonblock, ip_inspect, ip_addr, ip_peeraddr, ip_recvfrom, ip_s_getaddress, tcp_s_gethostbyname, tcp_svr_initialize, tcp_accept, tcp_accept_nonblock, sysaccept, sock_listen, udp_connect, udp_bind, udp_send, udp_recvfrom_nonblock, unix_initialize, unix_svr_initialize, unix_path_m, unix_addr, unix_peeraddr, unix_recvfrom, unix_send_io, unix_accept, unix_accept_nonblock, sock_connect, sock_connect_nonblock, sock_bind, sock_accept, sock_accept_nonblock, sock_sysaccept, sock_recvfrom, sock_recvfrom_nonblock, sock_s_gethostname, sock_s_gethostbyname, sock_s_pack_sockaddr_in, sock_s_unpack_sockaddr_in, sock_s_pack_sockaddr_un, sock_s_unpack_sockaddr_un, sock_s_ip_address_list, sock_s_getifaddrs, ifa_name, ifa_ifindex, ifa_flags, ifa_addr, ifa_netmask, ifa_broadaddr, ifa_dstaddr, ifa_inspect, sock_s_fast_fallback, sock_s_set_fast_fallback, opt_initialize, opt_family, opt_level, opt_optname, opt_data, opt_s_int, opt_int, opt_s_byte, opt_byte, opt_s_bool, opt_bool, opt_s_linger, opt_linger, opt_s_mc_loop, opt_s_mc_ttl, opt_mc_loop, opt_mc_ttl, opt_unpack, opt_inspect, anc_initialize, anc_family, anc_level, anc_type, anc_data, anc_s_int, anc_int, anc_cmsg_is, anc_unix_rights, anc_ip_pktinfo, anc_s_ipv6_pktinfo, anc_timestamp, anc_ipv6_pktinfo, anc_ipv6_pktinfo_addr, anc_ipv6_pktinfo_ifindex, anc_inspect, resolution_error_code);
     let (c_obj, io_k, std_err) = (c.vm().c_object.get(), c.vm().c_io.get(), c.vm().c_standard_error.get());
     // core classes of CRuby 4.0 that saruby's IO does not define yet
     io::timeout_error_class(c);
