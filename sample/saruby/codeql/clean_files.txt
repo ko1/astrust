@@ -17,6 +17,7 @@ src/builtins/econv.rs
 src/builtins/enc_tables.rs
 src/builtins/encoding.rs
 src/builtins/enum_native.rs
+src/builtins/env.rs
 src/builtins/error_highlight.rs
 src/builtins/etc.rs
 src/builtins/io_conv.rs
