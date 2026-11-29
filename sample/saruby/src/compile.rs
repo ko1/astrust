@@ -1649,6 +1649,7 @@ impl<'a> Compiler<'a> {
                 };
                 let mut kwpairs: Vec<NodePtr> = vec![];
                 let mut kwkinds: Vec<u8> = vec![];
+                let mut blk_rd: Option<NodePtr> = None;
                 for (k, nm) in zs {
                     let rd = self.var_read(nm, depth);
                     match k {
@@ -1656,13 +1657,15 @@ impl<'a> Compiler<'a> {
                         AK_SPLAT => { v.push(rd); kinds.push(AK_SPLAT); }
                         AK_KW => { kwpairs.push(ALLOC_node_lit(Value::sym(nm))); kwpairs.push(rd); kwkinds.push(0); }
                         AK_KWSPLAT => { kwpairs.push(rd); kwkinds.push(1); }
-                        AK_BLOCK => { if block.is_none() { v.push(rd); kinds.push(AK_BLOCK); } }
+                        AK_BLOCK => { if block.is_none() { blk_rd = Some(rd); } }
                         _ => {}
                     }
                 }
                 // only a forwarded **rest: an empty one passes nothing
                 let only_splat = kwkinds.iter().all(|&k| k == 1);
                 if !kwkinds.is_empty() { v.push(ALLOC_node_hash(leak(kwpairs), lstr(&kwkinds))); kinds.push(if only_splat { AK_KWSPLAT } else { AK_KW }); }
+                // the block last: its Proc is held in a Rust local while the keyword Hash is made (a GC point)
+                if let Some(rd) = blk_rd { v.push(rd); kinds.push(AK_BLOCK); }
             } else {
                 // known at run time: a define_method block's (RuntimeError) or none (NoMethodError)
                 return ALLOC_node_line(line, ALLOC_node_special(SP_ZSUPER_NO_METHOD, ALLOC_node_lit(NIL)));
