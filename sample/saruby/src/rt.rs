@@ -1212,9 +1212,10 @@ pub fn srb_lambda(c: &mut Ctx, is: &'static Iseq, fp: Fp) -> RV {
     if LAMBDA_REDEF.load(Relaxed) && !is.arrow.get() {
         let slf = fp[0].get();
         let me = lookup_method(c, class_of(slf), s::lambda);
-        if c.me_ref(me).is_some_and(|m| m.owner != vm().m_kernel.get()) { return funcall(c, slf, s::lambda, &[], &b); }
+        if c.me_ref(me).is_some_and(|m| m.owner != vm().m_kernel.get()) { return with_block_held(c, &b, |c| funcall(c, slf, s::lambda, &[], &b)); }
     }
-    let p = block_to_proc(c, &b)?;
+    // `b` is on no frame: block_to_proc allocates (the outer block's Proc) before it copies b
+    let p = with_block_held(c, &b, |c| block_to_proc(c, &b))?;
     c.proc_data_mut(p).is_lambda = true;
 
     Ok(p)
