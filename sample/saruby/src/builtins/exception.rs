@@ -516,9 +516,13 @@ fn th_each_caller_location(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV
     let a = locations_from_locs(c, locs);
     // the missing block is found at the first yield (nothing to yield: no error)
     if b.is_null() && c.ary_len(a) > 0 { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let mut i = 0;
-    while let Some(&l) = c.ary(a).get(i) { i += 1; yield1(c, b, l)?; }
-    Ok(NIL)
+    // the Array is parked: each yield may move it
+    c.park(1, |c, p| {
+        p.set(0, a);
+        let mut i = 0;
+        while let Some(&l) = c.ary(p.get(0)).get(i) { i += 1; yield1(c, b, l)?; }
+        Ok(NIL)
+    })
 }
 /// caller / caller_locations arguments: (start = 1, length = nil) or (range, resolved against `size()` frames
 /// like rb_range_beg_len); None: the range starts past the frames.
