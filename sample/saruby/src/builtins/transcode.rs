@@ -275,9 +275,10 @@ fn transcode_loop_src(c: &mut Ctx, src: &[u8], sname: &str, dname: &str, ecflags
 /// enc_arg: (name, encoding) of an Encoding or a name.
 fn enc_arg(c: &mut Ctx, v: Value) -> Result<(String, Option<u8>), Esc> {
     if let Some(e) = to_encoding_index(c, v) { return Ok((en::enc_name(e).to_string(), Some(e))); }
+    let was_str = is_string(v);
     let s = expect_str(c, v)?;
-    // rb_to_encoding_index converts with to_str too
-    if s != v { if let Some(e) = to_encoding_index(c, s) { return Ok((en::enc_name(e).to_string(), Some(e))); } }
+    // rb_to_encoding_index converts with to_str too (v itself is not read again: it may have moved)
+    if !was_str { if let Some(e) = to_encoding_index(c, s) { return Ok((en::enc_name(e).to_string(), Some(e))); } }
     let b = c.str_bytes(s);
     if b.contains(&0) { return arg_err(c, "string contains null byte"); }
     Ok((String::from_utf8_lossy(b).into_owned(), None))
@@ -464,9 +465,13 @@ fn econv_args(c: &mut Ctx, a: &[Value]) -> Result<(String, String, Option<u8>, O
     })
 }
 fn to_int_val(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
-    let i = if v.is_fixnum() { v } else { funcall(c, v, intern(b"to_int"), &[], std::ptr::null())? };
-    if !i.is_fixnum() { let s = crate::builtins::kernel::inspect_str(c, v)?; return type_err(c, format!("can't convert {} to Integer", s)); }
-    Ok(i.as_fix())
+    if v.is_fixnum() { return Ok(v.as_fix()); }
+    c.park(1, |c, q| {
+        q.set(0, v);
+        let i = funcall(c, q.get(0), intern(b"to_int"), &[], std::ptr::null())?;
+        if !i.is_fixnum() { let s = crate::builtins::kernel::inspect_str(c, q.get(0))?; return type_err(c, format!("can't convert {} to Integer", s)); }
+        Ok(i.as_fix())
+    })
 }
 
 // parked: q0 self, q1 the convpath Array (each element's conversion runs Ruby code)
@@ -653,25 +658,31 @@ fn ec_primitive_errinfo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     })
 }
 fn ec_insert_output(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+    c.park(1, |c, q| {
+    q.set(0, slf);
     let s = expect_str(c, a[0])?;
-    let ins = ec_of(c, slf)?.insert_encoding();
+    let ins = ec_of(c, q.get(0))?.insert_encoding();
     let to = enc_id(ins).unwrap_or(ENC_BINARY);
     let from = c.str_enc(s);
     let b = c.str_bytes(s).to_vec();
     let conv = if from == to || ins.is_empty() || en::ascii_compat(from) && en::ascii_compat(to) && is_ascii(&b) { b }
                else { transcode_loop(c, &b, en::enc_name(from), ins, 0, &Opts::default())? };
-    if !ec_of(c, slf)?.insert_output(&conv, ins) { return arg_err(c, "too big string"); }
+    if !ec_of(c, q.get(0))?.insert_output(&conv, ins) { return arg_err(c, "too big string"); }
     Ok(NIL)
+    })
 }
 fn ec_putback(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
+    c.park(1, |c, q| {
+    q.set(0, slf);
     let max = match a.first() { Some(&m) if m != NIL => Some(to_i32(c, m)?), _ => None };
-    let ec = ec_of(c, slf)?;
+    let ec = ec_of(c, q.get(0))?;
     let pb = ec.putbackable();
     let n = match max { None => pb, Some(m) => (m.max(0) as usize).min(pb) };
     let v = ec.putback(n);
-    let senc = ecm(c, slf)?.senc;
+    let senc = ecm(c, q.get(0))?.senc;
     Ok(c.str_from_vec_enc(v, senc.unwrap_or(ENC_BINARY)))
+    })
 }
 fn ec_last_error(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let ec = ec_of(c, slf)?.clone();
@@ -682,10 +693,13 @@ fn ec_replacement(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     Ok(c.str_from_vec_enc(b, enc_id(&e).unwrap_or(ENC_BINARY)))
 }
 fn ec_set_replacement(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
+    c.park(2, |c, q| {
+    q.set(0, slf); q.set(1, a[0]);
+    let s = expect_str(c, q.get(1))?;
     let (b, e) = (c.str_bytes(s).to_vec(), en::enc_name(c.str_enc(s)));
-    if !ec_of(c, slf)?.set_replacement(&b, e) { return err(c, c.vm().c_undef_conv_error.get(), "replacement character setup failed"); }
-    Ok(a[0])
+    if !ec_of(c, q.get(0))?.set_replacement(&b, e) { return err(c, c.vm().c_undef_conv_error.get(), "replacement character setup failed"); }
+    Ok(q.get(1))
+    })
 }
 fn ec_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     ecm(c, slf)?;

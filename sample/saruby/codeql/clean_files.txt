@@ -43,6 +43,7 @@ src/builtins/sys.rs
 src/builtins/syslog.rs
 src/builtins/tracepoint.rs
 src/builtins/trans_tables.rs
+src/builtins/transcode.rs
 src/builtins/yaml_emitter.rs
 src/builtins/yaml_parser.rs
 src/builtins/zlib_check.rs
