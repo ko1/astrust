@@ -15,7 +15,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
-use crate::gc::{kept, result_slot};
+use crate::gc::result_slot;
 use crate::args::{Args, Rooted};
 use crate::{cfa, cfa_pairs};
 
@@ -365,11 +365,10 @@ cfa!(md_match_length, |c, a, _b| {
 cfa!(md_to_a, |c, a, _b| {
     let slf = a.recv();
     let n = md(c, slf.v(c)).groups.len();
-    crate::gc::result_slot(c, |c, s| {
-        let out = c.ary_new_capa(n);
-        s.set(out);
-        for i in 0..n { let x = nth_match(c, slf.v(c), i as i64); c.ary_push(crate::gc::kept(s, out), x); }
-        Ok(crate::gc::kept(s, out))
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new_capa(n));
+        for i in 0..n { let x = nth_match(c, slf.v(c), i as i64); c.ary_push(p.get(0), x); }
+        Ok(p.get(0))
     })
 });
 cfa!(md_captures, |c, a, _b| match_groups_array(c, a.recv().v(c)));
@@ -377,30 +376,29 @@ cfa!(md_named_captures, |c, a, _b| { { let n = a.len() - kw_arg(c, &a.vals(c)).i
     let slf = a.recv();
     let symk = match kw_arg(c, &a.vals(c)) { Some(_) => crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("symbolize_names"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
     let names = rregexp(c, md(c, slf.v(c)).regexp).and_then(|r| r.re.as_ref()).map(|r| r.names()).unwrap_or_default();
-    // slots (parks under feature precise): the Hash, the group's value while its key is made
-    result_slot(c, |c, sh| result_slot(c, |c, sv| {
-        let h = c.hash_new();
-        sh.set(h);
+    // slots: the Hash, the group's value while its key is made
+    c.park(2, |c, p| {
+        p.set(0, c.hash_new());
         for (n, idx) in names {
-            let mut v = NIL;
-            sv.set(NIL);
-            for &i in idx.iter() { let x = nth_match(c, slf.v(c), i as i64); if x != NIL { v = x; sv.set(x); } }
+            p.set(1, NIL);
+            for &i in idx.iter() { let x = nth_match(c, slf.v(c), i as i64); if x != NIL { p.set(1, x); } }
             let k = if symk { Value::sym(intern(n.as_bytes())) } else { c.str_new(n.as_bytes()) };
-            crate::hash::hash_set(c, kept(sh, h), k, kept(sv, v))?;
+            crate::hash::hash_set(c, p.get(0), k, p.get(1))?;
         }
-        Ok(kept(sh, h))
-    }))
+        Ok(p.get(0))
+    })
 });
 cfa!(md_names, |c, a, b| { let r = md(c, a.recv().v(c)).regexp; if r == NIL { return Ok(c.ary_new()); } re_names(c, r, &a.vals(c), b) });
 /// Character offset of an end (0: begin, 1: end) of group k.
-fn md_edge(c: &mut Ctx, slf: impl Rooted, k: impl Rooted, end: bool) -> RV {
+fn md_edge_i(c: &mut Ctx, slf: impl Rooted, k: impl Rooted, end: bool) -> Result<Option<i64>, Esc> {
     let i = group_index_strict(c, slf, k)?;
     let m = md(c, slf.v(c));
-    Ok(match m.groups[i] { Some((s2, e)) => Value::fix(byte_to_char(c, m.str, if end { e } else { s2 })), None => NIL })
+    Ok(match m.groups[i] { Some((s2, e)) => Some(byte_to_char(c, m.str, if end { e } else { s2 })), None => None })
 }
+fn md_edge(c: &mut Ctx, slf: impl Rooted, k: impl Rooted, end: bool) -> RV { Ok(md_edge_i(c, slf, k, end)?.map_or(NIL, Value::fix)) }
 cfa!(md_begin, |c, a, _b| md_edge(c, a.recv(), a.arg(0), false));
 cfa!(md_end, |c, a, _b| md_edge(c, a.recv(), a.arg(0), true));
-cfa!(md_offset, |c, a, _b| { let x = md_edge(c, a.recv(), a.arg(0), false)?; let y = md_edge(c, a.recv(), a.arg(0), true)?; Ok(c.ary_new_from(&[x, y])) });
+cfa!(md_offset, |c, a, _b| { let x = md_edge_i(c, a.recv(), a.arg(0), false)?; let y = md_edge_i(c, a.recv(), a.arg(0), true)?; Ok(c.ary_new_from(&[x.map_or(NIL, Value::fix), y.map_or(NIL, Value::fix)])) });
 cfa!(md_byteoffset, |c, a, _b| {
     let i = group_index_strict(c, a.recv(), a.arg(0))?;
     let pair = match md(c, a.recv().v(c)).groups.get(i).copied().flatten() { Some((s2, e)) => [Value::fix(s2 as i64), Value::fix(e as i64)], None => [NIL, NIL] };
@@ -474,22 +472,20 @@ cfa!(md_hash, |c, a, _b| {
 cfa!(md_deconstruct_keys, |c, a, b| {
     let (slf, keys) = (a.recv(), a.arg(0));
     if keys.v(c) == NIL {
-        return result_slot(c, |c, sn| result_slot(c, |c, so| {
-            let named = md_named_captures(c, slf.v(c), &[], b)?;
-            sn.set(named);
-            let out = c.hash_new();
-            so.set(out);
-            crate::hash::hash_each(c, kept(sn, named), |c, k, v| { let ks = c.str_to_sym(k); crate::hash::hash_set(c, kept(so, out), ks, v) })?;
-            Ok(kept(so, out))
-        }));
+        // slots: the named captures, the result
+        return c.park(2, |c, p| {
+            p.set(0, md_named_captures(c, slf.v(c), &[], b)?);
+            p.set(1, c.hash_new());
+            crate::hash::hash_each(c, p.get(0), |c, k, v| { let ks = c.str_to_sym(k); crate::hash::hash_set(c, p.get(1), ks, v) })?;
+            Ok(p.get(1))
+        });
     }
     if !is_array(keys.v(c)) { let t = class_path(c, real_class_of(c, keys.v(c))); return type_err(c, format!("wrong argument type {} (expected Array)", t)); }
     let nk = c.ary_len(keys.v(c));
     let names = rregexp(c, md(c, slf.v(c)).regexp).and_then(|r| r.re.as_ref()).map(|r| r.names()).unwrap_or_default();
     if nk > names.len() { return Ok(c.hash_new()); }
-    result_slot(c, |c, so| {
-        let out = c.hash_new();
-        so.set(out);
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
         for j in 0..nk {
             let k = c.ary_get(keys.v(c), j);
             if !k.is_sym() { let t = class_path(c, real_class_of(c, k)); return type_err(c, format!("wrong argument type {} (expected Symbol)", t)); }
@@ -497,9 +493,9 @@ cfa!(md_deconstruct_keys, |c, a, b| {
             if !names.iter().any(|(n, _)| *n == nm) { break; }
             let i = group_index_r(c, slf, k_fixed(k))?.unwrap_or(0);
             let v = nth_match(c, slf.v(c), i as i64);
-            crate::hash::hash_set(c, kept(so, out), k, v)?;
+            crate::hash::hash_set(c, p.get(0), k, v)?;
         }
-        Ok(kept(so, out))
+        Ok(p.get(0))
     })
 });
 /// A Symbol: not a heap Value, so it is its own root.

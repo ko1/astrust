@@ -34,6 +34,7 @@ src/builtins/pty.rs
 src/builtins/random.rs
 src/builtins/range_methods.rs
 src/builtins/rational.rs
+src/builtins/regexp_methods.rs
 src/builtins/socket_consts.rs
 src/builtins/sprintf.rs
 src/builtins/stringio.rs
