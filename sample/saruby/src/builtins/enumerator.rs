@@ -147,6 +147,10 @@ fn arith_seq_slice_r(c: &mut Ctx, seq: &crate::slots::Slot, ary: &crate::slots::
 pub fn enum_each_with(c: &mut Ctx, e: Value, blk: Blk) -> RV { crate::args::rooted(c, e, |c, e| enum_each_with_r(c, e, blk)) }
 /// enum_each_with on the enumerator's root: its state is read again after each GC point.
 pub fn enum_each_with_r(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
+    // the callers' Blocks (a cfunc block of collect_all, #take, #next) are on no frame yet: visited from here on
+    with_block_held(c, blk, |c| enum_each_with_held(c, e, blk))
+}
+fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     let en = renum(c, e.v(c));
     if en.procs != NIL || en.lz & (crate::builtins::lazy::LZ_GEN | crate::builtins::lazy::LZ_UNINIT) != 0 {
         return crate::builtins::lazy::each_with(c, e, en, blk);

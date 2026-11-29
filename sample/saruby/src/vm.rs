@@ -3281,7 +3281,8 @@ pub fn block_to_proc_raw(c: &mut Ctx, blk: *const Block) -> RV {
     let b = unsafe { &*blk };
     if b.proc_val.get() != UNDEF { return Ok(b.proc_val.get()); }
     if let BlockKind::Proc = b.kind { return Ok(b.data.get()); }
-    let (outer, outer_p) = if b.outer_blk.is_null() { (std::ptr::null(), NIL) } else { let op = block_to_proc(c, b.outer_blk)?; (proc_block(c, op), op) };
+    // `blk` may be on no frame (a literal lambda, a funcall's Block): held while the outer's Proc allocates, before b is copied below
+    let (outer, outer_p) = if b.outer_blk.is_null() { (std::ptr::null(), NIL) } else { let op = with_block_held(c, blk, |c| block_to_proc(c, b.outer_blk))?; (proc_block(c, op), op) };
     let is_lambda = matches!(b.kind, BlockKind::Iseq(is) if unsafe { (*is).kind } == IseqKind::Lambda) || matches!(b.kind, BlockKind::Method);
     // copied from *b into the box, then patched there: a Block patched on the stack first was
     // read back with wide loads straddling the patch (a store-forwarding stall per Proc)
