@@ -9,6 +9,7 @@ src/builtins/binding.rs
 src/builtins/blop.rs
 src/builtins/case_tables.rs
 src/builtins/complex.rs
+src/builtins/coverage.rs
 src/builtins/crypt.rs
 src/builtins/did_you_mean.rs
 src/builtins/digest.rs
