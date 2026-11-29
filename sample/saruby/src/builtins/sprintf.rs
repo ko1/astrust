@@ -284,10 +284,14 @@ fn int_arg(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
     if v.is_heap() && respond_to(c, v, crate::symbol::s::to_int, true) { return to_integer(c, v); }
     if v.is_heap() && respond_to(c, v, intern(b"to_i"), true) {
-        let r = funcall(c, v, intern(b"to_i"), &[], std::ptr::null())?;
-        if is_integer(r) { return Ok(r); }
-        let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", k, k, class_name_for_err(c, r)));
+        return c.park(2, |c, p| {
+            p.set(0, v);
+            let r = funcall(c, p.get(0), intern(b"to_i"), &[], std::ptr::null())?;
+            if is_integer(r) { return Ok(r); }
+            p.set(1, r);
+            let k = class_name_for_err(c, p.get(0));
+            type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", k, k, class_name_for_err(c, p.get(1))))
+        });
     }
     type_err(c, format!("can't convert {} into Integer", class_name_for_err(c, v)))
 }
@@ -364,17 +368,17 @@ fn format_parked(c: &mut Ctx, q: &crate::gc::Park<'_>, n: usize) -> RV {
                     let e = match fmt[s0 + 1..].iter().position(|&z| z == close) { Some(p) => s0 + 1 + p, None => return arg_err(c, "malformed name - unmatched parenthesis") };
                     let name = &fmt[s0 + 1..e];
                     let label = &fmt[s0..=e];
-                    let h = st.hash(c, label, fenc)?;
+                    st.hash(c, label, fenc)?;
                     if val.is_some() {
                         let prev = name_for_err.clone().unwrap_or_default();
                         return Err(raise_bytes(c, c.vm().c_argument_error.get(), &[b"named", label, b" after <", &prev, b">"].concat(), fenc));
                     }
                     let key = Value::sym(crate::string::sym_of(name, fenc));
-                    let v = match crate::hash::hash_get_opt(c, h, key)? {
+                    let v = match crate::hash::hash_get_opt(c, q.get(2), key)? {
                         Some(v) => v,
                         None => {
                             // rb_hash_default_value; a nil default is "not found"
-                            let d = crate::hash::hash_default_value(c, h, key)?;
+                            let d = crate::hash::hash_default_value(c, q.get(2), key)?;
                             if d == NIL {
                                 let m = c.str_new_enc(&[b"key", label, b" not found"].concat(), fenc);
                                 // the default ran Ruby code: the Hash read again from its slot (q2)
@@ -560,17 +564,22 @@ fn fmt_exact_f(c: &mut Ctx, out: &mut Vec<u8>, v: Value, prec_o: Option<usize>, 
     let prec = prec_o.unwrap_or(6);
     let (num, den) = if is_integer(v) { (v, Value::fix(1)) } else { r::rat_parts(c, v) };
     let mut sign: i32 = if flags & FPLUS != 0 { 1 } else { 0 };
-    let mut num = num;
-    if r::isneg(c, num) { sign = -1; num = r::ineg(c, num); }
     let mut zero = 0;
-    if den != Value::fix(1) {
-        let p = r::ipow(c, Value::fix(10), prec as u64);
-        num = r::imul(c, num, p);
-        let h = r::idiv(c, den, Value::fix(2));
-        num = r::iadd(c, num, h);
-        num = r::idiv(c, num, den);
-    } else { zero = prec; }
-    let t = r::istr(c, num).into_bytes();
+    // slots: the numerator, the denominator, a temporary
+    let t = c.park_low(3, |c, q| {
+        q.set(0, num); q.set(1, den);
+        if r::isneg(c, q.get(0)) { sign = -1; let n = r::ineg(c, q.get(0)); q.set(0, n); }
+        if q.get(1) != Value::fix(1) {
+            let p = r::ipow(c, Value::fix(10), prec as u64);
+            q.set(2, p);
+            let n = r::imul(c, q.get(0), q.get(2)); q.set(0, n);
+            let h = r::idiv(c, q.get(1), Value::fix(2));
+            q.set(2, h);
+            let n = r::iadd(c, q.get(0), q.get(2)); q.set(0, n);
+            let n = r::idiv(c, q.get(0), q.get(1)); q.set(0, n);
+        } else { zero = prec; }
+        r::istr(c, q.get(0)).into_bytes()
+    });
     let mut len = t.len() + zero;
     if prec >= len { len = prec + 1; }
     if sign != 0 || flags & FSPACE != 0 { len += 1; }
@@ -590,8 +599,11 @@ fn fmt_exact_f(c: &mut Ctx, out: &mut Vec<u8>, v: Value, prec_o: Option<usize>, 
 
 /// Raise `klass` with a message made of raw bytes in encoding `enc`.
 fn raise_bytes(c: &mut Ctx, klass: Value, msg: &[u8], enc: u8) -> Esc {
-    let m = c.str_new_enc(msg, enc);
-    match funcall(c, klass, intern(b"new"), &[m], std::ptr::null()) { Ok(e) => raise_exc(c, e), Err(e) => e }
+    c.park_low(1, |c, p| {
+        p.set(0, klass);
+        let m = c.str_new_enc(msg, enc);
+        match funcall(c, p.get(0), intern(b"new"), &[m], std::ptr::null()) { Ok(e) => raise_exc(c, e), Err(e) => e }
+    })
 }
 
 /// `*` or `*N$` argument.

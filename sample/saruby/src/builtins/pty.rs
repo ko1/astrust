@@ -49,19 +49,27 @@ fn open_io(c: &mut Ctx, klass: Value, fd: i32, path: &str, r: bool, w: bool, syn
     v
 }
 fn close_all(c: &mut Ctx, pair: Value) -> Result<(), Esc> {
-    for i in 0..2 { let v = c.ary_get(pair, i); if io::is_io(c, v) { io::close_io(c, v)?; } }
-    Ok(())
+    c.park(1, |c, p| {
+        p.set(0, pair);
+        for i in 0..2 { let v = c.ary_get(p.get(0), i); if io::is_io(c, v) { io::close_io(c, v)?; } }
+        Ok(())
+    })
 }
 fn pty_open(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
     let (m, s, name) = device(c, true)?;
     let (ki, kf) = (c.vm().c_io.get(), c.vm().c_file.get());
-    let mio = open_io(c, ki, m, &format!("masterpty:{}", name), true, true, true);
-    let sio = open_io(c, kf, s, &name, true, true, true);
-    let pair = c.ary_new_from(&[mio, sio]);
-    if b.is_null() { return Ok(pair); }
-    let r = yield1(c, b, pair);
-    close_all(c, pair)?;
-    r
+    // slots: the master IO then the pair, the block's result
+    c.park(2, |c, p| {
+        p.set(0, open_io(c, ki, m, &format!("masterpty:{}", name), true, true, true));
+        let sio = open_io(c, kf, s, &name, true, true, true);
+        let pair = c.ary_new_from(&[p.get(0), sio]);
+        p.set(0, pair);
+        if b.is_null() { return Ok(p.get(0)); }
+        let r = yield1(c, b, p.get(0));
+        if let Ok(v) = &r { p.set(1, *v); }
+        close_all(c, p.get(0))?;
+        r.map(|_| p.get(1))
+    })
 }
 /// The shell for a spawn without a command: $SHELL, the user's login shell, /bin/sh.
 fn default_shell() -> String {
@@ -83,10 +91,12 @@ fn pty_spawn(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
     let pid = match pid { Ok(p) => p, Err(e) => { sys::close(m); return Err(e); } };
     let kf = c.vm().c_file.get();
     let r = open_io(c, kf, m, &name, true, false, false);
+    c.park(1, |c, p| {
+    p.set(0, r);
     let wfd = sys::fcntl(m, F_DUPFD_CLOEXEC, 3);
     if wfd < 0 { let e = sys::errno(); return Err(crate::builtins::exception::raise_errno_plain(c, e, "dup()")); }
     let w = open_io(c, kf, wfd, &name, false, true, true);
-    let res = c.ary_new_from(&[r, w, Value::fix(pid as i64)]);
+    let res = c.ary_new_from(&[p.get(0), w, Value::fix(pid as i64)]);
     if b.is_null() { return Ok(res); }
     let y = yield1(c, b, res);
     // pty_detach_process: a child still running is left to Process.detach
@@ -98,6 +108,7 @@ fn pty_spawn(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
     }
     y?;
     Ok(NIL)
+    })
 }
 fn pty_check(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 2)?;
@@ -109,11 +120,16 @@ fn pty_check(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let ls = process::last_status(c);
     if !a.get(1).is_some_and(|x| x.truthy()) { return Ok(ls); }
     let state = if st & 0xff == 0x7f { "stopped" } else if sys::kill(r, 0) == 0 { "changed" } else { "exited" };
-    let pty = const_get_at(c, c.vm().c_object.get(), intern(b"PTY")).unwrap_or(NIL);
-    let k = const_get_at(c, pty, intern(b"ChildExited")).unwrap_or(NIL);
-    let e = make_exception(c, k, &format!("pty - {}: {}", state, r));
-    ivar_set_raw(c, e, intern(b"status"), ls);
-    Err(raise_exc(c, e))
+    // slots: the status, the exception
+    c.park(2, |c, p| {
+        p.set(0, ls);
+        let pty = const_get_at(c, c.vm().c_object.get(), intern(b"PTY")).unwrap_or(NIL);
+        let k = const_get_at(c, pty, intern(b"ChildExited")).unwrap_or(NIL);
+        let e = make_exception(c, k, &format!("pty - {}: {}", state, r));
+        p.set(1, e);
+        ivar_set_raw(c, p.get(1), intern(b"status"), p.get(0));
+        Err(raise_exc(c, p.get(1)))
+    })
 }
 fn child_exited_status(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"status"))) }
 

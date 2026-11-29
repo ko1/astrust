@@ -139,9 +139,13 @@ pub fn on_me(c: &mut Ctx, me: *const MethodEntry) {
 fn root(c: &mut Ctx, v: Value) {
     let m = const_get_at(c, c.vm().c_object.get(), intern(b"Coverage")).unwrap_or(NIL);
     if m == NIL { return; }
-    let mut a = ivar_get(c, m, intern(b"__classes"));
-    if a == NIL { a = c.ary_new(); ivar_set_raw(c, m, intern(b"__classes"), a); }
-    c.ary_push(a, v);
+    let _: Result<(), Esc> = c.park(3, |c, p| {
+        p.set(0, v); p.set(1, m);
+        p.set(2, ivar_get(c, p.get(1), intern(b"__classes")));
+        if p.get(2) == NIL { p.set(2, c.ary_new()); ivar_set_raw(c, p.get(1), intern(b"__classes"), p.get(2)); }
+        c.ary_push(p.get(2), p.get(0));
+        Ok(())
+    });
 }
 
 /// rb_convert_type(v, T_HASH, "Hash", "to_hash")
@@ -192,7 +196,7 @@ fn cv_resume(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     set_state(2);
     Ok(NIL)
 }
-fn cv_start(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { cv_setup(c, s, a, b)?; cv_resume(c, s, &[], b) }
+fn cv_start(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { cv_setup(c, s, a, b)?; cv_resume(c, NIL, &[], b) }
 fn cv_suspend(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     if state(c) != 2 { return rt_err(c, "coverage measurement is not running"); }
     set_state(1);
@@ -279,10 +283,15 @@ fn cv_result(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let (mut stop, mut clear) = (true, true);
     if let Some(&o) = a.first() {
         let h = to_hash(c, o)?;
-        stop = crate::hash::hash_get_opt(c, h, sym_value("stop"))?.is_some_and(|v| v.truthy());
-        clear = crate::hash::hash_get_opt(c, h, sym_value("clear"))?.is_some_and(|v| v.truthy());
+        (stop, clear) = c.park(1, |c, p| {
+            p.set(0, h);
+            let st = crate::hash::hash_get_opt(c, p.get(0), sym_value("stop"))?.is_some_and(|v| v.truthy());
+            let cl = crate::hash::hash_get_opt(c, p.get(0), sym_value("clear"))?.is_some_and(|v| v.truthy());
+            Ok((st, cl))
+        })?;
     }
     let r = peek(c)?;
+    c.park(1, |c, p| { p.set(0, r);
     if stop && !clear {
         let loc = backtrace_lines(c, 0).first().map(|l| l.split(":in ").next().unwrap_or("").to_string()).unwrap_or_default();
         crate::builtins::kernel::warning_write(c, format!("{}: warning: stop implies clear\n", loc).as_bytes())?;
@@ -293,7 +302,8 @@ fn cv_result(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         COV.with(|cv| { let mut g = cv.borrow_mut(); g.order.clear(); g.by_name.clear(); g.defs.clear(); g.iseq_slot.clear(); g.bases.retain(|_| false); });
         set_state(0);
     }
-    Ok(r)
+    Ok(p.get(0))
+    })
 }
 /// Coverage.line_stub (coverage.rb): 0 for each line a line event counts in the compiled file, nil elsewhere.
 fn cv_line_stub(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
