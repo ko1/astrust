@@ -116,6 +116,8 @@ fn f_s_blocking(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
     if crate::fiber::is_blocking(c, f) { return yield1(c, b, f); }
     crate::fiber::set_blocking(c, f, true);
     let r = yield1(c, b, f);
+    // the fiber that ran the block is the current one again (f may have moved)
+    let f = current(c);
     crate::fiber::set_blocking(c, f, false);
     r
 }
