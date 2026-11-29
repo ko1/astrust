@@ -125,9 +125,12 @@ pub fn current_stack_top() -> usize {
     match CUR_TOP.load(Relaxed) { 0 => crate::gc::stack_base(), t => t }
 }
 
-fn new_fiber(c: &mut Ctx, klass: Value, proc_: Value) -> Value {
+fn new_fiber(c: &mut Ctx, klass: Value, proc_: Value) -> Value { new_fiber_with(c, klass, proc_, false, NIL) }
+/// storage goes into the payload before the allocation: a Value held across it would be stale.
+fn new_fiber_with(c: &mut Ctx, klass: Value, proc_: Value, blocking: bool, storage: Value) -> Value {
     let mut d = FiberData::new(proc_);
     d.owner = THREAD_ROOT.get(c);
+    d.blocking = blocking; d.storage = storage;
     c.alloc(klass, Body::Data(Box::new(d)))
 }
 
@@ -421,10 +424,7 @@ pub fn start_args(c: &mut Ctx, a: &[Value]) -> Value {
 
 /// Fiber.new (builtins/fiber_methods.rs): storage is nil or a Hash already copied.
 pub fn new_user_fiber(c: &mut Ctx, klass: Value, proc_: Value, blocking: bool, storage: Value) -> Value {
-    let f = new_fiber(c, klass, proc_);
-    let d = fdm(c, f);
-    d.blocking = blocking; d.storage = storage;
-    f
+    new_fiber_with(c, klass, proc_, blocking, storage)
 }
 pub fn current(c: &Ctx) -> Value { CUR.get(c) }
 pub fn storage(c: &Ctx, f: Value) -> Value { fd(c, f).storage }
