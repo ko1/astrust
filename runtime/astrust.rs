@@ -36,8 +36,14 @@ pub fn hash_merge(h: u64, v: u64) -> u64 {
 
 /// Accumulates the Rust source of specialized dispatchers.  Each item (an SD type
 /// `T_<hash>`, a list type `L_<hash>`, an exported entry `SD_<hash>`) is emitted once.
+/// Nodes one entry may still inline; past it a child stays a dispatcher call (same names and values as runtime/astro_code_store.c).
+pub const ASTRO_SPEC_NODE_BUDGET: u32 = 4000;
+/// An entry with more bound holes than this is not baked.
+pub const ASTRO_SD_MAX_HOLES: usize = 20000;
+
 pub struct SpecCtx {
     pub out: String,
+    pub budget: u32,              // nodes the entry being specialized may still inline
     pub emitted: HashSet<String>,
     pub open: HashSet<u64>,       // hashes of the nodes being specialized now (ancestors)
     pub spec_depth: u32,          // nesting of speculated callees
@@ -59,7 +65,7 @@ pub struct SpecCtx {
 
 impl SpecCtx {
     pub fn new() -> Self {
-        SpecCtx { out: String::new(), emitted: HashSet::new(), open: HashSet::new(), spec_depth: 0,
+        SpecCtx { out: String::new(), budget: ASTRO_SPEC_NODE_BUDGET, emitted: HashSet::new(), open: HashSet::new(), spec_depth: 0,
                   // ASTRUST_SPEC_DEPTH=n: how deep speculated callees nest (0: no speculation)
                   spec_max_depth: std::env::var("ASTRUST_SPEC_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(2), comments: std::env::var_os("ASTRUST_SD_COMMENTS").is_some(), rec: vec![],
                   unrolled: HashSet::new(), rec_unroll: std::env::var("ASTRUST_REC_UNROLL").map_or(true, |v| v != "0"), reenter: 0, holes: vec![],
