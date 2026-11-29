@@ -225,7 +225,7 @@ cfa!(e_each, |c, a, blk| {
     if !a.is_empty() && is_arith_seq(c, slf.v(c)) { return argc_err(c, a.len(), 0, 0); }   // arith_seq_each takes none
     if !a.is_empty() && crate::builtins::lazy::is_lazy(c, slf.v(c)) {
         // enumerator_each: a dup with the arguments appended, then that is iterated
-        let d = crate::builtins::lazy::dup_with_args(c, slf.v(c), &a.vals(c))?;
+        let d = crate::builtins::lazy::dup_with_args(c, slf, a)?;
         return if blk.is_null() { Ok(d) } else { enum_each_with(c, d, blk) };
     }
     if blk.is_null() {
@@ -370,7 +370,7 @@ fn arith_int_len(c: &mut Ctx, seq: impl Rooted) -> RV {
 cfa!(e_size, |c, a, blk| {
     let slf = a.recv();
     let en = renum(c, slf.v(c));
-    if en.procs != NIL || en.lz & crate::builtins::lazy::LZ_UNINIT != 0 { return crate::builtins::lazy::size(c, slf.v(c), en); }
+    if en.procs != NIL || en.lz & crate::builtins::lazy::LZ_UNINIT != 0 { return crate::builtins::lazy::size(c, slf); }
     if let Some((b, e, st, x)) = en.arith {
         if b.is_fixnum() && e.is_fixnum() && st.is_fixnum() {
             let (b, e, s2) = (b.as_fix() as i128, e.as_fix() as i128, st.as_fix() as i128);
@@ -709,7 +709,14 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         // enumerator_init_copy
         if crate::fiber::enum_fiber_live(c, v) { return type_err(c, "can't copy execution context"); }
         let lz = if e.procs != NIL { e.lz | crate::builtins::lazy::LZ_DUP } else { e.lz };
-        let n = c.alloc(obj_klass(v), Body::Data(Box::new(REnum { buf: NIL, pos: 0, fiber: NIL, lz, look: UNDEF, feed: UNDEF, stop: NIL, ..e })));
+        // the copy's fields are read again after the allocation: `e` is stale once it moved something
+        let n = c.park(1, |c, p| {
+            p.set(0, v);
+            let n = c.alloc(obj_klass(p.get(0)), Body::Data(Box::new(REnum { buf: NIL, pos: 0, fiber: NIL, lz, look: UNDEF, feed: UNDEF, stop: NIL, ..e })));
+            let e2 = *c.data::<REnum>(p.get(0)).expect("an Enumerator");
+            *renum_mut(c, n) = REnum { buf: NIL, pos: 0, fiber: NIL, lz, look: UNDEF, feed: UNDEF, stop: NIL, ..e2 };
+            Ok(n)
+        })?;
         return Ok(Some(n));
     }
     Ok(None)

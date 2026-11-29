@@ -346,29 +346,35 @@ fn flat_map_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
 // ---- size, inspect, dup ---------------------------------------------------------------------------
 
 /// enumerator_size of a chain: the root's size through each stage's size function, nil at one without.
-pub fn size(c: &mut Ctx, _slf: Value, en: REnum) -> RV {
-    if en.lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
-    let root = en.recv;
-    let mut r = if respond_to(c, root, s::size, true) { funcall(c, root, s::size, &[], Blk::NONE)? } else { NIL };
-    let procs = en.procs;
-    for i in 0..c.ary_len(procs) {
-        let e = entry(c, c.ary_get(procs, i));
-        match e.kind {
-            Kind::Map | Kind::WithIndex | Kind::Zip | Kind::ZipArrays => {}
-            Kind::Take => {
-                let len = num_to_long(c, c.ary_get(e.args, 0))?;
-                if !(r == NIL || (r.is_fixnum() && r.as_fix() < len)) { r = c.int_from_i64(len); }
+pub fn size(c: &mut Ctx, slf: impl Rooted) -> RV {
+    if renum(c, slf.v(c)).lz & LZ_UNINIT != 0 { return arg_err(c, "uninitialized enumerator"); }
+    // the running size parked; the receiver's state is read again from its root after each call
+    c.park(1, |c, p| {
+        let root = renum(c, slf.v(c)).recv;
+        let r0 = if respond_to(c, root, s::size, true) { funcall(c, renum(c, slf.v(c)).recv, s::size, &[], Blk::NONE)? } else { NIL };
+        p.set(0, r0);
+        let n = { let procs = renum(c, slf.v(c)).procs; c.ary_len(procs) };
+        for i in 0..n {
+            let e = entry(c, c.ary_get(renum(c, slf.v(c)).procs, i));
+            match e.kind {
+                Kind::Map | Kind::WithIndex | Kind::Zip | Kind::ZipArrays => {}
+                Kind::Take => {
+                    let len = num_to_long(c, c.ary_get(e.args, 0))?;
+                    let r = p.get(0);
+                    if !(r == NIL || (r.is_fixnum() && r.as_fix() < len)) { let v = c.int_from_i64(len); p.set(0, v); }
+                }
+                Kind::Drop => {
+                    let len = num_to_long(c, c.ary_get(e.args, 0))?;
+                    let r = p.get(0);
+                    if r == NIL {
+                    } else if r.is_fixnum() { p.set(0, Value::fix((r.as_fix() - len).max(0))); }
+                    else { let l = c.int_from_i64(len); let v = funcall(c, p.get(0), s::minus, &[l], Blk::NONE)?; p.set(0, v); }
+                }
+                _ => return Ok(NIL),
             }
-            Kind::Drop => {
-                let len = num_to_long(c, c.ary_get(e.args, 0))?;
-                if r == NIL {
-                } else if r.is_fixnum() { r = Value::fix((r.as_fix() - len).max(0)); }
-                else { let l = c.int_from_i64(len); r = funcall(c, r, s::minus, &[l], Blk::NONE)?; }
-            }
-            _ => return Ok(NIL),
         }
-    }
-    Ok(r)
+        Ok(p.get(0))
+    })
 }
 
 /// inspect_enumerator for a Lazy: a chain prints its root, then one "#<Lazy: ...:stage(args)>" per stage.
@@ -418,19 +424,19 @@ fn inspect_body(c: &mut Ctx, slf: impl Rooted, cls: &str) -> RV {
 }
 
 /// enumerator_each with arguments: a copy (rb_obj_dup) with them appended and no size.
-pub fn dup_with_args(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
-    let Some(d) = crate::builtins::enumerator::dup_data(c, slf)? else { return type_err(c, "not an Enumerator") };
-    // the copy in a slot (feature precise) while its args Array is made
-    crate::gc::result_slot(c, |c, ds| {
-        ds.set(d);
-        let en = renum(c, d);
-        let mut args = c.ary(en.args).to_vec();
-        args.extend_from_slice(a);
-        let na = c.ary_from_vec(args);
-        let d = crate::gc::kept(ds, d);
-        let m = renum_mut(c, d);
+pub fn dup_with_args(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args) -> RV {
+    let Some(d) = crate::builtins::enumerator::dup_data(c, slf.v(c))? else { return type_err(c, "not an Enumerator") };
+    // the copy and its new args Array parked; the old args and the new ones are read from their roots by index
+    c.park(2, |c, p| {
+        p.set(0, d);
+        let n = { let old = renum(c, p.get(0)).args; c.ary_len(old) };
+        p.set(1, c.ary_new_capa(n + a.len()));
+        for i in 0..n { let x = c.ary_get(renum(c, p.get(0)).args, i); c.ary_push(p.get(1), x); }
+        for i in 0..a.len() { c.ary_push(p.get(1), a.arg(i).v(c)); }
+        let na = p.get(1);
+        let m = renum_mut(c, p.get(0));
         m.args = na; m.size = NIL; m.lz |= SIZE_EXACT;
-        Ok(d)
+        Ok(p.get(0))
     })
 }
 
@@ -510,19 +516,20 @@ cfa!(lazy_each_with_index, |c, _a, blk| {
     let args = c.ary_new_from(&[Value::fix(0)]);
     add(c, _a.recv(), Kind::WithIndex, blk, Value::fix(0), args, "each_with_index")
 });
-fn lazy_zip(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if !blk.is_null() { return lazy_super_call(c, slf, intern(b"zip"), a, blk); }
-    let ary = c.ary_new_capa(a.len());
-    // the Array of arrays in a slot (feature precise) while #to_ary runs
-    let ary = crate::gc::result_slot(c, |c, xs| {
-        xs.set(ary);
-        for (i, &x) in a.iter().enumerate() {
-            match check_array(c, x)? {
-                Some(v) => c.ary_push(crate::gc::kept(xs, ary), v),
+cfa!(lazy_zip, |c, a, blk| {
+    if !blk.is_null() { return lazy_super_call(c, a.recv().v(c), intern(b"zip"), &a.vals(c), blk); }
+    let n = a.len();
+    // the Array of arrays parked while #to_ary runs; arguments read from their slots at each use
+    let ary = c.park(1, |c, p| {
+        p.set(0, c.ary_new_capa(n));
+        for i in 0..n {
+            match check_array(c, a.arg(i).v(c))? {
+                Some(v) => c.ary_push(p.get(0), v),
                 None => {
-                    for &y in &a[i..] {
-                        if !respond_to(c, y, s::each, false) {
-                            let cls = class_path(c, real_class_of(c, y));
+                    for j in i..n {
+                        if !respond_to(c, a.arg(j).v(c), s::each, false) {
+                            let k = real_class_of(c, a.arg(j).v(c));
+                            let cls = class_path(c, k);
                             return type_err(c, format!("wrong argument type {} (must respond to :each)", cls));
                         }
                     }
@@ -530,11 +537,11 @@ fn lazy_zip(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
                 }
             }
         }
-        Ok(crate::gc::kept(xs, ary))
+        Ok(p.get(0))
     })?;
-    if ary == NIL { let all = c.ary_new_from(a); return crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::Zip, blk, all, all, "zip")); }
-    crate::args::rooted(c, slf, |c, slf| add(c, slf, Kind::ZipArrays, blk, ary, ary, "zip"))
-}
+    if ary == NIL { let all = c.ary_new_from(&a.vals(c)); return add(c, a.recv(), Kind::Zip, blk, all, all, "zip"); }
+    add(c, a.recv(), Kind::ZipArrays, blk, ary, ary, "zip")
+});
 fn lazy_lazy(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
 cfa!(lazy_eager, |c, _a, _b| {
     let k = c.vm().c_enumerator.get();
@@ -552,19 +559,20 @@ cfa!(lazy_to_enum, |c, a, blk| {
     renum_mut(c, l).lz = SIZE_EXACT;
     Ok(l)
 });
-fn lazy_initialize(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
+cfa!(lazy_initialize, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
     need_block!(c, blk, "new");
     let g = block_to_proc(c, blk)?;
-    if obj_flags(slf) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf)); }
-    let size = a.get(1).copied().unwrap_or(NIL);
-    // the new Proc in a slot (feature precise) while the args Array is made
-    let (g, none) = crate::gc::result_slot(c, |c, gs| { gs.set(g); let none = c.ary_new(); Ok((crate::gc::kept(gs, g), none)) })?;
-    let Some(en) = c.data_mut::<REnum>(slf) else { return type_err(c, "wrong argument type (expected Enumerator)") };
-    en.recv = a[0]; en.mid = s::each; en.args = none; en.size = size; en.gen = g; en.lz = LZ_GEN; en.kw = false;
+    if obj_flags(a.recv().v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, a.recv().v(c))); }
+    // the new Proc parked while the args Array is made; every other value read after that
+    let (g, none) = c.park(1, |c, p| { p.set(0, g); let none = c.ary_new(); Ok((p.get(0), none)) })?;
+    // no GC point while `en` lives: the slots are read raw
+    let Some(en) = c.data_mut::<REnum>(a.recv().raw()) else { return type_err(c, "wrong argument type (expected Enumerator)") };
+    let size = a.get(1).map(|x| x.raw()).unwrap_or(NIL);
+    en.recv = a.arg(0).raw(); en.mid = s::each; en.args = none; en.size = size; en.gen = g; en.lz = LZ_GEN; en.kw = false;
     en.procs = NIL; en.buf = NIL; en.pos = 0; en.fiber = NIL; en.arith = None;
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 /// rb_call_super from a Lazy method: the method of Lazy's superclass chain (Enumerator, Enumerable).
 fn lazy_super_call(c: &mut Ctx, slf: Value, mid: Sym, a: &[Value], blk: Blk) -> RV {
     let k = c.vm().c_enumerator.get();
@@ -590,7 +598,7 @@ cfa!(en_chain, |c, a, _b| {
 
 pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
     cfa_pairs!(lazy_with_index, lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
-               lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain);
+               lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain, lazy_zip, lazy_initialize);
     define_cfunc(c, enumerable, "lazy", en_lazy, 0);
     define_singleton_cfunc(c, c.vm().m_internal.get(), "__chain", en_chain, 1);
     macro_rules! enumerable_alias {

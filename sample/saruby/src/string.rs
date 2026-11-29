@@ -136,7 +136,14 @@ impl Ctx {
     /// String `v` for writing; FrozenError when frozen.
     #[inline]
     pub fn str_modify(&mut self, v: Value) -> Result<&mut RString, Esc> {
-        if obj_flags(v) & FL_MODIFY_CHECK != 0 { modify_check_slow(self, v)?; }
+        if obj_flags(v) & FL_MODIFY_CHECK != 0 { return self.str_modify_slow(v); }
+        Ok(self.rstring_mut(v))
+    }
+    /// str_modify of a frozen / locked / chilled String: the chilled warning allocates, so `v` is read from a park slot.
+    #[cold]
+    #[inline(never)]
+    fn str_modify_slow(&mut self, v: Value) -> Result<&mut RString, Esc> {
+        let v = self.park(1, |c, p| { p.set(0, v); modify_check_slow(c, v)?; Ok(p.get(0)) })?;
         Ok(self.rstring_mut(v))
     }
     /// acc << s with the result encoding already decided; they may be the same String.
