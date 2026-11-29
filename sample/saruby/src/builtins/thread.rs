@@ -17,6 +17,7 @@ use crate::hash::*;
 use crate::string::*;
 use crate::symbol::intern;
 use crate::args::Rooted;
+use crate::cfa;
 use crate::value::*;
 use crate::vm::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Relaxed, SeqCst}};
@@ -126,11 +127,11 @@ static COOP: AtomicUsize = AtomicUsize::new(0);
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
 // the locals Hash parked while the thread-variable Hash is made (a body is a root only during its own alloc)
 fn new_thread(c: &mut Ctx, klass: Value) -> RV {
-    c.park(1, |c, p| {
+    // both Hashes in slots, read when the body is built (the allocation may collect first)
+    c.park(2, |c, p| {
         p.set(0, c.hash_new());
-        let t = c.hash_new();
-        let l = p.get(0);
-        Ok(c.alloc_with(klass, move || Body::Data(Box::new(RThread::blank(l, t)))))
+        p.set(1, c.hash_new());
+        Ok(c.alloc_with(klass, || Body::Data(Box::new(RThread::blank(p.get(0), p.get(1))))))
     })
 }
 fn list_remove(c: &mut Ctx, t: Value) {
@@ -191,28 +192,32 @@ fn enqueue_interrupt(c: &mut Ctx, t: Value, e: Value) {
 fn kick(c: &mut Ctx, t: Value) { if let Some(id) = th(c, t).blop { blop::interrupt(c, id, blop::ECANCELED); } }
 /// A thread's root fiber returned: record value / exception.
 fn finish_thread(c: &mut Ctx, t: Value) -> Result<(), Esc> {
-    let f = th(c, t).fiber;
-    let (is_err, v) = crate::fiber::take_result(c, f);
-    let r = th_mut(c, t);
-    r.dead = true;
-    list_remove(c, t);
-    // the result, out of the fiber, parked while locks are released and waiters woken
-    let v = c.park(1, |c, p| { p.set(0, v); release_locks(c, t)?; wake_all_on(c, t, 0)?; Ok(p.get(0)) })?;
-    if FORKED.load(Relaxed) && t == MAIN.get(c) { forked_main_exit(c, is_err, v); }
-    if !is_err { th_mut(c, t).value = v; return Ok(()); }
-    if is_kind_of(c, v, C_KILL.get(c)) { return Ok(()); }
-    if is_kind_of(c, v, c.vm().c_system_exit.get()) { th_mut(c, t).exc = v; return Err(raise_exc(c, v)); }
-    let r = th_mut(c, t);
-    r.exc = v;
-    let report = if r.report == UNDEF { REPORT_ALL.load(Relaxed) } else { r.report.truthy() };
-    if report {
-        let head = format!("{} terminated with exception (report_on_exception is true):\n", inspect_thread(c, t, "run"));
-        let msg = crate::builtins::exception::full_message(c, v).unwrap_or_default();
-        // rb_threadptr_error_print writes to $stderr
-        if stderr_write(c, format!("{}{}", head, msg).as_bytes()).is_err() { c.esc = EscKind::None; }
-    }
-    if th(c, t).abort || ABORT_ALL.load(Relaxed) { return Err(raise_exc(c, v)); }
-    Ok(())
+    // slots: 0 the thread, 1 its result (everything below allocates or runs Ruby code)
+    c.park(2, |c, p| {
+        p.set(0, t);
+        let f = th(c, p.get(0)).fiber;
+        let (is_err, v) = crate::fiber::take_result(c, f);
+        p.set(1, v);
+        th_mut(c, p.get(0)).dead = true;
+        list_remove(c, p.get(0));
+        release_locks(c, p.get(0))?; wake_all_on(c, p.get(0), 0)?;
+        if FORKED.load(Relaxed) && p.get(0) == MAIN.get(c) { forked_main_exit(c, is_err, p.get(1)); }
+        if !is_err { let v = p.get(1); th_mut(c, p.get(0)).value = v; return Ok(()); }
+        if is_kind_of(c, p.get(1), C_KILL.get(c)) { return Ok(()); }
+        if is_kind_of(c, p.get(1), c.vm().c_system_exit.get()) { let v = p.get(1); th_mut(c, p.get(0)).exc = v; return Err(raise_exc(c, v)); }
+        let v = p.get(1);
+        let r = th_mut(c, p.get(0));
+        r.exc = v;
+        let report = if r.report == UNDEF { REPORT_ALL.load(Relaxed) } else { r.report.truthy() };
+        if report {
+            let head = format!("{} terminated with exception (report_on_exception is true):\n", inspect_thread(c, p.get(0), "run"));
+            let msg = crate::builtins::exception::full_message(c, p.get(1)).unwrap_or_default();
+            // rb_threadptr_error_print writes to $stderr
+            if stderr_write(c, format!("{}{}", head, msg).as_bytes()).is_err() { c.esc = EscKind::None; }
+        }
+        if th(c, p.get(0)).abort || ABORT_ALL.load(Relaxed) { return Err(raise_exc(c, p.get(1))); }
+        Ok(())
+    })
 }
 /// A child forked from a green thread ends when that thread does (it is the child's main thread).
 fn forked_main_exit(c: &mut Ctx, is_err: bool, v: Value) -> ! {
@@ -569,14 +574,14 @@ pub fn poll(c: &mut Ctx) -> Result<(), Esc> {
     check_interrupt_at(c, me, false)
 }
 
-/// Thread.handle_interrupt(hash) { }: push a mask; queued interrupts it lets through are delivered
-/// before the block, the ones it held back when it is popped (rb_thread_s_handle_interrupt).
-fn th_s_handle_interrupt(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 1, 1)?;
+// Thread.handle_interrupt(hash) { }: push a mask; queued interrupts it lets through are delivered
+// before the block, the ones it held back when it is popped (rb_thread_s_handle_interrupt).
+cfa!(th_s_handle_interrupt, |c, a, b| {
+    a.check_argc(c, 1, 1)?;
     if b.is_null() { return arg_err(c, "block is needed."); }
-    if !is_hash(a[0]) { return type_err(c, format!("no implicit conversion of {} into Hash", class_name_for_err(c, a[0]))); }
+    if !is_hash(a.arg(0).v(c)) { return type_err(c, format!("no implicit conversion of {} into Hash", class_name_for_err(c, a.arg(0).v(c)))); }
     let (imm, onb, nev) = (sym_value("immediate"), sym_value("on_blocking"), sym_value("never"));
-    let pairs = c.hash_pairs(a[0]);
+    let pairs = c.hash_pairs(a.arg(0).v(c));
     if pairs.iter().any(|p| p.1 != imm && p.1 != onb && p.1 != nev) { return arg_err(c, "unknown mask signature"); }
     if pairs.is_empty() { return yield_block(c, b, &[NIL]); }
     let exc = c.vm().c_exception.get();
@@ -602,7 +607,7 @@ fn th_s_handle_interrupt(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
         if r.is_err() { c.esc = ek; c.esc_val = q.get(2); }
         r
     })
-}
+});
 /// Thread.pending_interrupt?(err = nil) / Thread#pending_interrupt?
 fn pending_interrupt_p(c: &mut Ctx, t: Value, a: &[Value]) -> RV {
     check_argc(c, a, 0, 1)?;
@@ -613,13 +618,13 @@ fn pending_interrupt_p(c: &mut Ctx, t: Value, a: &[Value]) -> RV {
     let es = c.ary(q).to_vec();
     Ok(Value::bool(es.into_iter().any(|e| is_kind_of(c, e, k))))
 }
-fn th_priority(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(Value::fix(th(c, s).priority as i64)) }
-fn th_set_priority(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    thr(c, s)?;
-    let p = num_to_long(c, a[0])?.clamp(-3, 3) as i32;
-    th_mut(c, s).priority = p;
+cfa!(th_priority, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(Value::fix(th(c, _a.recv().v(c)).priority as i64)) });
+cfa!(th_set_priority, |c, a, _b| {
+    thr(c, a.recv().v(c))?;
+    let p = num_to_long(c, a.arg(0).v(c))?.clamp(-3, 3) as i32;
+    th_mut(c, a.recv().v(c)).priority = p;
     Ok(Value::fix(p as i64))
-}
+});
 
 // ---- Fiber scheduler (scheduler.c) -------------------------------------------------------------
 // A thread's scheduler (Fiber.set_scheduler) is called instead of blocking while a non-blocking fiber
@@ -693,7 +698,7 @@ pub fn terminate_all(c: &mut Ctx) {
         let l = c.ary_from_vec(ts);
         q.set(0, l);
         let n = c.ary_len(q.get(0));
-        for i in 0..n { let t = c.ary_get(q.get(0), i); if kill_thread(c, t).is_err() { c.esc = EscKind::None; } }
+        for i in 0..n { let t = c.ary_get(q.get(0), i); if crate::args::rooted(c, t, |c, t| kill_thread(c, t)).is_err() { c.esc = EscKind::None; } }
         for i in 0..n {
             let t = c.ary_get(q.get(0), i);
             if block_on_by(c, Hook::Join(t), NIL, |c| Ok(th(c, c.ary_get(q.get(0), i)).dead), Some(wkey(t)), None, true).is_err() { c.esc = EscKind::None; }
@@ -726,15 +731,22 @@ pub fn sched_io_wait(c: &mut Ctx, s: Value, io: Value, events: i16, timeout: Val
 }
 /// The scheduler's #io_wait result as is (nil and false differ for rb_io_maybe_wait_*).
 pub fn sched_io_wait_v(c: &mut Ctx, s: Value, io: Value, events: i16, timeout: Value) -> RV {
-    let l = match FIOS.get(c) { NIL => { let l = c.ary_new(); FIOS.set(c, l); l } l => l };
-    let (f, me) = (crate::fiber::current(c), cur(c));
-    let ent = c.ary_new_from(&[io, f, me]);
-    c.ary_push(l, ent);
-    let r = funcall(c, s, intern(b"io_wait"), &[io, Value::fix(events as i64), timeout], std::ptr::null());
-    c.ary_mut(l).retain(|&e| e != ent);
-    // an IO#close waiting for this fiber to leave io_wait goes on
-    if CLOSING.load(Relaxed) != 0 { pass_on_all(c, wkey(io) | 2); }
-    r
+    // slots: the scheduler, the io, the timeout, the FIOS entry (the allocations and the hook collect)
+    c.park(4, |c, p| {
+        p.set(0, s); p.set(1, io); p.set(2, timeout);
+        if FIOS.get(c) == NIL { let l = c.ary_new(); FIOS.set(c, l); }
+        let (f, me) = (crate::fiber::current(c), cur(c));
+        let ent = c.ary_new_from(&[p.get(1), f, me]);
+        p.set(3, ent);
+        let l = FIOS.get(c);
+        c.ary_push(l, p.get(3));
+        let r = funcall(c, p.get(0), intern(b"io_wait"), &[p.get(1), Value::fix(events as i64), p.get(2)], std::ptr::null());
+        let (l, ent) = (FIOS.get(c), p.get(3));
+        c.ary_mut(l).retain(|&e| e != ent);
+        // an IO#close waiting for this fiber to leave io_wait goes on
+        if CLOSING.load(Relaxed) != 0 { pass_on_all(c, wkey(p.get(1)) | 2); }
+        r
+    })
 }
 static CLOSING: AtomicUsize = AtomicUsize::new(0);   // IO#close calls waiting in io_close_interrupt
 fn fio_waiting(c: &Ctx, io: Value) -> bool { let l = FIOS.get(c); l != NIL && c.ary(l).iter().any(|&e| c.ary_get(e, 0) == io) }
@@ -743,27 +755,34 @@ fn fio_waiting(c: &Ctx, io: Value) -> bool { let l = FIOS.get(c); l != NIL && c.
 pub fn io_close_interrupt(c: &mut Ctx, io: Value) -> Result<(), Esc> {
     let l = FIOS.get(c);
     if l == NIL || c.ary_len(l) == 0 { return Ok(()); }
-    let ents: Vec<Value> = c.ary(l).iter().copied().filter(|&e| c.ary_get(e, 0) == io).collect();
-    // the hooks may end those waits (their entries leave FIOS): the snapshot keeps them alive
-    let snap = c.ary_from_vec(ents);
-    let mut any = false;
-    let mut i = 0;
-    while let Some(&e) = c.ary(snap).get(i) {
-        i += 1;
-        let (f, t) = (c.ary_get(e, 1), c.ary_get(e, 2));
-        let s = th(c, t).scheduler;
-        if s == NIL || !respond_to(c, s, intern(b"fiber_interrupt"), true) { continue; }
-        let k = c.vm().c_io_error.get();
-        let x = make_exception(c, k, "stream closed in another thread");
-        funcall(c, s, intern(b"fiber_interrupt"), &[f, x], std::ptr::null())?;
-        any = true;
-    }
-    if !any { return Ok(()); }
-    CLOSING.fetch_add(1, Relaxed);
-    let hook = if scheduler_current(c) != NIL { Hook::Sleep(NIL) } else { Hook::None };
-    let r = block_on_by(c, hook, NIL, |c| Ok(!fio_waiting(c, io)), Some(wkey(io) | 2), None, false);
-    CLOSING.fetch_sub(1, Relaxed);
-    r.map(|_| ())
+    // slots: the io, the snapshot of its entries (the hooks may end those waits: their entries leave FIOS)
+    c.park(2, |c, p| {
+        p.set(0, io);
+        let ents: Vec<Value> = c.ary(l).iter().copied().filter(|&e| c.ary_get(e, 0) == io).collect();
+        let snap = c.ary_from_vec(ents);
+        p.set(1, snap);
+        let mut any = false;
+        let mut i = 0;
+        while let Some(&e) = c.ary(p.get(1)).get(i) {
+            i += 1;
+            let t = c.ary_get(e, 2);
+            let s = th(c, t).scheduler;
+            if s == NIL || !respond_to(c, s, intern(b"fiber_interrupt"), true) { continue; }
+            let k = c.vm().c_io_error.get();
+            let x = make_exception(c, k, "stream closed in another thread");
+            // the entry read again: the exception was allocated
+            let e = c.ary_get(p.get(1), i - 1);
+            let (f, s) = (c.ary_get(e, 1), th(c, c.ary_get(e, 2)).scheduler);
+            funcall(c, s, intern(b"fiber_interrupt"), &[f, x], std::ptr::null())?;
+            any = true;
+        }
+        if !any { return Ok(()); }
+        CLOSING.fetch_add(1, Relaxed);
+        let hook = if scheduler_current(c) != NIL { Hook::Sleep(NIL) } else { Hook::None };
+        let r = block_on_by(c, hook, NIL, |c| Ok(!fio_waiting(c, p.get(0))), Some(wkey(p.get(0)) | 2), None, false);
+        CLOSING.fetch_sub(1, Relaxed);
+        r.map(|_| ())
+    })
 }
 /// wake_all while an exception may be on its way out.
 fn pass_on_all(c: &mut Ctx, key: u64) {
@@ -868,34 +887,34 @@ fn inspect_thread(c: &Ctx, t: Value, status: &str) -> String {
     let loc = if r.loc.is_empty() { String::new() } else { format!(" {}", r.loc) };
     format!("#<{}:0x{:016x}{}{} {}>", class_path(c, real_class_of(c, t)), t.raw(), name, loc, status)
 }
-/// Thread.new: allocate, then #initialize (a subclass's must call super with the block).
+// Thread.new: allocate, then #initialize (a subclass's must call super with the block).
 // the new Thread parked until it is returned (thread_setup puts it in LIST)
-fn th_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let t = new_thread(c, slf)?;
+cfa!(th_s_new, |c, a, b| {
+    let t = new_thread(c, a.recv().v(c))?;
     c.park(1, |c, p| {
         p.set(0, t);
-        let me = lookup_method(c, slf, crate::symbol::s::initialize);
+        let me = lookup_method(c, a.recv().v(c), crate::symbol::s::initialize);
         if me as usize == TH_INIT.load(Relaxed) { thread_setup_checked(c, p.get(0), a, b)?; } else {
-            let kw = kw_arg(c, a).is_some();
-            funcall_kw(c, p.get(0), crate::symbol::s::initialize, a, b, kw)?;
+            let kw = a.kw(c).is_some();
+            funcall_kw(c, p.get(0), crate::symbol::s::initialize, &a.vals(c), b, kw)?;
         }
         if !th(c, p.get(0)).inited {
-            let k = class_path(c, slf);
+            let k = class_path(c, a.recv().v(c));
             return err(c, c.vm().c_thread_error.get(), format!("uninitialized thread - check '{}#initialize'", k));
         }
         Ok(p.get(0))
     })
-}
-/// Thread.start / Thread.fork: no #initialize.
-fn th_s_start(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+});
+// Thread.start / Thread.fork: no #initialize.
+cfa!(th_s_start, |c, a, b| {
     if b.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
-    let t = new_thread(c, slf)?;
+    let t = new_thread(c, a.recv().v(c))?;
     c.park(1, |c, p| { p.set(0, t); thread_setup(c, p.get(0), a, b)?; Ok(p.get(0)) })
-}
+});
 /// Thread#initialize's entry (Thread.new skips the call when a class keeps it)
 static TH_INIT: AtomicUsize = AtomicUsize::new(0);
-fn th_initialize(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> RV { thread_setup_checked(c, t, a, b)?; Ok(NIL) }
-fn thread_setup_checked(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
+cfa!(th_initialize, |c, a, b| { thread_setup_checked(c, a.recv().v(c), a, b)?; Ok(NIL) });
+fn thread_setup_checked(c: &mut Ctx, t: Value, a: crate::args::Args<'_>, b: Blk) -> Result<(), Esc> {
     if b.is_null() { return err(c, c.vm().c_thread_error.get(), "must be called with a block"); }
     if th(c, t).inited {
         let loc = th(c, t).loc.clone();
@@ -904,23 +923,24 @@ fn thread_setup_checked(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<()
     thread_setup(c, t, a, b)
 }
 // t is rooted by the caller; the start Array's parts parked while the next one is made
-fn thread_setup(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
+fn thread_setup(c: &mut Ctx, t: Value, a: crate::args::Args<'_>, b: Blk) -> Result<(), Esc> {
     let (_, _, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
     if group != NIL && is_frozen(group) { return err(c, c.vm().c_thread_error.get(), "can't start a new thread (frozen ThreadGroup)"); }
     // slot 2: the new Thread (the allocations below may move it)
-    c.park(3, |c, q| {
+    c.park(4, |c, q| {
         q.set(2, t);
         q.set(0, block_to_proc(c, b)?);
-        q.set(1, crate::fiber::start_args(c, a));
+        q.set(1, crate::fiber::start_args(c, &a.vals(c)));
         // the new thread gets a copy of the creating fiber's storage (rb_fiber_inherit_storage)
         let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
         let start = c.ary_new_from(&[q.get(0), q.get(1), storage]);
+        q.set(3, start);
         // rb_thread_to_s shows the block's location
         let loc = crate::builtins::proc::proc_location(c, q.get(0)).map(|(f, l)| format!("{}:{}", f, l)).unwrap_or_default();
         // read after the last allocation: the creating thread's Values may have moved
         let (pri, ractor, group) = { let m = th(c, cur(c)); (m.priority, m.ractor, m.group) };
         let r = th_mut(c, q.get(2));
-        r.start = start; r.loc = loc; r.priority = pri; r.ractor = ractor; r.group = group; r.inited = true;
+        r.start = q.get(3); r.loc = loc; r.priority = pri; r.ractor = ractor; r.group = group; r.inited = true;
         r.serial = SERIAL.fetch_add(1, Relaxed);
         let l = LIST.get(c);
         c.ary_push(l, q.get(2));
@@ -931,24 +951,22 @@ fn thread_setup(c: &mut Ctx, t: Value, a: &[Value], b: Blk) -> Result<(), Esc> {
     Ok(())
 }
 /// The main thread of a new Ractor: runs `p` (ractor.rs), no location in its inspect (as CRuby).
-// t, p and the args Array parked while the next part is made (ractor is held by the caller)
+// t, p, the args Array and the ractor parked while the next part is made
 pub fn spawn_ractor_thread(c: &mut Ctx, p: Value, ractor: Value) -> RV {
-    let (t, start) = c.park(3, |c, q| {
-        q.set(1, p);
+    c.park(4, |c, q| {
+        q.set(1, p); q.set(3, ractor);
         q.set(0, new_thread(c, c.vm().c_thread.get())?);
         q.set(2, c.ary_new());
         let storage = crate::builtins::fiber_methods::inherited_storage(c)?;
         let start = c.ary_new_from(&[q.get(1), q.get(2), storage]);
-        // the thread read after the start Array is made
-        Ok((q.get(0), start))
-    })?;
-    let r = th_mut(c, t);
-    r.start = start; r.ractor = ractor; r.inited = true;
-    let l = LIST.get(c);
-    c.ary_push(l, t);
-    COOP.fetch_add(1, Relaxed);
-    timer_run(true);
-    Ok(t)
+        let r = th_mut(c, q.get(0));
+        r.start = start; r.ractor = q.get(3); r.inited = true;
+        let l = LIST.get(c);
+        c.ary_push(l, q.get(0));
+        COOP.fetch_add(1, Relaxed);
+        timer_run(true);
+        Ok(q.get(0))
+    })
 }
 // the joined thread read from its slot: the other threads run (and allocate) while this one waits
 fn join_impl(c: &mut Ctx, slf: impl Rooted, limit: Option<crate::args::Arg<'_>>) -> Result<bool, Esc> {
@@ -967,19 +985,19 @@ crate::cfa!(th_join, |c, a, _b| {
     Ok(if join_impl(c, a.recv(), limit)? { a.recv().v(c) } else { NIL })
 });
 crate::cfa!(th_value, |c, a, _b| { join_impl(c, a.recv(), None)?; Ok(th(c, a.recv().v(c)).value) });
-fn th_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(cur(c)) }
-/// Thread.main / Thread.list see the current Ractor's threads only.
-fn th_main(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(th_current, |c, _a, _b| { Ok(cur(c)) });
+// Thread.main / Thread.list see the current Ractor's threads only.
+cfa!(th_main, |c, _a, _b| {
     let r = current_ractor(c);
     Ok(if r == NIL { MAIN.get(c) } else { crate::builtins::ractor::main_thread(c, r) })
-}
-fn th_list(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(th_list, |c, _a, _b| {
     let r = current_ractor(c);
     let mut v = if r == NIL { vec![MAIN.get(c)] } else { vec![] };
     v.extend(c.ary(LIST.get(c)).iter().copied().filter(|&t| !th(c, t).dead && th(c, t).ractor == r));
     Ok(c.ary_from_vec(v))
-}
-fn th_pass(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(th_pass, |c, _a, _b| {
     let me = cur(c);
     if is_main(c) { run_pass(c)?; blop::pump(c, false); } else {
         check_interrupt_at(c, me, false)?;
@@ -989,10 +1007,10 @@ fn th_pass(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     // not a blocking call: :on_blocking interrupts wait (rb_thread_schedule's RUBY_VM_CHECK_INTS)
     check_interrupt_at(c, me, false)?;
     Ok(NIL)
-}
+});
 /// Thread.pass
 pub fn pass(c: &mut Ctx) -> Result<(), Esc> { th_pass(c, NIL, &[], Blk::NONE).map(|_| ()) }
-fn th_stop(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(th_stop, |c, _a, _b| {
     let me = cur(c);
     // rb_thread_alone
     if c.ary(LIST.get(c)).iter().all(|&t| th(c, t).dead || t == me) && is_main(c) {
@@ -1001,43 +1019,44 @@ fn th_stop(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     th_mut(c, me).wake = false;
     block_on(c, |c| Ok(std::mem::take(&mut th_mut(c, cur(c)).wake)), None, None, true)?;
     Ok(NIL)
-}
+});
 fn exit_exception(c: &mut Ctx) -> Value {
     let e = make_exception(c, c.vm().c_system_exit.get(), "exit");
     ivar_set_raw(c, e, crate::symbol::s::status, Value::fix(0));
     e
 }
-fn kill_thread(c: &mut Ctx, t: Value) -> RV {
-    thr(c, t)?;
-    if th(c, t).dead { return Ok(t); }
-    if t == cur(c) {
+fn kill_thread(c: &mut Ctx, t: impl Rooted) -> RV {
+    thr(c, t.v(c))?;
+    if th(c, t.v(c)).dead { return Ok(t.v(c)); }
+    if t.v(c) == cur(c) {
         if is_main(c) { let e = exit_exception(c); return Err(raise_exc(c, e)); }
         return Err(kill_exc(c));
     }
-    if t == MAIN.get(c) { let e = exit_exception(c); enqueue_interrupt(c, t, e); return Ok(t); }
-    if !th(c, t).started {
-        let r = th_mut(c, t);
+    if t.v(c) == MAIN.get(c) { let e = exit_exception(c); enqueue_interrupt(c, t.v(c), e); return Ok(t.v(c)); }
+    if !th(c, t.v(c)).started {
+        let r = th_mut(c, t.v(c));
         r.dead = true;
-        let f = r.fiber;
         r.start = NIL;
-        list_remove(c, t);
-        wake_all_on(c, t, 0)?;
+        list_remove(c, t.v(c));
+        wake_all_on(c, t.v(c), 0)?;
+        // the fiber read after the wakeups (Ruby code ran)
+        let f = th(c, t.v(c)).fiber;
         if f != NIL { crate::fiber::discard(c, f); }
-        return Ok(t);
+        return Ok(t.v(c));
     }
-    enqueue_interrupt(c, t, kill_mark());
-    Ok(t)
+    enqueue_interrupt(c, t.v(c), kill_mark());
+    Ok(t.v(c))
 }
-fn th_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { kill_thread(c, slf) }
-fn th_s_kill(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { kill_thread(c, a[0]) }
-fn th_s_exit(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let t = cur(c); kill_thread(c, t) }
-fn th_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    thr(c, slf)?;
-    if th(c, slf).dead { return Ok(NIL); }
+cfa!(th_kill, |c, _a, _b| { kill_thread(c, _a.recv()) });
+cfa!(th_s_kill, |c, a, _b| { kill_thread(c, a.arg(0)) });
+cfa!(th_s_exit, |c, _a, _b| { let t = cur(c); crate::args::rooted(c, t, |c, t| kill_thread(c, t)) });
+cfa!(th_raise, |c, a, _b| {
+    thr(c, a.recv().v(c))?;
+    if th(c, a.recv().v(c)).dead { return Ok(NIL); }
     // the thread is parked while the exception is made
     c.park(2, |c, p| {
-        p.set(0, slf);
-        let e = exception_setup(c, a)?;
+        p.set(0, a.recv().v(c));
+        let e = exception_setup(c, &a.vals(c))?;
         p.set(1, e);
         if p.get(0) == cur(c) {
             if th(c, p.get(0)).masks == NIL { return Err(raise_exc(c, p.get(1))); }
@@ -1050,46 +1069,50 @@ fn th_raise(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         enqueue_interrupt(c, p.get(0), p.get(1));
         Ok(NIL)
     })
-}
-fn th_wakeup(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    thr(c, slf)?;
-    if th(c, slf).dead { return err(c, c.vm().c_thread_error.get(), "killed thread"); }
-    th_mut(c, slf).wake = true;
-    kick(c, slf);
-    Ok(slf)
-}
-fn th_run(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { th_wakeup(c, slf, a, b)?; th_pass(c, slf, a, b)?; Ok(slf) }
-fn th_alive(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(Value::bool(!th(c, s).dead && !terminating_main(c, s))) }
-fn th_stop_p(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; let r = th(c, s); Ok(Value::bool(r.dead || (r.waiting && s != cur(c)))) }
-fn th_status(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    thr(c, s)?;
-    let r = th(c, s);
-    if r.dead || terminating_main(c, s) { return Ok(if r.exc != NIL { NIL } else { FALSE }); }
-    let st = status_str(c, s);
+});
+cfa!(th_wakeup, |c, _a, _b| {
+    thr(c, _a.recv().v(c))?;
+    if th(c, _a.recv().v(c)).dead { return err(c, c.vm().c_thread_error.get(), "killed thread"); }
+    th_mut(c, _a.recv().v(c)).wake = true;
+    kick(c, _a.recv().v(c));
+    Ok(_a.recv().v(c))
+});
+cfa!(th_run, |c, a, b| { th_wakeup(c, a.recv().v(c), &a.vals(c), b)?; th_pass(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c)) });
+cfa!(th_alive, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(Value::bool(!th(c, _a.recv().v(c)).dead && !terminating_main(c, _a.recv().v(c)))) });
+cfa!(th_stop_p, |c, _a, _b| { thr(c, _a.recv().v(c))?; let r = th(c, _a.recv().v(c)); Ok(Value::bool(r.dead || (r.waiting && _a.recv().v(c) != cur(c)))) });
+cfa!(th_status, |c, _a, _b| {
+    thr(c, _a.recv().v(c))?;
+    let r = th(c, _a.recv().v(c));
+    if r.dead || terminating_main(c, _a.recv().v(c)) { return Ok(if r.exc != NIL { NIL } else { FALSE }); }
+    let st = status_str(c, _a.recv().v(c));
     Ok(c.str_new(st.as_bytes()))
-}
-/// rb_thread_to_s: BINARY (rb_sprintf) unless a name or path brings in non-ASCII bytes.
-fn th_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    thr(c, s)?;
-    let t = inspect_thread(c, s, status_str(c, s));
+});
+// rb_thread_to_s: BINARY (rb_sprintf) unless a name or path brings in non-ASCII bytes.
+cfa!(th_inspect, |c, _a, _b| {
+    thr(c, _a.recv().v(c))?;
+    let t = inspect_thread(c, _a.recv().v(c), status_str(c, _a.recv().v(c)));
     Ok(c.str_new_enc(t.as_bytes(), if t.is_ascii() { ENC_BINARY } else { ENC_UTF8 }))
-}
+});
 /// rb_frozen_error_raise(thread, "can't modify frozen thread locals")
-fn frozen_locals(c: &mut Ctx, t: Value) -> Esc {
+fn frozen_locals(c: &mut Ctx, t: impl Rooted) -> Esc {
     let e = make_exception(c, c.vm().c_frozen_error.get(), "can't modify frozen thread locals");
-    ivar_set_raw(c, e, crate::symbol::s::receiver, t);
+    ivar_set_raw(c, e, crate::symbol::s::receiver, t.v(c));
     raise_exc(c, e)
 }
 /// rb_to_symbol: a Symbol, a String, or what #to_str makes a String.
 pub fn key_sym(c: &mut Ctx, k: Value) -> RV {
     if k.is_sym() { return Ok(k); }
     if is_string(k) { return Ok(c.str_to_sym(k)); }
-    if respond_to(c, k, intern(b"to_str"), true) {
-        let s = funcall(c, k, intern(b"to_str"), &[], std::ptr::null())?;
-        if is_string(s) { return Ok(c.str_to_sym(s)); }
-    }
-    let d = inspect_str(c, k)?;
-    type_err(c, format!("{} is not a symbol nor a string", d))
+    // k parked: respond_to? and #to_str run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, k);
+        if respond_to(c, p.get(0), intern(b"to_str"), true) {
+            let s = funcall(c, p.get(0), intern(b"to_str"), &[], std::ptr::null())?;
+            if is_string(s) { return Ok(c.str_to_sym(s)); }
+        }
+        let d = inspect_str(c, p.get(0))?;
+        type_err(c, format!("{} is not a symbol nor a string", d))
+    })
 }
 /// Thread#[] is fiber-local: the fiber the thread is running (a root fiber's are the Thread's own).
 fn locals(c: &mut Ctx, t: Value) -> RV {
@@ -1103,41 +1126,41 @@ fn locals(c: &mut Ctx, t: Value) -> RV {
 pub fn current_locals(c: &mut Ctx) -> RV { let t = cur(c); locals(c, t) }
 fn tvars(c: &mut Ctx, t: Value) -> RV { thr(c, t)?; Ok(th(c, t).tvars) }
 fn hash_keys(c: &mut Ctx, h: Value) -> Value { let v: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).collect(); c.ary_from_vec(v) }
-fn th_aref(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let k = key_sym(c, a[0])?;
-    if k == recursive_key() && slf == cur(c) { return crate::builtins::kernel::rec_outer(c); }
-    let h = locals(c, slf)?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL))
-}
+cfa!(th_aref, |c, a, _b| {
+    let k = key_sym(c, a.arg(0).v(c))?;
+    if k == recursive_key() && a.recv().v(c) == cur(c) { return crate::builtins::kernel::rec_outer(c); }
+    let h = locals(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL))
+});
 /// :__recursive_key__ (the recursion guard's Hash) is hidden from key? and keys, as in CRuby
 fn recursive_key() -> Value { Value::sym(crate::symbol::intern(b"__recursive_key__")) }
-fn th_aset(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let k = key_sym(c, a[0])?;
-    if is_frozen(slf) { return Err(frozen_locals(c, slf)); }
-    let h = locals(c, slf)?;
-    if a[1] == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a[1])?; }
-    Ok(a[1])
-}
-fn th_key_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let k = key_sym(c, a[0])?; if k == recursive_key() { return Ok(FALSE); } let h = locals(c, slf)?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) }
-fn th_keys(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let h = locals(c, slf)?;
+cfa!(th_aset, |c, a, _b| {
+    let k = key_sym(c, a.arg(0).v(c))?;
+    if is_frozen(a.recv().v(c)) { return Err(frozen_locals(c, a.recv())); }
+    let h = locals(c, a.recv().v(c))?;
+    if a.arg(1).v(c) == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a.arg(1).v(c))?; }
+    Ok(a.arg(1).v(c))
+});
+cfa!(th_key_p, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; if k == recursive_key() { return Ok(FALSE); } let h = locals(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) });
+cfa!(th_keys, |c, _a, _b| {
+    let h = locals(c, _a.recv().v(c))?;
     let v: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).filter(|&k| k != recursive_key()).collect();
     Ok(c.ary_from_vec(v))
-}
-fn th_tv_get(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let k = key_sym(c, a[0])?; let h = tvars(c, slf)?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL)) }
-fn th_tv_set(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let k = key_sym(c, a[0])?;
-    if is_frozen(slf) { return Err(frozen_locals(c, slf)); }
-    let h = tvars(c, slf)?;
-    if a[1] == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a[1])?; }
-    Ok(a[1])
-}
-fn th_tv_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let k = key_sym(c, a[0])?; let h = tvars(c, slf)?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) }
-fn th_tvs(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let h = tvars(c, slf)?; Ok(hash_keys(c, h)) }
-fn th_name(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(th(c, s).name) }
-fn th_set_name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(th_tv_get, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL)) });
+cfa!(th_tv_set, |c, a, _b| {
+    let k = key_sym(c, a.arg(0).v(c))?;
+    if is_frozen(a.recv().v(c)) { return Err(frozen_locals(c, a.recv())); }
+    let h = tvars(c, a.recv().v(c))?;
+    if a.arg(1).v(c) == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a.arg(1).v(c))?; }
+    Ok(a.arg(1).v(c))
+});
+cfa!(th_tv_p, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) });
+cfa!(th_tvs, |c, _a, _b| { let h = tvars(c, _a.recv().v(c))?; Ok(hash_keys(c, h)) });
+cfa!(th_name, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(th(c, _a.recv().v(c)).name) });
+cfa!(th_set_name, |c, a, _b| {
     // slots: the thread, the argument, the frozen copy (the copy allocates)
     c.park(3, |c, p| {
-        p.set(0, s); p.set(1, a[0]);
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c));
         let n = if p.get(1) == NIL { NIL } else {
             let v = expect_str(c, p.get(1))?;
             if c.str_bytes(v).contains(&0) { return arg_err(c, "string contains null byte"); }
@@ -1148,15 +1171,15 @@ fn th_set_name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         th_mut(c, p.get(0)).name = p.get(2);
         Ok(p.get(1))
     })
-}
-fn th_report(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; let r = th(c, s).report; Ok(if r == UNDEF { Value::bool(REPORT_ALL.load(Relaxed)) } else { r }) }
-fn th_set_report(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { thr(c, s)?; th_mut(c, s).report = Value::bool(a[0].truthy()); Ok(a[0]) }
-fn th_abort(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { thr(c, s)?; Ok(Value::bool(th(c, s).abort)) }
-fn th_set_abort(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { thr(c, s)?; th_mut(c, s).abort = a[0].truthy(); Ok(a[0]) }
-fn th_group(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    thr(c, s)?;
-    Ok(group_of(c, s))
-}
+});
+cfa!(th_report, |c, _a, _b| { thr(c, _a.recv().v(c))?; let r = th(c, _a.recv().v(c)).report; Ok(if r == UNDEF { Value::bool(REPORT_ALL.load(Relaxed)) } else { r }) });
+cfa!(th_set_report, |c, a, _b| { thr(c, a.recv().v(c))?; th_mut(c, a.recv().v(c)).report = Value::bool(a.arg(0).v(c).truthy()); Ok(a.arg(0).v(c)) });
+cfa!(th_abort, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(Value::bool(th(c, _a.recv().v(c)).abort)) });
+cfa!(th_set_abort, |c, a, _b| { thr(c, a.recv().v(c))?; th_mut(c, a.recv().v(c)).abort = a.arg(0).v(c).truthy(); Ok(a.arg(0).v(c)) });
+cfa!(th_group, |c, _a, _b| {
+    thr(c, _a.recv().v(c))?;
+    Ok(group_of(c, _a.recv().v(c)))
+});
 static TG_DEFAULT: Global = Global::new();
 fn group_of(c: &mut Ctx, t: Value) -> Value {
     let g = th(c, t).group;
@@ -1165,10 +1188,10 @@ fn group_of(c: &mut Ctx, t: Value) -> Value {
     TG_DEFAULT.get(c)
 }
 fn tg_enclosed(c: &mut Ctx, g: Value) -> bool { ivar_get(c, g, intern(b"__enclosed")).truthy() }
-fn tg_list(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    let all = th_list(c, NIL, a, b)?;
+cfa!(tg_list, |c, a, b| {
+    let all = th_list(c, NIL, &a.vals(c), b)?;
     // p: [group, all, out]; each thread re-read after group_of (init_sync allocates)
-    c.precise_cfunc(s, &[all, NIL], |c, p| {
+    c.precise_cfunc(a.recv().v(c), &[all, NIL], |c, p| {
         let out = c.ary_new();
         p.set(2, out);
         let mut i = 0;
@@ -1178,20 +1201,20 @@ fn tg_list(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
         }
         Ok(p.get(2))
     })
-}
-/// thgroup_add
-fn tg_add(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let t = a[0];
-    if c.data::<RThread>(t).is_none() { let k = class_name_for_err(c, t); return type_err(c, format!("wrong argument type {} (expected VM/thread)", k)); }
+});
+// thgroup_add
+cfa!(tg_add, |c, a, _b| {
+    let t = a.arg(0);
+    if c.data::<RThread>(t.v(c)).is_none() { let k = class_name_for_err(c, t.v(c)); return type_err(c, format!("wrong argument type {} (expected VM/thread)", k)); }
     let te = c.vm().c_thread_error.get();
-    if is_frozen(s) { return err(c, te, "can't move to the frozen thread group"); }
-    if tg_enclosed(c, s) { return err(c, te, "can't move to the enclosed thread group"); }
-    let from = group_of(c, t);
+    if is_frozen(a.recv().v(c)) { return err(c, te, "can't move to the frozen thread group"); }
+    if tg_enclosed(c, a.recv().v(c)) { return err(c, te, "can't move to the enclosed thread group"); }
+    let from = group_of(c, t.v(c));
     if is_frozen(from) { return err(c, te, "can't move from the frozen thread group"); }
     if tg_enclosed(c, from) { return err(c, te, "can't move from the enclosed thread group"); }
-    th_mut(c, t).group = s;
-    Ok(s)
-}
+    th_mut(c, t.v(c)).group = a.recv().v(c);
+    Ok(a.recv().v(c))
+});
 
 // ---- Mutex / Monitor --------------------------------------------------------------------------
 // Owned by a fiber, as CRuby's (the ec): another fiber of the same thread does not own it.
@@ -1274,45 +1297,45 @@ fn release(c: &mut Ctx, m: Value) -> Result<(), Esc> {
     if l.count == 0 { l.owner = NIL; held_dec(); wake_one_on(c, m, 0)?; }
     Ok(())
 }
-fn mx_lock(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { acquire(c, s)?; Ok(s) }
-fn mx_unlock(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { release(c, s)?; Ok(s) }
-fn mx_try_lock(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(mx_lock, |c, _a, _b| { acquire(c, _a.recv().v(c))?; Ok(_a.recv().v(c)) });
+cfa!(mx_unlock, |c, _a, _b| { release(c, _a.recv().v(c))?; Ok(_a.recv().v(c)) });
+cfa!(mx_try_lock, |c, _a, _b| {
     let me = cur_fiber(c);
-    let l = lk_mut(c, s);
+    let l = lk_mut(c, _a.recv().v(c));
     if l.owner == NIL { l.owner = me; l.count = 1; HELD.fetch_add(1, Relaxed); return Ok(TRUE); }
     if l.owner == me && l.monitor { l.count += 1; return Ok(TRUE); }
     Ok(FALSE)
-}
-fn mx_locked(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(lk(c, s).owner != NIL)) }
-fn mx_owned(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(lk(c, s).owner == cur_fiber(c))) }
-fn mx_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
+});
+cfa!(mx_locked, |c, _a, _b| { Ok(Value::bool(lk(c, _a.recv().v(c)).owner != NIL)) });
+cfa!(mx_owned, |c, _a, _b| { Ok(Value::bool(lk(c, _a.recv().v(c)).owner == cur_fiber(c))) });
+cfa!(mx_sync, |c, _a, b| {
     if b.is_null() { return err(c, c.vm().c_thread_error.get(), "must be called with a block"); }
     // slots: the mutex, the block's result (or the pending raise value): releasing may collect
     c.park(2, |c, p| {
-        p.set(0, s);
-        acquire(c, s)?;
+        p.set(0, _a.recv().v(c));
+        acquire(c, _a.recv().v(c))?;
         let r = yield_block(c, b, &[]);
         let ek = c.esc;
         p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
         if lk(c, p.get(0)).owner == cur_fiber(c) { release(c, p.get(0))?; }
         match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
     })
-}
-/// monitor_synchronize: rb_ensure(yield, monitor_exit), so leaving unowned raises.
-fn mon_sync(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
-    acquire(c, s)?;
-    if b.is_null() { release(c, s)?; return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
+});
+// monitor_synchronize: rb_ensure(yield, monitor_exit), so leaving unowned raises.
+cfa!(mon_sync, |c, _a, b| {
+    acquire(c, _a.recv().v(c))?;
+    if b.is_null() { release(c, _a.recv().v(c))?; return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
     // slots: the monitor, the block's result (or the pending raise value): releasing may collect
     c.park(2, |c, p| {
-        p.set(0, s);
+        p.set(0, _a.recv().v(c));
         let r = yield_block(c, b, &[]);
         let ek = c.esc;
         p.set(1, match &r { Ok(v) => *v, Err(_) => c.esc_val });
         release(c, p.get(0))?;
         match r { Ok(_) => Ok(p.get(1)), Err(e) => { c.esc = ek; c.esc_val = p.get(1); Err(e) } }
     })
-}
-fn mx_sleep(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?; mutex_sleep(c, s, a.first().copied().unwrap_or(NIL), NIL) }
+});
+cfa!(mx_sleep, |c, a, _b| { a.check_argc(c, 0, 1)?; mutex_sleep(c, a.recv().v(c), a.get(0).map_or(NIL, |x| x.v(c)), NIL) });
 /// time(2): CLOCK_REALTIME_COARSE's seconds (vDSO; SystemTime's conversion costs ~150 instructions a call)
 fn unix_secs() -> i64 { let mut t = sys::Timespec { sec: 0, nsec: 0 }; sys::clock_gettime(5, &mut t); t.sec }
 /// rb_mutex_sleep: whole seconds slept (by the clock), nil when the timeout passed. `token`: the
@@ -1336,10 +1359,10 @@ fn mutex_sleep(c: &mut Ctx, m: Value, t: Value, token: Value) -> RV {
 /// mutex_lock_uninterruptible: interrupts wait until the lock is held again. true: it waited.
 fn relock(c: &mut Ctx, m: Value) -> Result<bool, Esc> {
     if lk(c, m).owner == NIL { acquire(c, m)?; return Ok(false); }
-    let me = cur(c);
-    let was = std::mem::replace(&mut th_mut(c, me).nointr, true);
+    let was = std::mem::replace(&mut th_mut(c, cur(c)).nointr, true);
     let r = acquire(c, m);
-    th_mut(c, me).nointr = was;
+    // the current thread read again: the wait for the lock let the others run (and move it)
+    th_mut(c, cur(c)).nointr = was;
     r.map(|_| true)
 }
 /// Mutex#sleep's wait with the lock released: until `token` is signalled, Thread#wakeup / #run, or
@@ -1354,15 +1377,15 @@ fn sleep_wait(c: &mut Ctx, token: &crate::slots::Slot, t: &crate::slots::Slot, d
     let key = if token.get() == NIL { None } else { Some(wkey(token.get())) };
     block_on_by(c, hook, ublocker.get(), |c| Ok((token.get() != NIL && c.ary_get(token.get(), 0).truthy()) || std::mem::take(&mut th_mut(c, cur(c)).wake)), key, deadline, true)
 }
-fn mon_check_owner(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    if lk(c, s).owner != cur_fiber(c) { return err(c, c.vm().c_thread_error.get(), "current fiber not owner"); }
+cfa!(mon_check_owner, |c, _a, _b| {
+    if lk(c, _a.recv().v(c)).owner != cur_fiber(c) { return err(c, c.vm().c_thread_error.get(), "current fiber not owner"); }
     Ok(NIL)
-}
-/// Monitor#wait_for_cond(cond, timeout): fully release, wait on cond, re-enter with the old count.
-fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+// Monitor#wait_for_cond(cond, timeout): fully release, wait on cond, re-enter with the old count.
+cfa!(mon_wait_for_cond, |c, a, _b| {
     // slots: the monitor, the condition variable, the timeout (the wait and the re-lock collect)
     c.park(3, |c, q| {
-        q.set(0, s); q.set(1, a[0]); q.set(2, a[1]);
+        q.set(0, a.recv().v(c)); q.set(1, a.arg(0).v(c)); q.set(2, a.arg(1).v(c));
         let count = lk(c, q.get(0)).count;
         let l = lk_mut(c, q.get(0));
         l.owner = NIL; l.count = 0;
@@ -1376,7 +1399,7 @@ fn mon_wait_for_cond(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         r?;
         Ok(TRUE)
     })
-}
+});
 
 // ---- ConditionVariable ------------------------------------------------------------------------
 
@@ -1420,12 +1443,12 @@ fn cv_wait_raw(c: &mut Ctx, cv: Value, timeout: Value, mutex: Value) -> Result<b
         r
     })
 }
-/// rb_condvar_wait: mutex.sleep(timeout) while queued as a waiter.
-fn cv_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
+// rb_condvar_wait: mutex.sleep(timeout) while queued as a waiter.
+cfa!(cv_wait, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     // slots: 0 the condition variable, 1 the mutex, 2 the timeout, 3 the waiter list, 4 the token (the wait collects)
     c.park(5, |c, p| {
-        p.set(0, s); p.set(1, a[0]); p.set(2, a.get(1).copied().unwrap_or(NIL));
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c)); p.set(2, a.get(1).map_or(NIL, |x| x.v(c)));
         let native = c.data::<RLock>(p.get(1)).is_some_and(|l| !l.monitor);
         let w = cv_waiters(c, p.get(0));
         p.set(3, w);
@@ -1435,26 +1458,26 @@ fn cv_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         cv_untoken(c, p.get(3), p.get(4));
         r
     })
-}
+});
 /// Wake a waiter (sync_wakeup): its token, and the thread itself when it sleeps in another object's #sleep.
 fn cv_wake(c: &mut Ctx, token: Value) -> Result<(), Esc> {
     c.ary_mut(token)[0] = TRUE;
     if !c.ary_get(token, 2).truthy() { let t = c.ary_get(token, 1); if !th(c, t).dead { th_mut(c, t).wake = true; kick(c, t); } }
     wake_all_on(c, token, 0)
 }
-fn cv_signal(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(cv_signal, |c, _a, _b| {
     // the condition variable and the waiter are parked: waking runs hooks
     c.park(2, |c, p| {
-        p.set(0, s);
+        p.set(0, _a.recv().v(c));
         let w = cv_waiters(c, p.get(0));
         if c.ary_len(w) > 0 { let t = c.ary_mut(w).remove(0); p.set(1, t); cv_wake(c, p.get(1))?; }
         Ok(p.get(0))
     })
-}
-fn cv_broadcast(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(cv_broadcast, |c, _a, _b| {
     // the condition variable and the snapshot are parked: waking runs hooks
     c.park(2, |c, p| {
-        p.set(0, s);
+        p.set(0, _a.recv().v(c));
         let w = cv_waiters(c, p.get(0));
         let ts = c.ary(w).to_vec();
         c.ary_mut(w).clear();
@@ -1464,7 +1487,7 @@ fn cv_broadcast(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
         while let Some(&t) = c.ary(p.get(1)).get(i) { i += 1; cv_wake(c, t)?; }
         Ok(p.get(0))
     })
-}
+});
 
 // ---- Queue / SizedQueue -------------------------------------------------------------------------
 
@@ -1481,30 +1504,33 @@ fn q_len(c: &Ctx, q: Value) -> usize { let q = qu(c, q); c.ary_len(q.items) - q.
 pub fn alloc_queue(c: &mut Ctx, klass: Value) -> Option<Value> {
     let k = c.vm().c_queue.get();
     if k != NIL && crate::builtins::inherits(c, klass, k) {
-        let items = c.ary_new();
-        return Some(c.alloc_with(klass, move || Body::Data(Box::new(RQueue { items, head: 0, closed: false, max: 0, waiting: 0 }))));
+        // the items Array in a slot, read when the body is built (the allocation may collect first)
+        return c.park(1, |c, p| {
+            p.set(0, c.ary_new());
+            Ok(c.alloc_with(klass, || Body::Data(Box::new(RQueue { items: p.get(0), head: 0, closed: false, max: 0, waiting: 0 }))))
+        }).ok();
     }
     None
 }
-fn q_init(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if let Some(&init) = a.first() {
-        if !respond_to(c, init, intern(b"to_a"), true) { return type_err(c, format!("can't convert {} into Array", class_name_for_err(c, init))); }
-        let l = funcall(c, init, intern(b"to_a"), &[], std::ptr::null())?;
-        if !is_array(l) { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, init), class_name_for_err(c, init), class_name_for_err(c, l))); }
+cfa!(q_init, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    if let Some(init) = a.get(0) {
+        if !respond_to(c, init.v(c), intern(b"to_a"), true) { return type_err(c, format!("can't convert {} into Array", class_name_for_err(c, init.v(c)))); }
+        let l = funcall(c, init.v(c), intern(b"to_a"), &[], std::ptr::null())?;
+        if !is_array(l) { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, init.v(c)), class_name_for_err(c, init.v(c)), class_name_for_err(c, l))); }
         let v = c.ary(l).to_vec();
         let items = c.ary_from_vec(v);
-        let q = qu_mut(c, s);
+        let q = qu_mut(c, a.recv().v(c));
         q.items = items; q.head = 0;
     }
     Ok(NIL)
-}
-fn sq_init(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let m = num_to_long(c, a[0])?;
+});
+cfa!(sq_init, |c, a, _b| {
+    let m = num_to_long(c, a.arg(0).v(c))?;
     if m <= 0 { return arg_err(c, "queue size must be positive"); }
-    qu_mut(c, s).max = m as usize;
+    qu_mut(c, a.recv().v(c)).max = m as usize;
     Ok(NIL)
-}
+});
 fn q_opts(c: &mut Ctx, a: &[Value]) -> Result<(bool, Option<Instant>), Esc> {
     let (pos, opts) = kw_split(c, a);
     let nb = pos.first().map(|v| v.truthy()).unwrap_or(false);
@@ -1519,15 +1545,15 @@ fn q_opts(c: &mut Ctx, a: &[Value]) -> Result<(bool, Option<Instant>), Esc> {
 fn space_key(q: Value) -> u64 { wkey(q) | 1 }
 fn q_closed_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_closed_queue_error.get(), "queue closed") }
 // the queue and the item parked: q_opts, the wait and the wakeups run Ruby code or other threads
-fn q_push(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(q_push, |c, a, _b| {
     c.park(2, |c, pk| {
-        pk.set(0, s); pk.set(1, a.first().copied().unwrap_or(NIL));
+        pk.set(0, a.recv().v(c)); pk.set(1, a.get(0).map_or(NIL, |x| x.v(c)));
         if a.is_empty() { let mx = if qu(c, pk.get(0)).max == 0 { 1 } else { 2 }; return argc_err(c, 0, 1, mx); }
         let q = qu(c, pk.get(0));
         let (mut nb, mut deadline) = (false, None);
         if a.len() > 1 {
             if q.max == 0 { return argc_err(c, a.len(), 1, 1); }
-            (nb, deadline) = q_opts(c, &a[1..])?;
+            (nb, deadline) = q_opts(c, &a.from(1).vals(c))?;
         }
         if q.closed { return q_closed_err(c); }
         if q.max > 0 && q_len(c, pk.get(0)) >= q.max {
@@ -1543,12 +1569,12 @@ fn q_push(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         wake_one_on(c, pk.get(0), 0)?;
         Ok(pk.get(0))
     })
-}
+});
 // the queue parked: q_opts, the wait and the wakeups run Ruby code or other threads
-fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(q_pop, |c, a, _b| {
     c.park(2, |c, pk| {
-        pk.set(0, s);
-        let (nb, deadline) = q_opts(c, a)?;
+        pk.set(0, a.recv().v(c));
+        let (nb, deadline) = q_opts(c, &a.vals(c))?;
         if q_len(c, pk.get(0)) == 0 {
             if nb { return err(c, c.vm().c_thread_error.get(), "queue empty"); }
             if qu(c, pk.get(0)).closed { return Ok(NIL); }
@@ -1569,22 +1595,22 @@ fn q_pop(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         if q.max > 0 { pk.set(1, x); wake_one_on(c, pk.get(0), 1)?; return Ok(pk.get(1)); }
         Ok(x)
     })
-}
-fn q_size(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(q_len(c, s) as i64)) }
-fn q_empty(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(q_len(c, s) == 0)) }
-fn q_clear(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let items = qu(c, s).items; c.ary_mut(items).clear(); qu_mut(c, s).head = 0; wake_all_on(c, s, 1)?; Ok(s) }
-fn q_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { qu_mut(c, s).closed = true; wake_all_on(c, s, 0)?; wake_all_on(c, s, 1)?; Ok(s) }
-fn q_closed(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(qu(c, s).closed)) }
-fn q_num_waiting(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(qu(c, s).waiting as i64)) }
-fn q_freeze(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { type_err(c, format!("cannot freeze #<{}:0x{:016x}>", class_path(c, real_class_of(c, s)), s.raw())) }
-fn sq_max(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(qu(c, s).max as i64)) }
-fn sq_set_max(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let m = num_to_long(c, a[0])?;
+});
+cfa!(q_size, |c, _a, _b| { Ok(Value::fix(q_len(c, _a.recv().v(c)) as i64)) });
+cfa!(q_empty, |c, _a, _b| { Ok(Value::bool(q_len(c, _a.recv().v(c)) == 0)) });
+cfa!(q_clear, |c, _a, _b| { let items = qu(c, _a.recv().v(c)).items; c.ary_mut(items).clear(); qu_mut(c, _a.recv().v(c)).head = 0; wake_all_on(c, _a.recv().v(c), 1)?; Ok(_a.recv().v(c)) });
+cfa!(q_close, |c, _a, _b| { qu_mut(c, _a.recv().v(c)).closed = true; wake_all_on(c, _a.recv().v(c), 0)?; wake_all_on(c, _a.recv().v(c), 1)?; Ok(_a.recv().v(c)) });
+cfa!(q_closed, |c, _a, _b| { Ok(Value::bool(qu(c, _a.recv().v(c)).closed)) });
+cfa!(q_num_waiting, |c, _a, _b| { Ok(Value::fix(qu(c, _a.recv().v(c)).waiting as i64)) });
+cfa!(q_freeze, |c, _a, _b| { type_err(c, format!("cannot freeze #<{}:0x{:016x}>", class_path(c, real_class_of(c, _a.recv().v(c))), _a.recv().v(c).raw())) });
+cfa!(sq_max, |c, _a, _b| { Ok(Value::fix(qu(c, _a.recv().v(c)).max as i64)) });
+cfa!(sq_set_max, |c, a, _b| {
+    let m = num_to_long(c, a.arg(0).v(c))?;
     if m <= 0 { return arg_err(c, "queue size must be positive"); }
-    qu_mut(c, s).max = m as usize;
-    wake_all_on(c, s, 1)?;
-    Ok(a[0])
-}
+    qu_mut(c, a.recv().v(c)).max = m as usize;
+    wake_all_on(c, a.recv().v(c), 1)?;
+    Ok(a.arg(0).v(c))
+});
 
 /// Boot: Thread and the main thread.
 pub fn init(c: &mut Ctx) {
@@ -1595,9 +1621,11 @@ pub fn init(c: &mut Ctx) {
     vmr.c_thread.set(th);
     let list = c.alloc(vmr.c_array.get(), Body::Array(crate::avec::AVec::new()));
     LIST.set_vm(vmr, list);
-    let l = c.hash_new();
-    let t = c.hash_new();
-    let main = c.alloc_with(th, move || { let mut r = RThread::blank(l, t); r.started = true; r.inited = true; Body::Data(Box::new(r)) });
+    let main = c.park(2, |c, p| {
+        p.set(0, c.hash_new());
+        p.set(1, c.hash_new());
+        Ok(c.alloc_with(th, || { let mut r = RThread::blank(p.get(0), p.get(1)); r.started = true; r.inited = true; Body::Data(Box::new(r)) }))
+    }).expect("boot: a park");
     MAIN.set_vm(vmr, main);
     CURRENT.set_vm(vmr, main);
     let kill = new_class(c, vmr.c_exception.get());
@@ -1617,7 +1645,7 @@ pub fn init(c: &mut Ctx) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, th, n, f, a);
     define_private_cfunc(c, th, "initialize", th_initialize, -1);
     TH_INIT.store(lookup_method(c, th, crate::symbol::s::initialize) as usize, Relaxed);
-    crate::cfa_pairs!(th_join, th_value);
+    crate::cfa_pairs!(mx_sleep, cv_wait, q_init, q_push, th_join, th_value, th_s_handle_interrupt, th_priority, th_set_priority, th_s_new, th_s_start, th_initialize, th_current, th_main, th_list, th_pass, th_stop, th_kill, th_s_kill, th_s_exit, th_raise, th_wakeup, th_run, th_alive, th_stop_p, th_status, th_inspect, th_aref, th_aset, th_key_p, th_keys, th_tv_get, th_tv_set, th_tv_p, th_tvs, th_name, th_set_name, th_report, th_set_report, th_abort, th_set_abort, th_group, tg_list, tg_add, mx_lock, mx_unlock, mx_try_lock, mx_locked, mx_owned, mx_sync, mon_sync, mon_check_owner, mon_wait_for_cond, cv_signal, cv_broadcast, sq_init, q_pop, q_size, q_empty, q_clear, q_close, q_closed, q_num_waiting, q_freeze, sq_max, sq_set_max, cant_dump);
     d(c, "join", th_join, -1); d(c, "value", th_value, 0); d(c, "[]", th_aref, 1); d(c, "[]=", th_aset, 2); d(c, "key?", th_key_p, 1); d(c, "keys", th_keys, 0);
     d(c, "thread_variable_get", th_tv_get, 1); d(c, "thread_variable_set", th_tv_set, 2); d(c, "thread_variable?", th_tv_p, 1); d(c, "thread_variables", th_tvs, 0);
     d(c, "alive?", th_alive, 0); d(c, "stop?", th_stop_p, 0); d(c, "status", th_status, 0); d(c, "to_s", th_inspect, 0); crate::builtins::object::alias_builtin(c, th, "inspect", "to_s");
@@ -1636,11 +1664,15 @@ pub fn init(c: &mut Ctx) {
 }
 /// Thread#backtrace / #backtrace_locations: the current thread's, or a parked thread's own frames.
 fn th_backtrace(c: &mut Ctx, t: Value, a: &[Value], locs: bool) -> RV {
-    thr(c, t)?;
+    c.park(1, |c, p| { p.set(0, t); th_backtrace_in(c, p.slot(0), a, locs) })
+}
+// the thread read from its slot after the range argument is converted (Ruby code may run there)
+fn th_backtrace_in(c: &mut Ctx, ts: &crate::slots::Slot, a: &[Value], locs: bool) -> RV {
+    thr(c, ts.get())?;
     let (start, len) = if a.is_empty() { (0, None) } else {
         let size = |c: &mut Ctx| {
-            if t == cur(c) { return backtrace_locs_n(c, 0, None).map_or(0, |v| v.len()); }
-            let r = th(c, t);
+            if ts.get() == cur(c) { return backtrace_locs_n(c, 0, None).map_or(0, |v| v.len()); }
+            let r = th(c, ts.get());
             let f = if r.inner != NIL { r.inner } else { r.fiber };
             if f == NIL { return 0; }
             crate::fiber::suspended_backtrace(c, f, 0, None).flatten().map_or(0, |v| v.len())
@@ -1648,9 +1680,9 @@ fn th_backtrace(c: &mut Ctx, t: Value, a: &[Value], locs: bool) -> RV {
         let Some(r) = crate::builtins::exception::caller_range(c, a, size)? else { return Ok(NIL) };
         r
     };
-    let r = th(c, t);
+    let r = th(c, ts.get());
     if r.dead { return Ok(NIL); }
-    let lines = if t == cur(c) { backtrace_locs_n(c, start, len) } else {
+    let lines = if ts.get() == cur(c) { backtrace_locs_n(c, start, len) } else {
         let f = if r.inner != NIL { r.inner } else { r.fiber };
         if f == NIL { return Ok(c.ary_new()); }
         match crate::fiber::suspended_backtrace(c, f, start, len) { Some(l) => l, None => return Ok(c.ary_new()) }
@@ -1721,4 +1753,4 @@ pub fn init_sync(c: &mut Ctx) {
     define_cfunc(c, cv, "marshal_dump", cant_dump, 0);
     define_private_cfunc(c, cv, "initialize", |_c, _s, _a, _b| Ok(NIL), 0);
 }
-fn cant_dump(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let k = class_path(c, real_class_of(c, s)); type_err(c, format!("can't dump {}", k)) }
+cfa!(cant_dump, |c, _a, _b| { let k = class_path(c, real_class_of(c, _a.recv().v(c))); type_err(c, format!("can't dump {}", k)) });
