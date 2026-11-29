@@ -33,6 +33,7 @@ src/builtins/pty.rs
 src/builtins/random.rs
 src/builtins/rational.rs
 src/builtins/socket_consts.rs
+src/builtins/sprintf.rs
 src/builtins/stringio.rs
 src/builtins/structs.rs
 src/builtins/svar.rs
