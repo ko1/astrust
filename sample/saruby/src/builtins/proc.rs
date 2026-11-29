@@ -41,10 +41,11 @@ fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL,
 
 pub fn sym_to_proc(c: &mut Ctx, sym: Value) -> RV {
     if let Some(&p) = c.vm().symproc_cache.borrow().get(&sym.as_sym()) { return Ok(p); }
+    let id = sym.as_sym();
     let mut b = Block::cfunc(c, sym_proc_call, sym);
-    b.kind = BlockKind::Sym(sym.as_sym());
+    b.kind = BlockKind::Sym(id);
     let p = new_proc(c, c.vm().c_proc.get(), b, true, NIL);
-    c.vm().symproc_cache.borrow_mut().insert(sym.as_sym(), p);
+    c.vm().symproc_cache.borrow_mut().insert(id, p);
     Ok(p)
 }
 

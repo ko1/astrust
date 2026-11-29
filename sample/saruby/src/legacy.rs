@@ -2,6 +2,7 @@
 use crate::heap::obj_set_klass;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_body::*;   // no object accessor (docs/safe_heap.md)
+use crate::args::Rooted;
 use crate::value::*;
 use crate::vm::Ctx;
 
@@ -38,8 +39,8 @@ pub fn boot_metaclass(c: &mut Ctx, k: Value, m: Value) {
 }
 pub fn boot_subclass(c: &mut Ctx, sup: Value, k: Value) { c.class_mut(sup).subclasses.push(k); }
 /// Constants `names` of `owner` autoload the native `feature`.
-pub fn boot_autoload(c: &mut Ctx, owner: Value, names: &[&str], feature: &str) {
+pub fn boot_autoload(c: &mut Ctx, owner: crate::args::Fixed, names: &[&str], feature: &str) {
     let path = c.str_new_frozen(feature.as_bytes());
-    c.class_mut(owner).autoload.reserve(names.len());
-    for n in names { c.class_mut(owner).autoload.insert(crate::symbol::intern(n.as_bytes()), path); }
+    c.class_mut(owner.v(c)).autoload.reserve(names.len());
+    for n in names { c.class_mut(owner.v(c)).autoload.insert(crate::symbol::intern(n.as_bytes()), path); }
 }

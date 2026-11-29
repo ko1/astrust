@@ -154,7 +154,7 @@ fn boot_classes(c: &mut Ctx) {
     let ids = object::init(c);
     vmr.ids.bo_init.set(ids.bo_init); vmr.ids.bo_eq.set(ids.bo_eq); vmr.ids.kernel_hash.set(ids.kernel_hash); vmr.ids.m_eqq.set(ids.m_eqq); vmr.ids.c_new.set(ids.c_new);
     kernel::init(c);
-    boot_autoload(c, vmr.c_object.get(), &["ARGF"], "saruby/argf");
+    boot_autoload(c, crate::args::Fixed::class(vmr.c_object.get()), &["ARGF"], "saruby/argf");
     proc::init(c);
     exception::init(c);
     numeric_methods::init(c, vmr.c_numeric.get(), vmr.c_integer.get(), vmr.c_float.get());
@@ -199,7 +199,7 @@ fn boot_classes(c: &mut Ctx) {
     vmr.c_struct.set(structs::init(c, vmr.c_object.get(), vmr.m_enumerable.get()));
     vmr.c_time.set(time::init(c));
     marshal::init_time(c, vmr.c_time.get());
-    math::init(c, vmr.m_math.get());
+    math::init(c, crate::args::Fixed::class(vmr.m_math.get()));
     vmr.c_rational.set(rational::init(c));
     vmr.c_complex.set(complex::init(c));
     enum_native::init(c, vmr.m_enumerable.get());
@@ -211,9 +211,9 @@ fn boot_classes(c: &mut Ctx) {
 }
 
 /// Constant `name` under `owner` whose native definition (`feature`) runs on first reference; boot time, no context.
-pub fn lazy_const(c: &mut Ctx, owner: Value, name: &str, feature: &str) { boot_autoload(c, owner, &[name], feature); }
+pub fn lazy_const(c: &mut Ctx, owner: Value, name: &str, feature: &str) { boot_autoload(c, crate::args::Fixed::class(owner), &[name], feature); }
 /// lazy_const for several names of one feature.
-pub fn lazy_consts(c: &mut Ctx, owner: Value, names: &[&str], feature: &str) { boot_autoload(c, owner, names, feature); }
+pub fn lazy_consts(c: &mut Ctx, owner: Value, names: &[&str], feature: &str) { boot_autoload(c, crate::args::Fixed::class(owner), names, feature); }
 
 /// dup/clone of built-in Data objects.
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {

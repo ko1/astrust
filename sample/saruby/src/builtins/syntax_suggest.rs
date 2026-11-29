@@ -26,6 +26,7 @@ fn ss_lex(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     starts.extend(bytes.iter().enumerate().filter(|x| *x.1 == b'\n').map(|x| x.0 as u32 + 1));
     let toks = crate::prism::lex(&bytes, &opts(line));
     let out = c.ary_new_capa(toks.len());
+    c.park(2, |c, p| { p.set(0, out);
     for (ty, st, len, state) in toks {
         let name = crate::prism_ast::TOKEN_NAMES.get(ty as usize - 1).copied().unwrap_or("MISSING");
         let name = match name {
@@ -39,12 +40,17 @@ fn ss_lex(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         };
         let i = match starts.binary_search(&st) { Ok(i) => i, Err(i) => i - 1 };
         let (s, e) = (st as usize, (st + len) as usize);
+        let t = c.ary_new_capa(7);
+        p.set(1, t);
+        c.ary_push(p.get(1), Value::sym(intern(name.as_bytes())));
         let v = c.str_new_enc(bytes.get(s..e).unwrap_or(&[]), enc);
-        let t = c.ary_from_vec(vec![Value::sym(intern(name.as_bytes())), v, Value::fix(i as i64 + line as i64), Value::fix((st - starts[i]) as i64),
-            Value::fix(st as i64), Value::fix(e as i64), Value::fix(state as i64)]);
-        c.ary_push(out, t);
+        c.ary_push(p.get(1), v);
+        for x in [i as i64 + line as i64, (st - starts[i]) as i64, st as i64, e as i64, state as i64] { c.ary_push(p.get(1), Value::fix(x)); }
+        let t = p.get(1);
+        c.ary_push(p.get(0), t);
     }
-    Ok(out)
+    Ok(p.get(0))
+    })
 }
 /// __saruby__.ss_errors(source): the messages of prism's errors for the source.
 fn ss_errors(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {

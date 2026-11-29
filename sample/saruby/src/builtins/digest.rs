@@ -1,7 +1,9 @@
 // digest.so and digest/{md5,sha1,sha2,rmd160,bubblebabble}.so: ext/digest/digest.c and the hash
 // functions (MD5 RFC 1321, SHA-1 / SHA-2 FIPS 180-4, RIPEMD-160), native.
 #![forbid(unsafe_code)]
+use crate::args::Rooted;
 use crate::array::*;
+use crate::{cfa, cfa_pairs};
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
@@ -274,7 +276,7 @@ fn i_update(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "
 fn i_finish(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "finish") }
 fn i_reset(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "reset") }
 fn i_block_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "block_length") }
-fn i_new(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let n = obj_clone(c, s)?; call0(c, n, b"reset")?; Ok(n) }
+cfa!(i_new, |c, a, _b| { let n = obj_clone(c, a.recv().v(c))?; c.park(1, |c, p| { p.set(0, n); call0(c, n, b"reset")?; Ok(p.get(0)) }) });
 fn digest_of(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
     check_argc(c, a, 0, 1)?;
     // slots: the digest object, the data, the result (every call runs Ruby code)
@@ -390,28 +392,28 @@ fn ctx(c: &mut Ctx, s: Value) -> Result<&mut RDigest, Esc> {
     if c.data::<RDigest>(s).is_none() { return type_err(c, format!("wrong argument type {} (expected digest)", class_path(c, real_class_of(c, s)))); }
     Ok(c.data_mut::<RDigest>(s).unwrap())
 }
-fn b_copy(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if s == a[0] { return Ok(s); }
-    check_frozen(c, s)?;
-    let k1 = real_class_of(c, s); let k2 = real_class_of(c, a[0]);
+cfa!(b_copy, |c, a, _b| {
+    if a.recv().v(c) == a.arg(0).v(c) { return Ok(a.recv().v(c)); }
+    check_frozen(c, a.recv().v(c))?;
+    let k1 = real_class_of(c, a.recv().v(c)); let k2 = real_class_of(c, a.arg(0).v(c));
     let (a1, a2) = (algo_of_class(c, k1)?, algo_of_class(c, k2)?);
     if a1 != a2 { return type_err(c, "different algorithms"); }
-    let st = ctx(c, a[0])?.st.clone();
-    ctx(c, s)?.st = st;
-    Ok(s)
-}
+    let st = ctx(c, a.arg(0).v(c))?.st.clone();
+    ctx(c, a.recv().v(c))?.st = st;
+    Ok(a.recv().v(c))
+});
 fn b_reset(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let a = algo_of_class(c, real_class_of(c, s))?;
     ctx(c, s)?.st = Hasher::new(a);
     Ok(s)
 }
-fn b_update(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    algo_of_class(c, real_class_of(c, s))?;
-    let str = expect_str(c, a[0])?;
+cfa!(b_update, |c, a, _b| {
+    algo_of_class(c, real_class_of(c, a.recv().v(c)))?;
+    let str = expect_str(c, a.arg(0).v(c))?;
     let bytes = c.str_bytes(str).to_vec();
-    ctx(c, s)?.st.update(&bytes);
-    Ok(s)
-}
+    ctx(c, a.recv().v(c))?.st.update(&bytes);
+    Ok(a.recv().v(c))
+});
 fn b_finish(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
     let a = algo_of_class(c, real_class_of(c, s))?;
     let d = ctx(c, s)?;
@@ -425,6 +427,7 @@ fn b_block_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let a = 
 /// Init_digest
 pub fn init(c: &mut Ctx) {
     let ob = c.vm().c_object.get();
+    cfa_pairs!(i_new, b_copy, b_update);
     let m = match const_get_at(c, ob, intern(b"Digest")) { Some(v) if is_class_or_module(v) && c.class(v).is_module => v, _ => define_module(c, "Digest") };
     define_module_function(c, m, "hexencode", s_hexencode, 1);
     let i = define_module_under(c, m, "Instance");
