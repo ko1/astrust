@@ -225,7 +225,7 @@ cfa!(e_each, |c, a, blk| {
     if !a.is_empty() && is_arith_seq(c, slf.v(c)) { return argc_err(c, a.len(), 0, 0); }   // arith_seq_each takes none
     if !a.is_empty() && crate::builtins::lazy::is_lazy(c, slf.v(c)) {
         // enumerator_each: a dup with the arguments appended, then that is iterated
-        let d = crate::builtins::lazy::dup_with_args(c, slf.v(c), &a.vals(c))?;
+        let d = crate::builtins::lazy::dup_with_args(c, slf, a)?;
         return if blk.is_null() { Ok(d) } else { enum_each_with(c, d, blk) };
     }
     if blk.is_null() {

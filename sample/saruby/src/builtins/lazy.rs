@@ -424,19 +424,19 @@ fn inspect_body(c: &mut Ctx, slf: impl Rooted, cls: &str) -> RV {
 }
 
 /// enumerator_each with arguments: a copy (rb_obj_dup) with them appended and no size.
-pub fn dup_with_args(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
-    let Some(d) = crate::builtins::enumerator::dup_data(c, slf)? else { return type_err(c, "not an Enumerator") };
-    // the copy in a slot (feature precise) while its args Array is made
-    crate::gc::result_slot(c, |c, ds| {
-        ds.set(d);
-        let en = renum(c, d);
-        let mut args = c.ary(en.args).to_vec();
-        args.extend_from_slice(a);
-        let na = c.ary_from_vec(args);
-        let d = crate::gc::kept(ds, d);
-        let m = renum_mut(c, d);
+pub fn dup_with_args(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args) -> RV {
+    let Some(d) = crate::builtins::enumerator::dup_data(c, slf.v(c))? else { return type_err(c, "not an Enumerator") };
+    // the copy and its new args Array parked; the old args and the new ones are read from their roots by index
+    c.park(2, |c, p| {
+        p.set(0, d);
+        let n = { let old = renum(c, p.get(0)).args; c.ary_len(old) };
+        p.set(1, c.ary_new_capa(n + a.len()));
+        for i in 0..n { let x = c.ary_get(renum(c, p.get(0)).args, i); c.ary_push(p.get(1), x); }
+        for i in 0..a.len() { c.ary_push(p.get(1), a.arg(i).v(c)); }
+        let na = p.get(1);
+        let m = renum_mut(c, p.get(0));
         m.args = na; m.size = NIL; m.lz |= SIZE_EXACT;
-        Ok(d)
+        Ok(p.get(0))
     })
 }
 

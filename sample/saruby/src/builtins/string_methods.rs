@@ -1228,17 +1228,22 @@ fn tr_set(c: &mut Ctx, v: Value, allow_neg: bool) -> Result<TrSet, Esc> {
     Ok((neg, out))
 }
 fn code_to_bytes_lossy(enc: u8, cp: u32) -> Vec<u8> { crate::builtins::encoding::code_to_bytes(enc, cp).unwrap_or_default() }
-fn tr_impl(c: &mut Ctx, slf: Value, from: Value, to: Value, squeeze: bool) -> Result<Vec<u8>, Esc> {
-    let from = expect_str(c, from)?; let to = expect_str(c, to)?;
-    compat(c, slf, from)?; compat(c, slf, to)?;
-    let (neg, f) = tr_set(c, from, true)?;
-    let (_, t) = tr_set(c, to, false)?;
-    if c.str_bytes(slf).is_empty() { return Ok(vec![]); }
-    check_valid(c, slf)?;
-    let enc = c.str_enc(slf);
-    let mut out = Vec::with_capacity(c.str_bytes(slf).len());
+fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<Vec<u8>, Esc> {
+    // the converted `from` / `to` parked while the other is converted; the receiver is read after the last conversion
+    let (neg, f, t) = c.park(2, |c, p| {
+        let from = expect_str(c, a.arg(0).v(c))?; p.set(0, from);
+        let to = expect_str(c, a.arg(1).v(c))?; p.set(1, to);
+        compat(c, a.recv().v(c), p.get(0))?; compat(c, a.recv().v(c), p.get(1))?;
+        let (neg, f) = tr_set(c, p.get(0), true)?;
+        let (_, t) = tr_set(c, p.get(1), false)?;
+        Ok((neg, f, t))
+    })?;
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(vec![]); }
+    check_valid(c, a.recv().v(c))?;
+    let enc = c.str_enc(a.recv().v(c));
+    let mut out = Vec::with_capacity(c.str_bytes(a.recv().v(c)).len());
     let mut last: Option<u32> = None;
-    for (cp, s, e) in codes_of(c, slf) {
+    for (cp, s, e) in codes_of(c, a.recv().v(c)) {
         let pos = f.iter().position(|&x| x == cp);
         let mapped = if neg { if pos.is_none() { Some(t.last().copied()) } else { None } }
                      else { pos.map(|p| if t.is_empty() { None } else { Some(*t.get(p).unwrap_or(t.last().unwrap())) }) };
@@ -1246,18 +1251,18 @@ fn tr_impl(c: &mut Ctx, slf: Value, from: Value, to: Value, squeeze: bool) -> Re
             Some(None) => { last = None; }
             Some(Some(m)) => {
                 if squeeze && last == Some(m) { continue; }
-                match crate::builtins::encoding::code_to_bytes(enc, m) { Some(bs) => out.extend(bs), None => out.extend_from_slice(&c.str_bytes(slf)[s..e]) }
+                match crate::builtins::encoding::code_to_bytes(enc, m) { Some(bs) => out.extend(bs), None => out.extend_from_slice(&c.str_bytes(a.recv().v(c))[s..e]) }
                 last = Some(m);
             }
-            None => { out.extend_from_slice(&c.str_bytes(slf)[s..e]); last = None; }
+            None => { out.extend_from_slice(&c.str_bytes(a.recv().v(c))[s..e]); last = None; }
         }
     }
     Ok(out)
 }
-cfa!(s_tr, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_tr_b, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), false)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
-cfa!(s_tr_s, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_tr_s_b, |c, a, b_| { let v = tr_impl(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), true)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_tr, |c, a, b_| { let v = tr_impl(c, a, false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_b, |c, a, b_| { let v = tr_impl(c, a, false)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_tr_s, |c, a, b_| { let v = tr_impl(c, a, true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_s_b, |c, a, b_| { let v = tr_impl(c, a, true)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn in_sets(ch: u32, sets: &[TrSet]) -> bool { sets.iter().all(|(neg, s)| s.contains(&ch) != *neg) }
 fn sets_of(c: &mut Ctx, a: Args<'_>) -> Result<Vec<TrSet>, Esc> {
     let mut v = vec![];
