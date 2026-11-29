@@ -1605,7 +1605,7 @@ pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: No
             // v parked: its elements are read again after each inspect (a GC point)
             p.set(0, v);
             let a = |c: &Ctx, i: usize| c.ary_get(p.get(0), i);
-            let insp = |c: &mut Ctx, i: usize| { let x = a(c, i); crate::gc::conservative(c, |c| crate::builtins::kernel::inspect_str(c, x)) };
+            let insp = |c: &mut Ctx, i: usize| { let x = a(c, i); crate::gc::eval(c, |c| crate::builtins::kernel::inspect_str(c, x)) };
             let msg = match a(c, 0).as_fix() {
                 PM_EQQ => { let l = insp(c, 1)?; format!("{} === {} does not return true", l, insp(c, 2)?) }
                 PM_GUARD => "guard clause does not return true".to_string(),

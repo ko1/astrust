@@ -549,7 +549,8 @@ cfa!(h_transform_keys_b, |c, a, blk| {
     let has_map = !a.is_empty();
     // Precise: p0 self, p1 the map, p2 the pairs' snapshot [k0, v0, ...], p3 new keys, p4 the new key
     c.precise_cfunc(a.recv().v(c), &[a.get(0).map_or(NIL, |x| x.v(c)), NIL, NIL, NIL], |c, p| {
-        use crate::gc::conservative as cons;
+        // gc::eval: #to_hash, the block, #hash and #eql? run Ruby code
+        use crate::gc::eval as cons;
         if has_map { let m = cons(c, |c| to_hash_conv(c, p.slot(1)))?; p.set(1, m); }
         modify(c, p.get(0))?;
         // rb_hash_transform_keys_bang: over a snapshot of the pairs; a key is dropped unless it is already a new key
