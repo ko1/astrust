@@ -1,6 +1,8 @@
 // The libc part of ext/etc: Etc.sysconf, Etc.confstr, IO#pathconf (the rest is prelude/lib/etc.rb).
 #![forbid(unsafe_code)]
+use crate::args::Rooted;
 use crate::array::*;
+use crate::{cfa, cfa_pairs};
 use crate::builtins::kernel::class_name_for_err;
 use crate::builtins::numeric_methods::num_to_long;
 use crate::builtins::sys;
@@ -42,16 +44,17 @@ fn etc_confstr(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     buf.truncate(r - 1);
     Ok(c.str_new_enc(&buf, ENC_BINARY))
 }
-fn io_pathconf(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let n = int_arg(c, a[0])?;
-    let fd = funcall(c, slf, intern(b"fileno"), &[], std::ptr::null())?;
+cfa!(io_pathconf, |c, a, _b| {
+    let n = int_arg(c, a.arg(0).v(c))?;
+    let fd = funcall(c, a.recv().v(c), intern(b"fileno"), &[], std::ptr::null())?;
     let fd = num_to_long(c, fd)? as i32;
     sys::set_errno(0);
     let r = sys::fpathconf(fd, n);
     if r == -1 { if sys::errno() == 0 { return Ok(NIL); } return Err(sys_fail(c, "fpathconf")); }
     Ok(Value::fix(r))
-}
+});
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(io_pathconf);
     let ob = c.vm().c_object.get();
     let m = const_get_at(c, ob, intern(b"Etc")).unwrap_or_else(|| define_module(c, "Etc"));
     define_module_function(c, m, "sysconf", etc_sysconf, 1);
