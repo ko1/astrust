@@ -947,22 +947,24 @@ fn is_dgram(c: &mut Ctx, fd: i32) -> Result<bool, Esc> {
     Ok(i32::from_ne_bytes(b) == SOCK_DGRAM)
 }
 /// Wait for `ev` on the socket's fd (other threads run); IOError if it was closed meanwhile.
-fn wait(c: &mut Ctx, v: Value, ev: i16, sc: &str) -> Result<(), Esc> {
-    let fd = sfd(c, v)?;
+fn wait(c: &mut Ctx, v: Value, ev: i16, sc: &str) -> Result<(), Esc> { crate::args::rooted(c, v, |c, r| wait_r(c, r, ev, sc)) }
+// v is read from its root after each wait (the socket may move while other threads run)
+fn wait_r(c: &mut Ctx, v: impl crate::args::Rooted, ev: i16, sc: &str) -> Result<(), Esc> {
+    let fd = sfd(c, v.v(c))?;
     // rb_io_maybe_wait_*: a scheduler's nil means "raise the errno", false a timeout
     let s = crate::builtins::thread::scheduler_current(c);
     if s != NIL {
-        let tv = io::io_timeout_value(c, v);
-        let r = crate::builtins::thread::sched_io_wait_v(c, s, v, ev, tv)?;
-        sfd(c, v)?;
+        let tv = io::io_timeout_value(c, v.v(c));
+        let r = crate::builtins::thread::sched_io_wait_v(c, s, v.v(c), ev, tv)?;
+        sfd(c, v.v(c))?;
         if r == NIL { return Err(sys_fail(c, sys::EAGAIN, sc)); }
         if r == FALSE { return Err(timeout_error(c, if ev == sys::POLLOUT { "Timed out waiting for IO to become writable!" } else { "Timed out waiting for IO to become readable!" })); }
         return Ok(());
     }
-    let dl = io::io_timeout(c, v).map(|t| std::time::Instant::now() + t);
-    let tv = io::io_timeout_value(c, v);
-    let r = io::wait_one(c, v, fd, ev, dl, tv)?;
-    sfd(c, v)?;
+    let dl = io::io_timeout(c, v.v(c)).map(|t| std::time::Instant::now() + t);
+    let tv = io::io_timeout_value(c, v.v(c));
+    let r = io::wait_one(c, v.v(c), fd, ev, dl, tv)?;
+    sfd(c, v.v(c))?;
     // rb_io_wait with the IO's timeout
     if r.is_none() { return Err(timeout_error(c, if ev == sys::POLLOUT { "Timed out waiting for IO to become writable!" } else { "Timed out waiting for IO to become readable!" })); }
     Ok(())
@@ -970,16 +972,19 @@ fn wait(c: &mut Ctx, v: Value, ev: i16, sc: &str) -> Result<(), Esc> {
 fn so_error(fd: i32) -> Result<i64, i64> { let mut b = [0u8; 4]; sys::getsockopt(fd, SOL_SOCKET, k("SO_ERROR"), &mut b)?; Ok(i32::from_ne_bytes(b) as i64) }
 /// rsock_connect: Ok(Err(errno)) when connect(2) failed.
 /// `tv`: the timeout value a fiber scheduler's #io_wait gets (UNDEF: from the deadline).
-fn do_connect(c: &mut Ctx, v: Value, sa: &[u8], deadline: Option<std::time::Instant>, tv: Value) -> Result<Result<(), i64>, Esc> {
-    let deadline = deadline.or_else(|| io::io_timeout(c, v).map(|t| std::time::Instant::now() + t));
-    let fd = sfd(c, v)?;
+fn do_connect_v(c: &mut Ctx, v: Value, sa: &[u8], deadline: Option<std::time::Instant>, tv: Value) -> Result<Result<(), i64>, Esc> {
+    crate::args::rooted(c, v, |c, r| do_connect(c, r, sa, deadline, tv))
+}
+fn do_connect(c: &mut Ctx, v: impl crate::args::Rooted, sa: &[u8], deadline: Option<std::time::Instant>, tv: Value) -> Result<Result<(), i64>, Esc> {
+    let deadline = deadline.or_else(|| io::io_timeout(c, v.v(c)).map(|t| std::time::Instant::now() + t));
+    let fd = sfd(c, v.v(c))?;
     if sys::connect(fd, sa) == 0 { return Ok(Ok(())); }
     let e = sys::errno();
     if e != sys::EINTR && e != sys::EAGAIN && e != EINPROGRESS { return Ok(Err(e)); }
     // wait_connectable
     match so_error(fd) { Err(e) => return Ok(Err(e)), Ok(0) => {} Ok(x) if [114, 106, 111, 113].contains(&x) => return Ok(Err(x)), Ok(_) => {} }
-    let r = io::wait_one(c, v, fd, sys::POLLIN | sys::POLLOUT, deadline, tv)?;
-    let fd = sfd(c, v)?;
+    let r = io::wait_one(c, v.v(c), fd, sys::POLLIN | sys::POLLOUT, deadline, tv)?;
+    let fd = sfd(c, v.v(c))?;
     if r.is_none() {
         let s = inspect_sockaddr(c, sa)?;
         return Err(timeout_error(c, &format!("user specified timeout for {}", String::from_utf8_lossy(&s))));
@@ -987,13 +992,13 @@ fn do_connect(c: &mut Ctx, v: Value, sa: &[u8], deadline: Option<std::time::Inst
     match so_error(fd) { Err(e) => Ok(Err(e)), Ok(x) if [0, sys::EINTR, sys::EAGAIN, EINPROGRESS, 114, 106].contains(&x) => Ok(Ok(())), Ok(x) => Ok(Err(x)) }
 }
 /// rsock_s_accept: (fd, peer sockaddr).
-fn do_accept(c: &mut Ctx, srv: Value) -> Result<(i32, Vec<u8>), Esc> {
+fn do_accept(c: &mut Ctx, srv: impl crate::args::Rooted) -> Result<(i32, Vec<u8>), Esc> {
     loop {
-        let fd = sfd(c, srv)?;
+        let fd = sfd(c, srv.v(c))?;
         let mut b = [0u8; SS_LEN];
         match sys::accept4(fd, &mut b, k("SOCK_CLOEXEC") | k("SOCK_NONBLOCK")) {
             Ok((nfd, n)) => return Ok((nfd, b[..n.min(SS_LEN)].to_vec())),
-            Err(e) if e == sys::EAGAIN || e == sys::EINTR || e == 103 || e == 71 => { if e != sys::EINTR { wait(c, srv, sys::POLLIN, "accept(2)")?; } }
+            Err(e) if e == sys::EAGAIN || e == sys::EINTR || e == 103 || e == 71 => { if e != sys::EINTR { wait_r(c, srv, sys::POLLIN, "accept(2)")?; } }
             Err(e) => return Err(sys_fail(c, e, "accept(2)")),
         }
     }
@@ -1501,7 +1506,7 @@ fn init_inetsock(c: &mut Ctx, slf: Value, rhost: Value, rserv: Value, lhost: Val
                     return Err(timeout_error(c, &format!("user specified timeout for {}", String::from_utf8_lossy(&s))));
                 } }
                 syscall = "connect(2)";
-                match do_connect(c, slf, &r.4, dl, if open_dl.is_some() { UNDEF } else { connect_t }) {
+                match do_connect_v(c, slf, &r.4, dl, if open_dl.is_some() { UNDEF } else { connect_t }) {
                     Ok(Ok(())) => status = 0,
                     Ok(Err(e)) => { status = -1; error = e; }
                     Err(x) => { let _ = io::close_io(c, slf); return Err(x); }
@@ -1556,11 +1561,11 @@ cfa!(tcp_svr_initialize, |c, a, _b| {
     let (h, p) = if a.len() == 2 { (a.arg(0).v(c), a.arg(1).v(c)) } else { (NIL, a.arg(0).v(c)) };
     init_inetsock(c, a.recv().v(c), h, p, NIL, NIL, true, None)
 });
-cfa!(tcp_accept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv().v(c))?; let k = C_TCPSOCKET.get(c); new_sock(c, k, fd) });
+cfa!(tcp_accept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv())?; let k = C_TCPSOCKET.get(c); new_sock(c, k, fd) });
 cfa!(tcp_accept_nonblock, |c, a, _b| {
     match accept_nonblock(c, a.recv().v(c), a.arg(0).v(c))? { Ok((fd, _)) => { let k = C_TCPSOCKET.get(c); new_sock(c, k, fd) } Err(sym) => Ok(sym) }
 });
-cfa!(sysaccept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv().v(c))?; Ok(Value::fix(fd as i64)) });
+cfa!(sysaccept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv())?; Ok(Value::fix(fd as i64)) });
 cfa!(sock_listen, |c, a, _b| {
     let n = to_i32(c, a.arg(0).v(c))?;
     let fd = sfd(c, a.recv().v(c))?;
@@ -1581,7 +1586,7 @@ cfa!(udp_connect, |c, a, _b| {
     let fd = sfd(c, a.recv().v(c))?;
     let res = addrinfo_list(c, a.arg(0).v(c), a.arg(1).v(c), fd_family(fd), SOCK_DGRAM, 0)?;
     let mut last = 0;
-    for r in &res { match do_connect(c, a.recv().v(c), &r.4, None, UNDEF)? { Ok(()) => return Ok(Value::fix(0)), Err(e) => last = e } }
+    for r in &res { match do_connect(c, a.recv(), &r.4, None, UNDEF)? { Ok(()) => return Ok(Value::fix(0)), Err(e) => last = e } }
     Err(fail_host_port(c, last, "connect(2)", a.arg(0).v(c), a.arg(1).v(c)))
 });
 cfa!(udp_bind, |c, a, _b| {
@@ -1623,7 +1628,7 @@ fn init_unixsock(c: &mut Ctx, slf: Value, path: Value, server: bool) -> RV {
     if fd < 0 { return Err(fail_path(c, sys::errno(), "socket(2)", Some(&p))); }
     init_sock(c, slf, fd)?;
     let r = if server { if sys::bind(fd, &sa) == 0 { Ok(()) } else { Err(sys::errno()) } } else {
-        match do_connect(c, slf, &sa, None, UNDEF) { Ok(r) => r, Err(x) => { let _ = io::close_io(c, slf); return Err(x); } }
+        match do_connect_v(c, slf, &sa, None, UNDEF) { Ok(r) => r, Err(x) => { let _ = io::close_io(c, slf); return Err(x); } }
     };
     if let Err(e) = r { io::close_io(c, slf)?; return Err(fail_path(c, e, "connect(2)", Some(&p))); }
     if server {
@@ -1706,7 +1711,7 @@ fn unix_recv_io(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let args: Vec<Value> = if mode == NIL { vec![Value::fix(fd as i64)] } else { vec![Value::fix(fd as i64), mode] };
     funcall(c, klass, intern(b"for_fd"), &args, std::ptr::null())
 }
-cfa!(unix_accept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv().v(c))?; let k = C_UNIXSOCKET.get(c); new_sock(c, k, fd) });
+cfa!(unix_accept, |c, _a, _b| { let (fd, _) = do_accept(c, _a.recv())?; let k = C_UNIXSOCKET.get(c); new_sock(c, k, fd) });
 cfa!(unix_accept_nonblock, |c, a, _b| {
     match accept_nonblock(c, a.recv().v(c), a.arg(0).v(c))? { Ok((fd, _)) => { let k = C_UNIXSOCKET.get(c); new_sock(c, k, fd) } Err(sym) => Ok(sym) }
 });
@@ -1759,7 +1764,7 @@ fn sock_s_socketpair(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
 }
 cfa!(sock_connect, |c, a, _b| {
     let (sa, _) = sockaddr_arg(c, a.arg(0).v(c))?;
-    match do_connect(c, a.recv().v(c), &sa, None, UNDEF)? { Ok(()) => Ok(Value::fix(0)), Err(e) => Err(fail_sockaddr(c, e, "connect(2)", &sa)) }
+    match do_connect(c, a.recv(), &sa, None, UNDEF)? { Ok(()) => Ok(Value::fix(0)), Err(e) => Err(fail_sockaddr(c, e, "connect(2)", &sa)) }
 });
 cfa!(sock_connect_nonblock, |c, a, _b| {
     let (sa, _) = sockaddr_arg(c, a.arg(0).v(c))?;
@@ -1777,7 +1782,7 @@ cfa!(sock_bind, |c, a, _b| {
     Ok(Value::fix(0))
 });
 cfa!(sock_accept, |c, _a, _b| {
-    let (fd, sa) = do_accept(c, _a.recv().v(c))?;
+    let (fd, sa) = do_accept(c, _a.recv())?;
     let k = C_SOCKET.get(c);
     let p = new_sock(c, k, fd)?;
     ary_pair_with(c, p, |c| fd_socket_addrinfo(c, fd, &sa))
@@ -1789,7 +1794,7 @@ cfa!(sock_accept_nonblock, |c, a, _b| {
     }
 });
 cfa!(sock_sysaccept, |c, _a, _b| {
-    let (fd, sa) = do_accept(c, _a.recv().v(c))?;
+    let (fd, sa) = do_accept(c, _a.recv())?;
     let ai = fd_socket_addrinfo(c, fd, &sa)?;
     Ok(ary2(c, Value::fix(fd as i64), ai))
 });
