@@ -504,16 +504,28 @@ pub fn make_exception_from_args(c: &mut Ctx, args: &[Value]) -> RV {
 /// The arguments come back as an Array: the Hash made here would be referenced only by a Vec.
 fn take_cause(c: &mut Ctx, args: &[Value]) -> Result<(Value, Value), Esc> {
     let a = c.ary_new_from(args);
-    let mut cause = UNDEF;
-    if let Some(h) = kw_arg(c, args) {
-        let k = crate::vm::sym_value("cause");
-        if let Some(v) = hash_get_opt(c, h, k)? {
-            cause = v;
-            c.ary_mut(a).pop();
-            if c.hash_len(h) > 1 { let o = c.hash_dup(h); c.ary_push(a, o); hash_delete(c, o, k)?; }
+    // args are stale once the Array is made (it may collect): the keyword Hash is read from the Array.
+    // Slots: 0 the Array, 1 the keywords Hash, 2 the cause, 3 the copy of the Hash
+    c.park(4, |c, p| {
+        p.set(0, a);
+        p.set(2, UNDEF);
+        if let Some(h) = kw_arg(c, c.ary(a)) {
+            p.set(1, h);
+            let k = crate::vm::sym_value("cause");
+            if let Some(v) = hash_get_opt(c, p.get(1), k)? {
+                p.set(2, v);
+                c.ary_mut(p.get(0)).pop();
+                if c.hash_len(p.get(1)) > 1 {
+                    let o = c.hash_dup(p.get(1));
+                    p.set(3, o);
+                    let o = p.get(3);
+                    c.ary_push(p.get(0), o);
+                    hash_delete(c, p.get(3), k)?;
+                }
+            }
         }
-    }
-    Ok((a, cause))
+        Ok((p.get(0), p.get(2)))
+    })
 }
 /// setup_exception's cause: an explicit one (nil keeps what the exception has), else $! unless it has one;
 /// a cause that leads back to the exception is an error.
@@ -823,21 +835,25 @@ fn k_integer(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         } else if v == NIL { type_err(c, "can't convert nil into Integer") }
         else {
             // rb_convert_to_integer: to_int (its errors ignored), then to_str, then to_i
-            if respond_to(c, v, s::to_int, true) {
-                match funcall(c, v, s::to_int, &[], std::ptr::null()) {
-                    Ok(r) if is_integer(r) => return Ok(r),
-                    Err(_) if c.esc == EscKind::Raise => { c.esc = EscKind::None; c.esc_val = NIL; }
-                    Err(e) => return Err(e),
-                    _ => {}
+            // v parked: #to_int runs Ruby code
+            crate::args::rooted(c, v, |c, vs| {
+                if respond_to(c, vs.get(), s::to_int, true) {
+                    match funcall(c, vs.get(), s::to_int, &[], std::ptr::null()) {
+                        Ok(r) if is_integer(r) => return Ok(r),
+                        Err(_) if c.esc == EscKind::Raise => { c.esc = EscKind::None; c.esc_val = NIL; }
+                        Err(e) => return Err(e),
+                        _ => {}
+                    }
                 }
-            }
-            if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer(c, _s, &[sv], _b); }
-            let cn = class_path(c, real_class_of(c, v));
-            if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
-            let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
-            if is_integer(r) { return Ok(r); }
-            let rn = class_path(c, real_class_of(c, r));
-            type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
+                let v = vs.get();
+                if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer(c, _s, &[sv], _b); }
+                let cn = class_path(c, real_class_of(c, v));
+                if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
+                let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
+                if is_integer(r) { return Ok(r); }
+                let rn = class_path(c, real_class_of(c, r));
+                type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
+            })
         }
     })();
     match r { Err(e) if !exc && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
@@ -953,12 +969,15 @@ pub fn k_array(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     let v = args[0];
     if is_array(v) { return Ok(v); }
     if v == NIL && !crate::rt::redef(crate::rt::R_IMM_CONV) { return Ok(c.ary_new()); }
-    if let Some(a) = check_array(c, v)? { return Ok(a); }
-    if let Some(r) = crate::string::check_funcall(c, v, s::to_a)? {
-        if is_array(r) { return Ok(r); }
-        if r != NIL { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
-    }
-    Ok(c.ary_new_from(&[v]))
+    // v parked: #to_ary / #to_a run Ruby code
+    crate::args::rooted(c, v, |c, vs| {
+        if let Some(a) = check_array(c, vs.get())? { return Ok(a); }
+        if let Some(r) = crate::string::check_funcall(c, vs.get(), s::to_a)? {
+            if is_array(r) { return Ok(r); }
+            if r != NIL { return type_err(c, format!("can't convert {} into Array ({}#to_a gives {})", class_name_for_err(c, vs.get()), class_name_for_err(c, vs.get()), class_name_for_err(c, r))); }
+        }
+        Ok(c.ary_new_from(&[vs.get()]))
+    })
 }
 
 fn k_hash_conv(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
@@ -1107,8 +1126,11 @@ pub fn gvar_set(c: &mut Ctx, shown: Sym, v: Value) -> RV {
                 if !is_string(v) && !re_ok {
                     return type_err(c, format!("value of {} must be String{}", sym_str(shown), if nb == b"$;" { " or Regexp" } else { "" }));
                 }
-                gvar_warn(c, &format!("non-nil '{}' is deprecated", sym_str(shown)), true)?;
-                if nb == b"$/" { v = gvar_frozen_str(c, v); }
+                // v parked: the warning allocates (and may run $stderr.write)
+                v = crate::args::rooted(c, v, |c, vs| {
+                    gvar_warn(c, &format!("non-nil '{}' is deprecated", sym_str(shown)), true)?;
+                    Ok(if nb == b"$/" { gvar_frozen_str(c, vs.get()) } else { vs.get() })
+                })?;
                 if nb == b"$\\" || nb == b"$," { crate::builtins::io::OUTPUT_SEPS.store(true, std::sync::atomic::Ordering::Relaxed); }
             }
         }

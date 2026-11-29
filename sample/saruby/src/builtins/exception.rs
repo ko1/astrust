@@ -209,10 +209,15 @@ fn exc_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 fn exc_s_exception(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { crate::builtins::object::c_new(c, slf, a, b) }
 fn exc_exception(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
     if a.is_empty() || a[0] == slf { return Ok(slf); }
-    let e = crate::builtins::object::obj_dup(c, slf, true, None)?;
-    ivar_set_raw(c, e, s::mesg, a[0]);
-    ivar_set_raw(c, e, s::bt, NIL);
-    Ok(e)
+    // the message and the copy parked: the copy allocates
+    c.park(2, |c, p| {
+        p.set(0, a[0]);
+        let e = crate::builtins::object::obj_dup(c, slf, true, None)?;
+        p.set(1, e);
+        ivar_set_raw(c, p.get(1), s::mesg, p.get(0));
+        ivar_set_raw(c, p.get(1), s::bt, NIL);
+        Ok(p.get(1))
+    })
 }
 pub fn exc_message_str(c: &mut Ctx, e: Value) -> Result<String, Esc> {
     let m = funcall(c, e, s::message, &[], std::ptr::null())?;
