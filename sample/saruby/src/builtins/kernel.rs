@@ -1609,26 +1609,29 @@ fn k_load(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     let wrap = args.get(1).copied().unwrap_or(FALSE);
     if wrap.truthy() {
         // load(file, true): run under an anonymous module, self = a clone of main extended with it
-        let m = if is_class_or_module(wrap) { wrap } else { new_module(c) };
-        let main = c.vm().main_obj.get();
-        let slf = crate::builtins::object::obj_dup(c, main, true, None)?;
-        let sk = singleton_class(c, slf);
-        include_module_c(c, sk, m);
-        let src = match std::fs::read(&p) {
-            Ok(s) => s,
-            Err(_) => { let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", p)); return Err(raise_exc(c, e)); }
-        };
-        let file: &'static str = Box::leak(p.into_boxed_str());
-        crate::builtins::exception::note_realpath(file);
-        let is = crate::compile::compile_source(&src, file, 1, IseqKind::Top, vec![]);
-        crate::compile::flush_parse_warnings(c)?;
-        let is = match is { Ok(is) => is, Err(msg) => return syntax_err(c, msg, file) };
-        let cref = new_cref(m, c.vm().top_cref.get());
-        let saved = TOP_WRAPPER.with(|w| w.replace(m));
-        let r = crate::run_top_iseq_cref(c, is, slf, cref);
-        TOP_WRAPPER.with(|w| w.set(saved));
-        r?;
-        return Ok(TRUE);
+        // the module and the clone are parked: each allocation below may move them
+        return c.park(2, |c, q| {
+            q.set(0, if is_class_or_module(wrap) { wrap } else { new_module(c) });
+            let main = c.vm().main_obj.get();
+            q.set(1, crate::builtins::object::obj_dup(c, main, true, None)?);
+            let sk = singleton_class(c, q.get(1));
+            include_module_c(c, sk, q.get(0));
+            let src = match std::fs::read(&p) {
+                Ok(s) => s,
+                Err(_) => { let e = make_exception(c, c.vm().c_load_error.get(), &format!("cannot load such file -- {}", p)); return Err(raise_exc(c, e)); }
+            };
+            let file: &'static str = Box::leak(p.into_boxed_str());
+            crate::builtins::exception::note_realpath(file);
+            let is = crate::compile::compile_source(&src, file, 1, IseqKind::Top, vec![]);
+            crate::compile::flush_parse_warnings(c)?;
+            let is = match is { Ok(is) => is, Err(msg) => return syntax_err(c, msg, file) };
+            let cref = new_cref(q.get(0), c.vm().top_cref.get());
+            let saved = TOP_WRAPPER.with(|w| w.replace(q.get(0)));
+            let r = crate::run_top_iseq_cref(c, is, q.get(1), cref);
+            TOP_WRAPPER.with(|w| w.set(saved));
+            r?;
+            Ok(TRUE)
+        });
     }
     load_file(c, &p)?;
     Ok(TRUE)
