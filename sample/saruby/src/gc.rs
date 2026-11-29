@@ -728,6 +728,14 @@ pub fn precise<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
     #[cfg(not(feature = "gc_check"))] { f(c) }
 }
 
+/// Inside a precise zone, a call that may run Ruby code (a block, #<=>, #to_ary, #hash ...).  The evaluator keeps
+/// values in Rust locals unless built with `precise`, so under gc_check without it those frames are scanned.
+#[inline(always)]
+pub fn eval<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
+    #[cfg(all(feature = "gc_check", not(feature = "precise")))] { zone(c, false, f) }
+    #[cfg(not(all(feature = "gc_check", not(feature = "precise"))))] { f(c) }
+}
+
 /// Inside a precise zone, run code that is not converted (its frames are scanned again).
 #[inline(always)]
 pub fn conservative<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {

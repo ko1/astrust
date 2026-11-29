@@ -93,25 +93,36 @@ impl Ctx {
 /// Implicit conversion to Array (to_ary); None when not convertible.
 pub fn check_array(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if is_array(v) { return Ok(Some(v)); }
-    if crate::rt::conv_target(v) {
-        // rb_check_funcall: a method_missing that answers to_ary counts (looked at once one is defined)
-        let r = if crate::string::mm_redef() {
-            let Some(r) = crate::string::check_funcall(c, v, crate::symbol::s::to_ary)? else { return Ok(None) };
-            r
-        } else if respond_to(c, v, crate::symbol::s::to_ary, true) {
-            funcall(c, v, crate::symbol::s::to_ary, &[], std::ptr::null())?
-        } else { return Ok(None) };
-        if is_array(r) { return Ok(Some(r)); }
-        if r == NIL { return Ok(None); }
-        let cls = class_path(c, real_class_of(c, v));
-        return type_err(c, format!("can't convert {} into Array ({}#to_ary gives {})", cls, cls, class_path(c, real_class_of(c, r))));
-    }
+    if crate::rt::conv_target(v) { return c.park(2, |c, p| { p.set(0, v); check_array_slow(c, &p) }); }
     Ok(None)
 }
+/// p0: v; p1: the #to_ary answer (the messages read both after the calls).
+fn check_array_slow(c: &mut Ctx, p: &crate::gc::Park<'_>) -> Result<Option<Value>, Esc> {
+    // rb_check_funcall: a method_missing that answers to_ary counts (looked at once one is defined)
+    let r = if crate::string::mm_redef() {
+        let Some(r) = crate::string::check_funcall(c, p.get(0), crate::symbol::s::to_ary)? else { return Ok(None) };
+        r
+    } else if respond_to(c, p.get(0), crate::symbol::s::to_ary, true) {
+        funcall(c, p.get(0), crate::symbol::s::to_ary, &[], std::ptr::null())?
+    } else { return Ok(None) };
+    if is_array(r) { return Ok(Some(r)); }
+    if r == NIL { return Ok(None); }
+    p.set(1, r);
+    let k = real_class_of(c, p.get(0));
+    let cls = class_path(c, k);
+    let k2 = real_class_of(c, p.get(1));
+    let cls2 = class_path(c, k2);
+    type_err(c, format!("can't convert {} into Array ({}#to_ary gives {})", cls, cls, cls2))
+}
 pub fn expect_array(c: &mut Ctx, v: Value) -> RV {
-    match check_array(c, v)? {
-        Some(a) => Ok(a),
-        None => type_err(c, format!("no implicit conversion of {} into Array", crate::builtins::kernel::class_name_for_err(c, v))),
-    }
+    if is_array(v) { return Ok(v); }
+    // v in a slot: #to_ary may collect, and the message reads v afterwards
+    c.park(1, |c, p| {
+        p.set(0, v);
+        match check_array(c, p.get(0))? {
+            Some(a) => Ok(a),
+            None => { let n = crate::builtins::kernel::class_name_for_err(c, p.get(0)); type_err(c, format!("no implicit conversion of {} into Array", n)) }
+        }
+    })
 }
 }
