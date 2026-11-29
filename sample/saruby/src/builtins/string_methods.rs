@@ -79,8 +79,50 @@ fn substr(c: &mut Ctx, v: Value, start: i64, len: i64) -> Option<Value> {
     Some(c.str_from_vec_enc(c.str_bytes(v)[bs..be].to_vec(), c.str_enc(v)))
 }
 
+/// str_aref for a moving build with an argument that may run Ruby (to_int, Range ends): the receiver and arguments
+/// are read from park slots after each conversion.
+#[cold]
+#[inline(never)]
+fn str_aref_parked(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
+    c.park(4, |c, p| {
+        p.set(0, slf); p.set(1, a[0]); if a.len() == 2 { p.set(2, a[1]); }
+        if a.len() == 2 {
+            if regexp::is_regexp(c, p.get(1)) {
+                let m = regexp::search(c, p.get(1), p.get(0), 0, true)?;
+                if m == NIL { return Ok(NIL); }
+                if p.get(2).is_sym() || is_string(p.get(2)) { return regexp::named_match_strict(c, m, p.get(2)); }
+                p.set(3, m);
+                let i = num_to_long(c, p.get(2))?;
+                return Ok(regexp::nth_match(c, p.get(3), i));
+            }
+            let st = num_to_long(c, p.get(1))?; let ln = num_to_long(c, p.get(2))?;
+            return Ok(substr(c, p.get(0), st, ln).unwrap_or(NIL));
+        }
+        if p.get(1).is_fixnum() {
+            let i = p.get(1).as_fix();
+            let n = c.str_char_len(p.get(0)) as i64;
+            let i = if i < 0 { i + n } else { i };
+            if i < 0 || i >= n { return Ok(NIL); }
+            return Ok(substr(c, p.get(0), i, 1).unwrap_or(NIL));
+        }
+        if is_range(p.get(1)) {
+            let n = c.str_char_len(p.get(0)) as i64;
+            return match crate::range::range_beg_len(c, p.get(1), n, 0)? { Some((st, ln)) => Ok(substr(c, p.get(0), st, ln).unwrap_or(NIL)), None => Ok(NIL) };
+        }
+        if is_string(p.get(1)) {
+            return Ok(if find_at_head(c.str_bytes(p.get(0)), c.str_bytes(p.get(1)), 0, c.str_enc(p.get(0))).is_some() { c.str_new_like(p.get(1), c.str_bytes(p.get(1)).to_vec()) } else { NIL });
+        }
+        if regexp::is_regexp(c, p.get(1)) {
+            let m = regexp::search(c, p.get(1), p.get(0), 0, true)?;
+            return Ok(if m == NIL { NIL } else { regexp::nth_match(c, m, 0) });
+        }
+        let i = num_to_long(c, p.get(1))?;
+        Ok(str_index1(c, p.get(0), i))
+    })
+}
 pub fn str_aref(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     check_argc(c, a, 1, 2)?;
+    if crate::gc::PRECISE && !(a.iter().all(|v| v.is_fixnum()) || (a.len() == 1 && is_string(a[0]))) { return str_aref_parked(c, slf, a); }
     if a.len() == 2 {
         if regexp::is_regexp(c, a[0]) {
             let m = regexp::search(c, a[0], slf, 0, true)?;
@@ -399,7 +441,11 @@ fn int_to_char_str(c: &mut Ctx, slf: Value, x: Value) -> RV {
 }
 cfa!(#[inline] s_ltlt, |c, a, b_| {
     let x = a.arg(0);
-    if is_string(x.v(c)) { str_append_str(c, a.recv().v(c), x.v(c))?; return Ok(a.recv().v(c)); }
+    if is_string(x.v(c)) {
+        // the chilled warning allocates: do it first so both operands are read after it (moving builds only)
+        if crate::gc::PRECISE && obj_flags(a.recv().v(c)) & FL_MODIFY_CHECK != 0 { check_frozen(c, a.recv().v(c))?; }
+        str_append_str(c, a.recv().v(c), x.v(c))?; return Ok(a.recv().v(c));
+    }
     if x.v(c).is_fixnum() || is_bignum(x.v(c)) { check_frozen(c, a.recv().v(c))?; let s2 = int_to_char_str(c, a.recv().v(c), x.v(c))?; str_append_str(c, a.recv().v(c), s2)?; return Ok(a.recv().v(c)); }
     let s2 = expect_str(c, x.v(c))?;
     str_append_str(c, a.recv().v(c), s2)?;
@@ -425,9 +471,13 @@ fn s_to_sym_enc(c: &mut Ctx, slf: Value) -> RV {
 #[cold]
 #[inline(never)]
 fn sym_enc_err(c: &mut Ctx, s: Value) -> RV {
-    let i = crate::builtins::kernel::inspect_str(c, s)?;
-    let m = format!("invalid symbol in encoding {} :{}", crate::builtins::encoding::enc_name(c.str_enc(s)), i);
-    err(c, c.vm().c_encoding_error.get(), m)
+    // s parked: inspect_str allocates (cold path)
+    c.park(1, |c, p| {
+        p.set(0, s);
+        let i = crate::builtins::kernel::inspect_str(c, p.get(0))?;
+        let m = format!("invalid symbol in encoding {} :{}", crate::builtins::encoding::enc_name(c.str_enc(p.get(0))), i);
+        err(c, c.vm().c_encoding_error.get(), m)
+    })
 }
 cfa!(s_to_i, |c, a, b_| { a.check_argc(c, 0, 1)?;
     need_ascii_compat(c, a.recv().v(c))?;
@@ -507,8 +557,8 @@ fn case_apply(b: &[u8], enc: u8, which: u8, o: (bool, bool, bool)) -> Vec<u8> {
     match which { b'u' => upcase(b, enc), b'd' => downcase(b, enc), b's' => swapcase(b, enc), _ => capitalize(b, enc) }
 }
 macro_rules! case_m { ($name:ident, $bang:ident, $w:expr) => {
-    cfn!($name, |c, slf, a, b_| { let o = case_opts(c, a, $w == b'd')?; let r = c.rstring(slf); let nv = case_apply(&r.b, r.enc(), $w, o); Ok(c.str_new_like(slf, nv)) });
-    cfn!($bang, |c, slf, a, b_| { let o = case_opts(c, a, $w == b'd')?; check_frozen(c, slf)?; let r = c.rstring(slf); let nv = case_apply(&r.b, r.enc(), $w, o); if nv[..] == r.b[..] { return Ok(NIL); } c.str_modify(slf)?.set_bytes(nv.into()); Ok(slf) });
+    cfa!($name, |c, a, b_| { let o = case_opts(c, &a.vals(c), $w == b'd')?; let r = c.rstring(a.recv().v(c)); let nv = case_apply(&r.b, r.enc(), $w, o); Ok(c.str_new_like(a.recv().v(c), nv)) });
+    cfa!($bang, |c, a, b_| { let o = case_opts(c, &a.vals(c), $w == b'd')?; check_frozen(c, a.recv().v(c))?; let r = c.rstring(a.recv().v(c)); let nv = case_apply(&r.b, r.enc(), $w, o); if nv[..] == r.b[..] { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(nv.into()); Ok(a.recv().v(c)) });
 }; }
 case_m!(s_upcase, s_upcase_b, b'u');
 case_m!(s_downcase, s_downcase_b, b'd');
@@ -1384,25 +1434,26 @@ cfa!(s_b, |c, a, b_| Ok(c.str_copy_enc(a.recv().v(c), ENC_BINARY)));
 cfa!(s_valid_encoding, |c, a, b_| Ok(Value::bool(crate::builtins::encoding::is_valid(c.str_enc(a.recv().v(c)), c.str_bytes(a.recv().v(c))))));
 cfa!(s_ascii_only, |c, a, b_| Ok(Value::bool(crate::builtins::encoding::ascii_compat(c.str_enc(a.recv().v(c))) && is_ascii(c.str_bytes(a.recv().v(c))))));
 /// unicode_normalize_common: the work is done by the stdlib's unicode_normalize/normalize.rb.
-fn unicode_normalize_common(c: &mut Ctx, slf: Value, a: &[Value], id: &[u8]) -> RV {
-    check_argc(c, a, 0, 1)?;
+fn unicode_normalize_common(c: &mut Ctx, a: crate::args::Args, id: &[u8]) -> RV {
+    a.check_argc(c, 0, 1)?;
     let f = c.str_new(b"unicode_normalize/normalize.rb");
     crate::builtins::kernel::require_feature(c, f, false)?;
     let m = const_get_at(c, c.vm().c_object.get(), intern(b"UnicodeNormalize")).unwrap_or(NIL);
-    let mut args = vec![slf]; args.extend_from_slice(a);
+    // the receiver and arguments read after the last GC point
+    let mut args = vec![a.recv().v(c)]; args.extend_from_slice(&a.vals(c));
     funcall(c, m, intern(id), &args, std::ptr::null())
 }
-cfa!(s_unicode_normalize, |c, a, b_| unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalize"));
-cfa!(s_unicode_normalize_b, |c, a, b_| { let r = unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalize")?; s_replace(c, a.recv().v(c), &[r], b_) });
-cfa!(s_unicode_normalized_p, |c, a, b_| unicode_normalize_common(c, a.recv().v(c), &a.vals(c), b"normalized?"));
+cfa!(s_unicode_normalize, |c, a, b_| unicode_normalize_common(c, a, b"normalize"));
+cfa!(s_unicode_normalize_b, |c, a, b_| { let r = unicode_normalize_common(c, a, b"normalize")?; s_replace(c, a.recv().v(c), &[r], b_) });
+cfa!(s_unicode_normalized_p, |c, a, b_| unicode_normalize_common(c, a, b"normalized?"));
 /// String#scrub with `rep` (nil: the default replacement); None if valid.
-pub fn scrub_bytes(c: &mut Ctx, s: Value, rep: Value) -> Result<Option<Vec<u8>>, Esc> { scrub_impl(c, s, &[rep], Blk::NONE) }
+pub fn scrub_bytes(c: &mut Ctx, s: Value, rep: Value) -> Result<Option<Vec<u8>>, Esc> { crate::args::rooted(c, s, |c, s| scrub_impl(c, s, &[rep], Blk::NONE)) }
 /// scrub core: None if the string is valid.
-fn scrub_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> Result<Option<Vec<u8>>, Esc> {
+fn scrub_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> Result<Option<Vec<u8>>, Esc> {
     use crate::builtins::encoding as en;
-    let enc = c.str_enc(slf);
+    let enc = c.str_enc(slf.v(c));
     check_argc(c, a, 0, 1)?;
-    if en::is_valid(enc, c.str_bytes(slf)) { return Ok(None); }
+    if en::is_valid(enc, c.str_bytes(slf.v(c))) { return Ok(None); }
     let rep = match a.first() { Some(&r) if r != NIL => { let r = expect_str(c, r)?; Some(r) } _ => None };
     if let Some(r) = rep {
         let re = c.str_enc(r);
@@ -1411,7 +1462,7 @@ fn scrub_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> Result<Option<V
     }
     // str_scrub: U+FFFD for UTF-8 / 16 / 32 only (not CESU-8)
     let default_rep = if en::is_unicode(enc) && en::kind(enc) != en::EK::Cesu8 { en::code_to_bytes(enc, 0xfffd).unwrap() } else { en::from_unicode(enc, '?' as u32).unwrap_or(vec![b'?']) };
-    let src = c.str_bytes(slf).to_vec();
+    let src = c.str_bytes(slf.v(c)).to_vec();
     let mut out = Vec::with_capacity(src.len());
     let mut i = 0;
     while i < src.len() {
@@ -1422,7 +1473,7 @@ fn scrub_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> Result<Option<V
             let bad = c.str_new_enc(&src[i..i + n], enc);
             let v = yield1(c, blk, bad)?;
             let s2 = expect_str(c, v)?;
-            str_mod_check(c, slf, src.len())?;
+            str_mod_check(c, slf.v(c), src.len())?;
             if !en::is_valid(c.str_enc(s2), c.str_bytes(s2)) { return arg_err(c, format!("replacement must be valid byte sequence '{}'", inspect_bytes(c.str_bytes(s2), c.str_enc(s2)))); }
             out.extend_from_slice(c.str_bytes(s2));
         } else { out.extend_from_slice(&default_rep); }
@@ -1430,8 +1481,8 @@ fn scrub_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> Result<Option<V
     }
     Ok(Some(out))
 }
-cfa!(s_scrub, |c, a, blk| { let v = scrub_impl(c, a.recv().v(c), &a.vals(c), blk)?; Ok(c.str_new_like(a.recv().v(c), v.unwrap_or_else(|| c.str_bytes(a.recv().v(c)).to_vec()))) });
-cfa!(s_scrub_b, |c, a, blk| { if let Some(v) = scrub_impl(c, a.recv().v(c), &a.vals(c), blk)? { c.str_modify(a.recv().v(c))?.set_bytes(v.into()); } Ok(a.recv().v(c)) });
+cfa!(s_scrub, |c, a, blk| { let v = scrub_impl(c, a.recv(), &a.vals(c), blk)?; Ok(c.str_new_like(a.recv().v(c), v.unwrap_or_else(|| c.str_bytes(a.recv().v(c)).to_vec()))) });
+cfa!(s_scrub_b, |c, a, blk| { if let Some(v) = scrub_impl(c, a.recv(), &a.vals(c), blk)? { c.str_modify(a.recv().v(c))?.set_bytes(v.into()); } Ok(a.recv().v(c)) });
 /// to_str-convertible other string for casecmp, or None.
 fn casecmp_other(c: &mut Ctx, slf: impl Rooted, o: Value) -> Result<Option<Value>, Esc> {
     let o = if is_string(o) { o } else if o.is_heap() && respond_to(c, o, s::to_str, true) { expect_str(c, o)? } else { return type_err(c, format!("no implicit conversion of {} into String", class_name_for_err(c, o))) };
@@ -1669,10 +1720,13 @@ fn graphemes_re(c: &mut Ctx, v: Value) -> Result<Vec<(usize, usize)>, Esc> {
 }
 cfa!(s_grapheme_clusters, |c, a, blk| {
     let gs = if c.str_enc(a.recv().v(c)) == ENC_UTF8 && crate::builtins::encoding::is_valid(ENC_UTF8, c.str_bytes(a.recv().v(c))) { graphemes_re(c, a.recv().v(c))? } else { graphemes(c, a.recv().v(c)) };
-    let arr = c.ary_new();
-    for (s0, e0) in gs { let p = c.str_sub(a.recv().v(c), s0..e0); c.ary_push(arr, p); }
-    if !blk.is_null() { for i in 0..c.ary_len(arr) { yield1(c, blk, c.ary_get(arr, i))?; } return Ok(a.recv().v(c)); }
-    Ok(arr)
+    // the result Array parked: it is read again after each yield
+    c.park(1, |c, pk| {
+        pk.set(0, c.ary_new());
+        for (s0, e0) in gs { let p = c.str_sub(a.recv().v(c), s0..e0); c.ary_push(pk.get(0), p); }
+        if !blk.is_null() { for i in 0..c.ary_len(pk.get(0)) { let e = c.ary_get(pk.get(0), i); yield1(c, blk, e)?; } return Ok(a.recv().v(c)); }
+        Ok(pk.get(0))
+    })
 });
 cfa!(s_each_grapheme, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_grapheme_cluster"), &[], NIL); }
@@ -2067,7 +2121,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
