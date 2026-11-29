@@ -120,7 +120,7 @@ pub fn sort_values(c: &mut Ctx, v: &mut Vec<Value>, cmp: &mut dyn FnMut(&mut Ctx
         let (mut i, mut j, mut k) = (lo, mid, t + lo);
         while i < mid && j < hi {
             let (x, y) = { let b = c.ary(p.get(0)); (b[i], b[j]) };
-            let le = cmp(c, x, y)? != std::cmp::Ordering::Greater;
+            let le = crate::gc::eval(c, |c| cmp(c, x, y))? != std::cmp::Ordering::Greater;
             let b = c.ary_mut(p.get(0));
             if le { b[k] = b[i]; i += 1; } else { b[k] = b[j]; j += 1; }
             k += 1;
@@ -453,7 +453,7 @@ fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Resu
         let r: Result<(), Esc> = (|| {
             while let Some(&x) = c.ary(p.get(0)).get(i) {
                 q.set(1, x);
-                let t = yield1(c, blk, x)?.truthy();
+                let t = crate::gc::eval(c, |c| yield1(c, blk, x))?.truthy();
                 if t == keep_truthy { c.ary_push(q.get(0), q.get(1)); } else { changed = true; }
                 i += 1;
             }
@@ -526,11 +526,11 @@ cfa!(a_delete, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.first_n(1).vals(c),
     while let Some(&e) = c.ary(p.get(0)).get(i1) {
         q.set(1, e);
         i1 += 1;
-        if rb_eq(c, e, p.get(1))? { q.set(0, q.get(1)); continue; }
+        if crate::gc::eval(c, |c| rb_eq(c, e, p.get(1)))? { q.set(0, q.get(1)); continue; }
         if i1 - 1 != i2 { c.ary_modify(p.get(0))?[i2] = q.get(1); }
         i2 += 1;
     }
-    if c.ary_len(p.get(0)) == i2 { return if blk.is_null() { Ok(NIL) } else { yield1(c, blk, p.get(1)) }; }
+    if c.ary_len(p.get(0)) == i2 { return if blk.is_null() { Ok(NIL) } else { crate::gc::eval(c, |c| yield1(c, blk, p.get(1))) }; }
     c.ary_modify(p.get(0))?.truncate(i2);
     Ok(q.get(0))
 })));
@@ -550,7 +550,7 @@ fn flatten_into(c: &mut Ctx, depth: i64, q: &crate::gc::Park<'_>) -> Result<bool
     for i in 0..n {
         let x = c.ary_get(c.ary_get(q.get(0), lvl), i);
         q.set(2, x);
-        let sub = if depth != 0 { if is_array(x) { Some(x) } else if crate::rt::conv_target(x) && !is_hash(x) && !is_string(x) { check_array(c, x)? } else { None } } else { None };
+        let sub = if depth != 0 { if is_array(x) { Some(x) } else if crate::rt::conv_target(x) && !is_hash(x) && !is_string(x) { crate::gc::eval(c, |c| check_array(c, x))? } else { None } } else { None };
         match sub {
             Some(arr) => {
                 if depth < 0 && c.ary(q.get(0)).contains(&arr) { return arg_err(c, "tried to flatten recursive array"); }
@@ -599,8 +599,8 @@ fn uniq_ary(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         let mut i = 0;
         while let Some(&x) = c.ary(p.get(0)).get(i) {
             q.set(2, x);
-            let k = if blk.is_null() { x } else { yield1(c, blk, x)? };
-            if hash_add_new(c, q.get(0), k, TRUE)? { c.ary_push(q.get(1), q.get(2)); }
+            let k = if blk.is_null() { x } else { crate::gc::eval(c, |c| yield1(c, blk, x))? };
+            if crate::gc::eval(c, |c| hash_add_new(c, q.get(0), k, TRUE))? { c.ary_push(q.get(1), q.get(2)); }
             i += 1;
         }
         Ok(q.get(1))
@@ -912,10 +912,10 @@ cfa!(a_difference, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p|
     let len = c.ary_len(p.get(0));
     let mut hashed = Vec::with_capacity(a.len());
     for j in 1..=a.len() {
-        let o = expect_array(c, p.get(j))?;
+        let o = crate::gc::eval(c, |c| expect_array(c, p.get(j)))?;
         p.set(j, o);
         let h = len > SMALL_ARRAY_LEN && c.ary_len(o) > SMALL_ARRAY_LEN;
-        if h { let s = ary_set_hash(c, p.get(j))?; p.set(j, s); }
+        if h { let s = crate::gc::eval(c, |c| ary_set_hash(c, p.get(j)))?; p.set(j, s); }
         hashed.push(h);
     }
     let out = c.ary_new();
@@ -926,7 +926,7 @@ cfa!(a_difference, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p|
         q.set(1, x);
         for (j, &h) in hashed.iter().enumerate() {
             let (o, x) = (p.get(j + 1), q.get(1));
-            let has = if h { hash_lookup(c, o, x)?.is_some() } else { includes_by_eql(c, o, x)? };
+            let has = crate::gc::eval(c, |c| if h { Ok(hash_lookup(c, o, x)?.is_some()) } else { includes_by_eql(c, o, x) })?;
             if has { continue 'el; }
         }
         c.ary_push(q.get(0), q.get(1));
@@ -996,18 +996,18 @@ cfa!(a_or, |c, a, blk| a_union(c, a.recv().v(c), &a.first_n(1).vals(c), blk));
 // Precise: p = self and the arguments, each replaced by its Array; q0 = the result.
 cfa!(a_union, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(1, |c, q| {
     let mut sum = c.ary_len(p.get(0));
-    for j in 1..=a.len() { let o = expect_array(c, p.get(j))?; p.set(j, o); sum += c.ary_len(o); }
+    for j in 1..=a.len() { let o = crate::gc::eval(c, |c| expect_array(c, p.get(j)))?; p.set(j, o); sum += c.ary_len(o); }
     if sum <= SMALL_ARRAY_LEN {
         let out = c.ary_new();
         q.set(0, out);
-        for j in 0..=a.len() { union_scan(c, q.get(0), p.get(j))?; }
+        for j in 0..=a.len() { crate::gc::eval(c, |c| union_scan(c, q.get(0), p.get(j)))?; }
         return Ok(q.get(0));
     }
     // no GC point between the copies and the allocation (ary_from_vec roots its Vec)
     let mut v = c.ary(p.get(0)).to_vec();
     for j in 1..=a.len() { v.extend_from_slice(c.ary(p.get(j))); }
     let all = c.ary_from_vec(v);
-    a_uniq(c, all, &[], Blk::NONE)
+    crate::gc::eval(c, |c| a_uniq(c, all, &[], Blk::NONE))
 })));
 // Precise: p = self and the arguments.  Two or more are converted into a hidden Array first
 // (rb_ary_concat_multi): a #to_ary result is referenced only by it while the next one runs.
@@ -1015,11 +1015,11 @@ cfa!(a_concat, |c, a, blk| {
     c.ary_modify(a.recv().v(c))?;
     c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| match a.len() {
         0 => Ok(p.get(0)),
-        1 => { let o = expect_array(c, p.get(1))?; c.ary_concat(p.get(0), o); Ok(p.get(0)) }
+        1 => { let o = crate::gc::eval(c, |c| expect_array(c, p.get(1)))?; c.ary_concat(p.get(0), o); Ok(p.get(0)) }
         n => c.park(1, |c, q| {
             let add = c.ary_new();
             q.set(0, add);
-            for j in 1..=n { let o = expect_array(c, p.get(j))?; c.ary_concat(q.get(0), o); }
+            for j in 1..=n { let o = crate::gc::eval(c, |c| expect_array(c, p.get(j)))?; c.ary_concat(q.get(0), o); }
             c.ary_concat(p.get(0), q.get(0));
             Ok(p.get(0))
         }),
@@ -1153,8 +1153,10 @@ impl<'a, 'p> Nmin<'a, 'p> {
     }
     fn cmp(&self, c: &mut Ctx, a: Value, b: Value) -> Result<i64, Esc> {
         let (by, blk) = (self.by, self.blk);
-        if !by && !blk.is_null() { return yield_cmp(c, blk, a, b); }
-        Ok(rb_cmp(c, a, b)? as i64)
+        crate::gc::eval(c, |c| {
+            if !by && !blk.is_null() { return yield_cmp(c, blk, a, b); }
+            Ok(rb_cmp(c, a, b)? as i64)
+        })
     }
     pub fn add(&self, c: &mut Ctx, v: Value, key: Value) -> Result<(), Esc> {
         let w = self.w();
@@ -1295,10 +1297,12 @@ cfa!(a_zip, |c, a, blk| {
         for j in 1..=m {
             let n = c.ary_len(p.get(0));
             // p[j] is read again after each call (#to_ary / #each may collect)
-            let arr = if is_array(p.get(j)) { p.get(j) }
-                else if let Some(arr) = check_array(c, p.get(j))? { arr }
-                else if let Some(arr) = crate::builtins::enum_native::take_items(c, p.get(j), n)? { arr }
-                else { let k = real_class_of(c, p.get(j)); let k = class_path(c, k); return type_err(c, format!("wrong argument type {} (must respond to :each)", k)); };
+            let arr = crate::gc::eval(c, |c| {
+                if is_array(p.get(j)) { Ok(p.get(j)) }
+                else if let Some(arr) = check_array(c, p.get(j))? { Ok(arr) }
+                else if let Some(arr) = crate::builtins::enum_native::take_items(c, p.get(j), n)? { Ok(arr) }
+                else { let k = real_class_of(c, p.get(j)); let k = class_path(c, k); type_err(c, format!("wrong argument type {} (must respond to :each)", k)) }
+            })?;
             p.set(j, arr);
         }
         let out = c.ary_new();
@@ -1306,7 +1310,7 @@ cfa!(a_zip, |c, a, blk| {
         for i in 0..c.ary_len(p.get(0)) {
             let row = c.ary_new_from(&[c.ary_get(p.get(0), i)]);
             for j in 1..=m { let o = p.get(j); c.ary_push(row, c.ary_get(o, i)); }
-            if blk.is_null() { c.ary_push(q.get(0), row); } else { yield1(c, blk, row)?; }
+            if blk.is_null() { c.ary_push(q.get(0), row); } else { crate::gc::eval(c, |c| yield1(c, blk, row))?; }
         }
         Ok(if blk.is_null() { q.get(0) } else { NIL })
     }))
@@ -1315,7 +1319,7 @@ cfa!(a_zip, |c, a, blk| {
 // shared copies), q1 = the result.  Rows are made one at a time by an index odometer, last list fastest.
 cfa!(a_product, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(2, |c, q| {
     let n = 1 + a.len();
-    for i in 1..n { let l = expect_array(c, p.get(i))?; p.set(i, l); }
+    for i in 1..n { let l = crate::gc::eval(c, |c| expect_array(c, p.get(i)))?; p.set(i, l); }
     let mut total: i64 = 1;
     for i in 0..n { total = match total.checked_mul(c.ary_len(p.get(i)) as i64) { Some(t) => t, None => return err(c, c.vm().c_range_error.get(), "too big to product length") }; }
     if blk.is_null() { alloc_check(c, total)?; }
@@ -1330,7 +1334,7 @@ cfa!(a_product, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.
     for _ in 0..total {
         let row: Vec<Value> = (0..n).map(|i| c.ary_get(c.ary_get(q.get(0), i), idx[i])).collect();
         let r = c.ary_from_vec(row);
-        if blk.is_null() { c.ary_push(q.get(1), r); } else { yield1(c, blk, r)?; }
+        if blk.is_null() { c.ary_push(q.get(1), r); } else { crate::gc::eval(c, |c| yield1(c, blk, r))?; }
         for i in (0..n).rev() {
             idx[i] += 1;
             if idx[i] < c.ary_len(c.ary_get(q.get(0), i)) { break; }
@@ -1450,7 +1454,7 @@ cfa!(a_transpose, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| c.park(
     if n == 0 { return Ok(c.ary_new()); }
     let rows = c.ary_new_capa(n);
     q.set(0, rows);
-    for i in 0..n { let x = c.ary_get(p.get(0), i); let r = expect_array(c, x)?; c.ary_push(q.get(0), r); }
+    for i in 0..n { let x = c.ary_get(p.get(0), i); let r = crate::gc::eval(c, |c| expect_array(c, x))?; c.ary_push(q.get(0), r); }
     let row = |c: &Ctx, i: usize| c.ary_get(q.get(0), i);
     let w = c.ary_len(row(c, 0));
     for i in 0..n { let l = c.ary_len(row(c, i)); if l != w { return err(c, c.vm().c_index_error.get(), format!("element size differs ({} should be {})", l, w)); } }
@@ -1773,7 +1777,7 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         let keys = c.ary_new_capa(c.ary_len(p.get(0)));
         p.set(1, keys);
         let mut i = 0;
-        while let Some(&x) = c.ary(p.get(0)).get(i) { let k = yield1(c, blk, x)?; c.ary_push(p.get(1), k); i += 1; }
+        while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| yield1(c, blk, x))?; c.ary_push(p.get(1), k); i += 1; }
         let mut idx: Vec<Value> = (0..c.ary_len(p.get(1)).min(c.ary_len(p.get(0)))).map(|i| Value::fix(i as i64)).collect();
         let src = c.ary_from_vec(c.ary(p.get(0)).to_vec());
         p.set(2, src);
