@@ -133,14 +133,16 @@ pub fn enter_base(c: &mut Ctx, _fp: Fp, n: u32) -> Result<(), Esc> {
 /// st[at..] = vals.
 #[inline(always)]
 pub fn put(st: Stk, at: usize, vals: &[Value]) {
-    // 0-3 arguments are the common case: straight stores (a loop here became a `call memcpy` on the block-call path)
+    // 0-3 arguments are the common case: straight stores (a loop here became a `call memcpy` on the block-call path).
+    // black_box between the loads keeps them 8-byte: one 16-byte load of two just-stored 8-byte values stalls on store forwarding.
     #[inline(always)] fn one(s: &Slot, v: Value) { crate::gc::live(v, "stack::put (staging values)"); s.set(v); }
+    use std::hint::black_box as bb;
     let d = &st[at..at + vals.len()];
-    match *vals {
-        [] => {}
-        [a] => one(&d[0], a),
-        [a, b] => { one(&d[0], a); one(&d[1], b); }
-        [a, b, c] => { one(&d[0], a); one(&d[1], b); one(&d[2], c); }
+    match vals.len() {
+        0 => {}
+        1 => one(&d[0], vals[0]),
+        2 => { let a = vals[0]; let v = bb(vals); one(&d[0], a); one(&d[1], v[1]); }
+        3 => { let a = vals[0]; let v = bb(vals); let b = v[1]; let v = bb(v); one(&d[0], a); one(&d[1], b); one(&d[2], v[2]); }
         _ => put_many(d, vals),
     }
 }
