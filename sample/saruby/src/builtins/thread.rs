@@ -268,7 +268,7 @@ fn run_pass(c: &mut Ctx) -> Result<bool, Esc> {
     })
 }
 /// Duration of a Ruby time interval (huge / NaN values mean "practically forever").
-fn secs(f: f64) -> Duration { Duration::from_secs_f64(if f.is_finite() { f.clamp(0.0, 1e9) } else { 1e9 }) }
+fn secs(f: f64) -> Duration { Duration::from_secs_f64(if f.is_finite() { f.clamp(0.0, 1e9) } else if f == f64::NEG_INFINITY { 0.0 } else { 1e9 }) }
 
 /// The one suspension point (koruby's korb_blop_wait): park the current green thread until `op`
 /// completes, its deadline passes (Err(ETIMEDOUT)) or the thread is interrupted (Err(ECANCELED)).

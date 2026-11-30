@@ -1004,7 +1004,7 @@ cfa!(io_read, |c, a, _b| {
                 while v.len() < n {
                     if io.coop && !fd_ready(io.fd, sys::POLLIN) { io.wouldblock = true; break; }
                     let k = v.len();
-                    v.resize(n, 0);
+                    v.resize(n.min(k + (1 << 24)), 0);   // a huge n is read in chunks, not allocated up front
                     match sys::read_fd(io.fd, &mut v[k..]) { Ok(0) => { v.truncate(k); break; } Ok(r) => v.truncate(k + r), Err(e) => { io.rerr = e; v.truncate(k); break; } }
                 }
                 return if io.wouldblock { (vec![], v) } else { (v, vec![]) };
@@ -1079,7 +1079,7 @@ cfa!(io_readpartial, |c, a, _b| {
 fn read_unbuffered(io: &mut RIo, n: usize) -> Option<Result<Vec<u8>, i64>> {
     if io.rpos < io.rbuf.len() || io.data || io.eof { return None; }
     if io.fd == 0 { out_flush(); }
-    let mut v = vec![0u8; n];
+    let mut v = vec![0u8; n.min(1 << 24)];
     Some(sys::read_fd(io.fd, &mut v).map(|k| { v.truncate(k); v }))
 }
 fn wait_fd(fd: i32, ev: i16, ms: i32) -> bool { let mut p = [sys::PollFd { fd, events: ev, revents: 0 }]; sys::poll(&mut p, ms) > 0 }
@@ -1729,6 +1729,7 @@ cfa!(io_set_cloexec, |c, a, _b| {
     Ok(a.arg(0).v(c))
 });
 cfa!(io_fcntl, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     let cmd = num_to_long(c, a.arg(0).v(c))? as i32; let arg = match a.get(1) { Some(v) if v.v(c).is_fixnum() => v.v(c).as_fix() as i32, _ => 0 };
     let io = get_io(c, a.recv().v(c))?;
     let r = sys::fcntl(io.fd, cmd, arg);

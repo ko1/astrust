@@ -599,8 +599,9 @@ impl BigInt {
     }
     pub fn not(&self) -> BigInt { self.neg().sub(&BigInt::from_i64(1)) }
     pub fn bit(&self, i: usize) -> u32 {
-        let n = self.mag.len().max(i / 32 + 1) + 1;
-        let t = self.twos(n);
+        // past the magnitude every bit is the sign (and no n-word buffer for a huge i)
+        if i / 32 >= self.mag.len() { return self.neg as u32; }
+        let t = self.twos(self.mag.len() + 1);
         (t[i / 32] >> (i % 32)) & 1
     }
     pub fn bit_length(&self) -> usize {

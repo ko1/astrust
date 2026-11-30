@@ -1639,9 +1639,11 @@ impl<'a> Compiler<'a> {
         let (mut v, mut kinds) = self.complex_args(&list);
         if zsuper {
             // forward the method's parameters (current values)
-            let mi = self.scopes.iter().rposition(|s| s.kind == SK::Method);
+            // a class body in between hides the method's variables (and its frame has no such environment)
+            let in_class = |from: usize, sc: &[Scope]| sc[from..].iter().any(|s| s.kind == SK::Class);
+            let mi = self.scopes.iter().rposition(|s| s.kind == SK::Method).filter(|&mi| !in_class(mi, &self.scopes));
             // eval "super" in a method's binding: its parameters are the binding's outer variables
-            let ev = if mi.is_none() { EVAL_ZSUPER.with(|z| z.borrow().clone()) } else { None };
+            let ev = if mi.is_none() && !in_class(0, &self.scopes) { EVAL_ZSUPER.with(|z| z.borrow().clone()) } else { None };
             if mi.is_some() || ev.is_some() {
                 let (zs, depth) = match mi {
                     Some(mi) => (self.scopes[mi].zsuper.clone(), self.scopes[mi + 1..].iter().filter(|s| !s.transparent).count() as u32),

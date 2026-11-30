@@ -334,14 +334,18 @@ fn cstring(c: &mut Ctx, v: Value) -> Result<CString, Esc> {
 fn fd_of(c: &mut Ctx, v: Value) -> Result<Option<i32>, Esc> {
     if v.is_fixnum() { return Ok(Some(v.as_fix() as i32)); }
     if v.is_sym() { return Ok(match crate::symbol::sym_str(v.as_sym()).as_str() { "in" => Some(0), "out" => Some(1), "err" => Some(2), _ => None }); }
-    if let Some(io) = c.data::<RIo>(v) {
-        if io.fd == 1 { out_flush(); }
-        let _ = funcall(c, v, intern(b"flush"), &[], std::ptr::null());
-        let Some(io) = c.data::<RIo>(v) else { return Ok(None) };
-        return Ok(Some(if io.wfd >= 0 && !io.readable { io.wfd } else { io.fd }));
-    }
-    if respond_to(c, v, intern(b"to_io"), true) { let io = funcall(c, v, intern(b"to_io"), &[], std::ptr::null())?; return fd_of(c, io); }
-    Ok(None)
+    // v parked: flush, respond_to? and to_io run Ruby code (a collection moves v)
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some(io) = c.data::<RIo>(p.get(0)) {
+            if io.fd == 1 { out_flush(); }
+            let _ = funcall(c, p.get(0), intern(b"flush"), &[], std::ptr::null());
+            let Some(io) = c.data::<RIo>(p.get(0)) else { return Ok(None) };
+            return Ok(Some(if io.wfd >= 0 && !io.readable { io.wfd } else { io.fd }));
+        }
+        if respond_to(c, p.get(0), intern(b"to_io"), true) { let io = funcall(c, p.get(0), intern(b"to_io"), &[], std::ptr::null())?; return fd_of(c, io); }
+        Ok(None)
+    })
 }
 /// Pairs of Hash `h`, each also pushed to `keep` (a Vec is not scanned by the collector).
 /// Push h's pairs to `keep` (callbacks may empty the Hash); the pair count.
