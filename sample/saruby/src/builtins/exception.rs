@@ -571,6 +571,14 @@ pub fn init_location(c: &mut Ctx) -> Value {
     let vmr = c.vm();
     let bt = define_class_under(c, vmr.c_thread.get(), "Backtrace", vmr.c_object.get());
     let k = define_class_under(c, bt, "Location", vmr.c_object.get());
+    // CRuby: rb_undef_alloc_func + undef new (a bare Location has no path)
+    class_set_alloc(c, k, AllocKind::None);
+    let sk = singleton_class(c, k);
+    crate::builtins::object::undef_method(c, sk, intern(b"new")).expect("Location.new");
+    // no allocator: dup / clone / Marshal.dump refuse as CRuby's T_DATA does
+    define_cfunc(c, k, "dup", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("allocator undefined for {}", n)) }, 0);
+    define_cfunc(c, k, "clone", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("allocator undefined for {}", n)) }, -1);
+    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("no _dump_data is defined for class {}", n)) }, 0);
     define_cfunc(c, k, "path", loc_path, 0);
     define_cfunc(c, k, "absolute_path", loc_abs_path, 0);
     define_cfunc(c, k, "lineno", loc_lineno, 0);
