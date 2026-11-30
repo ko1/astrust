@@ -463,8 +463,8 @@ fn p_s_new(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let r = curren
 fn p_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, mv) = move_kw(c, a)?;
     check_argc(c, pos, 1, 1)?;
-    port_send(c, s, pos[0], mv)?;
-    Ok(s)
+    // the receiver comes back from a slot: the payload copy collects
+    c.park(1, |c, q| { q.set(0, s); port_send(c, s, pos[0], mv)?; Ok(q.get(0)) })
 }
 fn p_receive(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { port_receive(c, s) }
 fn p_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { port_close(c, s) }
@@ -489,11 +489,13 @@ fn move_kw<'a>(c: &mut Ctx, a: &'a [Value]) -> Result<(&'a [Value], bool), Esc> 
 
 /// name / loc are read from the caller's park after hash_new (they may not survive it in a local).
 fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, q: &Park<'_>) -> Value {
+    // the Values the body takes are read from the park inside the builder (slot 3 holds the locals Hash until the
+    // Ractor replaces it)
     let l = c.hash_new();
-    let (name, loc) = (q.get(1), q.get(0));
-    let r = c.alloc_with(klass, move || Body::Data(Box::new(RRactor {
-        id, name, loc, thread: NIL, start: NIL, ports: vec![], next_port: 0, default_port: NIL, monitors: vec![],
-        done: false, aborted: false, value: NIL, successor: NIL, locals: l,
+    q.set(3, l);
+    let r = c.alloc_with(klass, || Body::Data(Box::new(RRactor {
+        id, name: q.get(1), loc: q.get(0), thread: NIL, start: NIL, ports: vec![], next_port: 0, default_port: NIL, monitors: vec![],
+        done: false, aborted: false, value: NIL, successor: NIL, locals: q.get(3),
     })));
     obj_set_flags(r, FL_SHAREABLE);
     q.set(3, r);
@@ -544,8 +546,10 @@ fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         for i in 0..npos { let x = c.ary_get(q.get(5), i); let y = payload(c, x, false)?; c.ary_push(q.get(4), y); }
         let st = c.ary_new_from(&[q.get(2), q.get(4)]);
         rr_mut(c, q.get(3)).start = st;
-        let blk = Block::cfunc(c, ractor_main, q.get(3));
+        // the Block is a Rust local (no root): its data is set on the Proc, from the slot, once the Proc exists
+        let blk = Block::cfunc(c, ractor_main, NIL);
         let tp = block_to_proc(c, &blk)?;
+        c.proc_data_mut(tp).blk.data.set(q.get(3));
         if LIVE.fetch_add(1, Relaxed) == 0 {
             // constant caches may hold values a non-main Ractor must not see (rt::srb_const_get)
             let m = c.vm();
@@ -572,27 +576,38 @@ fn isolate(c: &mut Ctx, p: Value) -> RV {
         }
         if y { return arg_err(c, "can not isolate a Proc because it uses 'yield'."); }
     }
+    // the Block is copied from the parked source after the allocation, so no Rust-held Block clone spans it
     let k = c.vm().c_proc.get();
-    let n = c.alloc_with(k, move || Body::Proc(Box::new(ProcData { blk, is_lambda, from_method: NIL })));
-    c.proc_data_mut(n).blk.proc_val.set(n);
-    obj_set_flags(n, FL_SHAREABLE);
-    Ok(n)
+    let dummy = Block::cfunc(c, ractor_main, NIL);
+    c.park(2, |c, q| {
+        q.set(0, p);
+        let n = c.alloc_with(k, move || Body::Proc(Box::new(ProcData { blk: dummy, is_lambda, from_method: NIL })));
+        q.set(1, n);
+        let b = c.proc_data(q.get(0)).blk.clone();
+        c.proc_data_mut(q.get(1)).blk = b;
+        c.proc_data_mut(q.get(1)).blk.proc_val.set(q.get(1));
+        obj_set_flags(q.get(1), FL_SHAREABLE);
+        Ok(q.get(1))
+    })
 }
 
 /// The body of a Ractor's main thread.
-fn ractor_main(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, r, _a| {
-    let st = std::mem::replace(&mut rr_mut(c, r).start, NIL);
-    let p = c.ary_get(st, 0);
-    let args = c.ary_get(st, 1);
-    let argv = c.ary(args).to_vec();
-    // the Ractor is parked while the block runs, and the result is read back after finishing (it runs hooks)
-    c.park(1, |c, q| {
-        q.set(0, r);
-        let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| check_deferred(c).map(|_| v));
+fn ractor_main(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV {
+    let rs = a.recv_slot();
+    // the Ractor is parked while the block runs, and the result is read back after finishing (it runs hooks);
+    // the park (not a local) holds it and the start array from the first GC point on
+    c.park(2, |c, q| {
+        q.set(0, rs.get());
+        let st = std::mem::replace(&mut rr_mut(c, q.get(0)).start, NIL);
+        q.set(1, st);
+        let p = c.ary_get(q.get(1), 0);
+        let argv = c.ary(c.ary_get(q.get(1), 1)).to_vec();
+        // the block's value is parked while check_deferred (interrupts, finalizers) runs; slot 1 held the start array
+        let res = call_proc(c, p, &argv, std::ptr::null()).and_then(|v| { q.set(1, v); check_deferred(c).map(|_| q.get(1)) });
         let failed = res.is_err();
         crate::vm::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
     })
-}) }
+}
 /// ractor_notify_exit: ports close, monitors hear :exited / :aborted.
 fn finish(c: &mut Ctx, r: Value, v: Value, aborted: bool) {
     let x = rr_mut(c, r);
@@ -618,9 +633,12 @@ fn r_receive(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let p = rr(c,
 fn r_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, mv) = move_kw(c, a)?;
     check_argc(c, pos, 1, 1)?;
-    let p = rr(c, s).default_port;
-    port_send(c, p, pos[0], mv)?;
-    Ok(s)
+    c.park(1, |c, q| {
+        q.set(0, s);
+        let p = rr(c, s).default_port;
+        port_send(c, p, pos[0], mv)?;
+        Ok(q.get(0))
+    })
 }
 fn r_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let p = rr(c, s).default_port; port_close(c, p) }
 fn r_default_port(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rr(c, s).default_port) }

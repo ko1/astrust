@@ -64,6 +64,11 @@ fn is_struct_class(c: &Ctx, k: Value) -> bool {
     let d = data_class(c);
     crate::builtins::inherits(c, k, c.vm().c_struct.get()) || (d != NIL && crate::builtins::inherits(c, k, d))
 }
+/// Is `k` Set or a subclass of it?
+fn is_set(c: &Ctx, k: Value) -> bool {
+    let s = const_get_at(c, c.vm().c_object.get(), intern(b"Set")).unwrap_or(NIL);
+    s != NIL && crate::builtins::inherits(c, k, s)
+}
 /// A Dir is T_DATA in CRuby (an Object with ivars here).
 fn is_dir(c: &Ctx, v: Value) -> bool { crate::builtins::inherits(c, real_class_of(c, v), c.vm().c_dir.get()) }
 /// The instance variables Marshal sees on v (the ones Ruby code can name; Exception's internal ones).
@@ -73,6 +78,22 @@ fn dump_ivars(c: &mut Ctx, v: Value) -> Vec<(Sym, Value)> {
     if !matches!(c.body_of(v), Body::Object(_)) {
         // generic ivars: also the ones C code sets (Time#_dump's nano_num, zone, ...), not saruby's "__" ones
         return ivar_list(c, v).into_iter().filter(|(n, _)| !sym_bytes(*n).starts_with(b"__")).collect();
+    }
+    if is_set(c, real_class_of(c, v)) {
+        // set.rb keeps `@hash` (elements => true, default false); here it is the hidden `__h` without a default
+        let h = ivar_get(c, v, intern(b"__h"));
+        if crate::heap::is_hash(h) {
+            let (v, d) = c.park_low(2, |c, p| {
+                p.set(0, v);
+                let d = c.hash_dup(ivar_get(c, p.get(0), intern(b"__h")));
+                p.set(1, d);
+                c.hash_mut(d).default = Value::bool(false);
+                (p.get(0), p.get(1))
+            });
+            let mut l = vec![(intern(b"@hash"), d)];
+            l.extend(user(ivar_list(c, v)));
+            return l;
+        }
     }
     if !is_exception(c, v) { let l = ivar_list(c, v); return user(l); }
     // exc_init sets mesg and bt; raising adds cause and bt_locations (the same Array as bt once dumped)
@@ -964,7 +985,17 @@ impl Loader<'_> {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
                     if !matches!(c.body_of(v), Body::Object(_)) || is_struct_class(c, k) || is_dir(c, v) { return arg_err(c, "dump format error"); }
                     self.entry0(c, v, idx);
-                    let v = c.park(1, |c, p| { p.set(0, v); self.r_ivar(c, p.slot(0), &mut false)?; Ok(p.get(0)) })?;
+                    let set = is_set(c, k);
+                    let v = c.park(1, |c, p| {
+                        p.set(0, v); self.r_ivar(c, p.slot(0), &mut false)?;
+                        if set {
+                            // `@hash` becomes the hidden `__h` (no default); a Set without one gets an empty hash
+                            let h = ivar_remove(c, p.get(0), intern(b"@hash")).filter(|&h| crate::heap::is_hash(h));
+                            let h = match h { Some(h) => { c.hash_mut(h).default = NIL; h } None => c.hash_new() };
+                            ivar_set_raw(c, p.get(0), intern(b"__h"), h);
+                        }
+                        Ok(p.get(0))
+                    })?;
                     self.leave(c, v, partial)?
                 }
             }
