@@ -16,7 +16,7 @@ bts = Dir[File.join(dir, '*.bt')].sort
 abort "no .bt files in #{dir}" if bts.empty?
 bts.each do |f|
   name = File.basename(f, '.bt')
-  frames = File.readlines(f).filter_map { |l| (m = l.match(/^#\d+\s+(\S+?)(?:<.*)? at (src\/\S+?):(\d+)/)) && [m[1].sub(/::\{closure.*\z/, ''), m[2]] }.select { _1[0].start_with?('saruby::') }
+  frames = File.readlines(f).filter_map { |l| (m = l.match(/^#\d+\s+(\S+?)(?:<.*)? at (src\/\S+?):(\d+)/)) && [m[1].sub(/::\{closure.*\z/, '').sub(/::\z/, ''), m[2]] }.select { _1[0].start_with?('saruby::') }
   owner = frames.find { |fn, _| fn !~ GENERIC }
   if owner then by_src[owner[1]][owner[0].sub(/\Asaruby::/, '')] << name else none << name end
 end

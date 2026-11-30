@@ -487,16 +487,20 @@ fn encode(c: &mut Ctx, t: Ty, v: Value) -> Result<[u8; 16], Esc> {
 /// rb_io_buffer_set_value at *off: validate, convert, validate again (the conversion can run Ruby
 /// code that frees or resizes the buffer), write.
 fn set_one(c: &mut Ctx, slf: Value, tv: Value, off: &mut usize, v: Value) -> Result<(), Esc> {
-    let t = ty_of(c, tv)?;
-    let n = t.size();
-    let (_, size) = for_writing(c, slf)?;
-    validate_type(c, size, *off, n)?;
-    let raw = encode(c, t, v)?;
-    let (a, size) = for_writing(c, slf)?;
-    validate_type(c, size, *off, n)?;
-    wr(c, a, size)?[*off..*off + n].copy_from_slice(&raw[..n]);
-    *off += n;
-    Ok(())
+    // the buffer and the value in slots: ty_of and encode may run Ruby code
+    c.park(2, |c, p| {
+        p.set(0, slf); p.set(1, v);
+        let t = ty_of(c, tv)?;
+        let n = t.size();
+        let (_, size) = for_writing(c, p.get(0))?;
+        validate_type(c, size, *off, n)?;
+        let raw = encode(c, t, p.get(1))?;
+        let (a, size) = for_writing(c, p.get(0))?;
+        validate_type(c, size, *off, n)?;
+        wr(c, a, size)?[*off..*off + n].copy_from_slice(&raw[..n]);
+        *off += n;
+        Ok(())
+    })
 }
 
 // ---- class methods --------------------------------------------------------------------------
@@ -722,10 +726,14 @@ fn b_readonly_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c
 fn b_locked(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
     if buf(c, slf).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Buffer already locked!"); }
     buf_mut(c, slf).flags |= LOCKED;
-    let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, slf) };
-    // 4.0.10: rb_ensure, unlocked after a raise / break / throw too
-    buf_mut(c, slf).flags &= !LOCKED;
-    r
+    // the buffer in a slot: the block runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, slf);
+        let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, p.get(0)) };
+        // 4.0.10: rb_ensure, unlocked after a raise / break / throw too
+        buf_mut(c, p.get(0)).flags &= !LOCKED;
+        r
+    })
 }
 /// rb_io_buffer_free.
 fn free_checked(c: &mut Ctx, v: Value) -> Result<(), Esc> {
@@ -755,13 +763,17 @@ fn b_slice(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
 fn b_transfer(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     if buf(c, slf).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Cannot transfer ownership of locked buffer!"); }
     let k = real_class_of(c, slf);
-    let inst = new_instance(c, k)?;
-    // io_buffer_zero: the flags stay behind
-    let b = buf_mut(c, slf);
-    let moved = RBuf { mem: std::mem::replace(&mut b.mem, Mem::None), base: b.base, size: b.size, flags: b.flags, source: b.source };
-    b.base = 0; b.size = 0; b.source = NIL;
-    *buf_mut(c, inst) = moved;
-    Ok(inst)
+    // the receiver and the new instance in slots: the allocation moves objects
+    c.park(2, |c, p| {
+        p.set(0, slf);
+        p.set(1, new_instance(c, k)?);
+        // io_buffer_zero: the flags stay behind
+        let b = buf_mut(c, p.get(0));
+        let moved = RBuf { mem: std::mem::replace(&mut b.mem, Mem::None), base: b.base, size: b.size, flags: b.flags, source: b.source };
+        b.base = 0; b.size = 0; b.source = NIL;
+        *buf_mut(c, p.get(1)) = moved;
+        Ok(p.get(1))
+    })
 }
 fn sys_fail<T>(c: &mut Ctx, e: i64, what: &str) -> Result<T, Esc> { Err(crate::builtins::exception::raise_errno_plain(c, e, what)) }
 /// rb_io_buffer_resize.
@@ -946,23 +958,31 @@ fn with_lock(c: &mut Ctx, slf: Value, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
 }
 fn b_set_value(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     for_writing(c, slf)?;
-    let mut off = extract(c, a[1], "Offset")?;
-    with_lock(c, slf, |c| { set_one(c, slf, a[0], &mut off, a[2])?; Ok(u64_value(c, off as u64)) })
+    // 0 the buffer, 1 the type, 2 the value: the conversions run Ruby code
+    c.park(3, |c, p| {
+        p.set(0, slf); p.set(1, a[0]); p.set(2, a[2]);
+        let mut off = extract(c, a[1], "Offset")?;
+        with_lock(c, p.get(0), |c| { set_one(c, p.get(0), p.get(1), &mut off, p.get(2))?; Ok(u64_value(c, off as u64)) })
+    })
 }
 fn b_set_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     for_writing(c, slf)?;
     if !is_array(a[0]) { return arg_err(c, "Argument buffer_types should be an array!"); }
-    let mut off = extract(c, a[1], "Offset")?;
-    if !is_array(a[2]) { return arg_err(c, "Argument values should be an array!"); }
-    if c.ary_len(a[0]) != c.ary_len(a[2]) { return arg_err(c, "Argument buffer_types and values should have the same length!"); }
-    with_lock(c, slf, |c| {
-        let mut i = 0;
-        while i < c.ary_len(a[0]) {
-            let (tv, v) = (c.ary_get(a[0], i), c.ary_get(a[2], i));
-            set_one(c, slf, tv, &mut off, v)?;
-            i += 1;
-        }
-        Ok(u64_value(c, off as u64))
+    // 0 the buffer, 1 the types, 2 the values: the conversions run Ruby code
+    c.park(3, |c, p| {
+        p.set(0, slf); p.set(1, a[0]); p.set(2, a[2]);
+        let mut off = extract(c, a[1], "Offset")?;
+        if !is_array(p.get(2)) { return arg_err(c, "Argument values should be an array!"); }
+        if c.ary_len(p.get(1)) != c.ary_len(p.get(2)) { return arg_err(c, "Argument buffer_types and values should have the same length!"); }
+        with_lock(c, p.get(0), |c| {
+            let mut i = 0;
+            while i < c.ary_len(p.get(1)) {
+                let (tv, v) = (c.ary_get(p.get(1), i), c.ary_get(p.get(2), i));
+                set_one(c, p.get(0), tv, &mut off, v)?;
+                i += 1;
+            }
+            Ok(u64_value(c, off as u64))
+        })
     })
 }
 
@@ -1097,11 +1117,15 @@ enum Dir { Read, Write }
 fn transfer_io(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, from: Option<i64>, len: usize, off: usize) -> RV {
     let was = buf(c, slf).flags & LOCKED != 0;
     if !was { buf_mut(c, slf).flags |= LOCKED; }
-    let r = transfer_loop(c, slf, fd, dir, from, len, off);
-    if !was { buf_mut(c, slf).flags &= !LOCKED; }
-    r
+    // the buffer in a slot: the loop waits (other threads run) and allocates
+    crate::args::rooted(c, slf, |c, sl| {
+        let r = transfer_loop(c, sl.get(), fd, dir, from, len, off);
+        if !was { buf_mut(c, sl.get()).flags &= !LOCKED; }
+        r
+    })
 }
-fn transfer_loop(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, mut from: Option<i64>, len: usize, off: usize) -> RV {
+fn transfer_loop(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, from: Option<i64>, len: usize, off: usize) -> RV { crate::args::rooted(c, slf, |c, sl| transfer_loop_in(c, sl, fd, dir, from, len, off)) }
+fn transfer_loop_in(c: &mut Ctx, sl: &crate::slots::Slot, fd: i32, dir: Dir, mut from: Option<i64>, len: usize, off: usize) -> RV {
     let mut total = 0usize;
     let blocking = sys::fcntl(fd, sys::F_GETFL, 0) & sys::O_NONBLOCK == 0;
     loop {
@@ -1115,13 +1139,13 @@ fn transfer_loop(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, mut from: Option<i6
         let start = off + total;
         let n = match dir {
             Dir::Read => {
-                let (at, size) = for_writing(c, slf)?;
+                let (at, size) = for_writing(c, sl.get())?;
                 if start > size { return arg_err(c, "Specified offset+length is bigger than the buffer size!"); }
                 let b = &mut wr(c, at, size)?[start..];
                 match from { Some(p) => sys::pread(fd, b, p), None => sys::read(fd, b) }
             }
             Dir::Write => {
-                let (at, size) = for_reading(c, slf)?;
+                let (at, size) = for_reading(c, sl.get())?;
                 if start > size { return arg_err(c, "Specified offset+length is bigger than the buffer size!"); }
                 let b = &rd(c, at, size)[start..];
                 let b = &b[..b.len().min(cap)];
@@ -1143,13 +1167,18 @@ fn transfer_loop(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, mut from: Option<i6
 fn io_op(c: &mut Ctx, slf: Value, a: &[Value], dir: Dir, positional: bool) -> RV {
     let (min, max) = if positional { (2, 4) } else { (1, 3) };
     check_argc(c, a, min, max)?;
-    let from = if positional { Some(num2long(c, a[1])?) } else { None };
-    let (len, off) = length_offset(c, slf, &a[min..])?;
-    let io = to_io(c, a[0])?;
-    validate_range(c, slf, off, len)?;
-    let fd = descriptor(c, io, matches!(dir, Dir::Write))?;
-    match dir { Dir::Read => { for_writing(c, slf)?; } Dir::Write => { for_reading(c, slf)?; } }
-    transfer_io(c, slf, fd, dir, from, len, off)
+    // the conversions run Ruby code: the Buffer and the IO argument are read again from park slots
+    c.park(2, |c, p| {
+        p.set(0, slf); p.set(1, a[0]);
+        let from = if positional { Some(num2long(c, a[1])?) } else { None };
+        let (len, off) = length_offset(c, p.get(0), &a[min..])?;
+        let io = to_io(c, p.get(1))?;
+        p.set(1, io);
+        validate_range(c, p.get(0), off, len)?;
+        let fd = descriptor(c, p.get(1), matches!(dir, Dir::Write))?;
+        match dir { Dir::Read => { for_writing(c, p.get(0))?; } Dir::Write => { for_reading(c, p.get(0))?; } }
+        transfer_io(c, p.get(0), fd, dir, from, len, off)
+    })
 }
 fn b_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, false) }
 fn b_pread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, true) }

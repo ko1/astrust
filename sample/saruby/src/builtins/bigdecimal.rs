@@ -1372,10 +1372,14 @@ fn rational_to_real(c: &mut Ctx, v: Value, digs: Option<usize>, raise: bool, env
         return arg_err(c, "can't omit precision for a Rational.");
     };
     let (num, den) = crate::builtins::rational::rat_parts(c, v);
-    let nr = int_to_real(c, num, env)?;
-    let nv = wrap(c, nr.clone());
-    let r = div2(c, Bdv { v: nv, r: nr }, den, digs, env)?;
-    Ok(Some(r))
+    // the denominator in a slot: the numerator's object is allocated first
+    c.park(1, |c, p| {
+        p.set(0, den);
+        let nr = int_to_real(c, num, env)?;
+        let nv = wrap(c, nr.clone());
+        let r = div2(c, Bdv { v: nv, r: nr }, p.get(0), digs, env)?;
+        Ok(Some(r))
+    })
 }
 
 /// GetBDValueWithPrecInternal: None when `v` is not convertible (and !must).

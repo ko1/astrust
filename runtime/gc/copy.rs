@@ -199,17 +199,20 @@ impl<L: GcLang, const CHECK: bool> Copy<L, CHECK> {
 }
 
 // The pass before anything moves: pages designated by ambiguous words become non-moving.
+#[cfg(not(feature = "no_stack_scan"))]
 struct Pinner<'a, L: GcLang, const CHECK: bool> {
     b: &'a mut Copy<L, CHECK>,
     from: u8,
     roots: Option<Vec<usize>>,     // the words kept as roots (those of visit_roots)
 }
 
+#[cfg(not(feature = "no_stack_scan"))]
 impl<L: GcLang, const CHECK: bool> EdgeVisitor<L> for Pinner<'_, L, CHECK> {
     #[inline(always)]
     fn visit(&mut self, _: &mut L::Ref) {}
 }
 
+#[cfg(not(feature = "no_stack_scan"))]
 impl<L: GcLang, const CHECK: bool> RootVisitor<L> for Pinner<'_, L, CHECK> {
     fn visit_ambiguous(&mut self, words: &[usize]) {
         for &w in words {
@@ -323,6 +326,9 @@ impl<L: GcLang, const CHECK: bool> EdgeVisitor<L> for Forwarder<'_, L, CHECK> {
 }
 
 impl<L: GcLang, const CHECK: bool> RootVisitor<L> for Forwarder<'_, L, CHECK> {
+    #[cfg(feature = "no_stack_scan")]
+    fn visit_ambiguous(&mut self, _: &[usize]) { die("an ambiguous word under no_stack_scan"); }
+    #[cfg(not(feature = "no_stack_scan"))]
     fn visit_ambiguous(&mut self, words: &[usize]) {
         // those of visit_roots were recorded by the pin pass (this call scans other frames of the running stack)
         if self.in_roots { return; }
@@ -396,7 +402,9 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
         let from_state = self.cur;
         self.cur = 3 - self.cur;
 
+        #[cfg_attr(feature = "no_stack_scan", allow(unused_mut))]
         let mut roots = vec![];
+        #[cfg(not(feature = "no_stack_scan"))]
         if L::AMBIGUOUS_ROOTS {
             let mut pin = Pinner { b: self, from: from_state, roots: Some(vec![]) };
             lang.visit_roots(&mut pin);

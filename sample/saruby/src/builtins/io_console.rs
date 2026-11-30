@@ -204,7 +204,10 @@ fn mode_get(c: &mut Ctx, v: Value) -> Result<Term, Esc> {
     if is_string(s) && c.str_bytes(s).len() == TLEN { t.copy_from_slice(c.str_bytes(s)); }
     Ok(t)
 }
-fn mode_put(c: &mut Ctx, v: Value, t: &Term) { let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, v, term_sym(), s); }
+fn mode_put(c: &mut Ctx, v: Value, t: &Term) {
+    // the object in a slot: the String is allocated first
+    let _ = c.park(1, |c, p| { p.set(0, v); let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, p.get(0), term_sym(), s); Ok(()) });
+}
 fn mode_new(c: &mut Ctx, k: Value, t: &Term) -> RV { let v = crate::builtins::object::alloc_instance(c, k)?; mode_put(c, v, t); Ok(v) }
 cfa!(mode_init_copy, |c, a, _b| { mode_get(c, a.recv().v(c))?; let t = mode_get(c, a.arg(0).v(c))?; mode_put(c, a.recv().v(c), &t); Ok(a.recv().v(c)) });
 cfa!(mode_echo, |c, _a, _b| { let t = mode_get(c, _a.recv().v(c))?; Ok(Value::bool(echo_p(&t))) });
@@ -307,7 +310,10 @@ cfa!(m_beep, |c, _a, _b| {
 
 // ---- VT escape sequences --------------------------------------------------------------------
 
-fn write_str(c: &mut Ctx, io: Value, s: &str) -> Result<(), Esc> { let v = c.str_new(s.as_bytes()); funcall(c, io, intern(b"write"), &[v], Blk::NONE)?; Ok(()) }
+fn write_str(c: &mut Ctx, io: Value, s: &str) -> Result<(), Esc> {
+    // the IO in a slot: the String is allocated before it is used
+    c.park(1, |c, p| { p.set(0, io); let v = c.str_new(s.as_bytes()); funcall(c, p.get(0), intern(b"write"), &[v], Blk::NONE)?; Ok(()) })
+}
 cfa!(m_goto, |c, a, _b| {
     let (y, x) = (num2uint(c, a.arg(0).v(c))?, num2uint(c, a.arg(1).v(c))?);
     write_str(c, a.recv().v(c), &format!("{}{};{}H", CSI, y.wrapping_add(1) as i32, x.wrapping_add(1) as i32))?;
@@ -318,8 +324,8 @@ fn console_move(c: &mut Ctx, io: Value, y: i32, x: i32) -> RV {
         let mut s = String::new();
         if y != 0 { s += &format!("{}{}{}", CSI, y.unsigned_abs() as i32, if y < 0 { 'A' } else { 'B' }); }
         if x != 0 { s += &format!("{}{}{}", CSI, x.unsigned_abs() as i32, if x < 0 { 'D' } else { 'C' }); }
-        write_str(c, io, &s)?;
-        funcall(c, io, intern(b"flush"), &[], Blk::NONE)?;
+        // the IO in a slot: write runs Ruby code
+        return c.park(1, |c, p| { p.set(0, io); write_str(c, io, &s)?; funcall(c, p.get(0), intern(b"flush"), &[], Blk::NONE)?; Ok(p.get(0)) });
     }
     Ok(io)
 }
@@ -344,8 +350,12 @@ fn mode_in_range(c: &mut Ctx, v: Value, high: i64, name: &str) -> Result<i64, Es
 cfa!(m_erase_line, |c, a, _b| { let m = mode_in_range(c, a.arg(0).v(c), 2, "line erase")?; write_str(c, a.recv().v(c), &format!("{}{}K", CSI, m))?; Ok(a.recv().v(c)) });
 cfa!(m_erase_screen, |c, a, _b| { let m = mode_in_range(c, a.arg(0).v(c), 3, "screen erase")?; write_str(c, a.recv().v(c), &format!("{}{}J", CSI, m))?; Ok(a.recv().v(c)) });
 fn console_scroll(c: &mut Ctx, io: Value, line: i32) -> RV {
-    if line != 0 { write_str(c, io, &format!("{}{}{}", CSI, line.unsigned_abs() as i32, if line < 0 { 'T' } else { 'S' }))?; }
-    Ok(io)
+    // the IO in a slot: write runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, io);
+        if line != 0 { write_str(c, io, &format!("{}{}{}", CSI, line.unsigned_abs() as i32, if line < 0 { 'T' } else { 'S' }))?; }
+        Ok(p.get(0))
+    })
 }
 cfa!(m_scroll_forward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n) });
 cfa!(m_scroll_backward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n.wrapping_neg()) });

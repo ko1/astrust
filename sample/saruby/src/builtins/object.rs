@@ -1038,11 +1038,16 @@ cfa!(m_included_modules, |c, _a, _b| {
 fn m_class_eval(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     if b.is_null() {
         if a.is_empty() || a.len() > 3 { return argc_err(c, a.len(), 1, 3); }
-        let src = expect_str(c, a[0])?;
-        let (file, line) = crate::builtins::binding::eval_file_line(c, a.get(1).copied(), a.get(2).copied())?;
-        let bytes = c.str_bytes(src).to_vec();
-        let enc = c.str_enc(src);
-        return crate::builtins::binding::eval_in_class(c, slf, &bytes, enc, file, line);
+        // 0 the module, 1 / 2 the file and line arguments, 3 the source: to_str and the file name conversion run Ruby code
+        return c.park(4, |c, p| {
+            p.set(0, slf); if let Some(&x) = a.get(1) { p.set(1, x); } if let Some(&x) = a.get(2) { p.set(2, x); }
+            let src = expect_str(c, a[0])?;
+            p.set(3, src);
+            let (file, line) = crate::builtins::binding::eval_file_line(c, a.get(1).map(|_| p.get(1)), a.get(2).map(|_| p.get(2)))?;
+            let bytes = c.str_bytes(p.get(3)).to_vec();
+            let enc = c.str_enc(p.get(3));
+            crate::builtins::binding::eval_in_class(c, p.get(0), &bytes, enc, file, line)
+        });
     }
     if !a.is_empty() { return argc_err(c, a.len(), 0, 0); }
     yield_with_self(c, b, &[slf], slf, slf)

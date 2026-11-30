@@ -80,6 +80,7 @@ impl NativeStack {
     }
 
     /// The words of a switched-out stack from its saved sp to its top (a GC root).
+    #[cfg(not(feature = "no_stack_scan"))]
     pub fn words(&self, sp: usize) -> &[usize] { stack_words(sp, self.bottom(), self.top()) }
 }
 
@@ -100,10 +101,12 @@ impl Drop for NativeStack {
 }
 
 /// The words of the main thread's stack from `sp` up to `top` while it is switched out.
+#[cfg(not(feature = "no_stack_scan"))]
 pub fn main_stack_words(sp: usize, top: usize, size: usize) -> &'static [usize] { stack_words(sp, top.saturating_sub(size), top) }
 
 // [sp, top) clamped into a stack [bottom, top) that stays mapped: a native stack while its
 // NativeStack lives (the borrow), the main thread's for the whole process
+#[cfg(not(feature = "no_stack_scan"))]
 fn stack_words<'a>(sp: usize, bottom: usize, top: usize) -> &'a [usize] {
     // SAFETY: the range is clamped into a mapped stack (callers pass its bounds)
     unsafe { crate::astrust_gc::stack::words(sp.clamp(bottom, top), top) }

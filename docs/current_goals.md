@@ -8,6 +8,7 @@
 
 - 目標は **正確な根による、完全に移動する GC**。機械スタックを走査して pin する構成（mostly-copying）は目標ではない。user 2026-11-28:「mostly copying はダメだよ。勝手に目標歪ませて達成したと言わないでください。一日くらいたってるので進捗が大変悪いですね。改善を検討して」。
 - **見出しの数字は 1 つ**: `GC=copy`・`FEATURES="gc_check precise"`・`SARUBY_GC_PRECISE_ALL=1`（機械スタックの走査なし）・stress + PURGE で通る t/hand の本数（番地空間の制限は掛けない）。2026-11-28 の master d9691e9 で **154 / 2262**。報告は毎回この数字から始める。marksweep での本数や、走査つきの構成が通ることは、代理であって進みではない（そう明記して出す）。
+- **最終形の build**: `make GC=copy FEATURES="gc_check precise no_stack_scan"`（`GC=copy_gen` も可）。機械スタックの走査・pin の pass・zone の走査をコンパイルから外した build で、`SARUBY_GC_PRECISE_ALL` は無意味（常に正確）。見出しの数字をこの build で取る切り替えは lead が決める（見出しの定義は上のまま）。
 - **本線は phase 1c のみ**: 組み込み関数・helper・rt.rs / vm.rs の呼び出し規約を slots にする（koruby の規約が基準。`docs/gc_moving_1c.md`）。user「呼び出し規約は koruby みたいなのじゃダメ？」「遅くなるのはある程度はしょうがないと思っています」。どの build でも 1 つの規律にし、変換が進んだら copy から機械スタックの走査と pin を外す。
 - 進め方: 規約と手順書（kit）ができたら、ファイル単位で agent を並列に出す（機械的な部分は安いモデル）。単位ごとの確認は「ビルド + 見出しの数字の全件実行 + 既定の build の t/hand」。9 構成・AOT 比較などの一式はまとめて 1 日 2〜3 回。sp4 の計測はまとまりごとに標準の 21 ベンチ。
 - **止めるもの**（user 2026-11-28「お任せします」を受けた lead の判断。本線が軌道に乗るまで）: 世代別の barrier の次の単位（B3 以降）、ノードを揃える残りの改名、カバレッジのテスト、個別の箇所を marksweep の全件実行で潰す流れ（phase 1f）。

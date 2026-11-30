@@ -289,16 +289,24 @@ fn decorate_message(c: &mut Ctx, e: Value, emesg: Value, highlight: bool) -> Vec
 }
 pub fn exc_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
     let highlight = highlight_kw(c, kw_arg(c, a))?.truthy();
-    let m = funcall(c, slf, s::message, &[], std::ptr::null())?;
-    let m = check_str(c, m)?;
-    let o = decorate_message(c, slf, m, highlight);
-    Ok(c.str_new(&o))
+    // `message` runs Ruby code: slf is read again from its park slot afterwards
+    c.park(1, |c, pk| {
+        pk.set(0, slf);
+        let m = funcall(c, pk.get(0), s::message, &[], std::ptr::null())?;
+        let m = check_str(c, m)?;
+        let o = decorate_message(c, pk.get(0), m, highlight);
+        Ok(c.str_new(&o))
+    })
 }
 fn syntax_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
-    let m = match a.first() { Some(&m) => m, None => c.str_new(b"compile error") };
-    ivar_set_raw(c, slf, s::mesg, m);
-    Ok(NIL)
+    // the default message is allocated: slf is read again from its park slot
+    c.park(1, |c, p| {
+        p.set(0, slf);
+        let m = match a.first() { Some(&m) => m, None => c.str_new(b"compile error") };
+        ivar_set_raw(c, p.get(0), s::mesg, m);
+        Ok(NIL)
+    })
 }
 /// syntax_suggest's SyntaxError#detailed_message(highlight: true, syntax_suggest: true, **kwargs), in a module
 /// prepended to SyntaxError at boot as the default gem's core_ext; the search itself is loaded on the first use.
@@ -579,13 +587,17 @@ fn exc_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let o = a[0];
     if slf == o { return Ok(TRUE); }
     if real_class_of(c, slf) != real_class_of(c, o) { return Ok(FALSE); }
-    let m1 = funcall(c, slf, s::message, &[], std::ptr::null())?;
-    let m2 = funcall(c, o, s::message, &[], std::ptr::null())?;
-    let e = funcall(c, m1, s::eq, &[m2], std::ptr::null())?;
-    if !e.truthy() { return Ok(FALSE); }
-    let b1 = exc_bt(c, slf); let b2 = exc_bt(c, o);
-    let e2 = funcall(c, b1, s::eq, &[b2], std::ptr::null())?;
-    Ok(Value::bool(e2.truthy()))
+    // each step runs Ruby code: 0 self, 1 other, 2 / 3 the pair being compared
+    c.park(4, |c, p| {
+        p.set(0, slf); p.set(1, o);
+        p.set(2, funcall(c, p.get(0), s::message, &[], std::ptr::null())?);
+        p.set(3, funcall(c, p.get(1), s::message, &[], std::ptr::null())?);
+        let e = funcall(c, p.get(2), s::eq, &[p.get(3)], std::ptr::null())?;
+        if !e.truthy() { return Ok(FALSE); }
+        p.set(2, exc_bt(c, p.get(0))); p.set(3, exc_bt(c, p.get(1)));
+        let e2 = funcall(c, p.get(2), s::eq, &[p.get(3)], std::ptr::null())?;
+        Ok(Value::bool(e2.truthy()))
+    })
 }
 
 /// error_pos (eval_error.c): the caller's position and the running method.

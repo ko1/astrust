@@ -410,21 +410,25 @@ fn do_checksum(c: &mut Ctx, a: &[Value], f: fn(u32, &[u8]) -> u32, init: u32) ->
     check_argc(c, a, 0, 2)?;
     let str = a.first().copied().unwrap_or(NIL);
     let vsum = a.get(1).copied().unwrap_or(NIL);
-    let mut sum: u32 = if vsum != NIL { to_ulong(c, vsum)? as u32 } else if str == NIL { 0 } else { init };
-    if str == NIL {
-        sum = init;   // crc32/adler32 with a NULL buffer return their initial value
-    } else if is_kind_of(c, str, c.vm().c_io.get()) {
-        loop {
-            let b = funcall(c, str, intern(b"read"), &[Value::fix(8192)], std::ptr::null())?;
-            if b == NIL { break; }
-            let b = expect_str(c, b)?;
-            sum = f(sum, c.str_bytes(b));
+    // the data argument in a slot: to_ulong, IO#read and uint allocate / run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, str);
+        let mut sum: u32 = if vsum != NIL { to_ulong(c, vsum)? as u32 } else if str == NIL { 0 } else { init };
+        if str == NIL {
+            sum = init;   // crc32/adler32 with a NULL buffer return their initial value
+        } else if is_kind_of(c, p.get(0), c.vm().c_io.get()) {
+            loop {
+                let b = funcall(c, p.get(0), intern(b"read"), &[Value::fix(8192)], std::ptr::null())?;
+                if b == NIL { break; }
+                let b = expect_str(c, b)?;
+                sum = f(sum, c.str_bytes(b));
+            }
+        } else {
+            let s = expect_str(c, p.get(0))?;
+            sum = f(sum, c.str_bytes(s));
         }
-    } else {
-        let s = expect_str(c, str)?;
-        sum = f(sum, c.str_bytes(s));
-    }
-    Ok(uint(c, sum as u64))
+        Ok(uint(c, sum as u64))
+    })
 }
 cfa!(z_adler32, |c, a, _b| { do_checksum(c, &a.vals(c), adler32, 1) });
 cfa!(z_crc32, |c, a, _b| { do_checksum(c, &a.vals(c), crc32, 0) });
@@ -1151,19 +1155,23 @@ cfa!(gzf_path, |c, _a, _b| { Ok(c.data::<RGz>(_a.recv().v(c)).map(|r| r.path).un
 
 /// io.path when io responds to it (IOError ignored), and the singleton GzipFile#path.
 fn init_path(c: &mut Ctx, ov: Value, io: Value) -> Result<(), Esc> {
-    if !respond_to(c, io, intern(b"path"), false) { return Ok(()); }
-    match funcall(c, io, intern(b"path"), &[], std::ptr::null()) {
-        Ok(p) => {
-            if let Some(r) = c.data_mut::<RGz>(ov) { r.path = p; }
-            let sk = singleton_class(c, ov);
-            define_cfunc(c, sk, "path", gzf_path, 0);
-            Ok(())
+    // 0 the gzip object, 1 the io: respond_to? / path run Ruby code
+    c.park(2, |c, q| {
+        q.set(0, ov); q.set(1, io);
+        if !respond_to(c, io, intern(b"path"), false) { return Ok(()); }
+        match funcall(c, q.get(1), intern(b"path"), &[], std::ptr::null()) {
+            Ok(p) => {
+                if let Some(r) = c.data_mut::<RGz>(q.get(0)) { r.path = p; }
+                let sk = singleton_class(c, q.get(0));
+                define_cfunc(c, sk, "path", gzf_path, 0);
+                Ok(())
+            }
+            Err(e) => {
+                if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_io_error.get()) { c.esc = EscKind::None; return Ok(()); }
+                Err(e)
+            }
         }
-        Err(e) => {
-            if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_io_error.get()) { c.esc = EscKind::None; return Ok(()); }
-            Err(e)
-        }
-    }
+    })
 }
 /// rb_io_extract_encoding_option + rb_gzfile_ecopts.
 /// `ov` and `opts` are slots: each use re-reads them (hash_get_opt / to_enc are GC points).
@@ -1450,7 +1458,8 @@ fn gzr_gets_impl(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
     with_gz(c, s, true, |_c, _g| Ok(NIL))?;
     let mut limit: i64 = -1;
     // slots: 0 the separator, 1 the limit (the conversions allocate)
-    let rsb: Option<Vec<u8>> = c.park(2, |c, p| {
+    let (rsb, s) = c.park(3, |c, p| {
+        p.set(2, s);
         p.set(0, global_get("$/"));
         if !a.is_empty() {
             check_argc(c, a, 1, 2)?;
@@ -1464,10 +1473,10 @@ fn gzr_gets_impl(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
             }
             if p.get(1) != NIL {
                 limit = num_to_long(c, p.get(1))?;
-                if limit == 0 { return Ok(Some(Vec::new())); }
+                if limit == 0 { return Ok((Some(Vec::new()), p.get(2))); }
             }
         }
-        Ok(if p.get(0) == NIL { None } else { Some(c.str_bytes(p.get(0)).to_vec()) })
+        Ok((if p.get(0) == NIL { None } else { Some(c.str_bytes(p.get(0)).to_vec()) }, p.get(2)))
     })?;
     // limit 0 returns the empty String (the flag is the Some(empty) with limit 0)
     if limit == 0 { return Ok(c.str_new_enc(b"", ENC_BINARY)); }
