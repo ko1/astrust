@@ -12,6 +12,8 @@ use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::builtins::numeric_methods::num_to_long;
 use crate::hash::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -332,7 +334,7 @@ fn fin_table(c: &mut Ctx) -> Value {
     let q = c.ary_new();
     FIN_QUEUE.set(c, q);
     FIN_ANY.store(true, Relaxed);
-    h
+    FIN_TABLE.get(c)   // not `h`: the Array above may have moved the table
 }
 /// The finalizer table (gc.rs tells it from the other weak tables), nil before the first define.
 pub fn fin_table_value(c: &Ctx) -> Value { FIN_TABLE.get(c) }
@@ -343,35 +345,40 @@ pub fn fin_enqueue(c: &mut Ctx, dead: Vec<Value>) {
     FIN_PENDING.store(true, Relaxed);
     crate::vm::set_ints();
 }
-fn os_define_finalizer(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let o = a[0];
-    if !o.is_heap() || is_float(o) || is_bignum(o) { return arg_err(c, format!("cannot define finalizer for {}", class_path(c, real_class_of(c, o)))); }
-    if is_frozen(o) { return Err(raise_frozen(c, o)); }
-    let p = if a.len() > 1 { a[1] } else if !blk.is_null() { block_to_proc(c, blk)? } else { return arg_err(c, "tried to create Proc object without a block"); };
-    if !respond_to(c, p, intern(b"call"), true) { let d = inspect_str(c, p)?; return arg_err(c, format!("wrong type argument {} (should be callable)", d)); }
-    // the callable keeps the object alive: CRuby warns (it then runs only at exit)
-    let recv = if is_proc(p) { c.proc_data(p).blk.self_.get() } else if is_method_obj(p) { c.method_obj(p).recv } else { NIL };
-    if recv == o { gvar_warn(c, "finalizer references object to be finalized", false)?; }
-    let t = fin_table(c);
-    let p = match hash_get_opt(c, t, o)? {
-        Some(fs) => {
-            // an equal callable is defined once
-            let mut found = None;
-            let mut i = 1;
-            while i < c.ary_len(fs) {
-                let q = c.ary_get(fs, i);
-                if funcall(c, q, intern(b"=="), &[p], std::ptr::null())?.truthy() { found = Some(q); break; }
-                i += 1;
+cfa!(os_define_finalizer, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let o = a.arg(0);
+    if !o.v(c).is_heap() || is_float(o.v(c)) || is_bignum(o.v(c)) { return arg_err(c, format!("cannot define finalizer for {}", class_path(c, real_class_of(c, o.v(c))))); }
+    if is_frozen(o.v(c)) { return Err(raise_frozen(c, o.v(c))); }
+    // park slots: 0 the callable, 1 the finalizer table, 2 the object's entry (each re-read after a GC point)
+    c.park(3, |c, pk| {
+        if a.len() > 1 { pk.set(0, a.arg(1).v(c)); } else if !blk.is_null() { let pr = block_to_proc(c, blk)?; pk.set(0, pr); } else { return arg_err(c, "tried to create Proc object without a block"); }
+        if !respond_to(c, pk.get(0), intern(b"call"), true) { let d = inspect_str(c, pk.get(0))?; return arg_err(c, format!("wrong type argument {} (should be callable)", d)); }
+        // the callable keeps the object alive: CRuby warns (it then runs only at exit)
+        let recv = if is_proc(pk.get(0)) { c.proc_data(pk.get(0)).blk.self_.get() } else if is_method_obj(pk.get(0)) { c.method_obj(pk.get(0)).recv } else { NIL };
+        if recv == o.v(c) { gvar_warn(c, "finalizer references object to be finalized", false)?; }
+        let t = fin_table(c);
+        pk.set(1, t);
+        match hash_get_opt_r(c, pk.slot(1), o)? {
+            Some(fs) => {
+                pk.set(2, fs);
+                // an equal callable is defined once
+                let mut found = false;
+                let mut i = 1;
+                while i < c.ary_len(pk.get(2)) {
+                    let q = c.ary_get(pk.get(2), i);
+                    if funcall(c, q, intern(b"=="), &[pk.get(0)], std::ptr::null())?.truthy() { found = true; break; }
+                    i += 1;
+                }
+                if found { let q = c.ary_get(pk.get(2), i); pk.set(0, q); } else { c.ary_push(pk.get(2), pk.get(0)); }
             }
-            match found { Some(q) => q, None => { c.ary_push(fs, p); p } }
+            None => { let id = Value::fix(object_id(o.v(c)) as i64); let fs = c.ary_new_from(&[id, pk.get(0)]); pk.set(2, fs); hash_set_r(c, pk.slot(1), o, pk.slot(2))?; }
         }
-        None => { let id = Value::fix(object_id(o) as i64); let fs = c.ary_new_from(&[id, p]); hash_set(c, t, o, fs)?; p }
-    };
-    let r = c.ary_new_from(&[Value::fix(0), p]);
-    obj_set_flags(r, FL_FROZEN);
-    Ok(r)
-}
+        let r = c.ary_new_from(&[Value::fix(0), pk.get(0)]);
+        obj_set_flags(r, FL_FROZEN);
+        Ok(r)
+    })
+});
 fn os_undefine_finalizer(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     if a[0].is_heap() && is_frozen(a[0]) { return Err(raise_frozen(c, a[0])); }
     let t = FIN_TABLE.get(c);
@@ -384,12 +391,14 @@ pub fn copy_finalizer(c: &mut Ctx, from: Value, to: Value) -> Result<(), Esc> {
     let t = FIN_TABLE.get(c);
     let Some(fs) = hash_get_opt(c, t, from)? else { return Ok(()) };
     let v = c.ary(fs).to_vec();
-    // the copy (new) parked while its finalizer list is made
-    c.park(1, |c, p| {
+    // the copy (new) parked while its finalizer list is made; the table and the list are read again after it
+    c.park(2, |c, p| {
         p.set(0, to);
         let n = c.ary_from_vec(v);
-        c.ary_mut(n)[0] = Value::fix(object_id(p.get(0)) as i64);
-        hash_set(c, t, p.get(0), n)
+        p.set(1, n);
+        c.ary_mut(p.get(1))[0] = Value::fix(object_id(p.get(0)) as i64);
+        let t = FIN_TABLE.get(c);
+        hash_set(c, t, p.get(0), p.get(1))
     })
 }
 /// Where a finalizer's exception is reported: the current frame, CRuby's gc.rb line, or the script (exit).
@@ -397,16 +406,23 @@ pub fn copy_finalizer(c: &mut Ctx, from: Value, to: Value) -> Result<(), Esc> {
 pub enum FinAt { Here, Internal(u32), Exit }
 /// rb_gc_run_obj_finalizer: each callable of `fs` with the id; an exception is reported and the next one runs.
 fn run_one(c: &mut Ctx, fs: Value, at: FinAt) {
-    let id = c.ary_get(fs, 0);
-    let saved = c.errinfo;
+    // park slots: 0 the list, 1 the id, 2 the saved $!, 3 the exception (the callables run Ruby code and collect)
+    c.park_low(4, |c, pk| run_one_p(c, pk, fs, at))
+}
+fn run_one_p(c: &mut Ctx, pk: crate::gc::Park<'_>, fs: Value, at: FinAt) {
+    pk.set(0, fs);
+    let id = c.ary_get(pk.get(0), 0);
+    pk.set(1, id);
+    pk.set(2, c.errinfo);
     let mut i = 1;
-    while i < c.ary_len(fs) {
-        let p = c.ary_get(fs, i);
+    while i < c.ary_len(pk.get(0)) {
+        let p = c.ary_get(pk.get(0), i);
         i += 1;
-        if funcall(c, p, intern(b"call"), &[id], std::ptr::null()).is_ok() { continue; }
-        let e = c.esc_val;
+        if funcall(c, p, intern(b"call"), &[pk.get(1)], std::ptr::null()).is_ok() { continue; }
+        pk.set(3, c.esc_val);
         c.esc = EscKind::None;
         if c.vm().verbose.get() != NIL {
+            let p = c.ary_get(pk.get(0), i - 1);
             let pi = inspect_str(c, p).unwrap_or_default();
             c.esc = EscKind::None;
             let loc = match at {
@@ -416,11 +432,11 @@ fn run_one(c: &mut Ctx, fs: Value, at: FinAt) {
             };
             let msg = format!("{}: warning: Exception in finalizer {}\n", loc, pi);
             if warning_write(c, msg.as_bytes()).is_err() { c.esc = EscKind::None; }
-            crate::report_exception(c, e);
+            crate::report_exception(c, pk.get(3));
         }
         c.esc = EscKind::None;
     }
-    c.errinfo = saved;
+    c.errinfo = pk.get(2);
 }
 /// Run the finalizers of objects collected so far (gc_finalize_deferred); a no-op while they run.
 pub fn run_finalizer_queue(c: &mut Ctx, at: FinAt) {
@@ -442,8 +458,8 @@ fn drain_queue(c: &mut Ctx, at: FinAt) {
 pub fn run_finalizers(c: &mut Ctx) {
     if !FIN_ANY.load(Relaxed) { return; }
     FIN_RUNNING.store(true, Relaxed);
-    let t = FIN_TABLE.get(c);
     loop {
+        let t = FIN_TABLE.get(c);   // read again each round: run_one collects
         let first = (0..).map_while(|i| c.hash_entry_at(t, i)).find(|e| e.0 != UNDEF);
         let Some((o, fs)) = first else { break };
         let _ = hash_delete(c, t, o);
@@ -533,6 +549,7 @@ fn boot_str(c: &mut Ctx, b: &[u8]) -> Value {
 }
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(os_define_finalizer);
     let vmr = c.vm();
     let ob = vmr.c_object.get();
     // GC / ObjectSpace
