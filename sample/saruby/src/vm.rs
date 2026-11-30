@@ -2597,7 +2597,8 @@ pub fn call_slow(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, argc: u32, bl
 #[cold]
 #[inline(never)]
 fn call_polled(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
-    if let Err(e) = crate::builtins::thread::poll(c) { c.set_sp(base, 0); return Err(e); }
+    // the call's Block is on no frame yet, and a finalizer run by the poll collects (docs/gc_moving.md 12.4)
+    if let Err(e) = with_block_held(c, blk, |c| crate::builtins::thread::poll(c)) { c.set_sp(base, 0); return Err(e); }
     call_cached(c, cc, mid, base, argc, blk, flags)
 }
 
@@ -3436,7 +3437,7 @@ pub fn invoke_block_full(c: &mut Ctx, b: &Block, args: &[Value], blkarg: impl Bl
 fn sym_block_polled(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *const Block, kw: bool) -> RV {
     let base = stage(c, args.len())?;
     put(base, 0, args);
-    if let Err(e) = crate::builtins::thread::poll(c) { c.set_sp(base, 0); return Err(e); }
+    if let Err(e) = with_block_held(c, blkarg, |c| crate::builtins::thread::poll(c)) { c.set_sp(base, 0); return Err(e); }
     let a: Vec<Value> = (0..args.len()).map(|i| base[i].get()).collect();
     c.set_sp(base, 0);
     invoke_block_full_raw(c, b, &a, blkarg, NIL, false, std::ptr::null(), kw)
@@ -3472,7 +3473,7 @@ pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *co
             base[0].set(recv); base[1].set(NIL);
             put(base, 2, args);
             // a step of `each(&method(:m))` (the arguments are staged)
-            if ints_pending() { if let Err(e) = crate::builtins::thread::poll(c) { c.set_sp(base, 0); return Err(e); } }
+            if ints_pending() { if let Err(e) = with_block_held(c, blkarg, |c| crate::builtins::thread::poll(c)) { c.set_sp(base, 0); return Err(e); } }
             let r = invoke(c, me, recv, base, args.len() as u32, blkarg, CF_FCALL | if kw { CF_KW } else { 0 });
             c.set_sp(base, 0);
             r
