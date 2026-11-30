@@ -728,8 +728,8 @@ cfa!(a_join, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
     let sep = if a.is_empty() || a.arg(0).v(c) == NIL {
         let s2 = gvar_get(c, intern(b"$,"))?;
-        if s2 != NIL { warn_deprecated(c, "$, is set to non-nil value")?; }
-        s2
+        // the warning may collect: $,'s value parked across it
+        if s2 != NIL { c.park(1, |c, p| { p.set(0, s2); warn_deprecated(c, "$, is set to non-nil value")?; Ok(p.get(0)) })? } else { s2 }
     } else { a.arg(0).v(c) };
     ary_join_value(c, a.recv().v(c), sep)
 });
