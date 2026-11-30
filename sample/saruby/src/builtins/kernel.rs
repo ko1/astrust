@@ -1478,13 +1478,13 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
         None => name,
     };
     let lp = expanded_load_path(c, true)?;
-    let me = crate::builtins::thread::current_thread(c);
+    // the current thread is read again at each use: a moving collection may move it (LOADING holds the root)
     // already provided under this name, or being loaded
     loop {
         if feature_provided(&name, &lp, &loaded_list(c)).is_some() { return Ok(FALSE); }
         let loading: Vec<String> = LOADING.with_borrow(|l| l.iter().map(|e| e.0.clone()).collect());
         let Some(i) = feature_provided(&name, &lp, &loading) else { break };
-        if !wait_loading(c, &loading[i], me)? { return Ok(FALSE); }
+        if !wait_loading(c, &loading[i])? { return Ok(FALSE); }
     }
     // a native feature of saruby's, recorded under its bare name, is provided (rb_feature_p finds the .so before any file)
     let native = crate::builtins::prelude::has_feature(&name) || BUILTIN_FEATURES.contains(&name.as_str());
@@ -1532,10 +1532,11 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
         // the same file under another path (CRuby's loaded_features_realpaths)
         if REALPATHS.with_borrow(|r| r.iter().any(|(f, rp)| *rp == real && list.contains(f))) { return Ok(FALSE); }
         if loading_thread(&key).is_none() { break; }
-        if !wait_loading(c, &key, me)? { return Ok(FALSE); }
+        if !wait_loading(c, &key)? { return Ok(FALSE); }
     }
-    LOADING.with_borrow_mut(|l| l.push((key.clone(), me)));
+    LOADING.with_borrow_mut(|l| l.push((key.clone(), crate::builtins::thread::current_thread(c))));
     let r = load_file(c, &key);
+    let me = crate::builtins::thread::current_thread(c);
     LOADING.with_borrow_mut(|l| { if let Some(i) = l.iter().position(|(k, t)| *k == key && *t == me) { l.remove(i); } });
     crate::builtins::blop::notify(c, loading_key(&key));
     r?;
@@ -1546,10 +1547,10 @@ pub fn require_feature(c: &mut Ctx, path: Value, relative: bool) -> RV {
 }
 
 /// A feature another thread is loading: wait for it (Ok(true): look again); this thread's own: circular.
-fn wait_loading(c: &mut Ctx, key: &str, me: Value) -> Result<bool, Esc> {
+fn wait_loading(c: &mut Ctx, key: &str) -> Result<bool, Esc> {
     match loading_thread(key) {
         None => Ok(true),
-        Some(t) if t == me => { warn_circular(c, key)?; Ok(false) }
+        Some(t) if t == crate::builtins::thread::current_thread(c) => { warn_circular(c, key)?; Ok(false) }
         Some(_) => {
             let k = loading_key(key);
             crate::builtins::thread::block_on(c, |_| Ok(loading_thread(key).is_none()), Some(k), None, true)?;
