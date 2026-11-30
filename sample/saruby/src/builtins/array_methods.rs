@@ -1695,9 +1695,10 @@ cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c)
 cfa!(a_pack, |c, a, blk| crate::builtins::pack::pack(c, a.recv().v(c), &a.vals(c)));
 cfa!(a_frozen_dup, |c, a, blk| Ok(a.recv().v(c)));
 // the result parked across the block
-cfa!(a_flat_map, |c, a, blk| enum_or(c, a.recv().v(c), "flat_map", &a.vals(c), blk, |c| c.park(1, |c, q| {
+cfa!(a_flat_map, |c, a, blk| enum_or(c, a.recv().v(c), "flat_map", &a.vals(c), blk, |c| c.park(2, |c, q| {
     q.set(0, c.ary_new()); let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), y); } i += 1; }
+    // slot 1: the block's result across check_array (to_ary runs Ruby code); only a precise build reads it back
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; if crate::gc::PRECISE { q.set(1, y); } if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), crate::gc::kept(q.slot(1), y)); } i += 1; }
     Ok(q.get(0))
 })));
 cfa!(a_any, |c, a, blk| {

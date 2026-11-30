@@ -252,9 +252,8 @@ static WRAPPER: Global = Global::new();   // ObjectSpace::InternalObjectWrapper
 fn wrap_internal(c: &mut Ctx, v: Value) -> Value {
     if obj_klass(v) != NIL { return v; }
     let k = WRAPPER.get(c);
-    let w = new_object(c, k);
-    ivar_set_raw(c, w, intern(b"__obj"), v);
-    w
+    // v parked across new_object
+    c.park_low(1, |c, p| { p.set(0, v); let w = new_object(c, k); ivar_set_raw(c, w, intern(b"__obj"), p.get(0)); w })
 }
 fn iow_obj(c: &Ctx, s: Value) -> Value { ivar_get(c, s, intern(b"__obj")) }
 fn iow_type(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let o = iow_obj(c, s); Ok(sym_value(&format!("T_{}", type_name(c, o)))) }
@@ -276,11 +275,13 @@ fn reachable_objects_from(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 fn reachable_objects_from_root(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     let vs = crate::gc::exact_roots(c);
-    let r = c.ary_from_vec(vs);
-    let h = c.hash_new();
-    let k = c.str_new(b"vm");
-    hash_set(c, h, k, r)?;
-    Ok(h)
+    c.park(2, |c, p| {
+        p.set(0, c.ary_from_vec(vs));
+        p.set(1, c.hash_new());
+        let k = c.str_new(b"vm");
+        hash_set(c, p.get(1), k, p.get(0))?;
+        Ok(p.get(1))
+    })
 }
 fn internal_class_of(_c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let k = class_of(a[0]);

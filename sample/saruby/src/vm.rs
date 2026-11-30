@@ -1233,9 +1233,20 @@ pub fn ivar_index_for(c: &mut Ctx, k: Value, name: Sym) -> u32 {
 }
 
 pub fn ivar_set(c: &mut Ctx, v: Value, name: Sym, val: Value) -> RV {
-    if !v.is_heap() || obj_flags(v) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { modify_check_slow(c, v)?; }
+    if !v.is_heap() || obj_flags(v) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { return ivar_set_slow(c, v, name, val); }
     ivar_set_raw(c, v, name, val);
     Ok(val)
+}
+/// ivar_set of a frozen or chilled object: the chilled-string warning allocates, so v and val are parked.
+#[cold]
+#[inline(never)]
+fn ivar_set_slow(c: &mut Ctx, v: Value, name: Sym, val: Value) -> RV {
+    c.park(2, |c, p| {
+        p.set(0, v); p.set(1, val);
+        modify_check_slow(c, v)?;
+        ivar_set_raw(c, p.get(0), name, p.get(1));
+        Ok(p.get(1))
+    })
 }
 
 pub fn ivar_set_raw(c: &mut Ctx, v: Value, name: Sym, val: Value) {

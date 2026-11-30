@@ -26,9 +26,13 @@ fn jerr<T>(c: &mut Ctx, klass: &str, msg: impl AsRef<str>) -> Result<T, Esc> { l
 fn merge_into(c: &mut Ctx, dst: Value, src: Value) -> Result<(), Esc> { each_pair(c, src, |c, k, v| hash_set(c, dst, k, v)) }
 /// GeneratorError for a String that is not valid UTF-8.
 fn bad_utf8(c: &mut Ctx, src: Value) -> Esc {
-    let e = make_exception(c, jconst(c, "GeneratorError"), "source sequence is illegal/malformed utf-8");
-    ivar_set_raw(c, e, intern(b"@invalid_object"), src);
-    raise_exc(c, e)
+    // src parked across make_exception (error path)
+    c.park_low(1, |c, p| {
+        p.set(0, src);
+        let e = make_exception(c, jconst(c, "GeneratorError"), "source sequence is illegal/malformed utf-8");
+        ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(0));
+        raise_exc(c, e)
+    })
 }
 
 // ---- generator --------------------------------------------------------------------------------
@@ -112,9 +116,12 @@ impl Gen {
             let f = float_val(v);
             if !f.is_finite() {
                 if !self.allow_nan {
-                    let e = make_exception(c, jconst(c, "GeneratorError"), &format!("{} not allowed in JSON", crate::numeric::float_to_s(f)));
-                    ivar_set_raw(c, e, intern(b"@invalid_object"), v);
-                    return Err(raise_exc(c, e));
+                    return Err(c.park_low(1, |c, p| {
+                        p.set(0, v);
+                        let e = make_exception(c, jconst(c, "GeneratorError"), &format!("{} not allowed in JSON", crate::numeric::float_to_s(f)));
+                        ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(0));
+                        raise_exc(c, e)
+                    }));
                 }
                 self.out.extend_from_slice(crate::numeric::float_to_s(f).as_bytes());
             } else { self.out.extend_from_slice(float_json(f).as_bytes()); }
@@ -183,17 +190,20 @@ impl Gen {
                 let r = if self.coder != NIL { call_proc(c, self.coder, &[v, FALSE], std::ptr::null())? } else { v };
                 let native = r.is_imm() || is_float(r) || is_bignum(r) || ((is_string(r) || is_array(r) || is_hash(r)) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, r)));
                 if !native || r == v {
-                    let e = make_exception(c, jconst(c, "GeneratorError"), &format!("{} not allowed in JSON", class_path(c, real_class_of(c, r))));
-                    ivar_set_raw(c, e, intern(b"@invalid_object"), r);
-                    return Err(raise_exc(c, e));
+                    return Err(c.park_low(1, |c, p| {
+                        p.set(0, r);
+                        let e = make_exception(c, jconst(c, "GeneratorError"), &format!("{} not allowed in JSON", class_path(c, real_class_of(c, r))));
+                        ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(0));
+                        raise_exc(c, e)
+                    }));
                 }
                 return self.value(c, r);
             }
             // anything else answers for itself: obj.to_json(state)
             if self.state == NIL {
-                let st = new_object(c, C_STATE.get(c));
+                // the opts Hash is made first and parked: st is stored right after its allocation
                 let o = if self.opts == NIL { c.hash_new() } else { self.opts };
-                ivar_set_raw(c, st, intern(b"@opts"), o);
+                let st = c.park_low(1, |c, p| { p.set(0, o); let st = new_object(c, C_STATE.get(c)); ivar_set_raw(c, st, intern(b"@opts"), p.get(0)); st });
                 self.state = st;
             }
             ivar_set_raw(c, self.state, intern(b"@depth"), Value::fix(self.depth as i64));
@@ -241,10 +251,13 @@ fn o_to_json(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     Ok(c.str_from_vec(std::mem::take(&mut g.out)))
 }
 fn st_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let h = c.hash_new();
-    if let Some(&o) = a.first() { if o != NIL { let o = if is_hash(o) { o } else { funcall(c, o, intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, h, o)?; } }
-    ivar_set_raw(c, s, intern(b"@opts"), h); ivar_set_raw(c, s, intern(b"@depth"), Value::fix(0));
-    Ok(NIL)
+    // slot 0 the State, slot 1 its opts Hash (merge_into may run Ruby code)
+    c.park(2, |c, p| {
+        p.set(0, s); p.set(1, c.hash_new());
+        if let Some(&o) = a.first() { if o != NIL { let o = if is_hash(o) { o } else { funcall(c, o, intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, p.get(1), o)?; } }
+        ivar_set_raw(c, p.get(0), intern(b"@opts"), p.get(1)); ivar_set_raw(c, p.get(0), intern(b"@depth"), Value::fix(0));
+        Ok(NIL)
+    })
 }
 fn st_generate(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { generate_with(c, a[0], s) }
 /// State readers / writers are keyed by the called method's name.
@@ -420,8 +433,12 @@ impl Parser {
         let start = self.pos;
         self.pos += 1;
         let out = if self.obj_class == NIL { c.hash_new() } else { crate::builtins::object::c_new(c, self.obj_class, &[], Blk::NONE)? };
+        // slots: 0 the result, 1 the key, 2 the value (read back from the slot after the last GC point)
+        c.park(3, |c, p| { p.set(0, out); self.object_in(c, start, p) })
+    }
+    fn object_in(&mut self, c: &mut Ctx, start: usize, p: crate::gc::Park<'_>) -> RV {
         self.ws();
-        if self.src.get(self.pos) == Some(&b'}') { self.pos += 1; self.depth -= 1; return Ok(out); }
+        if self.src.get(self.pos) == Some(&b'}') { self.pos += 1; self.depth -= 1; return Ok(p.get(0)); }
         let mut after_comma = false;
         loop {
             self.ws();
@@ -433,16 +450,19 @@ impl Parser {
             }
             let k = self.string(c)?;
             let k = self.loaded(c, k)?;
+            p.set(1, k);
             self.ws();
             if self.src.get(self.pos) != Some(&b':') { return self.fail(c, "expected ':' after object key", self.pos); }
             self.pos += 1;
             let v = self.value(c)?;
-            let k = if self.symbolize { c.str_to_sym(k) } else { k };
-            if is_hash(out) && !self.dup_key && hash_lookup(c, out, k)?.is_some() {
+            p.set(2, v);
+            if self.symbolize { let k = c.str_to_sym(p.get(1)); p.set(1, k); }
+            if is_hash(p.get(0)) && !self.dup_key && hash_lookup(c, p.get(0), p.get(1))?.is_some() {
+                let k = p.get(1);
                 let d = if k.is_sym() { format!("\"{}\"", crate::symbol::sym_str(k.as_sym())) } else { inspect_str(c, k)? };
                 return self.fail(c, &format!("duplicate key {}", d), start);
             }
-            if is_hash(out) { hash_aset(c, out, k, v)?; } else { funcall(c, out, intern(b"[]="), &[k, v], std::ptr::null())?; }
+            if is_hash(p.get(0)) { hash_aset(c, p.get(0), p.get(1), p.get(2))?; } else { funcall(c, p.get(0), intern(b"[]="), &[p.get(1), p.get(2)], std::ptr::null())?; }
             self.ws();
             match self.src.get(self.pos) {
                 Some(b',') => { self.pos += 1; after_comma = true; }
@@ -452,8 +472,8 @@ impl Parser {
             }
         }
         self.depth -= 1;
-        if self.freeze { obj_set_flags(out, FL_FROZEN); }
-        Ok(out)
+        if self.freeze { obj_set_flags(p.get(0), FL_FROZEN); }
+        Ok(p.get(0))
     }
 }
 /// decimal_class: receiver and method for a float literal (json 3.1 parser.c: try_convert, new, or Kernel#<Name>).

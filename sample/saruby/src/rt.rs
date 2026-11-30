@@ -772,10 +772,14 @@ fn home_is_class_body(c: &Ctx, id: u64) -> bool {
 
 #[cold]
 pub fn raise_local_jump(c: &mut Ctx, msg: &str, reason: &str, v: Value) -> Esc {
-    let e = make_exception_rb(c, vm().c_local_jump_error.get(), msg);
-    ivar_set_raw(c, e, crate::symbol::intern(b"__reason"), sym_value(reason));
-    ivar_set_raw(c, e, crate::symbol::intern(b"__exit_value"), v);
-    raise_exc(c, e)
+    // v and the exception parked: make_exception_rb, intern and sym_value are GC points
+    c.park_low(2, |c, p| {
+        p.set(0, v);
+        p.set(1, make_exception_rb(c, vm().c_local_jump_error.get(), msg));
+        ivar_set_raw(c, p.get(1), crate::symbol::intern(b"__reason"), sym_value(reason));
+        ivar_set_raw(c, p.get(1), crate::symbol::intern(b"__exit_value"), p.get(0));
+        raise_exc(c, p.get(1))
+    })
 }
 
 /// Thread#kill's unwinding is not rescued.
