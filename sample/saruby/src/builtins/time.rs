@@ -785,7 +785,11 @@ cfa!(t_cmp, |c, a, _b| {
     let o = a.arg(0);
     if is_time(c, o.v(c)) { return Ok(Value::fix(ex_cmp(c, rt(c, a.recv().v(c)).w, rt(c, o.v(c)).w) as i64)); }
     // rb_invcmp: -(o <=> self)
-    let Some(r) = crate::string::check_funcall_args(c, o.v(c), s::cmp, &[a.recv().v(c)])? else { return Ok(NIL) };
+    // (the recursion guard: a String's <=> asks back, which is nil)
+    if !crate::builtins::kernel::rec_enter(c, a.recv().v(c), s::cmp)? { return Ok(NIL); }
+    let r = crate::string::check_funcall_args(c, o.v(c), s::cmp, &[a.recv().v(c)]);
+    crate::builtins::kernel::rec_leave(c, a.recv().v(c), s::cmp);
+    let Some(r) = r? else { return Ok(NIL) };
     if r == NIL { return Ok(NIL); }
     let n = crate::builtins::array_methods::cmp_result(c, r, o.v(c), a.recv().v(c))?;
     Ok(Value::fix(-n.signum()))

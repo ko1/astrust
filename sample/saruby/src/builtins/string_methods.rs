@@ -295,7 +295,11 @@ cfa!(s_cmp, |c, a, b_| {
         if is_string(t) { return Ok(Value::fix(str_cmp_enc(c, a.recv().v(c), t))); }
     }
     if a.arg(0).v(c).is_heap() && respond_to(c, a.arg(0).v(c), s::cmp, true) {
-        let r = funcall(c, a.arg(0).v(c), s::cmp, &[a.recv().v(c)], std::ptr::null())?;
+        // rb_invcmp: the same receiver asked again from inside is nil (a Time's <=> asks back), not a stack overflow
+        if !rec_enter(c, a.recv().v(c), s::cmp)? { return Ok(NIL); }
+        let r = funcall(c, a.arg(0).v(c), s::cmp, &[a.recv().v(c)], std::ptr::null());
+        rec_leave(c, a.recv().v(c), s::cmp);
+        let r = r?;
         if r == NIL { return Ok(NIL); }
         let pos = if r.is_fixnum() { r.as_fix() > 0 } else if is_bignum(r) { !c.big(r).neg } else { funcall(c, r, intern(b">"), &[Value::fix(0)], std::ptr::null())?.truthy() };
         let neg = !pos && if r.is_fixnum() { r.as_fix() < 0 } else if is_bignum(r) { c.big(r).neg } else { funcall(c, r, intern(b"<"), &[Value::fix(0)], std::ptr::null())?.truthy() };
