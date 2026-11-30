@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
+use crate::args::{Args, Rooted};
+use crate::{cfa, cfa_pairs};
 use crate::prism_generic::{Field, GNode};
 use crate::symbol::intern;
 use crate::value::*;
@@ -31,12 +33,13 @@ fn node_value(c: &mut Ctx, n: &GNode, consts: &[Vec<u8>]) -> RV {
     })
 }
 
-/// __saruby__.eh_find(path, node_id): [source, line offsets, node] or nil (no such file or node)
-fn eh_find(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let p = crate::string::expect_str(c, a[0])?;
+// __saruby__.eh_find(path, node_id): [source, line offsets, node] or nil (no such file or node)
+cfa!(eh_find, |c, a, _b| {
+    let p = crate::string::expect_str(c, a.arg(0).v(c))?;
     let path = c.str_bytes(p).to_vec();
-    if !a[1].is_fixnum() { return Ok(NIL); }
-    let id = a[1].as_fix() as u32;
+    // read after expect_str: to_str runs Ruby code
+    if !a.arg(1).v(c).is_fixnum() { return Ok(NIL); }
+    let id = a.arg(1).v(c).as_fix() as u32;
     let Ok(src) = std::fs::read(String::from_utf8_lossy(&path).as_ref()) else { return Ok(NIL) };
     let (root, offsets, consts) = crate::prism_generic::parse(&src, &path);
     let Some(n) = root.find(id) else { return Ok(NIL) };
@@ -48,14 +51,14 @@ fn eh_find(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         let o = c.ary_from_vec(offs);
         Ok(c.ary_new_from(&[p.get(1), o, p.get(0)]))
     })
-}
+});
 
-/// __saruby__.eh_node_id(location): its prism node id (RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location), or nil
-fn eh_node_id(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if !a[0].is_heap() { return Ok(NIL); }
-    let n = ivar_get(c, a[0], intern(b"__nid"));
+// __saruby__.eh_node_id(location): its prism node id (RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location), or nil
+cfa!(eh_node_id, |c, a, _b| {
+    if !a.arg(0).v(c).is_heap() { return Ok(NIL); }
+    let n = ivar_get(c, a.arg(0).v(c), intern(b"__nid"));
     Ok(if n.is_fixnum() && n.as_fix() > 0 { n } else { NIL })
-}
+});
 
 // 0: not loaded, 1: loaded, 2: disabled (--disable-error_highlight: options are read on another thread)
 static STATE: AtomicU8 = AtomicU8::new(0);
@@ -72,9 +75,10 @@ pub fn boot(c: &mut Ctx) {
     define_cfunc(c, ce, "detailed_message", stub_detailed_message, -1);
     let v = c.vm();
     for k in [v.c_name_error.get(), v.c_type_error.get(), v.c_argument_error.get()] { prepend_module(c, k, ce); }
-    define_singleton_cfunc(c, m, "spot", |c, s, a, b| stub_call(c, s, a, b, b"spot"), -1);
-    define_singleton_cfunc(c, m, "formatter", |c, s, a, b| stub_call(c, s, a, b, b"formatter"), -1);
-    define_singleton_cfunc(c, m, "formatter=", |c, s, a, b| stub_call(c, s, a, b, b"formatter="), -1);
+    cfa_pairs!(stub_detailed_message, stub_spot, stub_formatter, stub_formatter_set);
+    define_singleton_cfunc(c, m, "spot", stub_spot, -1);
+    define_singleton_cfunc(c, m, "formatter", stub_formatter, -1);
+    define_singleton_cfunc(c, m, "formatter=", stub_formatter_set, -1);
     crate::builtins::lazy_consts(c, m, &["DefaultFormatter", "VERSION"], "error_highlight");
 }
 
@@ -87,35 +91,39 @@ fn load(c: &mut Ctx) -> Result<bool, Esc> {
     Ok(STATE.load(Relaxed) == 1)
 }
 
-/// CoreExt#detailed_message before the library is loaded: its CoreExt#detailed_message, bound to this exception
-/// (its super is then what is behind CoreExt, as for this call).
+// CoreExt#detailed_message before the library is loaded: its CoreExt#detailed_message, bound to this exception
+// (its super is then what is behind CoreExt, as for this call).
 // parked: q0 the exception, q1 its arguments, q2 the keywords (loading the library allocates)
-fn stub_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let has_kw = kw_arg(c, a).is_some();
+cfa!(stub_detailed_message, |c, a, b| {
+    let has_kw = kw_arg(c, &a.vals(c)).is_some();
     c.park(3, |c, q| {
-        q.set(0, slf);
-        q.set(1, c.ary_new_from(a));
+        q.set(0, a.recv().v(c));
+        q.set(1, c.ary_new_from(&a.vals(c)));
         if !load(c)? { let av = c.ary(q.get(1)).to_vec(); return crate::builtins::exception::exc_detailed_message(c, q.get(0), &av, b); }
         let m = c.vm().m_internal.get();
         q.set(2, if has_kw { let n = c.ary_len(q.get(1)); c.ary_get(q.get(1), n - 1) } else { c.hash_new() });
         funcall(c, m, intern(b"eh_detailed_message"), &[q.get(0), q.get(2)], std::ptr::null())
     })
-}
+});
 
 /// ErrorHighlight.spot / .formatter / .formatter= before the library is loaded: the library's, which replaced this.
 /// The arguments parked while it loads (slf is the module).
-fn stub_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    let has_kw = kw_arg(c, a).is_some();
+fn stub_call(c: &mut Ctx, a: Args, b: Blk, name: &[u8]) -> RV {
+    let has_kw = kw_arg(c, &a.vals(c)).is_some();
     c.park(1, |c, q| {
-        q.set(0, c.ary_new_from(a));
+        q.set(0, c.ary_new_from(&a.vals(c)));
         if !load(c)? { return Ok(NIL); }
         let av = c.ary(q.get(0)).to_vec();
-        if has_kw { funcall_kw(c, slf, intern(name), &av, b, true) } else { funcall(c, slf, intern(name), &av, b) }
+        if has_kw { funcall_kw(c, a.recv().v(c), intern(name), &av, b, true) } else { funcall(c, a.recv().v(c), intern(name), &av, b) }
     })
 }
+cfa!(stub_spot, |c, a, b| stub_call(c, a, b, b"spot"));
+cfa!(stub_formatter, |c, a, b| stub_call(c, a, b, b"formatter"));
+cfa!(stub_formatter_set, |c, a, b| stub_call(c, a, b, b"formatter="));
 
 /// The library's native part (required by error_highlight/saruby.rb).
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(eh_find, eh_node_id);
     STATE.store(1, Relaxed);
     let m = c.vm().m_internal.get();
     define_singleton_cfunc(c, m, "eh_find", eh_find, 2);

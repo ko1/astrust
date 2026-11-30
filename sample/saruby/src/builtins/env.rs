@@ -119,7 +119,8 @@ cfa!(env_to_h, |c, _a, b| {
 });
 cfa!(env_size, |_c, _a, _b| { Ok(Value::fix(pairs().len() as i64)) });
 cfa!(env_empty, |_c, _a, _b| { Ok(Value::bool(pairs().is_empty())) });
-fn env_clear(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { sys::clearenv(); Ok(s) }
+cfa!(env_clear, |c, a, _b| { sys::clearenv(); Ok(a.recv().v(c)) });
+cfa!(env_rehash, |_c, _a, _b| { Ok(NIL) });
 cfa!(env_inspect, |c, _a, _b| { let h = to_hash(c)?; crate::builtins::hash_methods::hash_inspect(c, h) });
 cfa!(env_to_s, |c, _a, _b| { Ok(c.str_new(b"ENV")) });
 fn sized_enum(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
@@ -174,38 +175,35 @@ cfa!(env_select_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), 
 cfa!(env_keep_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, true, false) });
 cfa!(env_reject_bang, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, false, true) });
 cfa!(env_delete_if, |c, a, b| { env_filter_bang(c, a.recv().v(c), &a.vals(c), b, false, false) });
-/// ENV.slice: the values of the names that exist, under the given key objects.
-fn env_slice(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    // slots: the Hash, the value String, then the names (copies)
-    c.park(2 + a.len(), |c, p| {
-        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+// ENV.slice: the values of the names that exist, under the given key objects.
+cfa!(env_slice, |c, a, _b| {
+    // slots: the Hash, the value String (the names are read from the argument slots)
+    c.park(2, |c, p| {
         p.set(0, c.hash_new());
         for i in 0..a.len() {
-            let n = name_arg(c, p.get(2 + i), "name")?;
-            if let Some(v) = get(&n) { p.set(1, env_str(c, &v)); hash_aset(c, p.get(0), p.get(2 + i), p.get(1))?; }
+            let n = name_arg(c, a.arg(i).v(c), "name")?;
+            if let Some(v) = get(&n) { p.set(1, env_str(c, &v)); hash_aset(c, p.get(0), a.arg(i).v(c), p.get(1))?; }
         }
         Ok(p.get(0))
     })
-}
-fn env_except(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    // slots: the Hash, then the names (copies)
-    c.park(1 + a.len(), |c, p| {
-        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+});
+cfa!(env_except, |c, a, _b| {
+    // slot: the Hash (the names are read from the argument slots)
+    c.park(1, |c, p| {
         let h = to_hash(c)?;
         p.set(0, h);
-        for i in 0..a.len() { hash_delete(c, p.get(0), p.get(1 + i))?; }
+        for i in 0..a.len() { hash_delete(c, p.get(0), a.arg(i).v(c))?; }
         Ok(p.get(0))
     })
-}
-fn env_values_at(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    // slots: the result, then the names (copies)
-    c.park(1 + a.len(), |c, p| {
-        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+});
+cfa!(env_values_at, |c, a, _b| {
+    // slot: the result (the names are read from the argument slots)
+    c.park(1, |c, p| {
         p.set(0, c.ary_new());
-        for i in 0..a.len() { let n = name_arg(c, p.get(1 + i), "name")?; let v = match get(&n) { Some(v) => env_str(c, &v), None => NIL }; c.ary_push(p.get(0), v); }
+        for i in 0..a.len() { let n = name_arg(c, a.arg(i).v(c), "name")?; let v = match get(&n) { Some(v) => env_str(c, &v), None => NIL }; c.ary_push(p.get(0), v); }
         Ok(p.get(0))
     })
-}
+});
 cfa!(env_assoc, |c, a, _b| {
     let k = expect_str(c, a.arg(0).v(c))?;
     let n = c.str_bytes(k).to_vec();
@@ -299,7 +297,7 @@ pub fn init(c: &mut Ctx) {
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p.get(0), n, f, a);
-cfa_pairs!(env_aref, env_fetch, env_aset, env_delete, env_key_p, env_value_p, env_key, env_keys, env_values, env_to_h, env_size, env_empty, env_inspect, env_to_s, env_each_pair, env_each_key, env_each_value, env_select, env_reject, env_select_bang, env_keep_if, env_reject_bang, env_delete_if, env_assoc, env_rassoc, env_invert, env_to_a, env_shift, env_replace, env_update, env_freeze, env_dup, env_clone);
+cfa_pairs!(env_aref, env_fetch, env_aset, env_delete, env_key_p, env_value_p, env_key, env_keys, env_values, env_to_h, env_size, env_empty, env_inspect, env_to_s, env_each_pair, env_each_key, env_each_value, env_select, env_reject, env_select_bang, env_keep_if, env_reject_bang, env_delete_if, env_assoc, env_rassoc, env_invert, env_to_a, env_shift, env_replace, env_update, env_freeze, env_dup, env_clone, env_clear, env_rehash, env_slice, env_except, env_values_at);
     d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
     for n in ["key?", "has_key?", "include?", "member?"] { d(c, n, env_key_p, 1); }
     for n in ["value?", "has_value?"] { d(c, n, env_value_p, 1); }
@@ -311,7 +309,7 @@ cfa_pairs!(env_aref, env_fetch, env_aset, env_delete, env_key_p, env_value_p, en
     d(c, "slice", env_slice, -1); d(c, "except", env_except, -1); d(c, "values_at", env_values_at, -1); d(c, "assoc", env_assoc, 1); d(c, "rassoc", env_rassoc, 1);
     d(c, "invert", env_invert, 0); d(c, "to_a", env_to_a, 0); d(c, "shift", env_shift, 0); d(c, "replace", env_replace, 1);
     d(c, "update", env_update, -1); d(c, "merge!", env_update, -1);
-    d(c, "freeze", env_freeze, 0); d(c, "dup", env_dup, 0); d(c, "clone", env_clone, -1); d(c, "rehash", |_c, _s, _a, _b| Ok(NIL), 0);
+    d(c, "freeze", env_freeze, 0); d(c, "dup", env_dup, 0); d(c, "clone", env_clone, -1); d(c, "rehash", env_rehash, 0);
     obj_set_flags(p.get(0), crate::object::FL_SHAREABLE);   // as CRuby's (Ractor.shareable?)
     const_set(c, c.vm().c_object.get(), intern(b"ENV"), p.get(0));
     });
