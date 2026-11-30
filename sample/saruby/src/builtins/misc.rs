@@ -52,9 +52,9 @@ pub fn unbase64(s2: &[u8]) -> Vec<u8> {
 }
 // ---- GC / ObjectSpace -----------------------------------------------------------------------
 
-fn gc_start(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { explicit_gc(c, true); Ok(NIL) }
+cfa!(gc_start, |c, _a, _b| { explicit_gc(c, true); Ok(NIL) });
 // GC.__start(full_mark), behind the prelude's GC.start (keywords as in CRuby's gc.rb, no Hash)
-fn gc_start_full(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { explicit_gc(c, a[0].truthy()); Ok(NIL) }
+cfa!(gc_start_full, |c, a, _b| { explicit_gc(c, a.arg(0).v(c).truthy()); Ok(NIL) });
 static LAST_EXPLICIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);   // GC.count after the last GC.start
 static LAST_FULL: AtomicBool = AtomicBool::new(false);
 fn explicit_gc(c: &mut Ctx, full: bool) {
@@ -63,9 +63,9 @@ fn explicit_gc(c: &mut Ctx, full: bool) {
     LAST_FULL.store(full, Relaxed);
     run_finalizer_queue(c, FinAt::Internal(44));
 }
-fn gc_count(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(crate::gc::collections() as i64)) }
-fn gc_disable(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(crate::gc::set_disabled(true))) }
-fn gc_enable(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(crate::gc::set_disabled(false))) }
+cfa!(gc_count, |_c, _a, _b| { Ok(Value::fix(crate::gc::collections() as i64)) });
+cfa!(gc_disable, |_c, _a, _b| { Ok(Value::bool(crate::gc::set_disabled(true))) });
+cfa!(gc_enable, |_c, _a, _b| { Ok(Value::bool(crate::gc::set_disabled(false))) });
 /// CRuby's heap pages (64 KiB) in slots of this heap's size: the page counts GC.stat reports.
 fn page_slots() -> usize { 65536 / std::mem::size_of::<RObj>() }
 /// GC.stat's keys in CRuby 4.0's order. saruby has one heap without generations, compaction or
@@ -90,41 +90,42 @@ fn stat_reply(c: &mut Ctx, arg: Option<Value>, pairs: Vec<(&'static str, Value)>
             Some(p) => Ok(p.1),
             None => arg_err(c, format!("unknown key: {}", crate::symbol::sym_str(k.as_sym()))),
         },
-        Some(h) if is_hash(h) => { for (k, v) in pairs { hash_set(c, h, sym_value(k), v)?; } Ok(h) }
+        // the Hash parked while it is filled
+        Some(h) if is_hash(h) => c.park(1, |c, p| { p.set(0, h); for (k, v) in pairs { hash_set(c, p.get(0), sym_value(k), v)?; } Ok(p.get(0)) }),
         Some(x) if x != NIL => type_err(c, "non-hash or symbol given"),
-        _ => { let h = c.hash_new(); for (k, v) in pairs { hash_set(c, h, sym_value(k), v)?; } Ok(h) }
+        _ => c.park(1, |c, p| { p.set(0, c.hash_new()); for (k, v) in pairs { hash_set(c, p.get(0), sym_value(k), v)?; } Ok(p.get(0)) }),
     }
 }
-fn gc_stat(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+cfa!(gc_stat, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     let pairs = gc_stat_pairs().into_iter().map(|(k, v)| (k, Value::fix(v))).collect();
-    stat_reply(c, a.first().copied(), pairs)
-}
-/// GC.latest_gc_info: what saruby knows of the last collection (GC.start or an allocation).
-fn gc_latest_info(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+    stat_reply(c, a.get(0).map(|x| x.v(c)), pairs)
+});
+// GC.latest_gc_info: what saruby knows of the last collection (GC.start or an allocation).
+cfa!(gc_latest_info, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     let n = crate::gc::collections();
     let explicit = n != 0 && LAST_EXPLICIT.load(Relaxed) == n;
     let major = if explicit && LAST_FULL.load(Relaxed) { sym_value("force") } else { NIL };
     let pairs = vec![("major_by", major), ("need_major_by", NIL), ("gc_by", sym_value(if explicit { "method" } else { "newobj" })),
         ("have_finalizer", FALSE), ("immediate_sweep", Value::bool(explicit)), ("state", sym_value("none")),
         ("weak_references_count", Value::fix(0)), ("retained_weak_references_count", Value::fix(0))];
-    stat_reply(c, a.first().copied(), pairs)
-}
-/// GC.stat_heap(heap = nil, hash_or_key = nil): one heap (0).
-fn gc_stat_heap(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
+    stat_reply(c, a.get(0).map(|x| x.v(c)), pairs)
+});
+// GC.stat_heap(heap = nil, hash_or_key = nil): one heap (0).
+cfa!(gc_stat_heap, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
     let h = crate::gc::stats();
     let pages = h.slots.div_ceil(page_slots()) as i64;
     let v = |x: i64| Value::fix(x);
     let pairs = vec![("slot_size", v(std::mem::size_of::<RObj>() as i64)), ("heap_live_slots", v((h.slots - h.free) as i64)), ("heap_free_slots", v(h.free as i64)),
         ("heap_final_slots", v(0)), ("heap_eden_pages", v(pages)), ("heap_eden_slots", v(h.slots as i64)), ("total_allocated_pages", v(pages)),
         ("force_major_gc_count", v(0)), ("force_incremental_marking_finish_count", v(0)), ("total_allocated_objects", v(h.allocated as i64)), ("total_freed_objects", v(h.freed as i64))];
-    match a.first().copied() {
+    match a.get(0).map(|x| x.v(c)) {
         None | Some(NIL) => {
             // both Hashes parked across the allocations
             c.park(2, |c, p| {
-                let all = if let Some(&x) = a.get(1) { if !is_hash(x) { return type_err(c, "non-hash given"); } x } else { c.hash_new() };
+                let all = if let Some(x) = a.get(1) { if !is_hash(x.v(c)) { return type_err(c, "non-hash given"); } x.v(c) } else { c.hash_new() };
                 p.set(0, all);
                 let one = c.hash_new();
                 p.set(1, one);
@@ -133,22 +134,22 @@ fn gc_stat_heap(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
                 Ok(p.get(0))
             })
         }
-        Some(i) if i == Value::fix(0) => stat_reply(c, a.get(1).copied(), pairs),
+        Some(i) if i == Value::fix(0) => stat_reply(c, a.get(1).map(|x| x.v(c)), pairs),
         Some(i) if i.is_fixnum() => arg_err(c, "size pool index out of range"),
         Some(i) => { let k = class_name_for_err(c, i); type_err(c, format!("no implicit conversion of {} into Integer", k)) }
     }
-}
+});
 // GC.config / auto_compact / measure_total_time / stress: settings saruby keeps (stress is real)
 static ALLOW_FULL_MARK: AtomicBool = AtomicBool::new(true);
 static AUTO_COMPACT: AtomicBool = AtomicBool::new(false);
 static MEASURE_TIME: AtomicBool = AtomicBool::new(true);
 static STRESS_V: Global = Global::new();
-fn gc_config(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if let Some(&h) = a.first() { if h != NIL {
-        if !is_hash(h) { return arg_err(c, "ArgumentError"); }
-        if hash_get_opt(c, h, sym_value("implementation"))?.is_some() { return arg_err(c, "Attempting to set read-only key \"Implementation\""); }
-        if let Some(v) = hash_get_opt(c, h, sym_value("rgengc_allow_full_mark"))? { ALLOW_FULL_MARK.store(v.truthy(), Relaxed); }
+cfa!(gc_config, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    if let Some(h) = a.get(0) { if h.v(c) != NIL {
+        if !is_hash(h.v(c)) { return arg_err(c, "ArgumentError"); }
+        if hash_get_opt(c, h.v(c), sym_value("implementation"))?.is_some() { return arg_err(c, "Attempting to set read-only key \"Implementation\""); }
+        if let Some(v) = hash_get_opt(c, h.v(c), sym_value("rgengc_allow_full_mark"))? { ALLOW_FULL_MARK.store(v.truthy(), Relaxed); }
     } }
     // the Hash is re-read from its slot after each allocation
     c.park(2, |c, p| {
@@ -160,12 +161,12 @@ fn gc_config(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         hash_set(c, p.get(0), sym_value("implementation"), p.get(1))?;
         Ok(p.get(0))
     })
-}
-fn gc_set_stress(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    crate::gc::set_stress(if a[0].truthy() { 1 } else { 0 });
-    STRESS_V.set(c, if a[0] == NIL { UNDEF } else { a[0] });   // UNDEF: set to nil (NIL: never set)
-    Ok(a[0])
-}
+});
+cfa!(gc_set_stress, |c, a, _b| {
+    crate::gc::set_stress(if a.arg(0).v(c).truthy() { 1 } else { 0 });
+    STRESS_V.set(c, if a.arg(0).v(c) == NIL { UNDEF } else { a.arg(0).v(c) });   // UNDEF: set to nil (NIL: never set)
+    Ok(a.arg(0).v(c))
+});
 /// GC.compact's answer: nothing moves in saruby's heap.
 fn compact_info(c: &mut Ctx) -> RV {
     c.park(1, |c, p| {
@@ -175,7 +176,7 @@ fn compact_info(c: &mut Ctx) -> RV {
     })
 }
 // ---- GC::Profiler (gc.c): records kept by the runtime while enabled ----
-fn prof_raw_data(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(prof_raw_data, |c, _a, _b| {
     let Some(rs) = crate::gc::profile_records() else { return Ok(NIL) };
     let slot = std::mem::size_of::<RObj>() as i64;
     // slots: 0 the result, 1 the GC_FLAGS Hash, 2 the record's Hash
@@ -199,7 +200,7 @@ fn prof_raw_data(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
         }
         Ok(p.get(0))
     })
-}
+});
 /// gc_profile_dump_on
 /// gc_profile_dump_on's pieces (each one rb_io_write to the report's output)
 fn prof_result_pieces() -> Vec<String> {
@@ -214,32 +215,46 @@ fn prof_result_pieces() -> Vec<String> {
     o
 }
 fn prof_result_bytes() -> Vec<u8> { prof_result_pieces().concat().into_bytes() }
-fn prof_report(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+cfa!(prof_report, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     for p in prof_result_pieces() {
-        match a.first() { Some(&out) => { let s = c.str_new(p.as_bytes()); funcall(c, out, intern(b"write"), &[s], std::ptr::null())?; } None => { stdout_write(c, p.as_bytes())?; } }
+        // the output is read from its slot after each piece (write runs Ruby code)
+        match a.get(0) { Some(out) => { let s = c.str_new(p.as_bytes()); funcall(c, out.v(c), intern(b"write"), &[s], std::ptr::null())?; } None => { stdout_write(c, p.as_bytes())?; } }
     }
     Ok(NIL)
-}
-fn prof_total_time(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(prof_total_time, |c, _a, _b| {
     let t: f64 = crate::gc::profile_records().map_or(0.0, |rs| rs.iter().map(|r| r.time.as_secs_f64()).sum());
     Ok(c.float_new(t))
-}
+});
+cfa!(gc_auto_compact, |_c, _a, _b| { Ok(Value::bool(AUTO_COMPACT.load(Relaxed))) });
+cfa!(gc_set_auto_compact, |c, a, _b| { AUTO_COMPACT.store(a.arg(0).v(c).truthy(), Relaxed); Ok(a.arg(0).v(c)) });
+cfa!(gc_measure_total_time, |_c, _a, _b| { Ok(Value::bool(MEASURE_TIME.load(Relaxed))) });
+cfa!(gc_set_measure_total_time, |c, a, _b| { MEASURE_TIME.store(a.arg(0).v(c).truthy(), Relaxed); Ok(a.arg(0).v(c)) });
+cfa!(gc_stress, |c, _a, _b| { let v = STRESS_V.get(c); Ok(if v == NIL { FALSE } else if v == UNDEF { NIL } else { v }) });
+cfa!(gc_compact, |c, _a, _b| { explicit_gc(c, true); compact_info(c) });
+cfa!(gc_latest_compact_info, |c, _a, _b| { compact_info(c) });
+cfa!(gc_verify_compaction, |c, _a, _b| { explicit_gc(c, true); compact_info(c) });
+cfa!(prof_enabled, |_c, _a, _b| { Ok(Value::bool(crate::gc::profile_records().is_some())) });
+cfa!(prof_enable, |_c, _a, _b| { crate::gc::set_profile(true); Ok(NIL) });
+cfa!(prof_disable, |_c, _a, _b| { crate::gc::set_profile(false); Ok(NIL) });
+cfa!(prof_clear, |_c, _a, _b| { crate::gc::profile_clear(); Ok(NIL) });
+cfa!(prof_result, |c, _a, _b| { let b = prof_result_bytes(); Ok(c.str_new(&b)) });
 fn init_gc_extras(c: &mut Ctx, gc: Value) {
     define_singleton_cfunc(c, gc, "latest_gc_info", gc_latest_info, -1);
     define_singleton_cfunc(c, gc, "stat_heap", gc_stat_heap, -1);
     define_singleton_cfunc(c, gc, "config", gc_config, -1);
-    define_singleton_cfunc(c, gc, "auto_compact", |_c, _s, _a, _b| Ok(Value::bool(AUTO_COMPACT.load(Relaxed))), 0);
-    define_singleton_cfunc(c, gc, "auto_compact=", |_c, _s, a, _b| { AUTO_COMPACT.store(a[0].truthy(), Relaxed); Ok(a[0]) }, 1);
-    define_singleton_cfunc(c, gc, "measure_total_time", |_c, _s, _a, _b| Ok(Value::bool(MEASURE_TIME.load(Relaxed))), 0);
-    define_singleton_cfunc(c, gc, "measure_total_time=", |_c, _s, a, _b| { MEASURE_TIME.store(a[0].truthy(), Relaxed); Ok(a[0]) }, 1);
-    define_singleton_cfunc(c, gc, "stress", |c, _s, _a, _b| { let v = STRESS_V.get(c); Ok(if v == NIL { FALSE } else if v == UNDEF { NIL } else { v }) }, 0);
+    define_singleton_cfunc(c, gc, "auto_compact", gc_auto_compact, 0);
+    define_singleton_cfunc(c, gc, "auto_compact=", gc_set_auto_compact, 1);
+    define_singleton_cfunc(c, gc, "measure_total_time", gc_measure_total_time, 0);
+    define_singleton_cfunc(c, gc, "measure_total_time=", gc_set_measure_total_time, 1);
+    define_singleton_cfunc(c, gc, "stress", gc_stress, 0);
     define_singleton_cfunc(c, gc, "stress=", gc_set_stress, 1);
     #[cfg(feature = "gc_check")]
     define_singleton_cfunc(c, gc, "__check_rooting", crate::gc::check_rooting, -1);
-    define_singleton_cfunc(c, gc, "compact", |c, _s, _a, _b| { explicit_gc(c, true); compact_info(c) }, 0);
-    define_singleton_cfunc(c, gc, "latest_compact_info", |c, _s, _a, _b| compact_info(c), 0);
-    define_singleton_cfunc(c, gc, "verify_compaction_references", |c, _s, _a, _b| { explicit_gc(c, true); compact_info(c) }, -1);
+    define_singleton_cfunc(c, gc, "compact", gc_compact, 0);
+    define_singleton_cfunc(c, gc, "latest_compact_info", gc_latest_compact_info, 0);
+    define_singleton_cfunc(c, gc, "verify_compaction_references", gc_verify_compaction, -1);
     // gc.c's constants, of saruby's one heap
     let ic = c.hash_new();
     let slot = std::mem::size_of::<RObj>() as i64;
@@ -257,18 +272,19 @@ fn init_gc_extras(c: &mut Ctx, gc: Value) {
     define_cfunc(c, gc, "garbage_collect", os_garbage_collect, -1);
     let pr = define_module_under(c, gc, "Profiler");
     let ds = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, pr, n, f, a);
-    ds(c, "enabled?", |_c, _s, _a, _b| Ok(Value::bool(crate::gc::profile_records().is_some())), 0);
-    ds(c, "enable", |_c, _s, _a, _b| { crate::gc::set_profile(true); Ok(NIL) }, 0);
-    ds(c, "disable", |_c, _s, _a, _b| { crate::gc::set_profile(false); Ok(NIL) }, 0);
-    ds(c, "clear", |_c, _s, _a, _b| { crate::gc::profile_clear(); Ok(NIL) }, 0);
+    ds(c, "enabled?", prof_enabled, 0);
+    ds(c, "enable", prof_enable, 0);
+    ds(c, "disable", prof_disable, 0);
+    ds(c, "clear", prof_clear, 0);
     ds(c, "raw_data", prof_raw_data, 0);
-    ds(c, "result", |c, _s, _a, _b| { let b = prof_result_bytes(); Ok(c.str_new(&b)) }, 0);
+    ds(c, "result", prof_result, 0);
     ds(c, "report", prof_report, -1);
     ds(c, "total_time", prof_total_time, 0);
 }
-fn os_each_object(c: &mut Ctx, s2: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, s2, intern(b"each_object"), a, NIL); }
-    let k = a.first().copied();
+cfa!(os_each_object, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_object"), &a.vals(c), NIL); }
+    // the class filter is read at once: nothing allocates until the list is in an Array (below)
+    let k = a.get(0).map(|x| x.v(c));
     // nothing allocates between the walk and the Array that roots the result
     let mut vs = vec![];
     crate::gc::each_object(|v| vs.push(v));
@@ -284,13 +300,13 @@ fn os_each_object(c: &mut Ctx, s2: Value, a: &[Value], blk: Blk) -> RV {
         for i in 0..n { let x = c.ary_get(p.get(0), i); yield1(c, blk, x)?; }
         Ok(Value::fix(n as i64))
     })
-}
+});
 // ObjectSpace.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true), as gc.rb
-fn os_garbage_collect(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(os_garbage_collect, |c, a, _b| {
     let mut full = true;
-    if let Some(h) = kw_arg(c, a) {
+    if let Some(h) = a.kw(c) {
         let mut unknown = vec![];
-        crate::hash::hash_each(c, h, |c, k, v| {
+        crate::hash::hash_each(c, h.v(c), |c, k, v| {
             if k == sym_value("full_mark") { full = v.truthy(); }
             else if k != sym_value("immediate_mark") && k != sym_value("immediate_sweep") { unknown.push(inspect_str(c, k)?); }
             Ok(())
@@ -300,7 +316,7 @@ fn os_garbage_collect(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     if full { crate::gc::collect(c) } else { crate::gc::collect_minor(c) }
     run_finalizer_queue(c, FinAt::Internal(595));
     Ok(NIL)
-}
+});
 
 // Warning[category] flags (bit = index in WARN_CAT_NAMES); experimental is on by default, -w turns on deprecated.
 static WARN_CATS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b0010);
@@ -314,16 +330,16 @@ pub fn warning_category(c: &mut Ctx, v: Value) -> Result<usize, Esc> {
     match WARN_CAT_NAMES.iter().position(|&x| x == n) { Some(i) => Ok(i), None => arg_err(c, format!("unknown category: {}", n)) }
 }
 pub fn warning_category_enabled(i: usize) -> bool { WARN_CATS.load(Relaxed) & (1 << i) != 0 }
-fn warning_warn(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    if !is_string(a[0]) { return type_err(c, format!("wrong argument type {} (expected String)", class_name_for_err(c, a[0]))); }
+cfa!(warning_warn, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    if !is_string(a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected String)", class_name_for_err(c, a.arg(0).v(c)))); }
     // rb_warning_s_warn: nothing for a category that is off
-    if let Some(h) = kw_arg(c, a) {
-        let cat = crate::hash::hash_get_opt(c, h, sym_value("category"))?.unwrap_or(NIL);
+    if let Some(h) = a.kw(c) {
+        let cat = crate::hash::hash_get_opt(c, h.v(c), sym_value("category"))?.unwrap_or(NIL);
         if cat != NIL { let i = warning_category(c, cat)?; if !warning_category_enabled(i) { return Ok(NIL); } }
     }
-    let b = c.str_bytes(a[0]).to_vec(); stderr_write(c, &b)?; Ok(NIL)
-}
+    let b = c.str_bytes(a.arg(0).v(c)).to_vec(); stderr_write(c, &b)?; Ok(NIL)
+});
 // Finalizers (gc/default.c): FIN_TABLE maps an object to [object_id, callable...] by identity with weak
 // keys; the collector moves the array of an object that died to FIN_QUEUE (gc.rs sweep_weak) and sets the
 // interrupt bit, so the queue runs at the next check point (thread::poll), or at once after GC.start.
@@ -387,12 +403,12 @@ cfa!(os_define_finalizer, |c, a, blk| {
         Ok(r)
     })
 });
-fn os_undefine_finalizer(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if a[0].is_heap() && is_frozen(a[0]) { return Err(raise_frozen(c, a[0])); }
+cfa!(os_undefine_finalizer, |c, a, _b| {
+    if a.arg(0).v(c).is_heap() && is_frozen(a.arg(0).v(c)) { return Err(raise_frozen(c, a.arg(0).v(c))); }
     let t = FIN_TABLE.get(c);
-    if t != NIL { hash_delete(c, t, a[0])?; }
-    Ok(a[0])
-}
+    if t != NIL { hash_delete(c, t, a.arg(0).v(c))?; }
+    Ok(a.arg(0).v(c))
+});
 /// dup / clone: the copy gets the finalizers too, called with its own id (rb_gc_copy_finalizer).
 pub fn copy_finalizer(c: &mut Ctx, from: Value, to: Value) -> Result<(), Esc> {
     if !FIN_ANY.load(Relaxed) { return Ok(()); }
@@ -476,10 +492,10 @@ pub fn run_finalizers(c: &mut Ctx) {
     drain_queue(c, FinAt::Exit);
     FIN_RUNNING.store(false, Relaxed);
 }
-fn rbconfig_ruby(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(rbconfig_ruby, |c, _a, _b| {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "saruby".into());
     Ok(c.str_new(exe.as_bytes()))
-}
+});
 // h[k] = v for new Strings (the key frozen): the Hash and the key parked while the Strings are made
 fn set_str_pair(c: &mut Ctx, h: Value, k: &[u8], v: &[u8]) -> Result<(), Esc> {
     c.park(2, |c, p| { p.set(1, h); p.set(0, c.str_new_frozen(k)); let vs = c.str_new(v); hash_set(c, p.get(1), p.get(0), vs) })
@@ -556,8 +572,18 @@ fn boot_str(c: &mut Ctx, b: &[u8]) -> Value {
     s
 }
 
+cfa!(warning_aref, |c, a, _b| { let i = warning_category(c, a.arg(0).v(c))?; Ok(Value::bool(WARN_CATS.load(Relaxed) & (1 << i) != 0)) });
+cfa!(warning_aset, |c, a, _b| {
+    let i = warning_category(c, a.arg(0).v(c))?;
+    if a.arg(1).v(c).truthy() { WARN_CATS.fetch_or(1 << i, Relaxed); } else { WARN_CATS.fetch_and(!(1 << i), Relaxed); }
+    Ok(a.arg(1).v(c))
+});
+cfa!(warning_categories, |c, _a, _b| { let v: Vec<Value> = WARN_CAT_NAMES.iter().map(|n| sym_value(n)).collect(); Ok(c.ary_new_from(&v)) });
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(os_define_finalizer);
+    cfa_pairs!(os_define_finalizer, gc_start, gc_start_full, gc_count, gc_disable, gc_enable, gc_stat, gc_latest_info, gc_stat_heap, gc_config, gc_set_stress,
+        prof_raw_data, prof_report, prof_total_time, gc_auto_compact, gc_set_auto_compact, gc_measure_total_time, gc_set_measure_total_time, gc_stress,
+        gc_compact, gc_latest_compact_info, gc_verify_compaction, prof_enabled, prof_enable, prof_disable, prof_clear, prof_result,
+        os_each_object, os_garbage_collect, warning_warn, os_undefine_finalizer, rbconfig_ruby, warning_aref, warning_aset, warning_categories);
     let vmr = c.vm();
     let ob = vmr.c_object.get();
     // GC / ObjectSpace
@@ -584,13 +610,9 @@ pub fn init(c: &mut Ctx) {
     define_cfunc(c, wn, "warn", warning_warn, -1);
     let wsc = singleton_class(c, wn);
     include_module(c, wsc, wn);
-    define_singleton_cfunc(c, wn, "[]", |c, _s, a, _b| { let i = warning_category(c, a[0])?; Ok(Value::bool(WARN_CATS.load(Relaxed) & (1 << i) != 0)) }, 1);
-    define_singleton_cfunc(c, wn, "[]=", |c, _s, a, _b| {
-        let i = warning_category(c, a[0])?;
-        if a[1].truthy() { WARN_CATS.fetch_or(1 << i, Relaxed); } else { WARN_CATS.fetch_and(!(1 << i), Relaxed); }
-        Ok(a[1])
-    }, 2);
-    define_singleton_cfunc(c, wn, "categories", |c, _s, _a, _b| { let v: Vec<Value> = WARN_CAT_NAMES.iter().map(|n| sym_value(n)).collect(); Ok(c.ary_new_from(&v)) }, 0);
+    define_singleton_cfunc(c, wn, "[]", warning_aref, 1);
+    define_singleton_cfunc(c, wn, "[]=", warning_aset, 2);
+    define_singleton_cfunc(c, wn, "categories", warning_categories, 0);
     // constants
     let set = |c: &mut Ctx, n: &str, v: Value| const_set(c, ob, intern(n.as_bytes()), v);
     // Ruby::VERSION and co. are the same objects (4.0)

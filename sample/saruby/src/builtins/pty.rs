@@ -9,6 +9,8 @@ use crate::builtins::sys;
 use crate::heap::no_legacy::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -55,7 +57,7 @@ fn close_all(c: &mut Ctx, pair: Value) -> Result<(), Esc> {
         Ok(())
     })
 }
-fn pty_open(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
+cfa!(pty_open, |c, a, b| {
     let (m, s, name) = device(c, true)?;
     let (ki, kf) = (c.vm().c_io.get(), c.vm().c_file.get());
     // slots: the master IO then the pair, the block's result
@@ -70,7 +72,7 @@ fn pty_open(c: &mut Ctx, _s: Value, _a: &[Value], b: Blk) -> RV {
         close_all(c, p.get(0))?;
         r.map(|_| p.get(1))
     })
-}
+});
 /// The shell for a spawn without a command: $SHELL, the user's login shell, /bin/sh.
 fn default_shell() -> String {
     if let Ok(s) = std::env::var("SHELL") { return s; }
@@ -79,10 +81,12 @@ fn default_shell() -> String {
     }
     "/bin/sh".into()
 }
-fn pty_spawn(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
+cfa!(pty_spawn, |c, a, b| {
     let shell;
-    let a = if a.is_empty() { shell = [c.str_new(default_shell().as_bytes())]; &shell[..] } else { a };
-    let (env, cmd, opts, a) = process::split_args(c, a)?;
+    let av = a.vals(c);
+    let args: &[Value] = if a.is_empty() { shell = [c.str_new(default_shell().as_bytes())]; &shell[..] } else { &av };
+    // split_args stages the arguments read here at once; spawn_spec takes what it returned, with nothing between
+    let (env, cmd, opts, a) = process::split_args(c, args)?;
     let mut sp = process::spawn_spec(c, env, &a[cmd], opts)?;
     let (m, s, name) = device(c, false)?;
     sp.pty = Some((m, s));
@@ -109,16 +113,16 @@ fn pty_spawn(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
     y?;
     Ok(NIL)
     })
-}
-fn pty_check(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let pid = crate::builtins::numeric_methods::num_to_long(c, a[0])? as i32;
+});
+cfa!(pty_check, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let pid = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))? as i32;
     let mut st = 0;
     let r = loop { let r = sys::waitpid(pid, &mut st, 1 | WUNTRACED); if r < 0 && sys::errno() == sys::EINTR { continue; } break r; };
     if r <= 0 { return Ok(NIL); }
     process::set_last_status(c, r, st);
     let ls = process::last_status(c);
-    if !a.get(1).is_some_and(|x| x.truthy()) { return Ok(ls); }
+    if !a.get(1).is_some_and(|x| x.v(c).truthy()) { return Ok(ls); }
     let state = if st & 0xff == 0x7f { "stopped" } else if sys::kill(r, 0) == 0 { "changed" } else { "exited" };
     // slots: the status, the exception
     c.park(2, |c, p| {
@@ -130,10 +134,11 @@ fn pty_check(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         ivar_set_raw(c, p.get(1), intern(b"status"), p.get(0));
         Err(raise_exc(c, p.get(1)))
     })
-}
-fn child_exited_status(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"status"))) }
+});
+cfa!(child_exited_status, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"status"))) });
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(pty_open, pty_spawn, pty_check, child_exited_status);
     let m = define_module(c, "PTY");
     define_module_function(c, m, "getpty", pty_spawn, -1);
     define_module_function(c, m, "spawn", pty_spawn, -1);

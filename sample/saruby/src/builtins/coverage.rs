@@ -4,6 +4,8 @@
 use crate::array::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -162,16 +164,19 @@ fn set_state(s: u8) {
     SETUP.store(s != 0, Relaxed);
     RUNNING.store(s == 2, Relaxed);
 }
-fn cv_supported(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if !a[0].is_sym() { return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, a[0]))); }
-    Ok(Value::bool(matches!(crate::symbol::sym_bytes(a[0].as_sym()), b"lines" | b"oneshot_lines" | b"branches" | b"methods" | b"eval")))
-}
-fn cv_setup(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(cv_supported, |c, a, _b| {
+    if !a.arg(0).v(c).is_sym() { return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, a.arg(0).v(c)))); }
+    Ok(Value::bool(matches!(crate::symbol::sym_bytes(a.arg(0).v(c).as_sym()), b"lines" | b"oneshot_lines" | b"branches" | b"methods" | b"eval")))
+});
+cfa!(cv_setup, |c, a, _b| {
     if state(c) != 0 { return rt_err(c, "coverage measurement is already setup"); }
-    check_argc(c, a, 0, 1)?;
-    let mode = if a.is_empty() { 0 } else if a[0] == Value::sym(intern(b"all")) { T_LINES | T_BRANCHES | T_METHODS | T_EVAL } else {
-        let h = to_hash(c, a[0])?;
-        let on = |c: &mut Ctx, k: &str| -> Result<bool, Esc> { Ok(crate::hash::hash_get_opt(c, h, sym_value(k))?.is_some_and(|v| v.truthy())) };
+    a.check_argc(c, 0, 1)?;
+    let mode = if a.is_empty() { 0 } else if a.arg(0).v(c) == Value::sym(intern(b"all")) { T_LINES | T_BRANCHES | T_METHODS | T_EVAL } else {
+        let h = to_hash(c, a.arg(0).v(c))?;
+        // the Hash (a to_hash result may be new) parked across the lookups
+        c.park(1, |c, p| {
+        p.set(0, h);
+        let on = |c: &mut Ctx, k: &str| -> Result<bool, Esc> { Ok(crate::hash::hash_get_opt(c, p.get(0), sym_value(k))?.is_some_and(|v| v.truthy())) };
         let mut m = 0;
         if on(c, "lines")? { m |= T_LINES; }
         if on(c, "branches")? { m |= T_BRANCHES; }
@@ -181,7 +186,8 @@ fn cv_setup(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
             m |= T_LINES | T_ONESHOT;
         }
         if on(c, "eval")? { m |= T_EVAL; }
-        m
+        Ok(m)
+        })?
     };
     COV.with(|cv| {
         let mut g = cv.borrow_mut();
@@ -190,18 +196,18 @@ fn cv_setup(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     });
     set_state(1);
     Ok(NIL)
-}
-fn cv_resume(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(cv_resume, |c, _a, _b| {
     match state(c) { 0 => return rt_err(c, "coverage measurement is not set up yet"), 2 => return rt_err(c, "coverage measurement is already running"), _ => {} }
     set_state(2);
     Ok(NIL)
-}
-fn cv_start(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { cv_setup(c, s, a, b)?; cv_resume(c, NIL, &[], b) }
-fn cv_suspend(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(cv_start, |c, a, b| { cv_setup::slots(c, a.recv_slot(), a.slots(), b)?; cv_resume(c, NIL, &[], b) });
+cfa!(cv_suspend, |c, _a, _b| {
     if state(c) != 2 { return rt_err(c, "coverage measurement is not running"); }
     set_state(1);
     Ok(NIL)
-}
+});
 /// rb_coverage_peek_result
 fn peek(c: &mut Ctx) -> RV {
     if state(c) == 0 { return rt_err(c, "coverage measurement is not enabled"); }
@@ -276,13 +282,13 @@ fn peek(c: &mut Ctx) -> RV {
         Ok(out)
     })
 }
-fn cv_peek_result(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { peek(c) }
-fn cv_result(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(cv_peek_result, |c, _a, _b| { peek(c) });
+cfa!(cv_result, |c, a, _b| {
     if state(c) == 0 { return rt_err(c, "coverage measurement is not enabled"); }
-    check_argc(c, a, 0, 1)?;
+    a.check_argc(c, 0, 1)?;
     let (mut stop, mut clear) = (true, true);
-    if let Some(&o) = a.first() {
-        let h = to_hash(c, o)?;
+    if let Some(o) = a.get(0) {
+        let h = to_hash(c, o.v(c))?;
         (stop, clear) = c.park(1, |c, p| {
             p.set(0, h);
             let st = crate::hash::hash_get_opt(c, p.get(0), sym_value("stop"))?.is_some_and(|v| v.truthy());
@@ -304,10 +310,10 @@ fn cv_result(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     }
     Ok(p.get(0))
     })
-}
-/// Coverage.line_stub (coverage.rb): 0 for each line a line event counts in the compiled file, nil elsewhere.
-fn cv_line_stub(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let path = crate::builtins::io::path_arg(c, a[0])?.0;
+});
+// Coverage.line_stub (coverage.rb): 0 for each line a line event counts in the compiled file, nil elsewhere.
+cfa!(cv_line_stub, |c, a, _b| {
+    let path = crate::builtins::io::path_arg(c, a.arg(0).v(c))?.0;
     let src = match std::fs::read(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path)) {
         Ok(s) => s,
         Err(e) => return Err(crate::builtins::io::raise_errno_at(c, crate::builtins::exception::io_err_to_errno(&e), "rb_sysopen - ", &path)),
@@ -327,14 +333,15 @@ fn cv_line_stub(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     });
     if let Err(m) = r { return syntax_err(c, m, file); }
     Ok(c.ary_from_vec(lines))
-}
-fn cv_state(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(cv_state, |c, _a, _b| {
     Ok(sym_value(match state(c) { 0 => "idle", 1 => "suspended", _ => "running" }))
-}
-fn cv_running(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(state(c) == 2)) }
+});
+cfa!(cv_running, |c, _a, _b| { Ok(Value::bool(state(c) == 2)) });
 
 /// Init_coverage
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(cv_supported, cv_setup, cv_resume, cv_start, cv_suspend, cv_peek_result, cv_result, cv_line_stub, cv_state, cv_running);
     let ob = c.vm().c_object.get();
     let m = const_get_at(c, ob, intern(b"Coverage")).unwrap_or_else(|| define_module(c, "Coverage"));
     define_singleton_cfunc(c, m, "supported?", cv_supported, 1);
