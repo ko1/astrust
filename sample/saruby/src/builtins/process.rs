@@ -599,14 +599,17 @@ fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 }
 /// Split spawn-style arguments into (env, command words, options) as rb_exec_getargs: the options first.
 /// The words are `a[lo..hi]` (re-read from the args: to_hash may move them).
-pub fn split_args(c: &mut Ctx, a: &[Value]) -> Result<(Option<Value>, std::ops::Range<usize>, Option<Value>), Esc> {
-    let mut hi = a.len();
-    // the converted options in a slot while the env is converted (to_hash runs Ruby code)
-    c.park(1, |c, p| {
-        let opts = match a.last() { Some(&l) => check_hash(c, l)?, None => None };
+/// (env, the command's range in the returned arguments, options, the arguments as they are after the conversions).
+pub fn split_args(c: &mut Ctx, a: &[Value]) -> Result<(Option<Value>, std::ops::Range<usize>, Option<Value>, Vec<Value>), Esc> {
+    let n = a.len();
+    let mut hi = n;
+    // p0: the converted options, p1..: the arguments (`a` is a copy nothing updates); the conversions run Ruby code
+    c.park(1 + n, |c, p| {
+        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+        let opts = if n > 0 { check_hash(c, p.get(n))? } else { None };
         if let Some(o) = opts { p.set(0, o); hi -= 1; }
-        let env = if hi > 0 { check_hash(c, a[0])? } else { None };
-        Ok((env, env.is_some() as usize..hi, opts.map(|_| p.get(0))))
+        let env = if hi > 0 { check_hash(c, p.get(1))? } else { None };
+        Ok((env, env.is_some() as usize..hi, opts.map(|_| p.get(0)), (0..n).map(|i| p.get(1 + i)).collect()))
     })
 }
 const ECHILD: i64 = 10;
@@ -669,17 +672,19 @@ pub fn wait_child(c: &mut Ctx, pid: i32) {
     loop { let r = sys::waitpid(pid, &mut st, 0); if r >= 0 { set_last_status(c, pid, st); break; } if sys::errno() != sys::EINTR { break; } }
 }
 fn k_spawn(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts) = split_args(c, a)?;
+    let (env, cmd, opts, a) = split_args(c, a)?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     Ok(Value::fix(spawn_exec(c, &mut sp)? as i64))
 }
 fn k_system(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts) = split_args(c, a)?;
-    // env and options in slots: the option lookup and its conversion run Ruby code
-    let (env, opts, exc) = c.park(2, |c, p| {
+    let (env, cmd, opts, a) = split_args(c, a)?;
+    // env, options and the arguments in slots: the option lookup and its conversion run Ruby code
+    let n = a.len();
+    let (env, opts, exc, a) = c.park(2 + n, |c, p| {
         p.set(0, env.unwrap_or(UNDEF)); p.set(1, opts.unwrap_or(UNDEF));
+        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
         let exc = match opts { Some(h) => match crate::hash::hash_get_opt(c, h, sym_value("exception"))? { Some(v) => bool_opt(c, v, "exception")?, None => false }, None => false };
-        Ok((env.map(|_| p.get(0)), opts.map(|_| p.get(1)), exc))
+        Ok((env.map(|_| p.get(0)), opts.map(|_| p.get(1)), exc, (0..n).map(|i| p.get(2 + i)).collect::<Vec<Value>>()))
     })?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     let pid = match spawn_exec(c, &mut sp) {
@@ -729,7 +734,7 @@ fn k_backtick(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     Ok(c.str_from_vec_enc(out, crate::builtins::encoding::default_external()))
 }
 fn k_exec(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts) = split_args(c, a)?;
+    let (env, cmd, opts, a) = split_args(c, a)?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     if !sp.prog.as_bytes().contains(&b'/') { sp.path = find_exe(&sp); }
     crate::builtins::io::flush_all(c);

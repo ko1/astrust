@@ -315,19 +315,20 @@ cfa!(syntax_err_detailed_message, |c, a, b| {
     let kw = a.kw(c);
     if crate::builtins::syntax_suggest::disabled() { return super_from_ss(c, a.recv().v(c), &a.vals(c), b, kw.is_some()); }
     // `super` passes highlight:, syntax_suggest: and the rest as keywords
-    // parked: 0 the keywords Hash, 1 highlight:, 2 the message (path and annotate may collect)
-    c.park(3, |c, q| {
+    // parked: 0 the keywords Hash, 1 highlight:, 2 the message (path and annotate may collect), 3 / 4 the saved $! and esc_tag_v
+    c.park(5, |c, q| {
     let h = c.hash_new();
     q.set(0, h);
     if let Some(k) = kw { crate::hash::hash_each(c, k.v(c), |c, x, v| crate::hash::hash_set(c, q.get(0), x, v))?; }
     let highlight = match crate::hash::hash_get_opt(c, q.get(0), sym_value("highlight"))? { Some(v) => v, None => { crate::hash::hash_set(c, q.get(0), sym_value("highlight"), TRUE)?; TRUE } };
     q.set(1, highlight);
     let ss = match crate::hash::hash_get_opt(c, q.get(0), sym_value("syntax_suggest"))? { Some(v) => v, None => { crate::hash::hash_set(c, q.get(0), sym_value("syntax_suggest"), TRUE)?; TRUE } }.truthy();
-    let saved = (c.errinfo, c.esc_tag, c.esc_tag_v);
+    q.set(3, c.errinfo); q.set(4, c.esc_tag_v);
+    let saved = c.esc_tag;
     // its `rescue => e` returns `message`, still nil when `super` raised
     let msg = match super_from_ss(c, a.recv().v(c), &[q.get(0)], b, true) {
         Ok(m) => m,
-        Err(e) if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) => { let _ = e; c.esc = EscKind::None; (c.errinfo, c.esc_tag, c.esc_tag_v) = saved; return Ok(NIL); }
+        Err(e) if c.esc == EscKind::Raise && is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) => { let _ = e; c.esc = EscKind::None; c.esc_tag = saved; c.errinfo = q.get(3); c.esc_tag_v = q.get(4); return Ok(NIL); }
         Err(e) => return Err(e),
     };
     q.set(2, msg);

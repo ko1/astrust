@@ -204,11 +204,12 @@ fn mode_get(c: &mut Ctx, v: Value) -> Result<Term, Esc> {
     if is_string(s) && c.str_bytes(s).len() == TLEN { t.copy_from_slice(c.str_bytes(s)); }
     Ok(t)
 }
-fn mode_put(c: &mut Ctx, v: Value, t: &Term) {
+/// Returns the object (the String allocation may move it).
+fn mode_put(c: &mut Ctx, v: Value, t: &Term) -> Value {
     // the object in a slot: the String is allocated first
-    let _ = c.park(1, |c, p| { p.set(0, v); let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, p.get(0), term_sym(), s); Ok(()) });
+    c.park(1, |c, p| { p.set(0, v); let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, p.get(0), term_sym(), s); Ok(p.get(0)) }).unwrap_or(v)
 }
-fn mode_new(c: &mut Ctx, k: Value, t: &Term) -> RV { let v = crate::builtins::object::alloc_instance(c, k)?; mode_put(c, v, t); Ok(v) }
+fn mode_new(c: &mut Ctx, k: Value, t: &Term) -> RV { let v = crate::builtins::object::alloc_instance(c, k)?; Ok(mode_put(c, v, t)) }
 cfa!(mode_init_copy, |c, a, _b| { mode_get(c, a.recv().v(c))?; let t = mode_get(c, a.arg(0).v(c))?; mode_put(c, a.recv().v(c), &t); Ok(a.recv().v(c)) });
 cfa!(mode_echo, |c, _a, _b| { let t = mode_get(c, _a.recv().v(c))?; Ok(Value::bool(echo_p(&t))) });
 cfa!(mode_set_echo, |c, a, _b| {

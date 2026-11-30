@@ -1045,17 +1045,19 @@ cfa!(a_replace, |c, a, blk| {
 });
 cfa!(a_fill, |c, a, blk| {
     c.ary_modify(a.recv().v(c))?;
-    let (val, rest) = if blk.is_null() { a.check_argc(c, 1, 3)?; (a.arg(0).v(c), &a.from(1).vals(c)) } else { a.check_argc(c, 0, 2)?; (NIL, &a.vals(c)) };
+    // the arguments are read from their slots at each use: to_int runs Ruby code
+    let off = if blk.is_null() { a.check_argc(c, 1, 3)?; 1 } else { a.check_argc(c, 0, 2)?; 0 };
+    let rlen = a.len() - off;
     let n = c.ary_len(a.recv().v(c)) as i64;
-    let range = if rest.len() == 1 && is_range(rest[0]) { Some(crate::range::range_beg_len(c, rest[0], n, 1)?) } else { None };
+    let range = if rlen == 1 && is_range(a.arg(off).v(c)) { Some(crate::range::range_beg_len(c, a.arg(off).v(c), n, 1)?) } else { None };
     let (st, l) = match range {
         Some(Some((s2, l))) => (s2, l),
         Some(None) => return Ok(a.recv().v(c)),
-        None if rest.is_empty() => (0, n),
+        None if rlen == 0 => (0, n),
         None => {
-            let s2 = if rest[0] == NIL { 0 } else { num_to_long(c, rest[0])? };
+            let s2 = if a.arg(off).v(c) == NIL { 0 } else { num_to_long(c, a.arg(off).v(c))? };
             let s2 = if s2 < 0 { (s2 + n).max(0) } else { s2 };
-            let l = if rest.len() > 1 && rest[1] != NIL { num_to_long(c, rest[1])? } else { n - s2 };
+            let l = if rlen > 1 && a.arg(off + 1).v(c) != NIL { num_to_long(c, a.arg(off + 1).v(c))? } else { n - s2 };
             (s2, l)
         }
     };
@@ -1064,7 +1066,7 @@ cfa!(a_fill, |c, a, blk| {
     let e = st + l;
     if e > n { alloc_check(c, e)?; c.ary_mut(a.recv().v(c)).resize(e as usize, NIL); }
     for i in st..e {
-        let v = if blk.is_null() { val } else { yield1(c, blk, Value::fix(i))? };
+        let v = if blk.is_null() { a.arg(0).v(c) } else { yield1(c, blk, Value::fix(i))? };
         let arr = c.ary_mut(a.recv().v(c));
         if i as usize >= arr.len() { arr.resize(i as usize + 1, NIL); }
         arr[i as usize] = v;
@@ -1700,23 +1702,24 @@ cfa!(a_cycle, |c, a, blk| {
     while n < 0 || k < n { if c.ary_len(a.recv().v(c)) == 0 { break; } let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, c.ary_get(a.recv().v(c), i))?; i += 1; } k += 1; }
     Ok(NIL)
 }) });
-cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c), blk, |c| {
+cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c), blk, |c| c.park(2, |c, p| {
+    // park: 0 the found element, 1 the element under test; the block may GC
     let (mut lo, mut hi) = (0usize, c.ary_len(a.recv().v(c)));
-    let mut found = NIL;
+    p.set(0, NIL);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let x = c.ary_get(a.recv().v(c), mid);
-        let r = yield1(c, blk, x)?;
-        if r == TRUE { found = x; hi = mid; }
+        p.set(1, c.ary_get(a.recv().v(c), mid));
+        let r = yield1(c, blk, p.get(1))?;
+        if r == TRUE { p.set(0, p.get(1)); hi = mid; }
         else if r == FALSE || r == NIL { lo = mid + 1; }
         else if r.is_fixnum() || is_float(r) {
             let v = c.num_to_f64(r).unwrap();
-            if v == 0.0 { return Ok(x); }
+            if v == 0.0 { return Ok(p.get(1)); }
             if v < 0.0 { hi = mid; } else { lo = mid + 1; }
         } else { return type_err(c, format!("wrong argument type {} (must be numeric, true, false or nil)", class_name_for_err(c, r))); }
     }
-    Ok(found)
-}));
+    Ok(p.get(0))
+})));
 cfa!(a_pack, |c, a, blk| crate::builtins::pack::pack(c, a.recv().v(c), &a.vals(c)));
 cfa!(a_frozen_dup, |c, a, blk| Ok(a.recv().v(c)));
 // the result parked across the block
@@ -1846,9 +1849,13 @@ cfa!(a_filter_map, |c, a, blk| enum_or(c, a.recv().v(c), "filter_map", &a.vals(c
 cfa!(a_minmax, |c, a, blk| {
     if blk.is_null() {
         // rb_assoc_new(rb_ary_min(..), rb_ary_max(..)): CRuby's build runs the max first
-        let mx = minmax_impl(c, a.recv().v(c), &[], blk, true)?;
-        let mn = minmax_impl(c, a.recv().v(c), &[], blk, false)?;
-        return Ok(c.ary_new_from(&[mn, mx]));
+        // the max is parked across the min (it runs <=>)
+        return crate::gc::result_slot(c, |c, os| {
+            let mx = minmax_impl(c, a.recv().v(c), &[], blk, true)?;
+            os.set(mx);
+            let mn = minmax_impl(c, a.recv().v(c), &[], blk, false)?;
+            Ok(c.ary_new_from(&[mn, crate::gc::kept(os, mx)]))
+        });
     }
     minmax_pairs(c, a.recv().v(c), blk)
 });

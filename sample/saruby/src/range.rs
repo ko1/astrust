@@ -58,20 +58,27 @@ fn range_new_cmp(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {
 
 /// Resolve a range against a length (for Array#[] / String#[]): (start, len), None if out of range.
 pub fn range_beg_len(c: &mut Ctx, r: Value, len: i64, err: i32) -> Result<Option<(i64, i64)>, Esc> {
-    let (b, e, excl) = c.range_parts(r);
-    let mut beg = if b == NIL { 0 } else { crate::builtins::numeric_methods::num_to_long(c, b)? };
-    let mut end = if e == NIL { len } else { crate::builtins::numeric_methods::num_to_long(c, e)? };
-    let excl = if e == NIL { true } else { excl };
-    let ob = beg; let oe = end;
-    if beg < 0 { beg += len; if beg < 0 { return out_of_range(c, r, err, ob, oe); } }
-    if end < 0 { end += len; }
-    if !excl { end = end.saturating_add(1); }
-    if err == 0 || err == 2 {
-        if beg > len { return out_of_range(c, r, err, ob, oe); }
-        if end > len { end = len; }
-    }
-    let l = end.saturating_sub(beg).max(0);
-    Ok(Some((beg, l)))
+    // the range in a slot: the begin's to_int runs Ruby code, and the end / the range are read again after it
+    crate::gc::result_slot(c, |c, os| {
+        os.set(r);
+        let (b, _, _) = c.range_parts(r);
+        let mut beg = if b == NIL { 0 } else { crate::builtins::numeric_methods::num_to_long(c, b)? };
+        let r = crate::gc::kept(os, r);
+        let (_, e, excl) = c.range_parts(r);
+        let mut end = if e == NIL { len } else { crate::builtins::numeric_methods::num_to_long(c, e)? };
+        let r = crate::gc::kept(os, r);
+        let excl = if e == NIL { true } else { excl };
+        let ob = beg; let oe = end;
+        if beg < 0 { beg += len; if beg < 0 { return out_of_range(c, r, err, ob, oe); } }
+        if end < 0 { end += len; }
+        if !excl { end = end.saturating_add(1); }
+        if err == 0 || err == 2 {
+            if beg > len { return out_of_range(c, r, err, ob, oe); }
+            if end > len { end = len; }
+        }
+        let l = end.saturating_sub(beg).max(0);
+        Ok(Some((beg, l)))
+    })
 }
 fn out_of_range(c: &mut Ctx, r: Value, err: i32, _b: i64, _e: i64) -> Result<Option<(i64, i64)>, Esc> {
     if err != 0 {
