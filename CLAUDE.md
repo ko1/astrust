@@ -16,6 +16,7 @@
   - t/cov: `bash ~/ruby/rubyharness/t/cov/run_suite.sh "$PWD/saruby"`（絶対パスで渡す）
   - rubyspec（大きな変更のとき）
   - GC: `make FEATURES=gc_check` + `SARUBY_GC_STRESS=1`（stress が効いていることを GC.count で確かめてから）。`SARUBY_GC_PRECISE_ALL=1` はマシンスタックを走査しない
+- 関門の頻度（user 2026-12-01「テストを全部まわすのは数時間に一度でいいんじゃないの」）: merge ごとは軽い関門（触ったファイルだけ。既定と終わりの形のビルド、警告 0、heap_audit、関係する t/hand を merge 前と比較、終わりの形 + stress）。全部の関門（6 構成・t/hand 全件・reuse / aot_fork・t/cov）と見出しの計測は約 3 時間に 1 回、その間の merge をまとめて確かめる。落ちたら `git bisect` で merge を特定する
 - 安全性の指標: `ruby tools/heap_audit.rb | tail -n 1` の総数（2026-11-26 時点 396）。増やすときは SAFETY コメントと一覧
 - 計測機と排他: sp4（計測対象、専用）/ sp3（比較・負荷生成）。必ず `~/.local/bin/bench-lease claim / check / release`（sandbox の外で）。継続して追う数字は sp4
 - 重いジョブのラッパー: `~/.local/bin/saruby-heavy`（空きメモリ ≥10GB で入場、本数の上限なし）。lease を待つコマンドは包まない
