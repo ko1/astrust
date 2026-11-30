@@ -52,7 +52,7 @@ pub fn tp_fresh_across_alloc(c: &mut Ctx) -> Value {
 pub fn tp_fresh_across_funcall(c: &mut Ctx, x: Value) -> RV {
     let s = c.ary_new();
     funcall(c, x, Sym(2), &[])?; // TP param_after_gc (x after ary_new)
-    c.ary_push(s, x); // TP value_after_gc; x: 2nd read of the same param (rows are per binding, first read only)
+    c.ary_push(s, x); // TP value_after_gc TP stale_store; x: 2nd read of the same param (rows are per binding, first read only)
     Ok(NIL)
 }
 
@@ -122,7 +122,7 @@ pub fn tp_in_park_closure(c: &mut Ctx) -> RV {
     c.park(1, |c, q| {
         let a = c.ary_new();
         let _s = c.str_new(b"s");
-        q.set(0, a); // TP value_after_gc (stored after the GC point instead of before)
+        q.set(0, a); // TP value_after_gc TP stale_store (stored after the GC point instead of before)
         Ok(q.get(0))
     })
 }
@@ -203,4 +203,152 @@ pub fn tn_class(c: &mut Ctx) -> Value {
     let k = define_class_under(c, "K"); // a class: tagged [class], not counted
     c.str_new(b"x");
     k // TN (tagged [class])
+}
+
+// ---- stale_store: a stale Value flows into a heap / root store ----
+
+pub struct Visitor;
+impl Visitor { pub fn visit(&mut self, _v: &mut Value) {} }
+pub trait RData { fn visit(&mut self, _m: &mut Visitor) {} }
+pub enum Body { Data(Box<dyn RData>), Range(Value, Value, bool), Hash(Box<PHash>) }
+pub struct Holder { pub slot: Value, pub items: Vec<Value>, pub cell: Cell<Value> }
+impl Ctx {
+    pub fn alloc(&mut self, _k: Value, _b: Body) -> Value { gc::alloc(self, NIL) }
+    pub fn alloc_with(&mut self, _k: Value, _make: impl FnOnce() -> Body) -> Value { gc::alloc(self, NIL) }
+}
+
+pub fn tp_store_param_into_field(c: &mut Ctx, h: &mut Holder, x: Value) -> RV {
+    funcall(c, NIL, Sym(6), &[])?;
+    h.slot = x; // TP param_after_gc TP stale_store
+    Ok(NIL)
+}
+
+pub fn tp_store_fresh_into_cell(c: &mut Ctx, h: &Holder) -> RV {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    h.cell.set(a); // TP value_after_gc TP stale_store
+    Ok(NIL)
+}
+
+pub fn tp_push_on_heap_vec(c: &mut Ctx, h: &mut Holder) -> RV {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    h.items.push(a); // TP value_after_gc TP stale_store
+    Ok(NIL)
+}
+
+pub fn tp_ary_push_value(c: &mut Ctx, h: &Holder) -> RV {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    c.ary_push(h.slot, a); // TP value_after_gc TP stale_store (the value; the holder h.slot is a field read)
+    Ok(NIL)
+}
+
+pub fn tp_stale_in_alloc_builder(c: &mut Ctx) -> Value {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    c.alloc(NIL, Body::Range(a, NIL, false)) // TP value_after_gc TP stale_store (a is stale before the alloc runs)
+}
+
+pub fn tp_stale_captured_by_alloc_with(c: &mut Ctx) -> Value {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    c.alloc_with(NIL, || Body::Range(a, NIL, false)) // TP stale_store (captured; the closure body is no CFG successor of the binding)
+}
+
+pub fn tn_store_before_gc(c: &mut Ctx, h: &mut Holder) -> RV {
+    let a = c.str_new(b"a");
+    h.slot = a; // TN: stored before the next GC point
+    c.str_new(b"b");
+    Ok(NIL)
+}
+
+pub fn tn_store_call_result(c: &mut Ctx, h: &mut Holder) -> RV {
+    h.slot = c.str_new(b"a"); // TN: the fresh result itself
+    Ok(NIL)
+}
+
+pub fn tn_local_buffer_push(c: &mut Ctx) -> Vec<Value> {
+    let a = c.str_new(b"a");
+    c.str_new(b"b");
+    let mut keep: Vec<Value> = Vec::new();
+    keep.push(a); // TP value_after_gc; TN stale_store: a local buffer is no heap place (vec_after_gc's business)
+    keep
+}
+
+pub fn tn_reread_then_store(c: &mut Ctx, h: &mut Holder) -> RV {
+    let mut a = c.str_new(b"a");
+    c.str_new(b"b");
+    a = c.ary_get(h.slot, 0);
+    h.slot = a; // TN: assigned anew after the GC point
+    Ok(NIL)
+}
+
+pub fn tn_capture_not_stale(c: &mut Ctx) -> Value {
+    let a = c.str_new(b"a");
+    c.alloc_with(NIL, || Body::Range(a, NIL, false)) // TN: no GC point between the binding and the alloc
+}
+
+// ---- visitor_completeness: every Value field of an RData / Body payload is visited ----
+
+pub struct VGood {
+    pub a: Value,
+    pub v: Vec<Value>,
+    pub o: Option<(Value, usize)>,
+    pub n: i64,
+}
+impl RData for VGood {
+    fn visit(&mut self, m: &mut Visitor) {
+        m.visit(&mut self.a);
+        for x in self.v.iter_mut() { m.visit(x); }
+        if let Some((x, _)) = &mut self.o { m.visit(x); }
+    }
+} // TN: all three Value fields visited, n is no Value
+
+pub struct VMissing {
+    pub a: Value,
+    pub b: Value, // TP visitor_completeness
+    pub cnt: usize,
+}
+impl RData for VMissing {
+    fn visit(&mut self, m: &mut Visitor) { m.visit(&mut self.a); }
+}
+
+pub struct VDefault {
+    pub vs: Vec<Value>, // TP visitor_completeness (the default visit is empty)
+    pub s: Sym,
+}
+impl RData for VDefault {}
+
+pub struct VCell {
+    pub c: Cell<Value>, // TP visitor_completeness
+    pub arr: [Value; 2], // TP visitor_completeness
+}
+impl RData for VCell { fn visit(&mut self, _m: &mut Visitor) {} }
+
+pub struct Inner { pub x: Value }
+pub struct VNested {
+    pub inner: Inner, // TP visitor_completeness (a struct that holds a Value)
+    pub tag: u8,
+}
+impl RData for VNested {}
+
+pub struct VDelegating { pub a: Value, pub b: Vec<Value> }
+fn visit_delegating(d: &mut VDelegating, m: &mut Visitor) { m.visit(&mut d.a); for x in &mut d.b { m.visit(x); } }
+impl RData for VDelegating {
+    fn visit(&mut self, m: &mut Visitor) { visit_delegating(self, m); }
+} // TN: the callee that is handed self mentions both fields
+
+pub struct PHash {
+    pub default: Value,
+    pub entries: Vec<(Value, Value)>,
+    pub other: Value, // TP visitor_completeness (a Body::Hash payload no scan_body mentions)
+    pub live: usize,
+}
+pub fn scan_body(b: &mut Body, v: &mut Visitor) {
+    match b {
+        Body::Hash(h) => { v.visit(&mut h.default); for e in &mut h.entries { v.visit(&mut e.0); v.visit(&mut e.1); } }
+        Body::Range(a, b, _) => { v.visit(a); v.visit(b); }
+        Body::Data(d) => d.visit(v),
+    }
 }

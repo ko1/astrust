@@ -11,17 +11,9 @@
  */
 
 import gc_reach
+import gc_src
 
-predicate valueParam(Ssa::Definition def) {
-  exists(Param p, IdentPat pat |
-    pat = p.getPat() and
-    def.(Ssa::WriteDefinition).getWriteAccess() = pat.getName() and
-    p.getTypeRepr().toString() = "Value" and
-    own(p)
-  )
-}
-
-module S = Stale<valueParam/1>;
+module S = Stale<valueParamDef/1>;
 
 from Ssa::Definition def, int first, int n
 where
