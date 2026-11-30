@@ -3,6 +3,12 @@
 優先順位（2026-11-21 user 指示）: **1. ASTro 原則 → 2. unsafe → 3. CRuby 互換性**。性能はこの 3 つの下。
 新しい作業を起こす前にこの順に照らす。計測は `~/ruby/src/trials/`、採否の記録は `~/ruby/src/ideas/`。
 
+## user 依頼（astrogre）
+
+- [ ] [P3][S] astrogre（sample/astrogre、Rust）に README を書く。user 依頼（2026-11-30「そういえば astrogre (rust) に README がないな。全部 Rust で書いて saruby からも Rust でくっつけてるの？」）: 全部 Rust（src/ 約 2.1 万行、C も FFI も無し）、saruby は path 依存の rlib を静的に link（src/regex_engine.rs が再輸出）、node.def → astrogre_gen.rb → node_*.rs、uniprops.rs は tools/gen_uniprops.rb、AOT は同じ rlib に対してコンパイル、`are` コマンド、test/。ASTro 版 ~/ruby/astro/sample/astrogre/README.md の構成を参考に
+- [ ] [P3][M] astrogre の `are` を ASTro（C）版の grep 相当に揃える。user 依頼（2026-11-30「まぁ、are 相当は後でいいか。」= 後回し）: 今の Rust 版 src/main.rs は 119 行で -c -i -n -o だけ。C 版は -v -w -F -l -L -H -h -A/-B/-C --color、.gitignore を見る再帰、--engine=onigmo、prefilter（memmem / memchr / byteset / range / Truffle / Aho-Corasick）、--aot で探索ループごと特化、bench-rg
+- [ ] [P2][S] astrogre と GC（2026-11-30 user「saruby は astrogre は GC してんのかな...」への回答で残った未確認）: (1) コンパイル済み Regex（ノード・表、Rust heap）の大きさを GC に外部メモリとして申告しているか（malloc_increase 相当。無いと Regexp を作り続けても GC が来ない）、(2) regexp.rs:103 の「リテラルの source の leak」が意図どおり（fixed 扱いの範囲内）か、(3) node_head.rs:85 layout_tree の Box::leak の呼び出し元（AOT / are）。Regex の本体は RRegexp（Body::Data）が持ち、Regexp object が回収されると Drop で free_node する（確認済み）
+
 ## 1. ASTro 原則
 
 原則の出典: `~/ruby/astro/docs/perf.md` §0、`docs/idea.md`、`docs/idea_code_store.md`。
@@ -293,6 +299,9 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] [P2][M] 動的検査の追加（review2 §3）: 割り当ての N 回目だけで GC する mode・乱数の schedule・full / minor の交互、失敗の記録と再生と自動の最小化（moving_worklist.rb は schedule を残さない）、GC 後に全部の根と edge が今の空間を指すかの検査（遅い mode）
 - [ ] [P1][L] 2026-11-30 13:20 lead: master b00704a で、走査をビルドから外した構成（`make GC=copy FEATURES="gc_check precise no_stack_scan"`、終わりの形）の見出しの数字 = 2336 / 2530（crash 128、timeout 66、手元 8 並列・60 s、load 14）。0bead4e（PRECISE_ALL の構成）は 2307 / 2515（crash 146）。落ちる組の一覧は trials/2026-11-28-saruby-phase1c-cfunc-abi/README.md「Crash worklist 2026-11-30b」
 - [ ] [P1][L] 2026-11-30 18:03 JST lead: lead/merge-hc 2247708（→ master d1085af）で終わりの形の見出しの数字 = **2457 / 2565（crash 32、timeout 76）**、手元 8 並列・60 s。落ちる 32 本は trials/2026-11-28-saruby-phase1c-cfunc-abi/out/hl-2247708/。worklist d の agent が作業中。timeout 76 本は stress で遅いだけか未確認（cov_fn175 は 9 分走って abort なし）
+- [ ] [P2][S] IO#read(huge) / readpartial(huge): 2026-11-30 worklist d（246cb29）で abort しなくなったが、CRuby が ArgumentError「string size too big」/ NoMemoryError を出す所で saruby は成功する（io_read_huge_length_1125 の 1〜5 行目）。CRuby の判定に合わせる
+- [ ] [P3][S] Set の Marshal: 余分な ivar を持つ Set は CRuby が `I` で包むが saruby は包まない（marshal_partial_cycles の 2 行、2026-11-30 ractor-set agent）
+- [ ] [P2][S] 終わりの形の見出しで timeout になる gc_remset_overflow_1030 は N を BARUBY_GC_STRESS でしか減らさない（SARUBY_GC_STRESS を見ない）。テスト側を直すか、見出しの環境変数を揃える
 - [ ] [P2][S] CodeQL の関門（codeql/gate.sh）が、reuse_test / aot_fork_test の残す sample/saruby/preload_store で抽出の下限に落ちる（2026-11-30 agent が 2 回踏んだ）。gate.sh の最初で消すか、テストが後始末する
 - [ ] [P2][S] Integer#fdiv 系: 2026-11-30 733d7db で infinite bignum ÷ 0 の panic を直した。ほかの big_fdiv_int の空の magnitude の入口が無いか確かめる
 - [ ] [P2][S] 既定ビルドの panic（2026-11-30 に rubyharness に入ったテストで見つかった。マージ前から）: fix11_misc_1130（src/args.rs:60:68）、fix12_misc_1130（src/bignum.rs:316:13）
