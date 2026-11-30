@@ -71,11 +71,15 @@ fn new_state(c: &mut Ctx, s: Cfg) -> Value { let k = C_STATE.get(c); c.alloc(k, 
 
 fn gen_error(c: &mut Ctx, invalid: Value, msg: &[u8]) -> Esc {
     let k = E_GENERATOR.get(c);
-    let m = c.str_new(msg);
-    match funcall(c, k, intern(b"new"), &[m], std::ptr::null()) {
-        Ok(e) => { ivar_set_raw(c, e, intern(b"@invalid_object"), invalid); raise_exc(c, e) }
-        Err(e) => e,
-    }
+    // invalid parked across the allocations and Ruby code of building the exception (error path)
+    c.park_low(1, |c, p| {
+        p.set(0, invalid);
+        let m = c.str_new(msg);
+        match funcall(c, k, intern(b"new"), &[m], std::ptr::null()) {
+            Ok(e) => { ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(0)); raise_exc(c, e) }
+            Err(e) => e,
+        }
+    })
 }
 fn nesting_error(c: &mut Ctx, msg: String) -> Esc { let k = E_NESTING.get(c); err::<()>(c, k, msg).unwrap_err() }
 
@@ -867,18 +871,21 @@ fn gm_lit(c: &mut Ctx, a: &[Value], s: &[u8]) -> RV { check_argc(c, a, 0, 1)?; O
 cfa!(gm_true, |c, a, _b| { gm_lit(c, &a.vals(c), b"true") });
 cfa!(gm_false, |c, a, _b| { gm_lit(c, &a.vals(c), b"false") });
 cfa!(gm_nil, |c, a, _b| { gm_lit(c, &a.vals(c), b"null") });
-cfa!(gm_raw_object, |c, _a, _b| {
-    let h = c.hash_new();
+cfa!(gm_raw_object, |c, _a, _b| c.park(2, |c, p| {
+    // slot 0 the result Hash, slot 1 the value held across the next allocation
+    p.set(0, c.hash_new());
     let m = M_JSON.get(c);
     let id = funcall(c, m, intern(b"create_id"), &[], std::ptr::null())?;
+    p.set(1, id);
     let n = c.str_new_enc(class_path(c, real_class_of(c, _a.recv().v(c))).as_bytes(), ENC_ASCII);
-    hash_aset(c, h, id, n)?;
+    hash_aset(c, p.get(0), p.get(1), n)?;
     let f = c.str_new(b"C*");
     let ary = funcall(c, _a.recv().v(c), intern(b"unpack"), &[f], std::ptr::null())?;
+    p.set(1, ary);
     let k = c.str_new(b"raw");
-    hash_aset(c, h, k, ary)?;
-    Ok(h)
-});
+    hash_aset(c, p.get(0), k, p.get(1))?;
+    Ok(p.get(0))
+}));
 cfa!(gm_raw, |c, a, b| { let h = gm_raw_object(c, a.recv().v(c), &[], b)?; gm_hash(c, h, &a.vals(c), b) });
 cfa!(gm_string_included, |c, a, _b| {
     let ext = M_STRING_EXTEND.get(c);
