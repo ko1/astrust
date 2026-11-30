@@ -121,13 +121,15 @@ pub fn enter(c: &mut Ctx, fp: Fp, n: u32, _nparams: u32) -> Result<(), Esc> {
 pub fn enter_base(c: &mut Ctx, fp: Fp, n: u32) -> Result<(), Esc> { enter(c, fp, n, 0) }
 
 #[inline(always)]
+fn fence() { std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst); }
+#[inline(always)]
 pub fn put(st: Stk, at: usize, vals: &[Value]) {
     let d = &st[at..at + vals.len()];
-    match *vals {
-        [] => {}
-        [a] => d[0].set(a),
-        [a, b] => { d[0].set(a); d[1].set(b); }
-        [a, b, c] => { d[0].set(a); d[1].set(b); d[2].set(c); }
+    match vals.len() {
+        0 => {}
+        1 => d[0].set(vals[0]),
+        2 => { let a = vals[0]; fence(); d[0].set(a); d[1].set(vals[1]); }
+        3 => { let a = vals[0]; fence(); let b = vals[1]; fence(); d[0].set(a); d[1].set(b); d[2].set(vals[2]); }
         _ => put_many(d, vals),
     }
 }
