@@ -248,10 +248,10 @@ pub fn srb_fstr(c: &mut Ctx, s: Str, enc: u32, lc: &LitCache) -> Value {
     // frozen literals share the -"str" pool, like CRuby's fstring table
     let found = vm().frozen_lits.borrow().get(s).copied();   // not borrowed across the allocation below
     let v = match found {
-        // a pool entry made by String#-@ from a frozen receiver may be in the moving space
-        Some(v) if c.str_enc(v) == enc as u8 => { crate::gc::pin(v); v }
+        // a pool entry made by String#-@ from a frozen receiver may be movable: the node then gets its own fixed copy
+        Some(v) if c.str_enc(v) == enc as u8 && crate::gc::is_fixed(v) => v,
         other => {
-            let pooled = other.is_some();
+            let pooled = other.is_some();   // the pool keeps its entry
             let v = c.str_new_enc(s, enc as u8);
             obj_set_flags(v, FL_FROZEN);
             let v = crate::gc::fixed(c, v);

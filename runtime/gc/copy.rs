@@ -7,7 +7,7 @@
 // the moving space.  A collection copies what the roots reach into fresh pages, marks what they
 // reach in the non-moving space, finalizes the rest of both, and releases the old pages.
 //
-// Non-moving space: `alloc_fixed` (objects whose address is held outside visited slots), `pin`,
+// Non-moving space: `alloc_fixed` (objects whose address is held outside visited slots),
 // and the pages designated by ambiguous roots.  A page an ambiguous word points into becomes
 // non-moving as a whole before anything is copied; its objects stay only if reached (no page-wide
 // retention), and the page returns to the pool when its last object dies.  Per page it counts its objects
@@ -65,7 +65,7 @@ pub struct Copy<L: GcLang, const CHECK: bool = false> {
     live_after_gc: usize,      // objects
     allocated: u64,
     freed: u64,
-    pub pinned_pages: u64,     // pages made non-moving by ambiguous roots or pin(), since start
+    pub pinned_pages: u64,     // pages made non-moving by ambiguous roots, since start
     _l: PhantomData<fn(L)>,
 }
 
@@ -436,14 +436,6 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for Copy<L, CHECK> {
         self.since_gc = 0;
         self.external_since_gc = 0;
         self.threshold = (self.live_after_gc * Self::SLOT * THRESHOLD_FACTOR).max(self.threshold_min);
-    }
-
-    fn pin(&mut self, obj: NonNull<L::Obj>) {
-        let Some(pg) = self.a.page_of(obj.as_ptr() as usize) else { return };
-        if self.a.state[pg] != self.cur { return; }
-        self.fix_page(pg);
-        self.space.retain(|&p| p as usize != pg);
-        self.f.pages.push(pg as u32);
     }
 
     #[inline(always)]
