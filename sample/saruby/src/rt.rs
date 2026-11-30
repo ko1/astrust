@@ -1135,8 +1135,8 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
     let me = unsafe { &*f.me };
     let slf = fp[0].get();
     let klass = class_of(slf);
-    // a define_method body searches from its own owner, not the class its block was made under
-    let owner = if f.defined_class().is_heap() && !matches!(me.kind, MKind::Bmethod) { f.defined_class() } else { me.orig_owner };
+    // the defining method's owner, whatever self / cref the block runs under (instance_eval sets defined_class to the singleton class)
+    let owner = me.orig_owner;
     let sm = super_method(c, klass, owner, me.name);
     let fblk = f.blk;
     let n = c.ary(tmp).len();
@@ -1160,6 +1160,7 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
     let slf = crate::gc::kept(&base[0], slf);
     let fl = CF_FCALL | CF_SUPER | if has_kw { CF_KW | if !ci.kinds.contains(&AK_KW) { CF_KW_SPLAT } else { 0 } } else { 0 };
     let r = if sm.is_null() {
+        if !c.class(owner).is_module && !is_kind_of(c, slf, owner) { return srb_super_wrong_type(c, slf, owner); }
         let mm = lookup_method(c, klass, s::method_missing);
         if !mm.is_null() && unsafe { (*mm).owner } != vm().c_basic_object.get() {
             method_missing(c, slf, me.name, base, total as u32, blk, fl)
@@ -1175,6 +1176,14 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
         Err(e) if ci.blk.is_some() && c.esc == EscKind::Break && c.esc_tag == unsafe { (*blk).tag } => { let _ = e; c.esc = EscKind::None; Ok(c.esc_val) }
         r => r,
     }
+}
+
+#[cold]
+#[inline(never)]
+fn srb_super_wrong_type(c: &mut Ctx, slf: Value, owner: Value) -> RV {
+    let have = crate::builtins::kernel::class_name_for_err(c, slf);
+    let want = class_path(c, owner);
+    type_err(c, format!("self has wrong type to call super in this context: {have} (expected {want})"))
 }
 
 pub fn srb_no_block(c: &mut Ctx) -> RV { err(c, vm().c_local_jump_error.get(), "no block given (yield)") }
