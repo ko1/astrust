@@ -356,20 +356,20 @@ fn call_init_clone_kw(c: &mut Ctx, n: Value, slf: Value, mid: Sym, f: bool) -> R
     })
 }
 cfa!(k_dup, |c, _a, _b| { obj_dup(c, _a.recv().v(c), false, None) });
-pub(crate) fn k_clone(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(k_clone, |c, a, _b| {
     let mut fz = None;
-    if let Some(h) = kw_arg(c, a) {
-        if let Some(v) = hash_get_opt(c, h, sym_value("freeze"))? {
+    if let Some(h) = a.kw(c) {
+        if let Some(v) = hash_get_opt(c, h.v(c), sym_value("freeze"))? {
             if v != NIL && v != TRUE && v != FALSE { let n = crate::builtins::kernel::class_name_for_err(c, v); return arg_err(c, format!("unexpected value for freeze: {}", n)); }
             if v != NIL { fz = Some(v == TRUE); }
         }
     }
-    if !slf.is_heap() || is_heap_float(slf) || is_bignum(slf) {
-        if fz == Some(false) { return arg_err(c, format!("can't unfreeze {}", class_path(c, real_class_of(c, slf)))); }
-        return Ok(slf);
+    if !a.recv().v(c).is_heap() || is_heap_float(a.recv().v(c)) || is_bignum(a.recv().v(c)) {
+        if fz == Some(false) { return arg_err(c, format!("can't unfreeze {}", class_path(c, real_class_of(c, a.recv().v(c))))); }
+        return Ok(a.recv().v(c));
     }
-    obj_dup(c, slf, true, fz)
-}
+    obj_dup(c, a.recv().v(c), true, fz)
+});
 cfa!(k_init_copy, |c, a, _b| {
     if a.recv().v(c) == a.arg(0).v(c) { return Ok(a.recv().v(c)); }
     check_frozen(c, a.recv().v(c))?;
@@ -403,14 +403,14 @@ cfa!(m_extend_object, |c, a, _b| {
     crate::gc::live(a.arg(0).raw(), "a module's extended_by"); c.class_mut(a.recv().v(c)).extended_by.push(a.arg(0).raw());
     Ok(a.arg(0).v(c))
 });
-fn k_display(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    if let Some(&port) = a.first() { funcall(c, port, intern(b"write"), &[slf], Blk::NONE)?; return Ok(NIL); }
-    let s = to_s_value(c, slf)?;
+cfa!(k_display, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    if let Some(port) = a.get(0) { funcall(c, port.v(c), intern(b"write"), &[a.recv().v(c)], Blk::NONE)?; return Ok(NIL); }
+    let s = to_s_value(c, a.recv().v(c))?;
     let b = c.str_bytes(s).to_vec();
     stdout_write(c, &b)?;
     Ok(NIL)
-}
+});
 cfa!(k_hash, |c, a, b| { obj_hash(c, a.recv().v(c), &a.vals(c), b) });
 
 fn me_kind(c: &Ctx, me: *const MethodEntry) -> Option<MKind> { c.me_ref(me).map(|m| m.kind) }
@@ -446,12 +446,12 @@ pub fn method_list(c: &mut Ctx, slf_class: Value, filter: impl Fn(u8) -> bool, i
     a
 }
 
-fn k_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let all = a.first().map(|v| v.truthy()).unwrap_or(true);
-    if !all { return k_singleton_methods(c, slf, &[FALSE], _b); }
-    Ok(method_list(c, class_of(slf), |v| v != VISI_PRIVATE, true))
-}
-fn k_public_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { Ok(obj_method_list(c, slf, |v| v == VISI_PUBLIC, a.first().is_none_or(|v| v.truthy()))) }
+cfa!(k_methods, |c, a, b| {
+    let all = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    if !all { return k_singleton_methods(c, a.recv().v(c), &[FALSE], b); }
+    Ok(method_list(c, class_of(a.recv().v(c)), |v| v != VISI_PRIVATE, true))
+});
+cfa!(k_public_methods, |c, a, _b| { Ok(obj_method_list(c, a.recv().v(c), |v| v == VISI_PUBLIC, a.get(0).is_none_or(|v| v.v(c).truthy()))) });
 /// class_instance_method_list(obj = 1): without recursion, the singleton classes and modules above the
 /// object's class of its own, through its first ordinary class.
 fn obj_method_list(c: &mut Ctx, slf: Value, filter: impl Fn(u8) -> bool, recur: bool) -> Value {
@@ -471,15 +471,15 @@ fn obj_method_list(c: &mut Ctx, slf: Value, filter: impl Fn(u8) -> bool, recur: 
     }
     a
 }
-fn k_private_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { Ok(obj_method_list(c, slf, |v| v == VISI_PRIVATE, a.first().is_none_or(|v| v.truthy()))) }
-fn k_protected_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { Ok(obj_method_list(c, slf, |v| v == VISI_PROTECTED, a.first().is_none_or(|v| v.truthy()))) }
-/// rb_obj_singleton_methods: the singleton class, then (all = true) the modules and singleton classes
-/// above it up to the first ordinary class; the first entry of a name decides, private / undef ones hide it.
-fn k_singleton_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let all = a.first().is_none_or(|v| v.truthy());
-    // the class read before the result Array is allocated (slf is a copy)
-    let k = if slf.is_heap() { obj_klass(slf) } else { NIL };
+cfa!(k_private_methods, |c, a, _b| { Ok(obj_method_list(c, a.recv().v(c), |v| v == VISI_PRIVATE, a.get(0).is_none_or(|v| v.v(c).truthy()))) });
+cfa!(k_protected_methods, |c, a, _b| { Ok(obj_method_list(c, a.recv().v(c), |v| v == VISI_PROTECTED, a.get(0).is_none_or(|v| v.v(c).truthy()))) });
+// rb_obj_singleton_methods: the singleton class, then (all = true) the modules and singleton classes
+// above it up to the first ordinary class; the first entry of a name decides, private / undef ones hide it.
+cfa!(k_singleton_methods, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let all = a.get(0).is_none_or(|v| v.v(c).truthy());
+    // the class read before the result Array is allocated
+    let k = if a.recv().v(c).is_heap() { obj_klass(a.recv().v(c)) } else { NIL };
     let out = c.ary_new();
     if k == NIL { return Ok(out); }
     if !c.class(k).is_singleton { return Ok(out); }
@@ -501,7 +501,7 @@ fn k_singleton_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         }
     }
     Ok(out)
-}
+});
 cfa!(k_method, |c, a, _b| {
     let mid = to_sym_arg(c, a.arg(0).v(c))?;
     crate::builtins::proc::method_object(c, a.recv().v(c), mid, false)
@@ -627,26 +627,26 @@ cfa!(m_alias_method, |c, a, _b| {
     alias_method(c, a.recv().v(c), n, o)?;
     Ok(Value::sym(n))
 });
-fn m_undef_method(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    for &x in a { let m = to_sym_arg(c, x)?; undef_method(c, slf, m)?; }
-    Ok(slf)
-}
-fn m_remove_method(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    for &x in a {
-        let m = to_sym_arg(c, x)?;
-        check_frozen(c, slf)?;
-        if crate::builtins::misc::warning_category_enabled(2) { warn_opt_redefinition(c, slf, m, std::ptr::null())?; }
-        if c.class_mut(slf).mtbl.remove(&m).is_none() {
-            let msg = format!("method '{}' not defined in {}", sym_str(m), class_path(c, slf));
-            let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(m), slf)?;
+cfa!(m_undef_method, |c, a, _b| {
+    for i in 0..a.len() { let m = to_sym_arg(c, a.arg(i).v(c))?; undef_method(c, a.recv().v(c), m)?; }
+    Ok(a.recv().v(c))
+});
+cfa!(m_remove_method, |c, a, _b| {
+    for i in 0..a.len() {
+        let m = to_sym_arg(c, a.arg(i).v(c))?;
+        check_frozen(c, a.recv().v(c))?;
+        if crate::builtins::misc::warning_category_enabled(2) { warn_opt_redefinition(c, a.recv().v(c), m, std::ptr::null())?; }
+        if c.class_mut(a.recv().v(c)).mtbl.remove(&m).is_none() {
+            let msg = format!("method '{}' not defined in {}", sym_str(m), class_path(c, a.recv().v(c)));
+            let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(m), a.recv().v(c))?;
             return Err(raise_exc(c, e));
         }
         bump_method_serial(); c.vm().mcache.borrow_mut().clear();
-        crate::rt::note_redefinition(c, slf, m);
-        call_method_hook(c, slf, m, intern(b"method_removed"), intern(b"singleton_method_removed"))?;
+        crate::rt::note_redefinition(c, a.recv().v(c), m);
+        call_method_hook(c, a.recv().v(c), m, intern(b"method_removed"), intern(b"singleton_method_removed"))?;
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 
 fn attr_names(c: &mut Ctx, a: &[Value]) -> Result<Vec<Sym>, Esc> {
     let mut v = vec![];
@@ -891,22 +891,22 @@ cfa!(m_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.val
 cfa!(m_public_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PUBLIC) });
 cfa!(m_private_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PRIVATE) });
 cfa!(m_protected_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PROTECTED) });
-fn m_instance_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let inherit = a.first().map(|v| v.truthy()).unwrap_or(true);
-    Ok(method_list(c, slf, |v| v != VISI_PRIVATE, inherit))
-}
-fn m_public_instance_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let inherit = a.first().map(|v| v.truthy()).unwrap_or(true);
-    Ok(method_list(c, slf, |v| v == VISI_PUBLIC, inherit))
-}
-fn m_private_instance_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let inherit = a.first().map(|v| v.truthy()).unwrap_or(true);
-    Ok(method_list(c, slf, |v| v == VISI_PRIVATE, inherit))
-}
-fn m_protected_instance_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let inherit = a.first().map(|v| v.truthy()).unwrap_or(true);
-    Ok(method_list(c, slf, |v| v == VISI_PROTECTED, inherit))
-}
+cfa!(m_instance_methods, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    Ok(method_list(c, a.recv().v(c), |v| v != VISI_PRIVATE, inherit))
+});
+cfa!(m_public_instance_methods, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    Ok(method_list(c, a.recv().v(c), |v| v == VISI_PUBLIC, inherit))
+});
+cfa!(m_private_instance_methods, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    Ok(method_list(c, a.recv().v(c), |v| v == VISI_PRIVATE, inherit))
+});
+cfa!(m_protected_instance_methods, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
+    Ok(method_list(c, a.recv().v(c), |v| v == VISI_PROTECTED, inherit))
+});
 
 cfa!(m_name, |c, _a, _b| {
     match c.class(_a.recv().v(c)).name { Some(n) => Ok(n), None => Ok(NIL) }
@@ -961,14 +961,14 @@ cfa!(m_to_s, |c, _a, _b| {
     Ok(str_new_rb(c, &n))
 });
 cfa!(m_eqq, |c, a, _b| { Ok(Value::bool(is_kind_of(c, a.arg(0).v(c), a.recv().v(c)))) });
-fn m_lt(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_class_or_module(a[0]) { return type_err(c, "compared with non class/module"); }
-    if slf == a[0] { return Ok(FALSE); }
-    if ancestors(c, slf).contains(&a[0]) { return Ok(TRUE); }
-    if ancestors(c, a[0]).contains(&slf) { return Ok(FALSE); }
+cfa!(m_lt, |c, a, _b| {
+    if !is_class_or_module(a.arg(0).v(c)) { return type_err(c, "compared with non class/module"); }
+    if a.recv().v(c) == a.arg(0).v(c) { return Ok(FALSE); }
+    if ancestors(c, a.recv().v(c)).contains(&a.arg(0).v(c)) { return Ok(TRUE); }
+    if ancestors(c, a.arg(0).v(c)).contains(&a.recv().v(c)) { return Ok(FALSE); }
     Ok(NIL)
-}
-cfa!(m_le, |c, a, b| { if a.recv().v(c) == a.arg(0).v(c) { return Ok(TRUE); } m_lt(c, a.recv().v(c), &a.vals(c), b) });
+});
+cfa!(m_le, |c, a, b| { if a.recv().v(c) == a.arg(0).v(c) { return Ok(TRUE); } m_lt::slots(c, a.recv_slot(), a.slots(), b) });
 cfa!(m_gt, |c, a, b| {
     if !is_class_or_module(a.arg(0).v(c)) { return type_err(c, "compared with non class/module"); }
     m_lt(c, a.arg(0).v(c), &[a.recv().v(c)], b)
@@ -986,22 +986,23 @@ cfa!(m_ancestors, |c, _a, _b| {
     let v = ancestors_listed(c, _a.recv().v(c));
     Ok(c.ary_from_vec(v))
 });
-fn m_include(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if c.class(slf).refined { return type_err(c, "Refinement#include has been removed"); }
+cfa!(m_include, |c, a, _b| {
+    if c.class(a.recv().v(c)).refined { return type_err(c, "Refinement#include has been removed"); }
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    for &m in a.iter() {
-        if !is_class_or_module(m) || !c.class(m).is_module {
-            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m)));
+    for i in 0..a.len() {
+        let m = a.arg(i);
+        if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module {
+            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c))));
         }
-        if c.class(m).refined { return type_err(c, "Cannot include refinement"); }
-        if m == slf { return arg_err(c, "cyclic include detected"); }
+        if c.class(m.v(c)).refined { return type_err(c, "Cannot include refinement"); }
+        if m.v(c) == a.recv().v(c) { return arg_err(c, "cyclic include detected"); }
     }
-    for &m in a.iter().rev() {
-        funcall(c, m, intern(b"append_features"), &[slf], std::ptr::null())?;
-        funcall(c, m, s::included, &[slf], std::ptr::null())?;
+    for i in (0..a.len()).rev() {
+        funcall(c, a.arg(i).v(c), intern(b"append_features"), &[a.recv().v(c)], std::ptr::null())?;
+        funcall(c, a.arg(i).v(c), s::included, &[a.recv().v(c)], std::ptr::null())?;
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 cfa!(m_append_features, |c, a, _b| { features_check(c, a.recv().v(c), a.arg(0).v(c), "include")?; include_module_c(c, a.arg(0).v(c), a.recv().v(c)); Ok(a.recv().v(c)) });
 /// rb_include_module / rb_prepend_module's checks: a class receiver (rebound), frozen target, cycles.
 fn features_check(c: &mut Ctx, m: Value, target: Value, what: &str) -> Result<(), Esc> {
@@ -1012,38 +1013,39 @@ fn features_check(c: &mut Ctx, m: Value, target: Value, what: &str) -> Result<()
     if m == target || ancestors(c, m).contains(&target) { return arg_err(c, format!("cyclic {} detected", what)); }
     Ok(())
 }
-fn m_prepend(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if c.class(slf).refined { return type_err(c, "Refinement#prepend has been removed"); }
+cfa!(m_prepend, |c, a, _b| {
+    if c.class(a.recv().v(c)).refined { return type_err(c, "Refinement#prepend has been removed"); }
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    for &m in a.iter() {
-        if !is_class_or_module(m) || !c.class(m).is_module {
-            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m)));
+    for i in 0..a.len() {
+        let m = a.arg(i);
+        if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module {
+            return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c))));
         }
-        if c.class(m).refined { return type_err(c, "Cannot prepend refinement"); }
+        if c.class(m.v(c)).refined { return type_err(c, "Cannot prepend refinement"); }
     }
-    for &m in a.iter().rev() {
-        funcall(c, m, intern(b"prepend_features"), &[slf], std::ptr::null())?;
-        funcall(c, m, s::prepended, &[slf], std::ptr::null())?;
+    for i in (0..a.len()).rev() {
+        funcall(c, a.arg(i).v(c), intern(b"prepend_features"), &[a.recv().v(c)], std::ptr::null())?;
+        funcall(c, a.arg(i).v(c), s::prepended, &[a.recv().v(c)], std::ptr::null())?;
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 cfa!(m_prepend_features, |c, a, _b| { features_check(c, a.recv().v(c), a.arg(0).v(c), "prepend")?; prepend_module(c, a.arg(0).v(c), a.recv().v(c)); Ok(a.recv().v(c)) });
 cfa!(m_hook_noop, |_c, _a, _b| { Ok(NIL) });
-fn m_include_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_class_or_module(a[0]) || !c.class(a[0]).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, a[0]))); }
-    Ok(Value::bool(slf != a[0] && ancestors(c, slf).contains(&a[0])))
-}
+cfa!(m_include_p, |c, a, _b| {
+    if !is_class_or_module(a.arg(0).v(c)) || !c.class(a.arg(0).v(c)).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, a.arg(0).v(c)))); }
+    Ok(Value::bool(a.recv().v(c) != a.arg(0).v(c) && ancestors(c, a.recv().v(c)).contains(&a.arg(0).v(c))))
+});
 cfa!(m_included_modules, |c, _a, _b| {
     let v: Vec<Value> = ancestors(c, _a.recv().v(c)).iter().copied().filter(|&k| k != _a.recv().v(c) && c.class(k).is_module).collect();
     Ok(c.ary_from_vec(v))
 });
-fn m_class_eval(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
+cfa!(m_class_eval, |c, a, b| {
     if b.is_null() {
         if a.is_empty() || a.len() > 3 { return argc_err(c, a.len(), 1, 3); }
         // 0 the module, 1 / 2 the file and line arguments, 3 the source: to_str and the file name conversion run Ruby code
         return c.park(4, |c, p| {
-            p.set(0, slf); if let Some(&x) = a.get(1) { p.set(1, x); } if let Some(&x) = a.get(2) { p.set(2, x); }
-            let src = expect_str(c, a[0])?;
+            p.set(0, a.recv().v(c)); if let Some(x) = a.get(1) { p.set(1, x.v(c)); } if let Some(x) = a.get(2) { p.set(2, x.v(c)); }
+            let src = expect_str(c, a.arg(0).v(c))?;
             p.set(3, src);
             let (file, line) = crate::builtins::binding::eval_file_line(c, a.get(1).map(|_| p.get(1)), a.get(2).map(|_| p.get(2)))?;
             let bytes = c.str_bytes(p.get(3)).to_vec();
@@ -1052,8 +1054,8 @@ fn m_class_eval(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         });
     }
     if !a.is_empty() { return argc_err(c, a.len(), 0, 0); }
-    yield_with_self(c, b, &[slf], slf, slf)
-}
+    yield_with_self(c, b, &[a.recv().v(c)], a.recv().v(c), a.recv().v(c))
+});
 cfa!(m_class_exec, |c, a, b| {
     if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given (yield)"); }
     let kw = kw_given(c);
@@ -1202,20 +1204,20 @@ cfa!(m_const_set, |c, a, _b| {
     const_set_here(c, a.recv().v(c), n, a.arg(1).v(c))?;
     Ok(a.arg(1).v(c))
 });
-fn m_constants(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    let inherit = a.first().map(|v| v.truthy()).unwrap_or(true);
+cfa!(m_constants, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).map(|v| v.v(c).truthy()).unwrap_or(true);
     let out = c.ary_new();
     let mut seen = std::collections::HashSet::new();
-    let list: Vec<Value> = if inherit { ancestors(c, slf).to_vec() } else { vec![slf] };
+    let list: Vec<Value> = if inherit { ancestors(c, a.recv().v(c)).to_vec() } else { vec![a.recv().v(c)] };
     for k in list {
-        if inherit && k == c.vm().c_object.get() && slf != c.vm().c_object.get() { break; }
+        if inherit && k == c.vm().c_object.get() && a.recv().v(c) != c.vm().c_object.get() { break; }
         for &n in c.class(k).const_order.clone().iter() {
             if c.class(k).consts.contains_key(&n) && !c.class(k).private_consts.contains(&n) && is_const_name(sym_bytes(n)) && seen.insert(n) { c.ary_push(out, Value::sym(n)); }
         }
         for (&n, _) in c.class(k).autoload.clone().iter() { if is_const_name(sym_bytes(n)) && seen.insert(n) { c.ary_push(out, Value::sym(n)); } }
     }
     Ok(out)
-}
+});
 // Module.constants: with no argument, the constants of the caller's lexical scopes and Object's.
 cfa!(m_s_constants, |c, a, b| {
     if !a.is_empty() || a.recv().v(c) != c.vm().c_module.get() { return m_constants(c, a.recv().v(c), &a.vals(c), b); }
@@ -1341,17 +1343,17 @@ cfa!(m_cvar_defined, |c, a, _b| {
     check_cvar_name(c, n, a.recv().v(c), a.arg(0).v(c))?;
     Ok(Value::bool(crate::rt::cvar_lookup(c, a.recv().v(c), n).is_some()))
 });
-fn m_cvars(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let inherit = a.first().is_none_or(|v| v.truthy());
+cfa!(m_cvars, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let inherit = a.get(0).is_none_or(|v| v.v(c).truthy());
     let out = c.ary_new();
-    let anc = if inherit { ancestors(c, slf).to_vec() } else { vec![slf] };
+    let anc = if inherit { ancestors(c, a.recv().v(c)).to_vec() } else { vec![a.recv().v(c)] };
     for &k in anc.iter() {
         let names: Vec<Sym> = c.class(k).cvars.keys().copied().collect();
         for n in names { if !c.ary(out).contains(&Value::sym(n)) { c.ary_push(out, Value::sym(n)); } }
     }
     Ok(out)
-}
+});
 cfa!(m_freeze, |c, a, b| { k_freeze(c, a.recv().v(c), &a.vals(c), b) });
 // Module#initialize: the block runs as module_eval.
 cfa!(m_initialize, |c, a, b| {
@@ -1465,34 +1467,36 @@ cfa!(m_refinements, |c, _a, _b| {
     Ok(if l == NIL { c.ary_new() } else { c.ary_from_vec(c.ary(l).to_vec()) })
 });
 cfa!(refinement_target, |c, _a, _b| { Ok(c.class(_a.recv().v(c)).attached) });
-/// Refinement#import_methods: copies of the modules' Ruby-defined methods.
-fn refinement_import_methods(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+// Refinement#import_methods: copies of the modules' Ruby-defined methods.
+cfa!(refinement_import_methods, |c, a, _b| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    for &m in a {
-        if !is_class_or_module(m) || !c.class(m).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m))); }
-        if ancestors(c, m).len() > 1 {
-            let msg = format!("{} has ancestors, but Refinement#import_methods doesn't import their methods", class_path(c, m));
+    for i in 0..a.len() {
+        let m = a.arg(i);
+        if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c)))); }
+        if ancestors(c, m.v(c)).len() > 1 {
+            let msg = format!("{} has ancestors, but Refinement#import_methods doesn't import their methods", class_path(c, m.v(c)));
             crate::builtins::kernel::gvar_warn(c, &msg, false)?;
         }
     }
-    for &m in a {
-        let mt: Vec<(Sym, *const MethodEntry)> = c.class(m).mtbl.iter().map(|(a, b)| (*a, *b)).collect();
+    for i in 0..a.len() {
+        let m = a.arg(i);
+        let mt: Vec<(Sym, *const MethodEntry)> = c.class(m.v(c)).mtbl.iter().map(|(a, b)| (*a, *b)).collect();
         for (name, me) in mt {
             let Some(me) = me_copy(c, me) else { continue };
             match me.kind {
                 MKind::Iseq(_) | MKind::Bmethod | MKind::AttrReader(_) | MKind::AttrWriter(_) => {
                     // the copies run under the refine block's scope (its refinements are active)
                     let cref = if c.caller_frame().is_none() { me.cref } else { caller_cref(c) };
-                    let n = new_me_cref_body(name, slf, me.visi, me.kind, cref, me.body.get());
-                    crate::rt::note_redefinition(c, slf, name);
-                    define_user_method(c, slf, name, n);
+                    let n = new_me_cref_body(name, a.recv().v(c), me.visi, me.kind, cref, me.body.get());
+                    crate::rt::note_redefinition(c, a.recv().v(c), name);
+                    define_user_method(c, a.recv().v(c), name, n);
                 }
-                _ => return arg_err(c, format!("Can't import method which is not defined with Ruby code: {}#{}", class_path(c, m), sym_str(name))),
+                _ => return arg_err(c, format!("Can't import method which is not defined with Ruby code: {}#{}", class_path(c, m.v(c)), sym_str(name))),
             }
         }
     }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 cfa!(m_attached_object, |c, _a, _b| {
     if !c.class(_a.recv().v(c)).is_singleton { return type_err(c, format!("'{}' is not a singleton class", class_path(c, _a.recv().v(c)))); }
     Ok(c.class(_a.recv().v(c)).attached)
@@ -1598,6 +1602,10 @@ cfa!(c_initialize, |c, a, b| {
     Ok(NIL)
 });
 
+cfa!(main_to_s, |c, _a, _b| Ok(c.str_new(b"main")));
+// the receiver is main, the method acts on Object (or the class main includes into): rooted here for the slots entry
+cfa!(top_include, |c, a, b| { let k = top_main_class(c, "include")?; crate::args::rooted(c, k, |c, ks| m_include::slots(c, ks, a.slots(), b)) });
+cfa!(top_define_method, |c, a, b| { let k = c.vm().c_object.get(); crate::args::rooted(c, k, |c, ks| m_define_method::slots(c, ks, a.slots(), b)) });
 /// Method identities object::init records (Vm.ids).
 pub struct InitIds { pub bo_init: *const MethodEntry, pub bo_eq: *const MethodEntry, pub kernel_hash: *const MethodEntry, pub m_eqq: *const MethodEntry, pub c_new: *const MethodEntry }
 
@@ -1760,7 +1768,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
-    cfa_pairs!(k_singleton_class, k_enum_for, c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine, bo_initialize, bo_neq, bo_id, bo_send, k_public_send, bo_method_missing, bo_singleton_method_added, k_class, k_freeze, k_eqq, k_match, k_nmatch, k_cmp, k_to_s, k_inspect, k_is_a, k_instance_of, k_respond_to, k_respond_to_missing, k_ivar_get, k_ivar_set, k_ivar_defined, k_ivars, k_remove_ivar, k_tap, k_then, k_dup, k_init_copy, k_init_dup, m_extend_object, k_hash, k_method, k_public_method, m_alias_method, m_attr, m_private, m_public, m_protected, m_module_function, top_private, top_public, m_private_class_method, m_public_class_method, m_define_method, m_instance_method, m_public_instance_method, m_method_defined, m_public_method_defined, m_private_method_defined, m_protected_method_defined, m_name, m_set_temporary_name, m_to_s, m_eqq, m_le, m_gt, m_ge, m_cmp, m_ancestors, m_append_features, m_prepend_features, m_hook_noop, m_included_modules, m_const_get, m_const_defined, m_const_source_location, m_const_set, m_s_constants, m_remove_const, m_private_constant, m_public_constant, m_const_missing, m_cvar_get, m_cvar_set, m_cvar_defined, m_freeze, m_initialize, m_singleton_class_p, top_using, m_using, m_s_used_refinements, m_refinements, refinement_target, m_attached_object, c_allocate, c_superclass, c_subclasses, c_inherited, c_initialize);
+    cfa_pairs!(k_clone, k_display, k_methods, k_public_methods, k_private_methods, k_protected_methods, k_singleton_methods, m_undef_method, m_remove_method, m_instance_methods, m_public_instance_methods, m_private_instance_methods, m_protected_instance_methods, m_lt, m_include, m_prepend, m_include_p, m_class_eval, m_constants, m_cvars, refinement_import_methods, main_to_s, top_include, top_define_method, k_singleton_class, k_enum_for, c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine, bo_initialize, bo_neq, bo_id, bo_send, k_public_send, bo_method_missing, bo_singleton_method_added, k_class, k_freeze, k_eqq, k_match, k_nmatch, k_cmp, k_to_s, k_inspect, k_is_a, k_instance_of, k_respond_to, k_respond_to_missing, k_ivar_get, k_ivar_set, k_ivar_defined, k_ivars, k_remove_ivar, k_tap, k_then, k_dup, k_init_copy, k_init_dup, m_extend_object, k_hash, k_method, k_public_method, m_alias_method, m_attr, m_private, m_public, m_protected, m_module_function, top_private, top_public, m_private_class_method, m_public_class_method, m_define_method, m_instance_method, m_public_instance_method, m_method_defined, m_public_method_defined, m_private_method_defined, m_protected_method_defined, m_name, m_set_temporary_name, m_to_s, m_eqq, m_le, m_gt, m_ge, m_cmp, m_ancestors, m_append_features, m_prepend_features, m_hook_noop, m_included_modules, m_const_get, m_const_defined, m_const_source_location, m_const_set, m_s_constants, m_remove_const, m_private_constant, m_public_constant, m_const_missing, m_cvar_get, m_cvar_set, m_cvar_defined, m_freeze, m_initialize, m_singleton_class_p, top_using, m_using, m_s_used_refinements, m_refinements, refinement_target, m_attached_object, c_allocate, c_superclass, c_subclasses, c_inherited, c_initialize);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);
@@ -1771,13 +1779,13 @@ pub fn init(c: &mut Ctx) -> InitIds {
     define_singleton_cfunc(c, kc, "allocate", c_allocate, 0);
 
     let main = vmr.main_obj.get();
-    define_singleton_cfunc(c, main, "to_s", |c, _s, _a, _b| Ok(c.str_new(b"main")), 0);
-    define_singleton_cfunc(c, main, "inspect", |c, _s, _a, _b| Ok(c.str_new(b"main")), 0);
+    define_singleton_cfunc(c, main, "to_s", main_to_s, 0);
+    define_singleton_cfunc(c, main, "inspect", main_to_s, 0);
     let sk = singleton_class(c, main);
     define_private_cfunc(c, sk, "private", top_private, -1);
     define_private_cfunc(c, sk, "public", top_public, -1);
-    define_private_cfunc(c, sk, "include", |c, _s, a, b| { let k = top_main_class(c, "include")?; m_include(c, k, a, b) }, -1);
-    define_private_cfunc(c, sk, "define_method", |c, _s, a, b| m_define_method(c, c.vm().c_object.get(), a, b), -1);
+    define_private_cfunc(c, sk, "include", top_include, -1);
+    define_private_cfunc(c, sk, "define_method", top_define_method, -1);
     define_private_cfunc(c, sk, "using", top_using, 1);
     InitIds { bo_init: id_bo_init, bo_eq: id_bo_eq, kernel_hash: id_kernel_hash, m_eqq: id_m_eqq, c_new: id_c_new }
 }

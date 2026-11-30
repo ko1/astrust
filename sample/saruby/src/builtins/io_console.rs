@@ -444,13 +444,12 @@ cfa!(m_ttyname, |c, _a, _b| {
     }
 });
 fn console_sym() -> Sym { intern(b"__console_dev") }
-fn s_console(c: &mut Ctx, klass: Value, a: &[Value], _b: Blk) -> RV {
-    let sym = match a.first() {
-        Some(&s) if s.is_sym() => Some(s),
-        Some(&s) => return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, s))),
+cfa!(s_console, |c, a, _b| {
+    let sym = match a.get(0).map(|x| x.v(c)) {
+        Some(s) if s.is_sym() => Some(s),
+        Some(s) => return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, s))),
         None => None,
     };
-    let klass = if klass == c.vm().c_io.get() { c.vm().c_file.get() } else { klass };
     // one console per process (ractor-local storage in CRuby), kept on IO
     let holder = c.vm().c_io.get();
     let mut con = ivar_get(c, holder, console_sym());
@@ -464,28 +463,30 @@ fn s_console(c: &mut Ctx, klass: Value, a: &[Value], _b: Blk) -> RV {
     if con == NIL {
         let fd = sys::open(c"/dev/tty", 2 | sys::O_CLOEXEC, 0);
         if fd < 0 { return Ok(NIL); }
+        let klass = if a.recv().v(c) == c.vm().c_io.get() { c.vm().c_file.get() } else { a.recv().v(c) };
         con = io::new_io(c, klass, fd, b"/dev/tty", true, true);
         if let Some(i) = c.data_mut::<RIo>(con) { i.sync = true; i.has_path = true; }
         ivar_set_raw(c, holder, console_sym(), con);
         // re-read from the holder (its root): setting the ivar may collect
         con = ivar_get(c, holder, console_sym());
     }
-    if let Some(s) = sym { return funcall(c, con, intern(b"send"), &[&[s][..], &a[1..]].concat(), Blk::NONE); }
+    if let Some(s) = sym { return funcall(c, con, intern(b"send"), &[&[s][..], &a.from(1).vals(c)].concat(), Blk::NONE); }
     Ok(con)
-}
-/// IO::platform_tty#tty?: nil or :any (the only kinds on this platform), then IO#tty?.
-fn platform_tty_p(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    for &m in a {
-        if m == NIL { continue; }
-        if !m.is_sym() { return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, m))); }
-        if m != sym_value("any") { let s = crate::builtins::kernel::inspect_str(c, m)?; return arg_err(c, format!("unknown tty type: {}", s)); }
+});
+// IO::platform_tty#tty?: nil or :any (the only kinds on this platform), then IO#tty?.
+cfa!(platform_tty_p, |c, a, _b| {
+    for i in 0..a.len() {
+        let m = a.arg(i);
+        if m.v(c) == NIL { continue; }
+        if !m.v(c).is_sym() { return type_err(c, format!("wrong argument type {} (expected Symbol)", crate::builtins::kernel::class_name_for_err(c, m.v(c)))); }
+        if m.v(c) != sym_value("any") { let s = crate::builtins::kernel::inspect_str(c, m.v(c))?; return arg_err(c, format!("unknown tty type: {}", s)); }
     }
-    let io = io::get_io(c, slf)?;
+    let io = io::get_io(c, a.recv().v(c))?;
     Ok(Value::bool(sys::isatty(io.fd) == 1))
-}
+});
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(m_raw, m_set_raw, m_cooked, m_set_cooked, m_getch, m_input_pending, m_noecho, m_set_echo, m_echo_p, mode_init_copy, mode_echo, mode_set_echo, mode_set_raw, mode_raw, mode_min, mode_set_min, mode_time, mode_set_time, m_console_mode, m_set_console_mode, m_winsize, m_set_winsize, m_iflush, m_oflush, m_ioflush, m_beep, m_goto, m_cursor_up, m_cursor_down, m_cursor_left, m_cursor_right, m_goto_column, m_erase_line, m_erase_screen, m_scroll_forward, m_scroll_backward, m_clear_screen, m_hide_cursor, m_show_cursor, m_cursor, m_set_cursor, m_pressed, m_input_events, m_winsize_changed, m_ttyname, m_getpass);
+    cfa_pairs!(s_console, platform_tty_p, m_raw, m_set_raw, m_cooked, m_set_cooked, m_getch, m_input_pending, m_noecho, m_set_echo, m_echo_p, mode_init_copy, mode_echo, mode_set_echo, mode_set_raw, mode_raw, mode_min, mode_set_min, mode_time, mode_set_time, m_console_mode, m_set_console_mode, m_winsize, m_set_winsize, m_iflush, m_oflush, m_ioflush, m_beep, m_goto, m_cursor_up, m_cursor_down, m_cursor_left, m_cursor_right, m_goto_column, m_erase_line, m_erase_screen, m_scroll_forward, m_scroll_backward, m_clear_screen, m_hide_cursor, m_show_cursor, m_cursor, m_set_cursor, m_pressed, m_input_events, m_winsize_changed, m_ttyname, m_getpass);
     let io = c.vm().c_io.get();
     let con = define_module_under(c, io, "Console");
     let ms: &[(&str, CFunc, i32)] = &[("raw", m_raw, -1), ("raw!", m_set_raw, -1), ("cooked", m_cooked, 0), ("cooked!", m_set_cooked, 0),

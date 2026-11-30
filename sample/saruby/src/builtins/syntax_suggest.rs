@@ -4,6 +4,8 @@
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::symbol::intern;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::value::*;
 use crate::vm::*;
 
@@ -16,11 +18,11 @@ fn opts(line: i32) -> crate::prism::ParseOpts<'static> {
     crate::prism::ParseOpts { filepath: b"", line, scopes: vec![], main_script: false, frozen_string_literal: 0, encoding: b"" }
 }
 
-/// __saruby__.ss_lex(source, line): [[type, value, start_line, start_column, start_offset, end_offset, lex_state], ...] in lexing order.
-/// Token types are named as prism 1.8 (the default gem's LexCompat) names them.
-fn ss_lex(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let src = crate::string::expect_str(c, a[0])?;
-    let line = if a[1].is_fixnum() { a[1].as_fix() as i32 } else { 1 };
+// __saruby__.ss_lex(source, line): [[type, value, start_line, start_column, start_offset, end_offset, lex_state], ...] in lexing order.
+// Token types are named as prism 1.8 (the default gem's LexCompat) names them.
+cfa!(ss_lex, |c, a, _b| {
+    let src = crate::string::expect_str(c, a.arg(0).v(c))?;
+    let line = if a.arg(1).v(c).is_fixnum() { a.arg(1).v(c).as_fix() as i32 } else { 1 };
     let (bytes, enc) = (c.str_bytes(src).to_vec(), c.str_enc(src));
     let mut starts = vec![0u32];
     starts.extend(bytes.iter().enumerate().filter(|x| *x.1 == b'\n').map(|x| x.0 as u32 + 1));
@@ -51,15 +53,16 @@ fn ss_lex(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     }
     Ok(p.get(0))
     })
-}
-/// __saruby__.ss_errors(source): the messages of prism's errors for the source.
-fn ss_errors(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let src = crate::string::expect_str(c, a[0])?;
+});
+// __saruby__.ss_errors(source): the messages of prism's errors for the source.
+cfa!(ss_errors, |c, a, _b| {
+    let src = crate::string::expect_str(c, a.arg(0).v(c))?;
     let bytes = c.str_bytes(src).to_vec();
     c.ary_of_new_strs(crate::prism::error_messages(&bytes, &opts(1)))
-}
+});
 
 pub fn init(c: &mut Ctx) {
+    cfa_pairs!(ss_lex, ss_errors);
     let o = c.vm().c_object.get();
     let m = match const_get_at(c, o, intern(b"SyntaxSuggest")) { Some(m) if crate::array::is_class_or_module(m) => m, _ => define_module(c, "SyntaxSuggest") };
     let _ = define_module_under(c, m, "Prism");

@@ -77,7 +77,7 @@ fn ftype(md: &std::fs::Metadata) -> &'static str {
     match md.mode() & 0o170000 { 0o100000 => "file", 0o040000 => "directory", 0o120000 => "link", 0o020000 => "characterSpecial", 0o060000 => "blockSpecial", 0o010000 => "fifo", 0o140000 => "socket", _ => "unknown" }
 }
 
-macro_rules! stat_fn { ($name:ident, |$c:ident, $m:ident| $e:expr) => { fn $name($c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let md = stat_md($c, s)?; let $m = &md; Ok($e) } }; }
+macro_rules! stat_fn { ($name:ident, |$c:ident, $m:ident| $e:expr) => { cfa!($name, |$c, a, _b| { let md = stat_md($c, a.recv().v($c))?; let $m = &md; Ok($e) }); }; }
 stat_fn!(st_size, |c, m| Value::fix(m.len() as i64));
 stat_fn!(st_mode, |c, m| Value::fix(m.mode() as i64));
 stat_fn!(st_uid, |c, m| Value::fix(m.uid() as i64));
@@ -122,19 +122,19 @@ cfa!(st_birthtime, |c, _a, _b| {
     let m = stat_md(c, _a.recv().v(c))?;
     birthtime(c, &m)
 });
-fn st_cmp(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let m = stat_md(c, s)?;
-    let Some(o) = c.data::<RStat>(a[0]).and_then(|s| s.md.as_ref()) else { return Ok(NIL) };
+cfa!(st_cmp, |c, a, _b| {
+    let m = stat_md(c, a.recv().v(c))?;
+    let Some(o) = c.data::<RStat>(a.arg(0).v(c)).and_then(|s| s.md.as_ref()) else { return Ok(NIL) };
     Ok(Value::fix((m.mtime(), m.mtime_nsec()).cmp(&(o.mtime(), o.mtime_nsec())) as i64))
-}
-fn st_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let k = class_path(c, real_class_of(c, s));
-    let Some(m) = c.data::<RStat>(s).and_then(|s| s.md.clone()) else { return Ok(c.str_new(format!("#<{}: uninitialized>", k).as_bytes())) };
+});
+cfa!(st_inspect, |c, a, _b| {
+    let k = class_path(c, real_class_of(c, a.recv().v(c)));
+    let Some(m) = c.data::<RStat>(a.recv().v(c)).and_then(|s| s.md.clone()) else { return Ok(c.str_new(format!("#<{}: uninitialized>", k).as_bytes())) };
     let mut t = vec![];
     for (sec, ns) in [(m.atime(), m.atime_nsec()), (m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec())] { let tv = time_of(c, sec, ns); t.push(inspect_str(c, tv)?); }
     Ok(c.str_new(format!("#<{} dev=0x{:x}, ino={}, mode=0{:o}, nlink={}, uid={}, gid={}, rdev=0x{:x}, size={}, blksize={}, blocks={}, atime={}, mtime={}, ctime={}>",
         k, m.dev(), m.ino(), m.mode(), m.nlink(), m.uid(), m.gid(), m.rdev(), m.len(), m.blksize(), m.blocks(), t[0], t[1], t[2]).as_bytes()))
-}
+});
 cfa!(st_initialize, |c, a, _b| {
     let p = path_arg(c, a.arg(0).v(c))?;
     match std::fs::metadata(&p) { Ok(m) => { if let Some(st) = c.data_mut::<RStat>(a.recv().v(c)) { st.md = Some(m); } Ok(NIL) } Err(e) => Err(os_err_at(c, &e, "rb_stat_init - ", &p)) }
@@ -174,7 +174,7 @@ cfa!(f_lstat, |c, _a, _b| {
 });
 macro_rules! test_fn {
     ($name:ident, $follow:expr, |$m:ident| $e:expr) => {
-        fn $name(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(match meta_of(c, a[0], $follow)? { Ok($m) => $e, Err(_) => FALSE }) }
+        cfa!($name, |c, a, _b| { Ok(match meta_of(c, a.arg(0).v(c), $follow)? { Ok($m) => $e, Err(_) => FALSE }) });
     };
 }
 test_fn!(f_s_exist, true, |_m| TRUE);
@@ -214,7 +214,7 @@ cfa!(f_s_identical, |c, a, _b| {
 });
 macro_rules! meta_fn {
     ($name:ident, $what:expr, |$c:ident, $m:ident| $e:expr) => {
-        fn $name($c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { match meta_of($c, a[0], true)? { Ok($m) => Ok($e), Err((e, p)) => Err(os_err($c, &e, &format!("{} - {}", $what, p))) } }
+        cfa!($name, |$c, a, _b| { match meta_of($c, a.arg(0).v($c), true)? { Ok($m) => Ok($e), Err((e, p)) => Err(os_err($c, &e, &format!("{} - {}", $what, p))) } });
     };
 }
 meta_fn!(f_s_size, "rb_file_s_size", |c, m| Value::fix(m.len() as i64));
@@ -1284,25 +1284,24 @@ cfa!(d_close, |c, _a, _b| {
     Ok(NIL)
 });
 cfa!(d_path, |c, _a, _b| { let p = ivar_get(c, _a.recv().v(c), iv("@path")); Ok(if p == NIL { NIL } else { c.str_dup(p) }) });
-fn d_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = ivar_get(c, s, iv("@path"));
-    let k = class_path(c, real_class_of(c, s));
+cfa!(d_inspect, |c, a, _b| {
+    let p = ivar_get(c, a.recv().v(c), iv("@path"));
+    let k = class_path(c, real_class_of(c, a.recv().v(c)));
     if p != NIL {
         // dir_inspect: rb_str_buf_new + appends, so a non-ASCII path brings its encoding
-        // slots: the new String, the Dir (its path is read again after the allocation)
-        return c.park(2, |c, q| {
-            q.set(1, s);
+        // slots: the new String (the Dir's path is read again after the allocation)
+        return c.park(1, |c, q| {
             let v0 = c.str_new_enc(format!("#<{}:", k).as_bytes(), crate::object::ENC_BINARY);
             q.set(0, v0);
-            let p = ivar_get(c, q.get(1), iv("@path"));
+            let p = ivar_get(c, a.recv().v(c), iv("@path"));
             crate::string::str_append_str(c, q.get(0), p)?;
             c.rstring_mut(q.get(0)).b.push(b'>');
             Ok(q.get(0))
         });
     }
-    let s = if ivar_get(c, s, iv("@ents")) == NIL { format!("#<{}: uninitialized>", k) } else { crate::builtins::kernel::any_to_s_str(c, s) };
+    let s = if ivar_get(c, a.recv().v(c), iv("@ents")) == NIL { format!("#<{}: uninitialized>", k) } else { crate::builtins::kernel::any_to_s_str(c, a.recv().v(c)) };
     Ok(c.str_new(s.as_bytes()))
-}
+});
 // Dir.fchdir(fd) [{ }]: a block runs there and returns to the directory it came from (by descriptor).
 cfa!(d_s_fchdir, |c, a, blk| {
     let fd = num_to_long(c, a.arg(0).v(c))? as i32;
@@ -1377,7 +1376,7 @@ pub fn init_stat(c: &mut Ctx) {
     sd(c, "sticky?", st_sticky, 0); sd(c, "owned?", st_owned, 0); sd(c, "grpowned?", st_grpowned, 0); sd(c, "<=>", st_cmp, 1); sd(c, "inspect", st_inspect, 0);
 }
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(st_birthtime, st_initialize, st_init_copy, f_s_stat, f_s_lstat, f_stat, f_lstat, f_s_size_p, f_s_world_readable, f_s_world_writable, f_s_identical, f_s_birthtime, f_birthtime, f_s_ftype, f_s_rename, f_s_symlink, f_s_link, f_s_readlink, f_s_chmod, f_s_chown, f_s_lchown, f_s_lchmod, f_s_truncate, f_s_utime, f_s_lutime, f_s_basename, f_s_extname, f_s_split, f_s_join, f_s_expand_path, f_s_absolute_path, f_s_absolute_path_p, f_s_realpath, f_s_realdirpath, f_s_path, f_size, f_truncate, f_flock, f_chmod, f_chown, d_s_glob, d_s_aref, d_s_pwd, d_s_rmdir, d_s_entries, d_s_children, d_s_each_child, d_s_foreach, d_s_empty, d_s_exist, d_s_chroot, d_initialize, d_s_for_fd, d_fileno, d_read, d_each, d_children, d_each_child, d_rewind, d_tell, d_seek, d_set_pos, d_close, d_path, d_s_fchdir, d_chdir, d_s_open, f_s_delete, f_s_umask, f_s_mkfifo, f_s_dirname, f_s_fnmatch, d_s_chdir, d_s_mkdir, d_s_home);
+    cfa_pairs!(st_size, st_mode, st_uid, st_gid, st_ino, st_dev, st_dev_major, st_dev_minor, st_rdev, st_rdev_major, st_rdev_minor, st_nlink, st_blksize, st_blocks, st_atime, st_mtime, st_ctime, st_file, st_dir, st_symlink, st_pipe, st_socket, st_chardev, st_blockdev, st_readable, st_writable, st_executable, st_readable_real, st_writable_real, st_executable_real, st_world_readable, st_world_writable, st_zero, st_size_p, st_ftype, st_setuid, st_setgid, st_sticky, st_owned, st_grpowned, f_s_exist, f_s_file_p, f_s_dir_p, f_s_symlink_p, f_s_pipe_p, f_s_socket_p, f_s_chardev_p, f_s_blockdev_p, f_s_readable, f_s_writable, f_s_executable, f_s_readable_real, f_s_writable_real, f_s_executable_real, f_s_zero, f_s_setuid, f_s_setgid, f_s_sticky, f_s_owned, f_s_grpowned, f_s_size, f_s_mtime, f_s_atime, f_s_ctime, st_cmp, st_inspect, d_inspect, st_birthtime, st_initialize, st_init_copy, f_s_stat, f_s_lstat, f_stat, f_lstat, f_s_size_p, f_s_world_readable, f_s_world_writable, f_s_identical, f_s_birthtime, f_birthtime, f_s_ftype, f_s_rename, f_s_symlink, f_s_link, f_s_readlink, f_s_chmod, f_s_chown, f_s_lchown, f_s_lchmod, f_s_truncate, f_s_utime, f_s_lutime, f_s_basename, f_s_extname, f_s_split, f_s_join, f_s_expand_path, f_s_absolute_path, f_s_absolute_path_p, f_s_realpath, f_s_realdirpath, f_s_path, f_size, f_truncate, f_flock, f_chmod, f_chown, d_s_glob, d_s_aref, d_s_pwd, d_s_rmdir, d_s_entries, d_s_children, d_s_each_child, d_s_foreach, d_s_empty, d_s_exist, d_s_chroot, d_initialize, d_s_for_fd, d_fileno, d_read, d_each, d_children, d_each_child, d_rewind, d_tell, d_seek, d_set_pos, d_close, d_path, d_s_fchdir, d_chdir, d_s_open, f_s_delete, f_s_umask, f_s_mkfifo, f_s_dirname, f_s_fnmatch, d_s_chdir, d_s_mkdir, d_s_home);
     let vmr = c.vm();
     let (io, f) = (vmr.c_io.get(), vmr.c_file.get());
     crate::builtins::prelude::lazy_const(c, f, "Stat", "saruby/stat");
