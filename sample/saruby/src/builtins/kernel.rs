@@ -69,6 +69,8 @@ pub fn stdout_write(c: &mut Ctx, b: &[u8]) -> Result<(), Esc> {
     if so == c.vm().stdout.get() && !stdout_slow() { out_write(b); return out_check(c); }
     if so == c.vm().stderr.get() && !crate::builtins::io::out_redef() { err_write(b); return Ok(()); }
     let st = c.str_new(b);
+    // $stdout again from its root: the String was allocated
+    let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     funcall(c, so, intern(b"write"), &[st], std::ptr::null())?;
     Ok(())
 }
@@ -314,6 +316,17 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
             Ok(())
         });
     }
+    if v.is_heap() {
+        // v in a slot: #to_ary / respond_to? run Ruby code before to_s
+        return c.park(1, |c, p| {
+            p.set(0, v);
+            if let Some(a) = crate::array::check_array(c, p.get(0))? { return puts_one(c, a, out); }
+            let s = to_s_value(c, p.get(0))?;
+            out.extend_from_slice(&c.str_bytes(s));
+            if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
+            Ok(())
+        });
+    }
     if let Some(a) = crate::array::check_array(c, v)? { return puts_one(c, a, out); }
     let s = to_s_value(c, v)?;
     out.extend_from_slice(&c.str_bytes(s));
@@ -422,9 +435,13 @@ fn k_printf(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     // printf(io, fmt, ...): a non-String first argument is the destination (io.write)
     if !is_string(args[0]) {
         if args.len() < 2 { return arg_err(c, "too few arguments"); }
-        let s = crate::builtins::sprintf::format(c, args[1], &args[2..])?;
-        funcall(c, args[0], intern(b"write"), &[s], std::ptr::null())?;
-        return Ok(NIL);
+        // the destination in a slot: format runs Ruby code
+        return c.park(1, |c, p| {
+            p.set(0, args[0]);
+            let s = crate::builtins::sprintf::format(c, args[1], &args[2..])?;
+            funcall(c, p.get(0), intern(b"write"), &[s], std::ptr::null())?;
+            Ok(NIL)
+        });
     }
     let s = crate::builtins::sprintf::format(c, args[0], &args[1..])?;
     let b = c.str_bytes(s).to_vec();
@@ -665,20 +682,25 @@ thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = con
 
 fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
     let tag = if args.is_empty() { new_object(c, c.vm().c_object.get()) } else { args[0] };
-    let th = crate::builtins::thread::current_thread(c);
-    CATCH_TAGS.with(|t| t.borrow_mut().push((th, tag)));
-    let r = yield_block(c, blk, &[tag]);
-    CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); if let Some(i) = t.iter().rposition(|&x| x == (th, tag)) { t.remove(i); } });
-    match r {
-        Err(e) => {
-            if c.esc == EscKind::Throw && (c.esc_tag_v == tag || (is_string(tag) && is_string(c.esc_tag_v) && false)) {
-                c.esc = EscKind::None;
-                return Ok(c.esc_val);
+    // 0 the thread, 1 the tag: re-read after the block (CATCH_TAGS is a root, these locals are not)
+    c.park(2, |c, p| {
+        p.set(1, tag);
+        let th = crate::builtins::thread::current_thread(c);
+        p.set(0, th);
+        CATCH_TAGS.with(|t| t.borrow_mut().push((p.get(0), p.get(1))));
+        let r = yield_block(c, blk, &[p.get(1)]);
+        CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); let me = (p.get(0), p.get(1)); if let Some(i) = t.iter().rposition(|&x| x == me) { t.remove(i); } });
+        match r {
+            Err(e) => {
+                if c.esc == EscKind::Throw && c.esc_tag_v == p.get(1) {
+                    c.esc = EscKind::None;
+                    return Ok(c.esc_val);
+                }
+                Err(e)
             }
-            Err(e)
+            ok => ok,
         }
-        ok => ok,
-    }
+    })
 }
 
 cfa!(k_throw, |c, a, _b| {
@@ -977,13 +999,17 @@ fn k_string(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     check_argc(c, args, 1, 1)?;
     let v = args[0];
     if is_string(v) { return Ok(v); }
-    if crate::rt::conv_target(v) && respond_to(c, v, s::to_str, true) { return funcall(c, v, s::to_str, &[], std::ptr::null()); }
-    // convert_type_with_id: rb_check_funcall (a respond_to? / method_missing of its own count)
-    if let Some(r) = crate::string::check_funcall(c, v, s::to_s)? {
-        if !is_string(r) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_name_for_err(c, v), class_name_for_err(c, v), class_name_for_err(c, r))); }
-        return Ok(r);
-    }
-    type_err(c, format!("can't convert {} into String", class_name_for_err(c, v)))
+    // the argument in a slot: respond_to? / to_str / to_s run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if crate::rt::conv_target(v) && respond_to(c, p.get(0), s::to_str, true) { return funcall(c, p.get(0), s::to_str, &[], std::ptr::null()); }
+        // convert_type_with_id: rb_check_funcall (a respond_to? / method_missing of its own count)
+        if let Some(r) = crate::string::check_funcall(c, p.get(0), s::to_s)? {
+            if !is_string(r) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_name_for_err(c, p.get(0)), class_name_for_err(c, p.get(0)), class_name_for_err(c, r))); }
+            return Ok(r);
+        }
+        type_err(c, format!("can't convert {} into String", class_name_for_err(c, p.get(0))))
+    })
 }
 
 pub fn k_array(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
@@ -1011,8 +1037,12 @@ fn k_hash_conv(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     let v = args[0];
     if is_hash(v) { return Ok(v); }
     if v == NIL || (is_array(v) && c.ary_len(v) == 0) { return Ok(c.hash_new()); }
-    if let Some(h) = check_hash(c, v)? { return Ok(h); }
-    type_err(c, format!("can't convert {} into Hash", class_name_for_err(c, v)))
+    // the argument in a slot: #to_hash runs Ruby code before the error message names its class
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some(h) = check_hash(c, v)? { return Ok(h); }
+        type_err(c, format!("can't convert {} into Hash", class_name_for_err(c, p.get(0))))
+    })
 }
 
 // ---- object identity / hash ----------------------------------------------------------------
@@ -1319,7 +1349,8 @@ fn expanded_load_path(c: &mut Ctx, call: bool) -> Result<std::sync::Arc<Vec<Stri
     }
     let out = std::sync::Arc::new(expand_load_path(c, call)?);
     if all_str {
-        let raw = (0..n).map(|i| c.str_bytes(c.ary_get(lp, i)).to_vec()).collect();
+        // $LOAD_PATH from its root: expand_load_path may have run Ruby code
+        let raw = (0..n).map(|i| c.str_bytes(c.ary_get(c.vm().load_path.get(), i)).to_vec()).collect();
         *LP_CACHE.lock().unwrap() = Some((raw, cwd, out.clone()));
     }
     Ok(out)
@@ -1327,10 +1358,10 @@ fn expanded_load_path(c: &mut Ctx, call: bool) -> Result<std::sync::Arc<Vec<Stri
 type LpCache = (Vec<Vec<u8>>, Option<std::path::PathBuf>, std::sync::Arc<Vec<String>>);
 static LP_CACHE: std::sync::Mutex<Option<LpCache>> = std::sync::Mutex::new(None);
 fn expand_load_path(c: &mut Ctx, call: bool) -> Result<Vec<String>, Esc> {
-    let lp = c.vm().load_path.get();
     let mut out = vec![];
-    for i in 0..c.ary_len(lp) {
-        let d = c.ary_get(lp, i);
+    // $LOAD_PATH from its root at each step: to_path runs Ruby code
+    for i in 0..c.ary_len(c.vm().load_path.get()) {
+        let d = c.ary_get(c.vm().load_path.get(), i);
         let s = if is_string(d) { String::from_utf8_lossy(c.str_bytes(d)).into_owned() } else if call { feature_name(c, d)? } else { continue };
         let e = expand_path_str(&s, None);
         out.push(std::fs::canonicalize(&e).map(|p| p.to_string_lossy().into_owned()).unwrap_or(e));
@@ -1715,19 +1746,24 @@ fn k_autoload(c: &mut Ctx, _slf: Value, args: &[Value], b: Blk) -> RV { let k = 
 /// rb_mod_autoload / rb_autoload_str.
 fn m_autoload(c: &mut Ctx, k: Value, args: &[Value], _b: Blk) -> RV {
     check_argc(c, args, 2, 2)?;
-    let nm = crate::builtins::object::to_sym_arg(c, args[0])?;
-    let path = if is_string(args[1]) { args[1] } else { let f = feature_name(c, args[1])?; c.str_new(f.as_bytes()) };
-    if !sym_bytes(nm).first().is_some_and(|b| b.is_ascii_uppercase()) {
-        let e = make_name_error(c, c.vm().c_name_error.get(), &format!("autoload must be constant name: {}", sym_str(nm)), Value::sym(nm), k)?;
-        return Err(raise_exc(c, e));
-    }
-    check_frozen(c, k)?;
-    if c.str_len(path) == 0 { return arg_err(c, "empty feature name"); }
-    if const_get_at(c, k, nm).is_some() { return Ok(NIL); }
-    c.class_mut(k).autoload.insert(nm, path);
-    if let Some(l) = source_location(c) { c.class_mut(k).cx_mut().const_loc.insert(nm, l); }
-    call_const_added(c, k, nm)?;
-    Ok(NIL)
+    // 0 the module, 1 the path argument, 2 the path String: to_sym_arg, to_path and the String allocate / run Ruby code
+    c.park(3, |c, p| {
+        p.set(0, k); p.set(1, args[1]);
+        let nm = crate::builtins::object::to_sym_arg(c, args[0])?;
+        if is_string(p.get(1)) { p.set(2, p.get(1)); } else { let f = feature_name(c, p.get(1))?; let s = c.str_new(f.as_bytes()); p.set(2, s); }
+        if !sym_bytes(nm).first().is_some_and(|b| b.is_ascii_uppercase()) {
+            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("autoload must be constant name: {}", sym_str(nm)), Value::sym(nm), p.get(0))?;
+            return Err(raise_exc(c, e));
+        }
+        check_frozen(c, p.get(0))?;
+        if c.str_len(p.get(2)) == 0 { return arg_err(c, "empty feature name"); }
+        if const_get_at(c, p.get(0), nm).is_some() { return Ok(NIL); }
+        let path = p.get(2);
+        c.class_mut(p.get(0)).autoload.insert(nm, path);
+        if let Some(l) = source_location(c) { c.class_mut(p.get(0)).cx_mut().const_loc.insert(nm, l); }
+        call_const_added(c, p.get(0), nm)?;
+        Ok(NIL)
+    })
 }
 /// Run an autoload's require: `main.require(path)` as CRuby (so an overridden require sees it);
 /// saruby's own lazy features load directly.

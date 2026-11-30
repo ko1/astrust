@@ -313,15 +313,16 @@ fn i_inspect(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
     Ok(c.str_new(&out))
 }
 fn i_equal(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    let dm = digest_mod(c);
-    let inst = const_get_at(c, dm, intern(b"Instance")).unwrap_or(NIL);
-    // the first digest parked while the second is made
-    c.park(2, |c, p| {
-        if is_kind_of(c, a[0], inst) {
-            p.set(0, i_digest(c, s, &[], b)?); p.set(1, i_digest(c, a[0], &[], b)?);
+    // 0 / 1 the two digests (the first kept while the second is made), 2 self, 3 the other: every step runs Ruby code
+    c.park(4, |c, p| {
+        p.set(2, s); p.set(3, a[0]);
+        let dm = digest_mod(c);
+        let inst = const_get_at(c, dm, intern(b"Instance")).unwrap_or(NIL);
+        if is_kind_of(c, p.get(3), inst) {
+            p.set(0, i_digest(c, p.get(2), &[], b)?); p.set(1, i_digest(c, p.get(3), &[], b)?);
         } else {
-            p.set(0, i_to_s(c, s, &[], b)?);
-            let s2 = check_str(c, a[0])?;
+            p.set(0, i_to_s(c, p.get(2), &[], b)?);
+            let s2 = check_str(c, p.get(3))?;
             if s2 == NIL { return Ok(FALSE); }
             p.set(1, s2);
         }

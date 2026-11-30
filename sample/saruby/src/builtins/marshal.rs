@@ -76,7 +76,8 @@ fn dump_ivars(c: &mut Ctx, v: Value) -> Vec<(Sym, Value)> {
     }
     if !is_exception(c, v) { let l = ivar_list(c, v); return user(l); }
     // exc_init sets mesg and bt; raising adds cause and bt_locations (the same Array as bt once dumped)
-    let bt = exc_bt(c, v);
+    // exc_bt may build the backtrace Array: the exception is read again from a slot, and nothing below allocates
+    let (v, bt) = c.park_low(1, |c, p| { p.set(0, v); let bt = exc_bt(c, v); (p.get(0), bt) });
     let raised = bt != NIL && ivar_defined(c, v, intern(b"__bt_nids"));
     let mut l = vec![(s::mesg, ivar_get(c, v, s::mesg)), (s::bt, bt)];
     let all = ivar_list(c, v);
@@ -496,20 +497,22 @@ fn io_needed<T>(c: &mut Ctx) -> Result<T, Esc> { type_err(c, "instance of IO nee
 
 fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 1, 3)?;
-    let mut port = NIL; let mut limit = -1;
-    if a.len() == 3 {
-        if a[2] != NIL { limit = num_to_long(c, a[2])?; }
-        if a[1] == NIL { return io_needed(c); }
-        port = a[1];
-    } else if a.len() == 2 {
-        if a[1].is_fixnum() { limit = a[1].as_fix(); } else if a[1] == NIL { return io_needed(c); } else { port = a[1]; }
-    }
-    if port != NIL {
-        if !respond_to(c, port, intern(b"write"), false) { return io_needed(c); }
-        if respond_to(c, port, intern(b"binmode"), true) { funcall(c, port, intern(b"binmode"), &[], std::ptr::null())?; }
-    }
-    let out = c.park(4, |c, q| {
+    // 0 the object, 1 keep, 2 user-defined dumps, 3 the address table, 4 the port: the conversions and #write run Ruby code
+    c.park(5, |c, q| {
         q.set(0, a[0]);
+        if a.len() >= 2 { q.set(4, a[1]); }
+        let mut port = false; let mut limit = -1;
+        if a.len() == 3 {
+            if a[2] != NIL { limit = num_to_long(c, a[2])?; }
+            if q.get(4) == NIL { return io_needed(c); }
+            port = true;
+        } else if a.len() == 2 {
+            if q.get(4).is_fixnum() { limit = q.get(4).as_fix(); q.set(4, NIL); } else if q.get(4) == NIL { return io_needed(c); } else { port = true; }
+        }
+        if port {
+            if !respond_to(c, q.get(4), intern(b"write"), false) { return io_needed(c); }
+            if respond_to(c, q.get(4), intern(b"binmode"), true) { funcall(c, q.get(4), intern(b"binmode"), &[], std::ptr::null())?; }
+        }
         let keep = c.ary_new();
         q.set(1, keep);
         let u = c.ary_new();
@@ -517,13 +520,13 @@ fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         let objs = crate::addrtab::AddrTable::new(c, q.slot(3));
         let mut d = Dumper { out: vec![4, 8], syms: HashMap::default(), objs, n: 0, keep: q.slot(1), encs: HashMap::default(), userdefs: q.slot(2) };
         d.obj(c, q.get(0), limit)?;
-        Ok(c.str_from_vec_enc(std::mem::take(&mut d.out), ENC_BINARY))
-    })?;
-    if port != NIL {
-        funcall(c, port, intern(b"write"), &[out], std::ptr::null())?;
-        return Ok(port);
-    }
-    Ok(out)
+        let out = c.str_from_vec_enc(std::mem::take(&mut d.out), ENC_BINARY);
+        if port {
+            funcall(c, q.get(4), intern(b"write"), &[out], std::ptr::null())?;
+            return Ok(q.get(4));
+        }
+        Ok(out)
+    })
 }
 
 // ---- load -------------------------------------------------------------------------------------
@@ -725,8 +728,8 @@ impl Loader<'_> {
                 self.leave(c, v, partial)?
             }
             b'e' => {
-                let path = self.unique(c)?;
-                let m = path_to_class(c, &path)?;
+                // the extmod list in a slot while the path is read and resolved (both allocate / run Ruby code)
+                let (path, m, extmod) = c.park(1, |c, q| { q.set(0, extmod); let path = self.unique(c)?; let m = path_to_class(c, &path)?; Ok((path, m, q.get(0))) })?;
                 // a new extmod list is only in this frame: its slot under feature precise
                 let v = crate::gc::result_slot(c, |c, es| {
                     let extmod = if extmod == NIL { c.ary_new() } else { extmod };

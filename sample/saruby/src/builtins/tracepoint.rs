@@ -361,18 +361,22 @@ const TP_RB: [(&str, u32, u32, u32); 21] = [
 #[allow(clippy::too_many_arguments)]
 fn invoke_tp_rb(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: Blk, flags: u32, (d, b, e): (u32, u32, u32)) -> RV {
     let (mid, callee, klass) = method_of(c, me);
-    let a = Arg { ev: EV_CALL, path: TP_RB_FILE, line: d, mid, callee, klass, self_: recv, ret: NIL, exc: NIL, frame: 0, iseq: 0, lambda: false, script: NIL };
+    // parked: 0 the receiver (each hook may collect: self_ is filled in from the slot at every fire)
+    let a = Arg { ev: EV_CALL, path: TP_RB_FILE, line: d, mid, callee, klass, self_: NIL, ret: NIL, exc: NIL, frame: 0, iseq: 0, lambda: false, script: NIL };
     let before = trace_mask();
-    if before & EV_CALL != 0 { fire(c, a)?; }
-    if trace_mask() & EV_LINE != 0 { fire(c, Arg { ev: EV_LINE, line: b, ..a })?; }
-    let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
-    // a return event needs the trace points the method started with
-    if before & trace_mask() & EV_RETURN != 0 {
-        let (rv, sv) = (match &r { Ok(v) => *v, Err(_) => NIL }, base[0].get());
-        let rv = c.park(2, |c, p| { p.set(0, rv); p.set(1, sv); fire(c, Arg { ev: EV_RETURN, line: e, ret: rv, self_: sv, ..a })?; Ok(p.get(0)) })?;
-        if r.is_ok() { return Ok(rv); }
-    }
-    r
+    c.park(1, |c, p| {
+        p.set(0, recv);
+        if before & EV_CALL != 0 { fire(c, Arg { self_: p.get(0), ..a })?; }
+        if trace_mask() & EV_LINE != 0 { fire(c, Arg { ev: EV_LINE, line: b, self_: p.get(0), ..a })?; }
+        let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
+        // a return event needs the trace points the method started with
+        if before & trace_mask() & EV_RETURN != 0 {
+            let (rv, sv) = (match &r { Ok(v) => *v, Err(_) => NIL }, base[0].get());
+            let rv = c.park(2, |c, q| { q.set(0, rv); q.set(1, sv); fire(c, Arg { ev: EV_RETURN, line: e, ret: rv, self_: sv, ..a })?; Ok(q.get(0)) })?;
+            if r.is_ok() { return Ok(rv); }
+        }
+        r
+    })
 }
 
 /// vm::raise_exc: the raise event (an exception from its hook is dropped).
@@ -416,8 +420,10 @@ pub fn trace_thread(c: &mut Ctx, ev: u32) -> Result<(), Esc> {
 #[inline(never)]
 pub fn trace_script_compiled(c: &mut Ctx, src: &[u8]) -> Result<(), Esc> {
     if trace_mask() & EV_SCRIPT_COMPILED == 0 { return Ok(()); }
+    // the String first: frame_arg's self_ is a raw copy that an allocation would leave stale
+    let script = c.str_new(src);
     let mut a = frame_arg(c, EV_SCRIPT_COMPILED);
-    a.script = c.str_new(src);
+    a.script = script;
     fire(c, a)
 }
 
