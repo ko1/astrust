@@ -62,6 +62,7 @@ pub fn with_fence<R>(f: impl FnOnce(usize) -> R) -> R {
 ///
 /// # Safety
 /// `top` is the end (highest address) of the stack the caller is running on.
+#[cfg(not(feature = "no_stack_scan"))]
 #[inline(never)]
 pub unsafe fn with_current_stack<R>(top: usize, f: impl FnOnce(&[usize]) -> R) -> R {
     let mut regs = [0usize; NREGS];
