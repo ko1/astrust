@@ -10,12 +10,13 @@
 
 import gc_reach
 
-from int files, int fns, int calls, int resolved, int gcfns, int gccalls
+from Enum body, int files, int fns, int calls, int resolved, int gcfns, int gccalls
 where
+  body.getName().getText() = "Body" and own(body) and
   files = count(File f | f.getBaseName().matches("%.rs") and not f.getRelativePath().matches("codeql/test/%")) and
   fns = count(Function f | own(f)) and
   calls = count(Call c | own(c)) and
   resolved = count(Call c | own(c) and exists(c.getStaticTarget())) and
   gcfns = count(Function f | own(f) and mayGcFn(f)) and
   gccalls = count(Call c | gcCall(c))
-select files, "sanity files=" + files + " fns=" + fns + " calls=" + calls + " resolved=" + resolved + " gcfns=" + gcfns + " gccalls=" + gccalls
+select body, "sanity files=" + files + " fns=" + fns + " calls=" + calls + " resolved=" + resolved + " gcfns=" + gcfns + " gccalls=" + gccalls
