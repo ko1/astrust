@@ -899,16 +899,16 @@ fn set_proc_once(c: &mut Ctx, g: &Global, p: Value, name: &str) -> RV {
 cfa!(st_s_default_sort_keys, |c, a, _b| { set_proc_once(c, &P_SORT_KEYS, a.arg(0).v(c), "sort_key_proc") });
 cfa!(st_s_rfc_number, |c, a, _b| { set_proc_once(c, &P_RFC_NUMBER, a.arg(0).v(c), "rfc8785_number_formatter_proc") });
 cfa!(st_s_rfc_sort, |c, a, _b| { set_proc_once(c, &P_RFC_SORT, a.arg(0).v(c), "rfc8785_sort_keys_proc") });
-fn st_generate(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let io = a.get(1).copied().filter(|v| v.truthy()).unwrap_or(NIL);
-    partial_generate(c, slf, a[0], Top::Value, io)
-}
-fn st_generate_no_fallback(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let io = a.get(1).copied().filter(|v| v.truthy()).unwrap_or(NIL);
-    partial_generate(c, slf, a[0], Top::NoFallback, io)
-}
+/// Argument `i` as the output target: nil unless truthy.
+fn io_arg(c: &Ctx, a: crate::args::Args<'_>, i: usize) -> Value { match a.get(i) { Some(x) if x.v(c).truthy() => x.v(c), _ => NIL } }
+cfa!(st_generate, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    partial_generate(c, a.recv().v(c), a.arg(0).v(c), Top::Value, io_arg(c, a, 1))
+});
+cfa!(st_generate_no_fallback, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    partial_generate(c, a.recv().v(c), a.arg(0).v(c), Top::NoFallback, io_arg(c, a, 1))
+});
 cfa!(st_s_generate, |c, a, _b| { let io = if a.arg(2).v(c).truthy() { a.arg(2).v(c) } else { NIL }; m_generate(c, a.arg(0).v(c), a.arg(1).v(c), io, Top::Value) });
 cfa!(st_s_generate_no_fallback, |c, a, _b| { let io = if a.arg(2).v(c).truthy() { a.arg(2).v(c) } else { NIL }; m_generate(c, a.arg(0).v(c), a.arg(1).v(c), io, Top::NoFallback) });
 
@@ -920,13 +920,17 @@ cfa!(gm_array, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(
 cfa!(gm_integer, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Integer, NIL) });
 cfa!(gm_float, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::Float, NIL) });
 cfa!(gm_string, |c, a, _b| { let st = gm_state(c, &a.vals(c))?; partial_generate(c, st, a.recv().v(c), Top::String, NIL) });
-fn gm_object(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let t = funcall(c, slf, intern(b"to_s"), &[], std::ptr::null())?;
-    if a.len() > 1 { check_argc(c, a, 0, 1)?; }
-    let t = check_string(c, t)?;
-    let st = from_state(c, a.first().copied().unwrap_or(NIL))?;
-    partial_generate(c, st, t, Top::String, NIL)
-}
+cfa!(gm_object, |c, a, _b| {
+    // slot 0: the to_s result, then the checked String, held across from_state
+    c.park(1, |c, p| {
+        p.set(0, funcall(c, a.recv().v(c), intern(b"to_s"), &[], std::ptr::null())?);
+        if a.len() > 1 { a.check_argc(c, 0, 1)?; }
+        let t = check_string(c, p.get(0))?;
+        p.set(0, t);
+        let st = from_state(c, a.get(0).map_or(NIL, |x| x.v(c)))?;
+        partial_generate(c, st, p.get(0), Top::String, NIL)
+    })
+});
 fn gm_lit(c: &mut Ctx, a: &[Value], s: &[u8]) -> RV { check_argc(c, a, 0, 1)?; Ok(c.str_new(s)) }
 cfa!(gm_true, |c, a, _b| { gm_lit(c, &a.vals(c), b"true") });
 cfa!(gm_false, |c, a, _b| { gm_lit(c, &a.vals(c), b"false") });
@@ -976,7 +980,7 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 
 /// Init_generator, run by `require "json/ext/generator"`.
 pub fn init(c: &mut Ctx) -> RV {
-    cfa_pairs!(st_set_indent, st_set_space, st_set_space_before, st_set_object_nl, st_set_array_nl, st_set_script_safe, st_set_strict, st_set_allow_nan, st_set_ascii_only, st_as_json, st_set_as_json, st_check_circular, st_max_nesting, st_set_max_nesting, st_depth, st_set_depth, st_buffer_initial_length, st_set_buffer_initial_length, st_sort_keys, st_set_sort_keys, st_rfc8785, st_set_rfc8785, st_allow_duplicate_key, st_initialize, st_configure, st_init_copy, st_s_from_state, st_s_default_sort_keys, st_s_rfc_number, st_s_rfc_sort, st_s_generate, st_s_generate_no_fallback, gm_hash, gm_array, gm_integer, gm_float, gm_string, gm_true, gm_false, gm_nil, gm_raw_object, gm_raw, gm_string_included, gm_json_create);
+    cfa_pairs!(st_generate, st_generate_no_fallback, gm_object, st_set_indent, st_set_space, st_set_space_before, st_set_object_nl, st_set_array_nl, st_set_script_safe, st_set_strict, st_set_allow_nan, st_set_ascii_only, st_as_json, st_set_as_json, st_check_circular, st_max_nesting, st_set_max_nesting, st_depth, st_set_depth, st_buffer_initial_length, st_set_buffer_initial_length, st_sort_keys, st_set_sort_keys, st_rfc8785, st_set_rfc8785, st_allow_duplicate_key, st_initialize, st_configure, st_init_copy, st_s_from_state, st_s_default_sort_keys, st_s_rfc_number, st_s_rfc_sort, st_s_generate, st_s_generate_no_fallback, gm_hash, gm_array, gm_integer, gm_float, gm_string, gm_true, gm_false, gm_nil, gm_raw_object, gm_raw, gm_string_included, gm_json_create);
     let f = c.str_new(b"json/common");
     require_feature(c, f, false)?;
     let o = c.vm().c_object.get();
