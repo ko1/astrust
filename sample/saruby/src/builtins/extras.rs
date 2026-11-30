@@ -124,9 +124,11 @@ fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         b'M' => "mtime", b'A' => "atime", b'C' => "ctime", b'-' => "identical?",
         b'=' | b'<' | b'>' => {
             if a.len() != 3 { return argc_err(c, a.len(), 3, 3); }
-            return c.park(1, |c, p| {
+            // a[2] parked: the first mtime call collects (stale-Value writer: the by-value `a[2]`)
+            return c.park(2, |c, p| {
+                p.set(1, a[2]);
                 p.set(0, funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[1..2], std::ptr::null())?);
-                let t2 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[2..3], std::ptr::null())?;
+                let t2 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &[p.get(1)], std::ptr::null())?;
                 funcall(c, p.get(0), intern(if cmd == b'=' { b"==" } else if cmd == b'<' { b"<" } else { b">" }), &[t2], std::ptr::null())
             });
         }

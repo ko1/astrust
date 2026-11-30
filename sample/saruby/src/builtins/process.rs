@@ -300,6 +300,8 @@ fn k_sleep(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     }
     check_argc(c, args, 0, 1)?;
     let dur = match args.first() { Some(&v) if v != NIL => Some(time_interval(c, v)?), _ => None };
+    // CRuby: RangeError (secs_to_timespec); here NaN / +Inf slept for 1e9 s (a hang, with no GC involved)
+    if let Some(d) = dur { if !d.is_finite() { return err(c, c.vm().c_range_error.get(), if d.is_nan() { "NaN out of Time range" } else { "Inf out of Time range" }); } }
     out_flush();
     run_pending_signals(c)?;
     // a TIMER blop with or without other threads: the pump wakes for trap handlers (eventfd), which run
@@ -950,8 +952,8 @@ fn p_getrlimit(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let r = rlimit_resource(c, a[0])?;
     let mut l = sys::Rlimit { cur: 0, max: 0 };
     if sys::getrlimit(r, &mut l) < 0 { return Err(raise_errno_plain(c, sys::errno(), "getrlimit")); }
-    let cv = c.int_from_i128(l.cur as i128); let mv = c.int_from_i128(l.max as i128);
-    Ok(c.ary_new_from(&[cv, mv]))
+    // cur (a bignum when unlimited) parked: making max collects (stale-Value writer: the `cv` local)
+    c.park(1, |c, p| { p.set(0, c.int_from_i128(l.cur as i128)); let mv = c.int_from_i128(l.max as i128); Ok(c.ary_new_from(&[p.get(0), mv])) })
 }
 fn p_setrlimit(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 2, 3)?;

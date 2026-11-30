@@ -931,6 +931,8 @@ impl Loader<'_> {
                         return arg_err(c, format!("marshaled {} must have an array whose length is 2 but {}", if k == kr { "rational" } else { "complex" }, n));
                     }
                     let (x, y) = (c.ary_get(d, 0), c.ary_get(d, 1));
+                    // rat_new reads its arguments as Integers (a String denominator panicked, with no GC needed)
+                    if k == kr && !(crate::object::is_integer(x) && crate::object::is_integer(y)) { return type_err(c, "not an integer"); }
                     let v = if k == kr { crate::builtins::rational::rat_new(c, x, y) } else { crate::builtins::complex::cpx_raw(c, x, y) };
                     let v = self.entry0(c, v, idx);
                     self.post_proc(c, v)?

@@ -1156,6 +1156,8 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
     } else if ci.kinds.contains(&AK_BLOCK) {
         block_from_value(c, blkv, &mut holder)?
     } else { fblk };
+    // make_block / block_from_value may collect: the receiver is read back from the staged slot (stale-Value writer: this `slf`, then invoke wrote it into the callee's frame)
+    let slf = crate::gc::kept(&base[0], slf);
     let fl = CF_FCALL | CF_SUPER | if has_kw { CF_KW | if !ci.kinds.contains(&AK_KW) { CF_KW_SPLAT } else { 0 } } else { 0 };
     let r = if sm.is_null() {
         let mm = lookup_method(c, klass, s::method_missing);
@@ -1396,7 +1398,8 @@ pub fn srb_def(c: &mut Ctx, mid: Sym, is: &'static Iseq, _fp: Fp) -> RV {
 pub fn srb_sdef(c: &mut Ctx, recv: Value, mid: Sym, is: &'static Iseq) -> RV {
     // nil / true / false: their class, as CRuby's singleton_class
     if lacks_singleton(c, recv) { return type_err(c, "can't define singleton"); }
-    if recv.is_heap() && obj_flags(recv) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { crate::vm::modify_check_slow(c, recv)?; }
+    // the chilled warning inside modify_check_slow collects: recv is parked and read back (stale-Value writer: this `recv`)
+    let recv = if recv.is_heap() && obj_flags(recv) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { c.park(1, |c, p| { p.set(0, recv); crate::vm::modify_check_slow(c, recv)?; Ok(p.get(0)) })? } else { recv };
     let k = singleton_class(c, recv);
     if k.is_heap() { class_modify_check(c, k)?; }
     define_iseq_method(c, k, mid, is, VISI_PUBLIC);
