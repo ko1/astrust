@@ -6,6 +6,8 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::{Args, Rooted};
+use crate::{cfa, cfa_pairs};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 // 0: not loaded, 1: loaded, 2: disabled (options are read on another thread), 3: loading
@@ -22,16 +24,17 @@ pub fn boot(c: &mut Ctx) {
     if STATE.load(Relaxed) == 2 { return; }
     let m = define_module(c, "DidYouMean");
     let co = define_module_under(c, m, "Correctable");
-    define_cfunc(c, co, "detailed_message", |c, s, a, b| stub_method(c, s, a, b, b"detailed_message"), -1);
-    define_cfunc(c, co, "original_message", |c, s, a, b| stub_method(c, s, a, b, b"original_message"), 0);
-    define_cfunc(c, co, "corrections", |c, s, a, b| stub_method(c, s, a, b, b"corrections"), 0);
-    define_cfunc(c, co, "spell_checker", |c, s, a, b| stub_method(c, s, a, b, b"spell_checker"), 0);
+    cfa_pairs!(dym_detailed_message, dym_original_message, dym_corrections, dym_spell_checker, dym_spell_checkers, dym_correct_error, dym_formatter, dym_set_formatter);
+    define_cfunc(c, co, "detailed_message", dym_detailed_message, -1);
+    define_cfunc(c, co, "original_message", dym_original_message, 0);
+    define_cfunc(c, co, "corrections", dym_corrections, 0);
+    define_cfunc(c, co, "spell_checker", dym_spell_checker, 0);
     let v = c.vm();
     for k in [v.c_name_error.get(), v.c_key_error.get(), v.c_load_error.get(), v.c_no_matching_pattern_key_error.get()] { prepend_module(c, k, co); }
-    define_singleton_cfunc(c, m, "spell_checkers", |c, s, a, b| stub_call(c, s, a, b, b"spell_checkers"), 0);
-    define_singleton_cfunc(c, m, "correct_error", |c, s, a, b| stub_call(c, s, a, b, b"correct_error"), 2);
-    define_singleton_cfunc(c, m, "formatter", |c, s, a, b| stub_call(c, s, a, b, b"formatter"), 0);
-    define_singleton_cfunc(c, m, "formatter=", |c, s, a, b| stub_call(c, s, a, b, b"formatter="), 1);
+    define_singleton_cfunc(c, m, "spell_checkers", dym_spell_checkers, 0);
+    define_singleton_cfunc(c, m, "correct_error", dym_correct_error, 2);
+    define_singleton_cfunc(c, m, "formatter", dym_formatter, 0);
+    define_singleton_cfunc(c, m, "formatter=", dym_set_formatter, 1);
     crate::builtins::lazy_consts(c, m, CONSTS, "did_you_mean");
 }
 
@@ -48,19 +51,19 @@ pub fn snapshot_load_path(c: &mut Ctx) {
     ivar_set_raw(c, m, intern(b"__initial_load_path"), d);
 }
 
-/// DidYouMean.__initial_load_path: $LOAD_PATH at boot.
-fn initial_load_path(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = ivar_get(c, slf, intern(b"__initial_load_path"));
+// DidYouMean.__initial_load_path: $LOAD_PATH at boot.
+cfa!(initial_load_path, |c, a, _b| {
+    let s = ivar_get(c, a.recv().v(c), intern(b"__initial_load_path"));
     let v = if s == NIL { vec![] } else { c.ary(s).to_vec() };
     Ok(c.ary_from_vec(v))
-}
+});
 
 /// Load the library once; false: it is not (yet) there, so a stub answers by itself.
 fn load(c: &mut Ctx) -> Result<bool, Esc> {
     if STATE.load(Relaxed) == 0 {
         STATE.store(3, Relaxed);
         if let Some(m) = module(c) {
-            let sk = singleton_class(c, m); define_private_cfunc(c, sk, "__initial_load_path", initial_load_path, 0);
+            let sk = singleton_class(c, m); cfa_pairs!(initial_load_path); define_private_cfunc(c, sk, "__initial_load_path", initial_load_path, 0);
             // the library defines these itself; a pending autoload would find its own feature "not defining" them
             for n in CONSTS {
                 let nm = intern(n.as_bytes());
@@ -84,14 +87,14 @@ fn call(c: &mut Ctx, recv: Value, mid: &[u8], args: &[Value], b: Blk, kw: bool) 
     if kw { funcall_kw(c, recv, intern(mid), args, b, true) } else { funcall(c, recv, intern(mid), args, b) }
 }
 
-/// A Correctable method before the library is loaded: the library's, bound to this exception (its super is then
-/// what is behind Correctable, as for this call).
+// A Correctable method before the library is loaded: the library's, bound to this exception (its super is then
+// what is behind Correctable, as for this call).
 // parked: q0 the exception, q1 its arguments (loading the library allocates; the module does not move)
-fn stub_method(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    let kw = kw_arg(c, a).is_some();
+fn stub_method(c: &mut Ctx, a: Args, b: Blk, name: &[u8]) -> RV {
+    let kw = a.kw(c).is_some();
     c.park(2, |c, q| {
-        q.set(0, slf);
-        q.set(1, c.ary_new_from(a));
+        q.set(0, a.recv().v(c));
+        q.set(1, c.ary_new_from(&a.vals(c)));
         let co = match load(c)? { true => module(c).and_then(|m| const_get_at(c, m, intern(b"Correctable"))), false => None };
         let Some(co) = co else {
             // while the library loads: as without it
@@ -107,15 +110,23 @@ fn stub_method(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV 
         call(c, um, b"bind_call", &args, b, kw)
     })
 }
+cfa!(dym_detailed_message, |c, a, b| stub_method(c, a, b, b"detailed_message"));
+cfa!(dym_original_message, |c, a, b| stub_method(c, a, b, b"original_message"));
+cfa!(dym_corrections, |c, a, b| stub_method(c, a, b, b"corrections"));
+cfa!(dym_spell_checker, |c, a, b| stub_method(c, a, b, b"spell_checker"));
 
 /// DidYouMean.spell_checkers / .correct_error / .formatter / .formatter= before the library is loaded: the library's.
 // the arguments parked while the library loads (slf is the module)
-fn stub_call(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, name: &[u8]) -> RV {
-    let kw = kw_arg(c, a).is_some();
+fn stub_call(c: &mut Ctx, a: Args, b: Blk, name: &[u8]) -> RV {
+    let kw = a.kw(c).is_some();
     c.park(1, |c, q| {
-        q.set(0, c.ary_new_from(a));
+        q.set(0, c.ary_new_from(&a.vals(c)));
         if !load(c)? { return Ok(NIL); }
         let av = c.ary(q.get(0)).to_vec();
-        call(c, slf, name, &av, b, kw)
+        call(c, a.recv().v(c), name, &av, b, kw)
     })
 }
+cfa!(dym_spell_checkers, |c, a, b| stub_call(c, a, b, b"spell_checkers"));
+cfa!(dym_correct_error, |c, a, b| stub_call(c, a, b, b"correct_error"));
+cfa!(dym_formatter, |c, a, b| stub_call(c, a, b, b"formatter"));
+cfa!(dym_set_formatter, |c, a, b| stub_call(c, a, b, b"formatter="));

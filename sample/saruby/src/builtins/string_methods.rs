@@ -2039,7 +2039,7 @@ fn via_u8(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, f: CFunc, bang: bool, 
     })
 }
 macro_rules! wide_m { ($w:ident, $f:ident, $bang:expr, $chomp:expr) => {
-    fn $w(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if wide(c, slf) { via_u8(c, slf, a, b, $f, $bang, $chomp) } else { $f(c, slf, a, b) } }
+    cfa!($w, |c, a, b| { if wide(c, a.recv().v(c)) { via_u8(c, a.recv().v(c), &a.vals(c), b, $f, $bang, $chomp) } else { $f::slots(c, a.recv_slot(), a.slots(), b) } });
 }; }
 wide_m!(w_chomp, s_chomp, false, true); wide_m!(w_chomp_b, s_chomp_b, true, true);
 wide_m!(w_chop, s_chop, false, false); wide_m!(w_chop_b, s_chop_b, true, false);
@@ -2085,35 +2085,35 @@ fn broken_strip_err(c: &mut Ctx, slf: Value, l: bool, r: bool) -> Result<Option<
     Ok(if l && en::min_len(enc) > 1 { Some(i) } else { None })
 }
 macro_rules! wide_strip { ($w:ident, $f:ident, $bang:expr, $l:expr, $r:expr) => {
-    fn $w(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-        if wide(c, slf) { return via_u8(c, slf, a, b, $f, $bang, false); }
-        if let (Some(i), true) = (broken_strip(c, slf, $l, $r)?, a.is_empty()) {
-            if !$bang { let n = c.str_len(slf); return Ok(c.str_sub(slf, i..n)); }
+    cfa!($w, |c, a, b| {
+        if wide(c, a.recv().v(c)) { return via_u8(c, a.recv().v(c), &a.vals(c), b, $f, $bang, false); }
+        if let (Some(i), true) = (broken_strip(c, a.recv().v(c), $l, $r)?, a.is_empty()) {
+            if !$bang { let n = c.str_len(a.recv().v(c)); return Ok(c.str_sub(a.recv().v(c), i..n)); }
             if i == 0 { return Ok(NIL); }
-            c.str_modify(slf)?.b.remove_front(i); return Ok(slf);
+            c.str_modify(a.recv().v(c))?.b.remove_front(i); return Ok(a.recv().v(c));
         }
-        $f(c, slf, a, b)
-    }
+        $f::slots(c, a.recv_slot(), a.slots(), b)
+    });
 }; }
 wide_strip!(w_strip, s_strip, false, true, true); wide_strip!(w_strip_b, s_strip_b, true, true, true);
 wide_strip!(w_lstrip, s_lstrip, false, true, false); wide_strip!(w_lstrip_b, s_lstrip_b, true, true, false);
 wide_strip!(w_rstrip, s_rstrip, false, false, true); wide_strip!(w_rstrip_b, s_rstrip_b, true, false, true);
 // as rb_str_justify: the default pad is one byte " " even in a wide string
-fn w_justify(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, f: CFunc, mode: u8) -> RV {
-    if !wide(c, slf) { return f(c, slf, a, b); }
-    if a.len() != 1 { return via_u8(c, slf, a, b, f, false, false); }
-    let w = num_to_long(c, a[0])?;
-    let n = c.str_char_len(slf) as i64;
+fn w_justify(c: &mut Ctx, a: Args<'_>, b: Blk, f: CFunc, fs: crate::args::CFuncS, mode: u8) -> RV {
+    if !wide(c, a.recv().v(c)) { return fs(c, a.recv_slot(), a.slots(), b); }
+    if a.len() != 1 { return via_u8(c, a.recv().v(c), &a.vals(c), b, f, false, false); }
+    let w = num_to_long(c, a.arg(0).v(c))?;
+    let n = c.str_char_len(a.recv().v(c)) as i64;
     let total = if w > n { (w - n) as usize } else { 0 };
     let (l, r) = match mode { b'l' => (0, total), b'r' => (total, 0), _ => (total / 2, total - total / 2) };
-    let Some(bytes) = total.checked_add(c.str_bytes(slf).len()).filter(|&t| t < isize::MAX as usize) else { return arg_err(c, "argument too big") };
+    let Some(bytes) = total.checked_add(c.str_bytes(a.recv().v(c)).len()).filter(|&t| t < isize::MAX as usize) else { return arg_err(c, "argument too big") };
     let mut out = reserve_bytes(c, bytes)?;
-    out.resize(l, b' '); out.extend_from_slice(c.str_bytes(slf)); out.resize(out.len() + r, b' ');
-    Ok(c.str_new_like(slf, out))
+    out.resize(l, b' '); out.extend_from_slice(c.str_bytes(a.recv().v(c))); out.resize(out.len() + r, b' ');
+    Ok(c.str_new_like(a.recv().v(c), out))
 }
-fn w_ljust(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, slf, a, b, s_ljust, b'l') }
-fn w_rjust(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, slf, a, b, s_rjust, b'r') }
-fn w_center(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, slf, a, b, s_center, b'c') }
+cfa!(w_ljust, |c, a, b| w_justify(c, a, b, s_ljust, s_ljust::slots, b'l'));
+cfa!(w_rjust, |c, a, b| w_justify(c, a, b, s_rjust, s_rjust::slots, b'r'));
+cfa!(w_center, |c, a, b| w_justify(c, a, b, s_center, s_center::slots, b'c'));
 // lines(chomp: true) of a wide string drops the separator only (not a "\r" before "\n"), as CRuby
 // slots entry: `slf` and the Strings of `r` are read from roots after each GC point (stale-Value writer: the old by-value `slf` / `r` locals)
 cfa!(w_lines, |c, a, blk| {
@@ -2141,16 +2141,16 @@ wide_m!(w_upcase, s_upcase, false, false); wide_m!(w_upcase_b, s_upcase_b, true,
 wide_m!(w_downcase, s_downcase, false, false); wide_m!(w_downcase_b, s_downcase_b, true, false);
 wide_m!(w_swapcase, s_swapcase, false, false); wide_m!(w_swapcase_b, s_swapcase_b, true, false);
 wide_m!(w_capitalize, s_capitalize, false, false); wide_m!(w_capitalize_b, s_capitalize_b, true, false);
-fn w_each_line(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    if b.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_line"), a, NIL); }
-    w_lines(c, slf, a, b)
-}
+cfa!(w_each_line, |c, a, b| {
+    if b.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
+    w_lines::slots(c, a.recv_slot(), a.slots(), b)
+});
 // a String separator only (a Regexp already matches the UTF-8 form)
-fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_partition, false, false) } else { s_partition(c, slf, a, b) } }
-fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
+cfa!(w_partition, |c, a, b| { if is_string(a.arg(0).v(c)) && wide(c, a.recv().v(c)) { via_u8(c, a.recv().v(c), &a.vals(c), b, s_partition, false, false) } else { s_partition::slots(c, a.recv_slot(), a.slots(), b) } });
+cfa!(w_rpartition, |c, a, b| { if is_string(a.arg(0).v(c)) && wide(c, a.recv().v(c)) { via_u8(c, a.recv().v(c), &a.vals(c), b, s_rpartition, false, false) } else { s_rpartition::slots(c, a.recv_slot(), a.slots(), b) } });
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, w_lines, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(w_chomp, w_chop, w_upcase, w_downcase, w_swapcase, w_capitalize, w_chomp_b, w_chop_b, w_upcase_b, w_downcase_b, w_swapcase_b, w_capitalize_b, w_strip, w_strip_b, w_lstrip, w_lstrip_b, w_rstrip, w_rstrip_b, w_ljust, w_rjust, w_center, w_each_line, w_partition, w_rpartition, s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, w_lines, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");

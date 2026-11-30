@@ -1541,7 +1541,7 @@ cfa!(io_pos, |c, _a, _b| {
     Ok(Value::fix(r - unread))
 });
 cfa!(io_pid, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(if io.pid > 0 { Value::fix(io.pid as i64) } else { NIL }) });
-fn io_to_io(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
+cfa!(io_to_io, |c, a, _b| Ok(a.recv().v(c)));
 cfa!(io_ext_enc, |c, _a, _b| {
     if rio(c, _a.recv().v(c)).is_none_or(|io| !io.init) { get_io(c, _a.recv().v(c))?; }
     let io = rio(c, _a.recv().v(c)).expect("an IO");
@@ -2078,8 +2078,9 @@ cfa!(io_init_copy, |c, a, _b| {
     Ok(a.recv().v(c))
 });
 /// Class.open-style: new + yield + close.
-pub fn open_with_block(c: &mut Ctx, klass: Value, a: &[Value], blk: Blk) -> RV {
-    let f = crate::builtins::object::c_new(c, klass, a, Blk::NONE)?;
+// klass and the arguments are read once, at entry, and handed on to c_new (which stages them)
+pub fn open_with_block(c: &mut Ctx, klass: impl Rooted, a: crate::args::Args<'_>, blk: Blk) -> RV {
+    let f = crate::builtins::object::c_new(c, klass.v(c), &a.vals(c), Blk::NONE)?;
     if blk.is_null() { return Ok(f); }
     // the file (0), the block's result (1) and the pending exception (2) are parked: the close runs Ruby
     c.park(3, |c, q| {
@@ -2099,7 +2100,7 @@ pub fn open_with_block(c: &mut Ctx, klass: Value, a: &[Value], blk: Blk) -> RV {
         Ok(q.get(1))
     })
 }
-cfa!(io_s_open, |c, a, blk| open_with_block(c, a.recv().v(c), &a.vals(c), blk));
+cfa!(io_s_open, |c, a, blk| open_with_block(c, a.recv(), a, blk));
 // rb_io_s_new: a block is ignored, with a warning.
 cfa!(io_s_new, |c, a, blk| {
     if !blk.is_null() {
@@ -2108,35 +2109,24 @@ cfa!(io_s_new, |c, a, blk| {
     }
     crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), Blk::NONE)
 });
-/// Kernel#open: a file, "|command", or anything with #to_open.
-fn k_open(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
+// Kernel#open: a file, "|command", or anything with #to_open.
+cfa!(k_open, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    // the arguments are copies: parked, and read again after each call that may collect
-    c.park(a.len(), |c, q| {
-        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
-        let rest = |q: &crate::gc::Park<'_>| -> Vec<Value> { (1..a.len()).map(|i| q.get(i)).collect() };
-        if !is_string(q.get(0)) && respond_to(c, q.get(0), intern(b"to_open"), true) {
-            let kw = kw_given(c);
-            let r = funcall_kw(c, q.get(0), intern(b"to_open"), &rest(&q), std::ptr::null(), kw)?;
-            return if blk.is_null() { Ok(r) } else { yield1(c, blk, r) };
-        }
-        // rb_f_open: FilePathValue first (an Integer is not an fd here)
-        if !is_string(q.get(0)) { path_arg(c, q.get(0))?; }
-        let all: Vec<Value> = (0..a.len()).map(|i| q.get(i)).collect();
-        open_with_block(c, c.vm().c_file.get(), &all, blk)
-    })
-}
-fn io_s_sysopen(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 3)?;
-    // the mode arguments are parked: converting the path may collect
-    c.park(a.len(), |c, q| {
-        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
-        let p = path_arg(c, q.get(0))?;
-        let rest: Vec<Value> = (1..a.len()).map(|i| q.get(i)).collect();
-        let om = parse_mode(c, &rest, None)?;
-        Ok(Value::fix(sysopen(c, &p, &om)? as i64))
-    })
-}
+    if !is_string(a.arg(0).v(c)) && respond_to(c, a.arg(0).v(c), intern(b"to_open"), true) {
+        let kw = kw_given(c);
+        let r = funcall_kw(c, a.arg(0).v(c), intern(b"to_open"), &a.from(1).vals(c), std::ptr::null(), kw)?;
+        return if blk.is_null() { Ok(r) } else { yield1(c, blk, r) };
+    }
+    // rb_f_open: FilePathValue first (an Integer is not an fd here)
+    if !is_string(a.arg(0).v(c)) { path_arg(c, a.arg(0).v(c))?; }
+    open_with_block(c, crate::args::Fixed::class(c.vm().c_file.get()), a, blk)
+});
+cfa!(io_s_sysopen, |c, a, _b| {
+    a.check_argc(c, 1, 3)?;
+    let p = path_arg(c, a.arg(0).v(c))?;
+    let om = parse_mode(c, &a.from(1).vals(c), None)?;
+    Ok(Value::fix(sysopen(c, &p, &om)? as i64))
+});
 cfa!(io_s_pipe, |c, a, blk| {
     let (np, has_kw) = kw_info(c, a);
     if np > 2 { return argc_err(c, np, 0, 2); }
@@ -2279,24 +2269,24 @@ fn exec_opts(c: &mut Ctx, h: impl Rooted) -> RV {
     })
 }
 /// rb_time_interval for IO.select: milliseconds, -1 for none (nil) or an infinite one.
-fn select_timeout(c: &mut Ctx, v: Option<&Value>) -> Result<i32, Esc> {
-    let t = match v { Some(&t) if t != NIL => t, _ => return Ok(-1) };
-    if !crate::numeric::is_numeric(t) { return type_err(c, format!("can't convert {} into time interval", crate::builtins::kernel::class_name_for_err(c, t))); }
-    let f = crate::builtins::numeric_methods::to_f(c, t)?;
+fn select_timeout(c: &mut Ctx, v: Option<crate::args::Arg<'_>>) -> Result<i32, Esc> {
+    let t = match v { Some(t) if t.v(c) != NIL => t, _ => return Ok(-1) };
+    if !crate::numeric::is_numeric(t.v(c)) { return type_err(c, format!("can't convert {} into time interval", crate::builtins::kernel::class_name_for_err(c, t.v(c)))); }
+    let f = crate::builtins::numeric_methods::to_f(c, t.v(c))?;
     if f.is_nan() { return err(c, c.vm().c_range_error.get(), "NaN out of Time range"); }
     if f < 0.0 { return arg_err(c, "time interval must not be negative"); }
     Ok(if f * 1000.0 >= i32::MAX as f64 { -1 } else { (f * 1000.0).ceil() as i32 })
 }
-fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(io_s_select, |c, a, _b| {
     // a non-blocking fiber's scheduler may take the whole call (io_select), else it blocks as usual
     let s = crate::builtins::thread::scheduler_current(c);
-    if s != NIL { if let Some(r) = crate::builtins::thread::sched_hook(c, s, "io_select", a)? { return Ok(r); } }
+    if s != NIL { if let Some(r) = crate::builtins::thread::sched_hook(c, s, "io_select", &a.vals(c))? { return Ok(r); } }
     let ms = select_timeout(c, a.get(3))?;
     // q0 = the result [r, w, e]; q1 = the three lists; `who` keeps (list, index), re-read after the wait as
     // select_internal does (the IOs were in a Vec across to_io and the wait)
     // q2..q4 = the argument lists (the argument slice is a copy)
     c.park(5, |c, q| {
-        for k in 0..3 { q.set(2 + k, a.get(k).copied().unwrap_or(NIL)); }
+        for k in 0..3 { q.set(2 + k, a.get(k).map_or(NIL, |x| x.v(c))); }
         let res = c.ary_new_from(&[NIL, NIL, NIL]);
         q.set(0, res);
         for k in 0..3 { let o = c.ary_new(); c.ary_mut(q.get(0))[k] = o; }
@@ -2331,7 +2321,7 @@ fn io_s_select(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
         for (p, &(k, i)) in pfds.iter().zip(who.iter()) { if p.revents != 0 { let (o, v) = (c.ary_get(q.get(0), k), item(c, k, i)); c.ary_push(o, v); } }
         Ok(q.get(0))
     })
-}
+});
 /// IO.read-style helpers: open path, run f, close.
 fn with_file(c: &mut Ctx, klass: Value, path: Value, om: OpenMode, f: impl FnOnce(&mut Ctx, Value) -> RV) -> RV {
     let p = path_arg(c, path)?;
@@ -2447,14 +2437,14 @@ fn io_s_write_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
 }
 cfa!(io_s_write, |c, a, _b| io_s_write_impl(c, a, false));
 cfa!(io_s_binwrite, |c, a, _b| io_s_write_impl(c, a, true));
-/// IO.copy_stream (copy_stream_body / copy_stream_fallback; files opened here are closed as by copy_stream_finalize).
-fn io_s_copy_stream(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 4)?;
+// IO.copy_stream (copy_stream_body / copy_stream_fallback; files opened here are closed as by copy_stream_finalize).
+cfa!(io_s_copy_stream, |c, a, _b| {
+    a.check_argc(c, 2, 4)?;
     // slots: 0 src, 1 dst, 2 src IO (nil: duck-typed), 3 dst IO, 4 buffer, 5 / 6 the files opened here,
     // 7 the result or the saved raise value, 8 length, 9 offset (each read from its slot when its turn comes)
     c.park(10, |c, q| {
-        q.set(0, a[0]); q.set(1, a[1]);
-        q.set(8, a.get(2).copied().unwrap_or(NIL)); q.set(9, a.get(3).copied().unwrap_or(NIL));
+        q.set(0, a.arg(0).v(c)); q.set(1, a.arg(1).v(c));
+        q.set(8, a.get(2).map_or(NIL, |x| x.v(c))); q.set(9, a.get(3).map_or(NIL, |x| x.v(c)));
         let len = if q.get(8) != NIL { num_to_long(c, q.get(8))? } else { -1 };
         let off = if q.get(9) != NIL { num_to_long(c, q.get(9))? } else { -1 };
         let r = copy_stream_body(c, &q, len, off);
@@ -2466,7 +2456,7 @@ fn io_s_copy_stream(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
         cr?;
         Ok(q.get(7))
     })
-}
+});
 fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off: i64) -> RV {
     // an IO, a path or a to_path object is a stream (#to_io first); anything else is duck-typed
     let side = |c: &mut Ctx, w: bool| -> Result<(), Esc> {
@@ -2560,7 +2550,7 @@ pub fn check_io(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         type_err(c, format!("can't convert {} into IO ({}#to_io gives {})", k, k, k2))
     })
 }
-fn io_s_try_convert(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV { Ok(check_io(c, a[0])?.unwrap_or(NIL)) }
+cfa!(io_s_try_convert, |c, a, _b| { Ok(check_io(c, a.arg(0).v(c))?.unwrap_or(NIL)) });
 /// rb_cloexec_dup2: the descriptor is close-on-exec unless it is a standard one.
 fn dup2_cloexec(from: i32, to: i32) -> i32 {
     let r = sys::dup2(from, to);
@@ -2662,7 +2652,7 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach, io_s_popen);
+    cfa_pairs!(io_to_io, k_open, io_s_sysopen, io_s_select, io_s_copy_stream, io_s_try_convert, io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach, io_s_popen);
     let vmr = c.vm();
     // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
     // gives a program the same fd numbers (IO.pipe is [5, 6] in both)

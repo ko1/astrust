@@ -15,6 +15,8 @@ use crate::fxhash::HashMap;
 use crate::hash::*;
 use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes};
+use crate::args::{Args, Rooted};
+use crate::{cfa, cfa_pairs};
 use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
@@ -516,15 +518,15 @@ pub fn each_pair(c: &mut Ctx, h: Value, mut f: impl FnMut(&mut Ctx, Value, Value
 
 fn io_needed<T>(c: &mut Ctx) -> Result<T, Esc> { type_err(c, "instance of IO needed") }
 
-fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 3)?;
+cfa!(m_dump, |c, a, _b| {
+    a.check_argc(c, 1, 3)?;
     // 0 the object, 1 keep, 2 user-defined dumps, 3 the address table, 4 the port: the conversions and #write run Ruby code
     c.park(5, |c, q| {
-        q.set(0, a[0]);
-        if a.len() >= 2 { q.set(4, a[1]); }
+        q.set(0, a.arg(0).v(c));
+        if a.len() >= 2 { q.set(4, a.arg(1).v(c)); }
         let mut port = false; let mut limit = -1;
         if a.len() == 3 {
-            if a[2] != NIL { limit = num_to_long(c, a[2])?; }
+            if a.arg(2).v(c) != NIL { limit = num_to_long(c, a.arg(2).v(c))?; }
             if q.get(4) == NIL { return io_needed(c); }
             port = true;
         } else if a.len() == 2 {
@@ -548,7 +550,7 @@ fn m_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
         Ok(out)
     })
-}
+});
 
 // ---- load -------------------------------------------------------------------------------------
 
@@ -1113,12 +1115,12 @@ fn interned_str(c: &mut Ctx, v: Value) -> Value {
     f
 }
 
-fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    check_argc(c, pos, 1, 2)?;
+cfa!(m_load, |c, a, _b| {
+    let (pos, opts) = a.kw_split(c);
+    pos.check_argc(c, 1, 2)?;
     // the Values of the Loader (a Rust struct, no root) parked: objs, src (#to_str's), partial, proc_
     c.park(5, |c, q| {
-    q.set(1, pos[0]); q.set(3, pos.get(1).copied().unwrap_or(NIL)); q.set(4, opts.unwrap_or(NIL));
+    q.set(1, pos.arg(0).v(c)); q.set(3, pos.get(1).map_or(NIL, |x| x.v(c))); q.set(4, opts.map_or(NIL, |x| x.v(c)));
     let objs = c.ary_new();
     q.set(0, objs);
     let mut l = Loader { src: q.slot(1), data: vec![], io: false, pos: 0, syms: vec![], objs: q.slot(0), partial: q.slot(2), proc_: q.slot(3), freeze: false };
@@ -1145,7 +1147,7 @@ fn m_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     }
     l.object(c)
     })
-}
+});
 
 // ---- Time#_dump / Time._load (time.c time_mdump / time_mload) ---------------------------------
 
@@ -1153,10 +1155,10 @@ fn call0(c: &mut Ctx, o: Value, m: &str) -> RV { funcall(c, o, intern(m.as_bytes
 fn call1(c: &mut Ctx, o: Value, m: &str, x: Value) -> RV { funcall(c, o, intern(m.as_bytes()), &[x], std::ptr::null()) }
 
 // slots: getutc's Time, year, nano, the String, the offset (the parts are results of Ruby calls)
-fn time_dump(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    c.park(6, |c, p| { p.set(5, slf); time_dump_p(c, p) })
-}
+cfa!(time_dump, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    c.park(8, |c, p| { p.set(5, a.recv().v(c)); time_dump_p(c, p) })
+});
 fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
     let utc = call0(c, ps.get(5), "utc?")?.truthy();
     ps.set(0, call0(c, ps.get(5), "getutc")?);
@@ -1167,10 +1169,11 @@ fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
     let sub = call0(c, ps.get(5), "subsec")?;
     let nano = call1(c, sub, "*", Value::fix(1_000_000_000))?;
     let dm = call1(c, nano, "divmod", Value::fix(1))?;
-    let (whole, subnano) = (c.ary_get(dm, 0), c.ary_get(dm, 1));
+    ps.set(2, c.ary_get(dm, 1));
+    let whole = c.ary_get(dm, 0);
     let whole = num_to_long(c, whole)?;
     let (usec, nsec) = (whole / 1000, whole % 1000);
-    ps.set(2, call1(c, subnano, "+", Value::fix(nsec))?);
+    ps.set(2, call1(c, ps.get(2), "+", Value::fix(nsec))?);
     let max_year = 1900 + 0xffff;
     let yv = ps.get(1);
     let (year, ext) = if yv.is_fixnum() && (1900..=max_year).contains(&yv.as_fix()) { (yv.as_fix(), NIL) }
@@ -1190,13 +1193,14 @@ fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
         buf.extend(yb);
     }
     ps.set(3, c.str_from_vec_enc(buf, ENC_BINARY));
-    let str = ps.get(3);
-    for (n, x) in ivar_list(c, ps.get(5)) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, str, n, x); } }
-    let nano = ps.get(2);
-    let (num, den) = if crate::builtins::rational::is_rational(c, nano) { crate::builtins::rational::rat_parts(c, nano) } else { (nano, Value::fix(1)) };
-    if num != Value::fix(0) {
-        ivar_set_raw(c, str, intern(b"nano_num"), num);
-        ivar_set_raw(c, str, intern(b"nano_den"), den);
+    // the receiver's ivars are read again by index: setting an ivar may collect
+    let mut i = 0;
+    while let Some(&(n, x)) = ivar_list(c, ps.get(5)).get(i) { if sym_bytes(n).starts_with(b"@") { ivar_set_raw(c, ps.get(3), n, x); } i += 1; }
+    let (num, den) = if crate::builtins::rational::is_rational(c, ps.get(2)) { crate::builtins::rational::rat_parts(c, ps.get(2)) } else { (ps.get(2), Value::fix(1)) };
+    ps.set(6, num); ps.set(7, den);
+    if ps.get(6) != Value::fix(0) {
+        ivar_set_raw(c, ps.get(3), intern(b"nano_num"), ps.get(6));
+        ivar_set_raw(c, ps.get(3), intern(b"nano_den"), ps.get(7));
     }
     if nsec != 0 {
         let mut sm = vec![(((nsec / 100) << 4) | (nsec / 10 % 10)) as u8];
@@ -1220,25 +1224,26 @@ fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
 }
 
 // the ivars taken off the String are held only here: slots nano_num nano_den submicro offset zone year ns t
-fn time_load(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
-    let str = expect_str(c, a[0])?;
+cfa!(time_load, |c, a, _b| {
+    let str = expect_str(c, a.arg(0).v(c))?;
     c.park(9, |c, p| {
         p.set(8, str);
-        for (i, n) in [&b"nano_num"[..], b"nano_den", b"submicro", b"offset", b"zone", b"year"].into_iter().enumerate() { p.set(i, ivar_remove(c, str, intern(n)).unwrap_or(NIL)); }
-        time_load_p(c, k, str, p)
+        for (i, n) in [&b"nano_num"[..], b"nano_den", b"submicro", b"offset", b"zone", b"year"].into_iter().enumerate() { p.set(i, ivar_remove(c, p.get(8), intern(n)).unwrap_or(NIL)); }
+        time_load_p(c, a, p)
     })
-}
-fn time_load_p(c: &mut Ctx, k: Value, str: Value, ps: crate::gc::Park<'_>) -> RV {
-    let (nano_num, submicro, zone, year_iv) = (ps.get(0), ps.get(2), ps.get(4), ps.get(5));
+});
+fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
+    let (zone, year_iv) = (ps.get(4), ps.get(5));
     let mut offset = ps.get(3);
     if offset != NIL && !(is_integer(offset) || crate::builtins::rational::is_rational(c, offset)) { offset = NIL; ps.set(3, NIL); }
-    let b = c.str_bytes(str).to_vec();
+    let b = c.str_bytes(ps.get(8)).to_vec();
     if b.len() < 8 { return type_err(c, "marshaled time format differ"); }
     let p = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let sw = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-    let t = if p & (1 << 31) == 0 {
+    if p & (1 << 31) == 0 {
         offset = NIL;
-        funcall(c, k, intern(b"at"), &[Value::fix(p as i64), Value::fix(sw as i64)], std::ptr::null())?
+        let t = funcall(c, a.recv().v(c), intern(b"at"), &[Value::fix(p as i64), Value::fix(sw as i64)], std::ptr::null())?;
+        ps.set(7, t);
     } else {
         let p = p & !(1 << 31);
         let gmt = (p >> 30) & 1 != 0;
@@ -1259,25 +1264,23 @@ fn time_load_p(c: &mut Ctx, k: Value, str: Value, ps: crate::gc::Park<'_>) -> RV
         let (mday, hour) = (((p >> 5) & 0x1f) as i64, (p & 0x1f) as i64);
         let (min, sec, usec) = (((sw >> 26) & 0x3f) as i64, ((sw >> 20) & 0x3f) as i64, (sw & 0xfffff) as i64);
         let mut ns = Value::fix(usec * 1000);
-        if nano_num != NIL {
-            let q = call1(c, nano_num, "quo", ps.get(1))?;
+        if ps.get(0) != NIL {
+            let q = call1(c, ps.get(0), "quo", ps.get(1))?;
             ns = call1(c, ns, "+", q)?;
-        } else if is_string(submicro) {
-            let sm = c.str_bytes(submicro).to_vec();
+        } else if is_string(ps.get(2)) {
+            let sm = c.str_bytes(ps.get(2)).to_vec();
             let mut n = 0i64;
             let d = |x: u8| (x < 10).then_some(x as i64);
             if let Some(&b0) = sm.first() { if let (Some(h), Some(l)) = (d(b0 >> 4), d(b0 & 0xf)) { n = h * 100 + l * 10; if let Some(&b1) = sm.get(1) { if let Some(x) = d(b1 >> 4) { n += x; } } } }
             ns = Value::fix(usec * 1000 + n);
         }
         ps.set(6, ns);
-        let base = funcall(c, k, intern(b"utc"), &[ps.get(5), Value::fix(mon + 1), Value::fix(mday), Value::fix(hour), Value::fix(min), Value::fix(sec)], std::ptr::null())?;
+        let base = funcall(c, a.recv().v(c), intern(b"utc"), &[ps.get(5), Value::fix(mon + 1), Value::fix(mday), Value::fix(hour), Value::fix(min), Value::fix(sec)], std::ptr::null())?;
         let secs = call0(c, base, "to_i")?;
-        let t = funcall(c, k, intern(b"at"), &[secs, ps.get(6), sym_value("nsec")], std::ptr::null())?;
+        let t = funcall(c, a.recv().v(c), intern(b"at"), &[secs, ps.get(6), sym_value("nsec")], std::ptr::null())?;
         ps.set(7, t);
-        if gmt { call0(c, t, "utc")?; offset = NIL; }
-        t
-    };
-    ps.set(7, t);
+        if gmt { call0(c, ps.get(7), "utc")?; offset = NIL; }
+    }
     if offset != NIL { call1(c, ps.get(7), "localtime", ps.get(3))?; }
     if zone != NIL { crate::builtins::time::mload_zone(c, ps.get(7), ps.get(4))?; }
     // the String (slot 8) and the Time (slot 7) are read again at each step: setting an ivar may collect
@@ -1288,6 +1291,7 @@ fn time_load_p(c: &mut Ctx, k: Value, str: Value, ps: crate::gc::Park<'_>) -> RV
 
 /// Defines Marshal and returns it (boot).
 pub fn init(c: &mut Ctx) -> Value {
+    cfa_pairs!(m_dump, m_load, time_dump, time_load);
     let m = define_module(c, "Marshal");
     define_module_function(c, m, "dump", m_dump, -1);
     // marshal.rb: singleton methods only
