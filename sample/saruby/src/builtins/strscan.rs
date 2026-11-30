@@ -53,9 +53,13 @@ fn ss_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     let (pos, opts) = kw_split(c, a);
     check_argc(c, pos, 1, 2)?;
     let sv = expect_str(c, pos[0])?;
-    let fixed = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("fixed_anchor"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
-    *sc_mut(c, s) = RScan { str: sv, pos: 0, prev: 0, groups: None, re: NIL, fixed, base: 0 };
-    Ok(NIL)
+    // sv parked across hash_get_opt (may run Ruby code)
+    c.park(1, |c, p| {
+        p.set(0, sv);
+        let fixed = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("fixed_anchor"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
+        *sc_mut(c, s) = RScan { str: p.get(0), pos: 0, prev: 0, groups: None, re: NIL, fixed, base: 0 };
+        Ok(NIL)
+    })
 }
 fn ss_init_copy(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
     sc(c, a[0])?;
