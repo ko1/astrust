@@ -294,6 +294,19 @@ pub fn current_thread_root(c: &Ctx) -> Value { THREAD_ROOT.get(c) }
 
 fn fiber_err<T>(c: &mut Ctx, msg: &str) -> Result<T, Esc> { let k = c.vm().c_fiber_error.get(); err(c, k, msg) }
 
+/// The Value passed in by a resume with several arguments, or the first one of a fiber not started (the block's
+/// arguments Array): `a` goes to slots first, which are roots through the Array allocation (the fast path of a started
+/// fiber with 0 / 1 argument makes none).
+fn resume_value(c: &mut Ctx, a: &[Value], started: bool) -> Value {
+    let kw = !started && kw_arg(c, a).is_some();
+    c.park_low(a.len(), |c, q| {
+        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        let r = c.ary_from_slots(q.slots(a.len()));
+        if kw { crate::heap::obj_set_flags(r, crate::object::FL_KWHASH); }
+        r
+    })
+}
+
 /// Resume f passing `v`, or the arguments `a` when v is UNDEF.
 fn resume_kw(c: &mut Ctx, f: Value, v: Value, a: &[Value], exc: bool) -> RV {
     let cur = CUR.get(c);
@@ -313,7 +326,7 @@ fn resume_kw(c: &mut Ctx, f: Value, v: Value, a: &[Value], exc: bool) -> RV {
         // the two fibers and the value parked: the argument Array and the new stack are allocated
         return c.park(3, |c, q| {
             q.set(0, f); q.set(1, cur);
-            let v2 = if v != UNDEF { v } else if started { args_value(c, a) } else { start_args(c, a) };
+            let v2 = if v != UNDEF { v } else { resume_value(c, a, started) };
             q.set(2, v2);
             if !started { start(c, q.get(0))?; }
             resume_started(c, q.get(1), q.get(0), q.get(2), exc)
@@ -460,12 +473,18 @@ pub fn locals(c: &mut Ctx, f: Value) -> Value {
 }
 /// The main thread's running fiber while a green thread runs (the scheduler's), else the current one.
 pub fn main_thread_fiber(c: &Ctx) -> Value { if THREAD_ROOT.get(c) == MAIN_ROOT.get(c) { CUR.get(c) } else { SCHED.get(c) } }
-fn f_resume(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { resume_kw(c, slf, UNDEF, a, false) }
+// Fiber#resume / Fiber.yield stay by value: as slots entries the call to resume_kw is no longer a tail jump and the extra frame
+// across the stack switch costs ~8 branch mispredictions a resume / yield pair (+35% cycles on a ping-pong loop).  The argument
+// Array of the slow path is built from slots (resume_value).
+pub fn f_resume(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { resume_kw(c, slf, UNDEF, a, false) }
 // the fiber read from its slot after the arguments' Array is made
 crate::cfa!(f_transfer, |c, a, _b| { let v = pass_args(c, a.recv().v(c), &a.vals(c)); transfer_kw(c, a.recv().v(c), v, false) });
-fn f_s_yield(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { let v = args_value(c, a); fiber_yield(c, v) }
-fn f_alive(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(!fd(c, slf).done)) }
-fn f_s_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(CUR.get(c)) }
+crate::cfa!(f_s_yield, |c, a, _b| {
+    let v = match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => c.ary_from_slots(a.slots()) };
+    fiber_yield(c, v)
+});
+crate::cfa!(f_alive, |c, a, _b| { Ok(Value::bool(!fd(c, a.recv().v(c)).done)) });
+crate::cfa!(f_s_current, |c, a, _b| { Ok(CUR.get(c)) });
 // Fiber#raise: resume a yielding fiber (transfer to a transferring one) raising there.
 crate::cfa!(f_raise, |c, a, _b| {
     let e = crate::builtins::kernel::exception_setup(c, &a.vals(c))?;
@@ -498,20 +517,19 @@ pub fn suspended_backtrace(c: &mut Ctx, f: Value, skip: usize, n: Option<usize>)
     fdm(c, f).ctx = Some(ctx);
     Some(r)
 }
-fn f_backtrace(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { f_backtrace_any(c, slf, a, false) }
-fn f_backtrace_locations(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { f_backtrace_any(c, slf, a, true) }
-/// Fiber#kill: unwind the fiber (its ensure clauses run) and let it end.
-fn f_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let d = fdm(c, slf);
+crate::cfa!(f_backtrace, |c, a, _b| { f_backtrace_any(c, a.recv().v(c), &a.vals(c), false) });
+crate::cfa!(f_backtrace_locations, |c, a, _b| { f_backtrace_any(c, a.recv().v(c), &a.vals(c), true) });
+// Fiber#kill: unwind the fiber (its ensure clauses run) and let it end.
+crate::cfa!(f_kill, |c, a, _b| {
+    let d = fdm(c, a.recv().v(c));
     if d.killed { return Ok(FALSE); }
     d.killed = true;
-    if d.done { return Ok(slf); }
-    if !d.started { fdm(c, slf).done = true; return Ok(slf); }
-    let kill = KILL.get(c);
-    if slf == CUR.get(c) { return received(c, (kill, true)); }
+    if d.done { return Ok(a.recv().v(c)); }
+    if !d.started { fdm(c, a.recv().v(c)).done = true; return Ok(a.recv().v(c)); }
+    if a.recv().v(c) == CUR.get(c) { return received(c, (KILL.get(c), true)); }
     // the fiber parked: its ensure clauses run (and allocate) before it is returned
-    crate::args::rooted(c, slf, |c, s| { raise_in(c, s.get(), kill)?; Ok(s.get()) })
-}
+    crate::args::rooted(c, a.recv().v(c), |c, s| { raise_in(c, s.get(), KILL.get(c))?; Ok(s.get()) })
+});
 
 // ---- Enumerator#next / #peek ----------------------------------------------------------------
 
@@ -621,7 +639,7 @@ pub fn init(c: &mut Ctx) {
     define_singleton_cfunc(c, k, "yield", f_s_yield, -1);
     define_singleton_cfunc(c, k, "current", f_s_current, 0);
     define_cfunc(c, k, "resume", f_resume, -1);
-    crate::cfa_pairs!(f_transfer, f_raise);
+    crate::cfa_pairs!(f_transfer, f_raise, f_s_yield, f_alive, f_s_current, f_backtrace, f_backtrace_locations, f_kill);
     define_cfunc(c, k, "transfer", f_transfer, -1);
     define_cfunc(c, k, "raise", f_raise, -1);
     define_cfunc(c, k, "kill", f_kill, 0);

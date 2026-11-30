@@ -14,10 +14,10 @@ use crate::vm::*;
 use crate::{cfa, cfa_pairs};
 
 // Enumerable.__int(n): implicit Integer conversion (to_int) with CRuby's errors.
-fn e_int(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
+cfa!(e_int, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     Ok(c.int_from_i64(n))
-}
+});
 // Enumerable.__hash(h): implicit Hash conversion (to_hash) or TypeError.
 cfa!(e_hash, |c, a, blk| {
     match crate::hash::check_hash(c, a.arg(0).v(c))? {
@@ -26,16 +26,19 @@ cfa!(e_hash, |c, a, blk| {
     }
 });
 // Enumerable.__argc(given, min, max): ArgumentError with CRuby's wording (max -1 = unlimited).
-fn e_argc(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    argc_err(c, a[0].as_fix() as usize, a[1].as_fix() as i32, a[2].as_fix() as i32)
-}
+cfa!(e_argc, |c, a, _b| {
+    argc_err(c, a.arg(0).v(c).as_fix() as usize, a.arg(1).v(c).as_fix() as i32, a.arg(2).v(c).as_fix() as i32)
+});
 // Enumerable.__kw(hash, *known): rb_get_kwargs' "unknown keyword(s)" ArgumentError.
-fn e_kw(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let names: Vec<String> = a[1..].iter().filter(|v| v.is_sym()).map(|v| crate::symbol::sym_str(v.as_sym())).collect();
+cfa!(e_kw, |c, a, _b| {
+    let names: Vec<String> = a.from(1).vals(c).iter().filter(|v| v.is_sym()).map(|v| crate::symbol::sym_str(v.as_sym())).collect();
     let known: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
-    kw_unknown(c, a[0], &known)?;
+    kw_unknown(c, a.arg(0).v(c), &known)?;
     Ok(NIL)
-}
+});
+// Enumerable.__to_a_n(obj, *args) / __range_sum(range, init) { }
+cfa!(e_to_a_n, |c, a, _b| en_to_a_gen(c, a.arg(0), &a.from(1).vals(c)));
+cfa!(e_range_sum, |c, a, b| crate::builtins::range_methods::r_sum(c, a.arg(0).v(c), &a.from(1).vals(c), b));
 
 // ---- Comparable (compar.c): x <=> y always called, rb_cmpint of its answer ----
 fn cmpint(c: &mut Ctx, x: impl Rooted, y: impl Rooted) -> Result<i64, Esc> {
@@ -113,7 +116,7 @@ pub fn init_comparable(c: &mut Ctx, m: Value) {
 }
 
 // Enumerable.__ivget / __ivset: hidden (non-@) instance slots for Data members; set ignores frozen.
-fn e_ivget(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, a[0], a[1].as_sym())) }
+cfa!(e_ivget, |c, a, _b| { Ok(ivar_get(c, a.arg(0).v(c), a.arg(1).v(c).as_sym())) });
 fn ivset_do(c: &mut Ctx, a: crate::args::Args) -> RV {
     if !a.arg(0).v(c).is_heap() || !a.arg(1).v(c).is_sym() { return type_err(c, "bad hidden ivar"); }
     ivar_set_raw(c, a.arg(0).v(c), a.arg(1).v(c).as_sym(), a.arg(2).v(c));
@@ -827,7 +830,7 @@ cfa!(e_set_eq, |c, a, blk| {
 });
 
 fn define_enumerable_natives(c: &mut Ctx, m: Value) {
-    cfa_pairs!(e_hash, e_to_a, e_ivset, e_ivinit, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
+    cfa_pairs!(e_int, e_argc, e_kw, e_ivget, e_to_a_n, e_range_sum, e_hash, e_to_a, e_ivset, e_ivinit, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
                en_min_by, en_max_by, en_group_by, en_map, en_flat_map, en_filter_map, en_to_a, en_each_with_index, en_include, en_inject,
                en_sort_by, en_each_slice, en_each_cons, en_partition, en_tally, en_take, en_first, e_each, e_set_init, e_set_like, e_set_merge, e_set_eq);
     define_cfunc(c, m, "partition", en_partition, 0); define_cfunc(c, m, "tally", en_tally, -1);
@@ -863,8 +866,8 @@ pub fn init(c: &mut Ctx, m: Value) {
     define_singleton_cfunc(c, m, "__argc", e_argc, 3);
     define_singleton_cfunc(c, m, "__kw", e_kw, -1);
     define_singleton_cfunc(c, m, "__to_a", e_to_a, 1);
-    define_singleton_cfunc(c, m, "__to_a_n", |c, _s, a, _b| crate::args::rooted(c, a[0], |c, r| en_to_a_gen(c, r, &a[1..])), -1);
-    define_singleton_cfunc(c, m, "__range_sum", |c, _s, a, b| crate::builtins::range_methods::r_sum(c, a[0], &a[1..], b), 2);
+    define_singleton_cfunc(c, m, "__to_a_n", e_to_a_n, -1);
+    define_singleton_cfunc(c, m, "__range_sum", e_range_sum, 2);
     define_singleton_cfunc(c, m, "__ivget", e_ivget, 2);
     define_singleton_cfunc(c, m, "__ivinit", e_ivinit, 3);
     define_singleton_cfunc(c, m, "__set_init", e_set_init, 2);
