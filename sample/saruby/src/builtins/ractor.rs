@@ -424,9 +424,13 @@ fn deliver(c: &mut Ctx, owner: Value, id: u64, v: Value) -> Result<(), Esc> {
     Ok(())
 }
 fn port_send(c: &mut Ctx, pt: Value, v: Value, mv: bool) -> Result<(), Esc> {
-    let x = payload(c, v, mv)?;
-    let (o, id) = port(c, pt);
-    deliver(c, o, id, x)
+    // payload() allocates (a deep copy): the port is read again from its park slot
+    c.park(1, |c, q| {
+        q.set(0, pt);
+        let x = payload(c, v, mv)?;
+        let (o, id) = port(c, q.get(0));
+        deliver(c, o, id, x)
+    })
 }
 fn check_owner(c: &mut Ctx, owner: Value) -> Result<(), Esc> {
     if owner != current(c) { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); }
@@ -501,20 +505,23 @@ fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, q: &Park<'_>) -> Value {
 /// Ractor.new(*args, name: nil) { |*args| }: the block runs isolated, self = the new Ractor.
 fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     let (args, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
-    let mut name = NIL;
-    if let Some(h) = kw {
-        crate::hash::hash_each(c, h, |c, k, v| {
-            if k == sym_value("name") { name = v; } else { let s = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", s)); }
-            Ok(())
-        })?;
-    }
-    if b.is_null() { return arg_err(c, "must be called with a block"); }
-    if !STARTED.swap(true, Relaxed) {
-        category_warn(c, "Ractor API is experimental and may change in future versions of Ruby.", 1, "experimental")?;
-    }
-    // parked: 0 loc, 1 name, 2 the isolated Proc, 3 the Ractor, 4 the payloads
-    let r = c.park(5, |c, q| {
-        q.set(1, name);
+    // parked: 0 loc, 1 name, 2 the isolated Proc, 3 the Ractor, 4 the payloads, 5 the arguments (a copy of the
+    // slice goes stale at the first GC point)
+    let r = c.park(6, |c, q| {
+        let npos = args.len();
+        let argv = c.ary_new_from(a);
+        q.set(5, argv);
+        if kw.is_some() {
+            let h = c.ary_get(q.get(5), npos);
+            crate::hash::hash_each(c, h, |c, k, v| {
+                if k == sym_value("name") { q.set(1, v); } else { let s = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", s)); }
+                Ok(())
+            })?;
+        }
+        if b.is_null() { return arg_err(c, "must be called with a block"); }
+        if !STARTED.swap(true, Relaxed) {
+            category_warn(c, "Ractor API is experimental and may change in future versions of Ruby.", 1, "experimental")?;
+        }
         let loc = match c.caller_frame() { Some(f) => { let s = format!("{}:{}", frame_file(f), f.line()); c.str_new(s.as_bytes()) } None => NIL };
         q.set(0, loc);
         if q.get(1) != NIL {
@@ -532,8 +539,9 @@ fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         let r = alloc_ractor(c, slf, id, &q);
         c.proc_data_mut(q.get(2)).blk.self_.set(r);
         // the arguments travel as messages do (rb_ractor_send_parameters)
-        q.set(4, c.ary_new_capa(args.len()));
-        for &x in args { let y = payload(c, x, false)?; c.ary_push(q.get(4), y); }
+        let pl = c.ary_new_capa(npos);
+        q.set(4, pl);
+        for i in 0..npos { let x = c.ary_get(q.get(5), i); let y = payload(c, x, false)?; c.ary_push(q.get(4), y); }
         let st = c.ary_new_from(&[q.get(2), q.get(4)]);
         rr_mut(c, q.get(3)).start = st;
         let blk = Block::cfunc(c, ractor_main, q.get(3));
@@ -719,14 +727,18 @@ fn r_aset(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
 fn r_s_aref(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV { let r = current(c); r_aref(c, r, a, b) }
 fn r_s_aset(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV { let r = current(c); r_aset(c, r, a, b) }
 fn r_s_store_if_absent(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
-    let r = current(c);
-    let k = local_key(c, a[0])?;
-    let h = rr(c, r).locals;
-    if let Some(v) = hash_get_opt(c, h, k)? { return Ok(v); }
-    if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let v = yield1(c, b, NIL)?;
-    hash_aset(c, h, k, v)?;
-    Ok(v)
+    // the block runs Ruby code: the key and the locals Hash are read again from park slots
+    c.park(2, |c, p| {
+        let k = local_key(c, a[0])?;
+        p.set(0, k);
+        let r = current(c);
+        p.set(1, rr(c, r).locals);
+        if let Some(v) = hash_get_opt_r(c, p.slot(1), p.slot(0))? { return Ok(v); }
+        if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
+        let v = yield1(c, b, NIL)?;
+        hash_aset(c, p.get(1), p.get(0), v)?;
+        Ok(v)
+    })
 }
 fn r_s_shareable_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(shareable(c, a[0]))) }
 fn r_s_make_shareable(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
