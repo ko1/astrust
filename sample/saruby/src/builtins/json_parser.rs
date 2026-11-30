@@ -1153,9 +1153,12 @@ fn rp_acquire(c: &mut Ctx, v: Value, lock: bool) -> Result<(), Esc> {
 fn rp_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_frozen(c, slf)?;
     if a.len() > 1 || (a.len() == 1 && !is_hash(a[0])) { return Err(argc_error(c, a.len(), 0, 0)); }
-    let cfg = config_init(c, a.first().copied().unwrap_or(NIL))?;
-    rp(c, slf).cfg = cfg;
-    Ok(slf)
+    // the parser in a slot: config_init allocates
+    crate::args::rooted(c, slf, |c, sl| {
+        let cfg = config_init(c, a.first().copied().unwrap_or(NIL))?;
+        rp(c, sl.get()).cfg = cfg;
+        Ok(sl.get())
+    })
 }
 fn argc_error(c: &mut Ctx, given: usize, min: usize, max: usize) -> Esc {
     let m = if min == max { format!("wrong number of arguments (given {}, expected {})", given, min) } else { format!("wrong number of arguments (given {}, expected {}..{})", given, min, max) };
@@ -1164,26 +1167,30 @@ fn argc_error(c: &mut Ctx, given: usize, min: usize, max: usize) -> Esc {
 fn rp_feed(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_frozen(c, slf)?;
     rp_acquire(c, slf, false)?;
-    let s = convert_encoding(c, a[0])?;
-    if c.str_len(s) == 0 { return Ok(slf); }
-    let b = c.str_bytes(s).to_vec();
-    let r = rp(c, slf);
-    let cur = r.st.as_ref().map(|s| s.cur).unwrap_or(0);
-    // append only: open frames keep offsets into the buffer
-    if !r.has_buf || cur >= r.buf.len() { r.buf = b; if let Some(st) = r.st.as_mut() { st.cur = 0; } }
-    else { r.buf.extend_from_slice(&b); }
-    r.has_buf = true;
-    Ok(slf)
+    // the parser in a slot: the conversion allocates
+    crate::args::rooted(c, slf, |c, sl| {
+        let s = convert_encoding(c, a[0])?;
+        if c.str_len(s) == 0 { return Ok(sl.get()); }
+        let b = c.str_bytes(s).to_vec();
+        let r = rp(c, sl.get());
+        let cur = r.st.as_ref().map(|s| s.cur).unwrap_or(0);
+        // append only: open frames keep offsets into the buffer
+        if !r.has_buf || cur >= r.buf.len() { r.buf = b; if let Some(st) = r.st.as_mut() { st.cur = 0; } }
+        else { r.buf.extend_from_slice(&b); }
+        r.has_buf = true;
+        Ok(sl.get())
+    })
 }
-fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    rp_acquire(c, slf, true)?;
+fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { crate::args::rooted(c, slf, |c, sl| rp_parse_in(c, sl)) }
+fn rp_parse_in(c: &mut Ctx, sl: &crate::slots::Slot) -> RV {
+    rp_acquire(c, sl.get(), true)?;
     {
-        let r = rp(c, slf);
+        let r = rp(c, sl.get());
         if r.complete { r.parsed = 0; r.incomplete = 0; r.complete = false; }
         if !r.has_buf { r.in_use = false; return Ok(FALSE); }
     }
-    if rp(c, slf).st.is_none() { let st = new_state(c, true); rp(c, slf).st = Some(st); }
-    let (mut st, buf, cfg) = { let r = rp(c, slf); (r.st.take().unwrap(), std::mem::take(&mut r.buf), r.cfg) };
+    if rp(c, sl.get()).st.is_none() { let st = new_state(c, true); rp(c, sl.get()).st = Some(st); }
+    let (mut st, buf, cfg) = { let r = rp(c, sl.get()); (r.st.take().unwrap(), std::mem::take(&mut r.buf), r.cfg) };
     let stack = st.stack;
     if st.frames.is_empty() { st.frames.push(Frame { t: FT::Root, ph: Ph::Value, vhead: 0, start: 0 }); }
     if st.frames.last().unwrap().ph == Ph::Done {
@@ -1199,14 +1206,14 @@ fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         st.stack = crate::gc::kept(rs, st.stack); st.cache = crate::gc::kept(rc, st.cache);
         Ok(r)
     }))));
-    let r = match r { Ok(r) => r, Err(e) => { let p = rp(c, slf); p.buf = buf; p.st = Some(st); p.in_use = false; return Err(e); } };
+    let r = match r { Ok(r) => r, Err(e) => { let p = rp(c, sl.get()); p.buf = buf; p.st = Some(st); p.in_use = false; return Err(e); } };
     let (complete, err) = match r { Ok(b) => (b, None), Err(PE::Eos) => (false, None), Err(PE::Rb(e)) => (true, Some(e)) };
     let parsed = st.cur.saturating_sub(initial);
     let incomplete = if complete { 0 } else { buf.len() - st.cur.min(buf.len()) };
     // eat plain whitespace; drop the buffer once consumed
     while st.cur < buf.len() && matches!(buf[st.cur], b' ' | b'\n' | b'\t' | b'\r') { st.cur += 1; }
     let eos = st.cur >= buf.len();
-    let r = rp(c, slf);
+    let r = rp(c, sl.get());
     r.complete = complete;
     r.parsed += parsed;
     r.incomplete = incomplete;
@@ -1246,9 +1253,8 @@ fn rp_clear(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn rp_partial_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     rp_acquire(c, slf, true)?;
-    let r = partial_value(c, slf);
-    rp(c, slf).in_use = false;
-    r
+    // the parser in a slot: partial_value allocates
+    crate::args::rooted(c, slf, |c, sl| { let r = partial_value(c, sl.get()); rp(c, sl.get()).in_use = false; r })
 }
 fn partial_value(c: &mut Ctx, slf: Value) -> RV {
     // slots: 0 the parser, 1 the copy of its stack (the allocations below may move both)
