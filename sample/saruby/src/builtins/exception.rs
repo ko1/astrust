@@ -201,17 +201,19 @@ pub fn raise_errno_plain(c: &mut Ctx, no: i64, detail: &str) -> Esc {
 
 pub fn io_err_to_errno(e: &std::io::Error) -> i64 { e.raw_os_error().map(|x| x as i64).unwrap_or(5) }
 
+// By value on purpose (every `raise Klass, msg` runs both, and the slots entry costs ~100 instructions when
+// funcall'd): no GC point before the values are used (ivar_set_raw does not collect), and c_new stages its input.
 fn exc_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
     ivar_set_raw(c, slf, s::mesg, if a.is_empty() { NIL } else { a[0] });
     Ok(NIL)
 }
 fn exc_s_exception(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { crate::builtins::object::c_new(c, slf, a, b) }
-fn exc_exception(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 0, 1)?;
-    if a.is_empty() || a[0] == slf { return Ok(slf); }
-    exc_copy_with(c, slf, a[0])
-}
-/// The message and the copy parked: the copy allocates.
+cfa!(exc_exception, |c, a, _b| { a.check_argc(c, 0, 1)?;
+    if a.is_empty() || a.arg(0).v(c) == a.recv().v(c) { return Ok(a.recv().v(c)); }
+    exc_copy_with(c, a.recv().v(c), a.arg(0).v(c))
+});
+/// The message and the copy parked: the copy allocates.  (Its caller reads both just before the call.)
 #[inline(never)]
 fn exc_copy_with(c: &mut Ctx, slf: Value, m: Value) -> RV {
     c.park(2, |c, p| {
@@ -227,18 +229,23 @@ pub fn exc_message_str(c: &mut Ctx, e: Value) -> Result<String, Esc> {
     let m = funcall(c, e, s::message, &[], std::ptr::null())?;
     if is_string(m) { Ok(String::from_utf8_lossy(c.str_bytes(m)).into_owned()) } else { to_rstring(c, m) }
 }
-fn exc_to_s(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = ivar_get(c, slf, s::mesg);
-    if m == NIL { let n = class_path(c, real_class_of(c, slf)); return Ok(c.str_new_enc(n.as_bytes(), if n.is_ascii() { ENC_ASCII } else { ENC_UTF8 })); }
+cfa!(exc_to_s, |c, a, _b| {
+    let m = ivar_get(c, a.recv().v(c), s::mesg);
+    if m == NIL { let n = class_path(c, real_class_of(c, a.recv().v(c))); return Ok(c.str_new_enc(n.as_bytes(), if n.is_ascii() { ENC_ASCII } else { ENC_UTF8 })); }
     if is_string(m) { return Ok(m); }
     to_s_value(c, m)
-}
-fn exc_message(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { funcall(c, slf, s::to_s, &[], std::ptr::null()) }
+});
+cfa!(exc_message, |c, a, _b| { funcall(c, a.recv().v(c), s::to_s, &[], std::ptr::null()) });
 /// rb_check_string_type
 fn check_str(c: &mut Ctx, v: Value) -> RV {
     if is_string(v) { return Ok(v); }
-    if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, v, s::to_str, &[], std::ptr::null())?; if is_string(r) { return Ok(r); } }
-    Ok(NIL)
+    if !v.is_heap() { return Ok(NIL); }
+    // v parked: respond_to? may run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if respond_to(c, p.get(0), s::to_str, true) { let r = funcall(c, p.get(0), s::to_str, &[], std::ptr::null())?; if is_string(r) { return Ok(r); } }
+        Ok(NIL)
+    })
 }
 /// check_highlight_keyword: nil when not given.
 fn highlight_kw(c: &mut Ctx, opt: Option<Value>) -> RV {
@@ -287,27 +294,21 @@ fn decorate_message(c: &mut Ctx, e: Value, emesg: Value, highlight: bool) -> Vec
     }
     o
 }
-pub fn exc_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
-    let highlight = highlight_kw(c, kw_arg(c, a))?.truthy();
-    // `message` runs Ruby code: slf is read again from its park slot afterwards
-    c.park(1, |c, pk| {
-        pk.set(0, slf);
-        let m = funcall(c, pk.get(0), s::message, &[], std::ptr::null())?;
-        let m = check_str(c, m)?;
-        let o = decorate_message(c, pk.get(0), m, highlight);
-        Ok(c.str_new(&o))
-    })
-}
-fn syntax_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    // the default message is allocated: slf is read again from its park slot
-    c.park(1, |c, p| {
-        p.set(0, slf);
-        let m = match a.first() { Some(&m) => m, None => c.str_new(b"compile error") };
-        ivar_set_raw(c, p.get(0), s::mesg, m);
-        Ok(NIL)
-    })
-}
+cfa!(exc_detailed_message, |c, a, _b| { let kw = a.kw(c); { let n = a.len() - kw.is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
+    let highlight = highlight_kw(c, kw.map(|k| k.v(c)))?.truthy();
+    // `message` runs Ruby code: the receiver is read again from its slot afterwards
+    let m = funcall(c, a.recv().v(c), s::message, &[], std::ptr::null())?;
+    let m = check_str(c, m)?;
+    let o = decorate_message(c, a.recv().v(c), m, highlight);
+    Ok(c.str_new(&o))
+});
+cfa!(syntax_err_init, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    // the default message is allocated: the receiver is read from its slot at the store
+    let m = match a.get(0) { Some(m) => m.v(c), None => c.str_new(b"compile error") };
+    ivar_set_raw(c, a.recv().v(c), s::mesg, m);
+    Ok(NIL)
+});
 /// syntax_suggest's SyntaxError#detailed_message(highlight: true, syntax_suggest: true, **kwargs), in a module
 /// prepended to SyntaxError at boot as the default gem's core_ext; the search itself is loaded on the first use.
 static SS_MOD: crate::heap::Global = crate::heap::Global::new();
@@ -339,7 +340,7 @@ cfa!(syntax_err_detailed_message, |c, a, b| {
     crate::builtins::syntax_suggest::annotate(c, path, q.get(1).truthy(), msg)
     })
 });
-/// `super` from the prepended module's #detailed_message.
+/// `super` from the prepended module's #detailed_message.  (Its callers read slf and a just before; it stages them at once.)
 fn super_from_ss(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, kw: bool) -> RV {
     let mid = s::detailed_message;
     let me = super_method(c, class_of(slf), SS_MOD.get(c), mid);
@@ -356,10 +357,10 @@ fn super_from_ss(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, kw: bool) -> RV {
 fn hash_has(c: &mut Ctx, h: Option<Value>, k: &str) -> Result<bool, Esc> {
     match h { Some(h) => Ok(crate::hash::hash_get_opt(c, h, sym_value(k))?.is_some()), None => Ok(false) }
 }
-fn exc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let cls = class_path(c, real_class_of(c, slf));
+cfa!(exc_inspect, |c, a, _b| {
+    let cls = class_path(c, real_class_of(c, a.recv().v(c)));
     // rb_obj_as_string(exc): #to_s, not #message
-    let sv = to_s_value(c, slf)?;
+    let sv = to_s_value(c, a.recv().v(c))?;
     if c.str_bytes(sv).is_empty() { return Ok(c.str_new_enc(cls.as_bytes(), if cls.is_ascii() { crate::object::ENC_ASCII } else { ENC_UTF8 })); }
     // the #to_s result and the result parked while the parts are made
     c.park(2, |c, p| {
@@ -380,8 +381,8 @@ fn exc_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         c.rstring_mut(p.get(1)).b.push(b'>');
         Ok(p.get(1))
     })
-}
-fn exc_backtrace(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(exc_bt(c, slf)) }
+});
+cfa!(exc_backtrace, |c, a, _b| { Ok(exc_bt(c, a.recv().v(c))) });
 cfa!(exc_set_backtrace, |c, a, _b| {
     // a captured backtrace still tells NameError#local_variables where it was raised
     let old = ivar_get(c, a.recv().v(c), s::bt);
@@ -413,13 +414,13 @@ cfa!(exc_set_backtrace, |c, a, _b| {
     })
 });
 pub fn exc_locations(c: &mut Ctx, slf: Value) -> Value { exc_backtrace_locations(c, slf, &[], Blk::NONE).unwrap_or(NIL) }
-fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let locs = ivar_get(c, slf, intern(b"__bt_locs"));
+cfa!(exc_backtrace_locations, |c, a, _b| {
+    let locs = ivar_get(c, a.recv().v(c), intern(b"__bt_locs"));
     if locs != NIL { return Ok(locs); }
     // the result, the lines, their node ids and the exception parked while the lines and each Location are made
     c.park(4, |c, p| {
-        p.set(3, slf);
-        let bt = exc_bt(c, slf);
+        p.set(3, a.recv().v(c));
+        let bt = exc_bt(c, a.recv().v(c));
         if bt == NIL || ivar_get(c, p.get(3), intern(b"__bt_set")) == TRUE { return Ok(NIL); }
         p.set(1, bt);
         p.set(2, ivar_get(c, p.get(3), intern(b"__bt_nids")));
@@ -439,7 +440,7 @@ fn exc_backtrace_locations(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV
         ivar_set_raw(c, p.get(3), intern(b"__bt_locs"), p.get(0));
         Ok(p.get(0))
     })
-}
+});
 
 // ---- Thread::Backtrace::Location ----------------------------------------------------------
 
@@ -481,7 +482,7 @@ pub fn locations_from_locs(c: &mut Ctx, locs: Vec<BtLine>) -> Value {
         p.get(0)
     })
 }
-fn loc_path(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"path"))) }
+cfa!(loc_path, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"path"))) });
 /// Real paths of the files loaded from disk, taken when they were read (an iseq's realpath).
 static REALPATHS: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(vec![]);
 pub fn note_realpath(file: &str) {
@@ -494,46 +495,46 @@ pub fn realpath(file: &str) -> Option<String> {
     let known = REALPATHS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == file).map(|e| e.1.clone());
     known.unwrap_or_else(|| std::fs::canonicalize(file).ok().map(|p| p.to_string_lossy().into_owned()))
 }
-fn loc_abs_path(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = ivar_get(c, slf, intern(b"path"));
+cfa!(loc_abs_path, |c, a, _b| {
+    let p = ivar_get(c, a.recv().v(c), intern(b"path"));
     let ps = String::from_utf8_lossy(c.str_bytes(p)).into_owned();
-    if ps.starts_with('<') || ps.starts_with('(') || ps == "-e" || ivar_get(c, slf, intern(b"__nid")) == FALSE { return Ok(NIL); }
+    if ps.starts_with('<') || ps.starts_with('(') || ps == "-e" || ivar_get(c, a.recv().v(c), intern(b"__nid")) == FALSE { return Ok(NIL); }
     let known = REALPATHS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == ps).map(|e| e.1.clone());
     if let Some(rp) = known { return Ok(match rp { Some(r) => c.str_new(r.as_bytes()), None => p }); }
     match std::fs::canonicalize(&ps) { Ok(a) => Ok(c.str_new(a.to_string_lossy().as_bytes())), Err(_) => Ok(p) }
-}
-fn loc_lineno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"lineno"))) }
-fn loc_label(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"label"))) }
-fn loc_base_label(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let l = ivar_get(c, slf, intern(b"label"));
+});
+cfa!(loc_lineno, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"lineno"))) });
+cfa!(loc_label, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"label"))) });
+cfa!(loc_base_label, |c, a, _b| {
+    let l = ivar_get(c, a.recv().v(c), intern(b"label"));
     let mut s = String::from_utf8_lossy(c.str_bytes(l)).into_owned();
     if let Some(p) = s.find(" in ") { if s.starts_with("block") || s.starts_with("rescue") || s.starts_with("ensure") { s = s[p + 4..].to_string(); } }
     if !s.starts_with('<') { if let Some(p) = s.rfind(['#', '.']) { s = s[p + 1..].to_string(); } }
     Ok(c.str_new(s.as_bytes()))
-}
-fn loc_to_s(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let p = ivar_get(c, slf, intern(b"path")); let l = ivar_get(c, slf, intern(b"label"));
+});
+cfa!(loc_to_s, |c, a, _b| {
+    let p = ivar_get(c, a.recv().v(c), intern(b"path")); let l = ivar_get(c, a.recv().v(c), intern(b"label"));
     let mut s = String::from_utf8_lossy(c.str_bytes(p)).into_owned();
-    s.push_str(&format!(":{}:in '{}'", ivar_get(c, slf, intern(b"lineno")).as_fix(), String::from_utf8_lossy(c.str_bytes(l))));
+    s.push_str(&format!(":{}:in '{}'", ivar_get(c, a.recv().v(c), intern(b"lineno")).as_fix(), String::from_utf8_lossy(c.str_bytes(l))));
     Ok(c.str_new(s.as_bytes()))
-}
-fn loc_inspect(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let s = loc_to_s(c, slf, a, b)?;
+});
+cfa!(loc_inspect, |c, a, b| {
+    let s = loc_to_s(c, a.recv().v(c), &a.vals(c), b)?;
     funcall(c, s, intern(b"inspect"), &[], std::ptr::null())
-}
-fn k_caller_locations(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let Some((start, len)) = caller_range(c, args, |c| backtrace_locs_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
+});
+cfa!(k_caller_locations, |c, args, _b| {
+    let Some((start, len)) = caller_range_a(c, args, |c| backtrace_locs_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
     let Some(locs) = backtrace_locs_n(c, 1 + start, len) else { return Ok(NIL) };
     Ok(locations_from_locs(c, locs))
-}
-/// Thread.each_caller_location(start = 1, length = nil) { |loc| }
-fn th_each_caller_location(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV {
-    if let Some(h) = kw_arg(c, args) {
-        let k = c.hash_pairs(h).first().map(|p| p.0).unwrap_or(NIL);
+});
+// Thread.each_caller_location(start = 1, length = nil) { |loc| }
+cfa!(th_each_caller_location, |c, args, b| {
+    if let Some(h) = args.kw(c) {
+        let k = c.hash_pairs(h.v(c)).first().map(|p| p.0).unwrap_or(NIL);
         let ks = inspect_str(c, k)?;
         return arg_err(c, format!("unknown keyword: {}", ks));
     }
-    let Some((start, len)) = caller_range(c, args, |c| backtrace_locs_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
+    let Some((start, len)) = caller_range_a(c, args, |c| backtrace_locs_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
     let Some(locs) = backtrace_locs_n(c, 1 + start, len) else { return Ok(NIL) };
     let a = locations_from_locs(c, locs);
     // the missing block is found at the first yield (nothing to yield: no error)
@@ -545,26 +546,41 @@ fn th_each_caller_location(c: &mut Ctx, _s: Value, args: &[Value], b: Blk) -> RV
         while let Some(&l) = c.ary(p.get(0)).get(i) { i += 1; yield1(c, b, l)?; }
         Ok(NIL)
     })
-}
+});
 /// caller / caller_locations arguments: (start = 1, length = nil) or (range, resolved against `size()` frames
 /// like rb_range_beg_len); None: the range starts past the frames.
-pub fn caller_range(c: &mut Ctx, args: &[Value], size: impl FnOnce(&mut Ctx) -> usize) -> Result<Option<(usize, Option<usize>)>, Esc> {
-    check_argc(c, args, 0, 2)?;
+pub fn caller_range_a(c: &mut Ctx, args: crate::args::Args<'_>, size: impl FnOnce(&mut Ctx) -> usize) -> Result<Option<(usize, Option<usize>)>, Esc> {
+    args.check_argc(c, 0, 2)?;
     if args.is_empty() { return Ok(Some((1, None))); }
-    let a = args[0];
     let long =crate::builtins::numeric_methods::num_to_long;
-    if args.len() == 1 && is_kind_of(c, a, c.vm().c_range.get()) {
+    if args.len() == 1 && is_kind_of(c, args.arg(0).v(c), c.vm().c_range.get()) {
         let n = size(c) as i64;
-        return Ok(crate::range::range_beg_len(c, a, n, 0)?.map(|(b, l)| (b as usize, Some(l as usize))));
+        return Ok(crate::range::range_beg_len(c, args.arg(0).v(c), n, 0)?.map(|(b, l)| (b as usize, Some(l as usize))));
     }
-    let lev = long(c, a)?;
+    let lev = long(c, args.arg(0).v(c))?;
     if lev < 0 { return arg_err(c, format!("negative level ({})", lev)); }
+    // the length is read after #to_int of the level ran
     let len = match args.get(1) {
-        Some(&l) if l != NIL => { let n = long(c, l)?; if n < 0 { return arg_err(c, format!("negative size ({})", n)); } Some(n as usize) }
+        Some(l) if l.v(c) != NIL => { let n = long(c, l.v(c))?; if n < 0 { return arg_err(c, format!("negative size ({})", n)); } Some(n as usize) }
         _ => None,
     };
     Ok(Some((lev as usize, len)))
 }
+/// caller_range for a caller that holds only Values (fiber.rs, thread.rs): the arguments are staged first.
+pub fn caller_range(c: &mut Ctx, args: &[Value], size: impl FnOnce(&mut Ctx) -> usize) -> Result<Option<(usize, Option<usize>)>, Esc> {
+    c.park(1 + args.len(), |c, p| {
+        for (i, &x) in args.iter().enumerate() { p.set(1 + i, x); }
+        let s = p.slots(1 + args.len());
+        caller_range_a(c, crate::args::Args::of_slots(&s[0], &s[1..]), size)
+    })
+}
+
+// no allocator: dup / clone / Marshal.dump refuse as CRuby's T_DATA does
+cfa!(loc_dup, |c, a, _b| { let k = real_class_of(c, a.recv().v(c)); let n = class_path(c, k); type_err(c, format!("allocator undefined for {}", n)) });
+cfa!(loc_marshal_dump, |c, a, _b| { let k = real_class_of(c, a.recv().v(c)); let n = class_path(c, k); type_err(c, format!("no _dump_data is defined for class {}", n)) });
+cfa!(bt_limit, |c, a, _b| { Ok(Value::fix(BT_LIMIT.load(std::sync::atomic::Ordering::Relaxed))) });
+cfa!(lje_reason, |c, a, _b| { let r = ivar_get(c, a.recv().v(c), intern(b"__reason")); Ok(if r == NIL { sym_value("noreason") } else { r }) });
+cfa!(lje_exit_value, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"__exit_value"))) });
 
 /// Thread::Backtrace::Location; returns the class.
 pub fn init_location(c: &mut Ctx) -> Value {
@@ -576,9 +592,9 @@ pub fn init_location(c: &mut Ctx) -> Value {
     let sk = singleton_class(c, k);
     crate::builtins::object::undef_method(c, sk, intern(b"new")).expect("Location.new");
     // no allocator: dup / clone / Marshal.dump refuse as CRuby's T_DATA does
-    define_cfunc(c, k, "dup", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("allocator undefined for {}", n)) }, 0);
-    define_cfunc(c, k, "clone", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("allocator undefined for {}", n)) }, -1);
-    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let k = real_class_of(c, s); let n = class_path(c, k); type_err(c, format!("no _dump_data is defined for class {}", n)) }, 0);
+    define_cfunc(c, k, "dup", loc_dup, 0);
+    define_cfunc(c, k, "clone", loc_dup, -1);
+    define_private_cfunc(c, k, "marshal_dump", loc_marshal_dump, 0);
     define_cfunc(c, k, "path", loc_path, 0);
     define_cfunc(c, k, "absolute_path", loc_abs_path, 0);
     define_cfunc(c, k, "lineno", loc_lineno, 0);
@@ -588,17 +604,17 @@ pub fn init_location(c: &mut Ctx) -> Value {
     define_cfunc(c, k, "inspect", loc_inspect, 0);
     define_module_function(c, vmr.m_kernel.get(), "caller_locations", k_caller_locations, -1);
     define_singleton_cfunc(c, vmr.c_thread.get(), "each_caller_location", th_each_caller_location, -1);
-    define_singleton_cfunc(c, bt, "limit", |_c, _s, _a, _b| Ok(Value::fix(BT_LIMIT.load(std::sync::atomic::Ordering::Relaxed))), 0);
+    define_singleton_cfunc(c, bt, "limit", bt_limit, 0);
     k
 }
-fn exc_cause(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::cause)) }
-fn exc_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let o = a[0];
-    if slf == o { return Ok(TRUE); }
-    if real_class_of(c, slf) != real_class_of(c, o) { return Ok(FALSE); }
+cfa!(exc_cause, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), s::cause)) });
+cfa!(exc_eq, |c, a, _b| {
+    let o = a.arg(0);
+    if a.recv().v(c) == o.v(c) { return Ok(TRUE); }
+    if real_class_of(c, a.recv().v(c)) != real_class_of(c, o.v(c)) { return Ok(FALSE); }
     // each step runs Ruby code: 0 self, 1 other, 2 / 3 the pair being compared
     c.park(4, |c, p| {
-        p.set(0, slf); p.set(1, o);
+        p.set(0, a.recv().v(c)); p.set(1, o.v(c));
         p.set(2, funcall(c, p.get(0), s::message, &[], std::ptr::null())?);
         p.set(3, funcall(c, p.get(1), s::message, &[], std::ptr::null())?);
         let e = funcall(c, p.get(2), s::eq, &[p.get(3)], std::ptr::null())?;
@@ -607,7 +623,7 @@ fn exc_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         let e2 = funcall(c, p.get(2), s::eq, &[p.get(3)], std::ptr::null())?;
         Ok(Value::bool(e2.truthy()))
     })
-}
+});
 
 /// error_pos (eval_error.c): the caller's position and the running method.
 fn error_pos(c: &Ctx) -> String {
@@ -765,7 +781,7 @@ cfa!(exc_full_message, |c, a, _b| {
     })?;
     Ok(c.str_new(&o))
 });
-fn exc_s_to_tty(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(stderr_tty())) }
+cfa!(exc_s_to_tty, |_c, a, _b| { Ok(Value::bool(stderr_tty())) });
 
 // NameError / NoMethodError / KeyError / FrozenError / StopIteration / SystemExit / etc.
 cfa!(name_err_init, |c, a, _b| {
@@ -788,7 +804,7 @@ cfa!(name_err_init, |c, a, _b| {
     if !is.is_null() { let at = c.alloc(c.vm().c_object.get(), Body::Data(Box::new(LvAt(is)))); ivar_set_raw(c, slf.v(c), intern(b"__lv_at"), at); }
     Ok(NIL)
 });
-fn name_err_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::name)) }
+cfa!(name_err_name, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), s::name)) });
 
 /// The iseq of the Ruby-level frame a NameError was made in (CRuby keeps it at NameError.new).
 struct LvAt(*const Iseq);
@@ -802,104 +818,108 @@ fn ruby_level_iseq(c: &Ctx) -> *const Iseq {
     while let Some(x) = f { if x.kind != FK_CFUNC && !x.iseq().is_null() { return x.iseq(); } f = c.prev_frame(x); }
     std::ptr::null()
 }
-/// NameError#local_variables: the locals where it was made (`__lv_at`: NameError.new's LvAt, or the captured backtrace
-/// of a raise by the VM once it is formatted); one raised by the VM and not formatted: its backtrace's top Ruby frame.
-fn name_err_local_variables(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let at = ivar_get(c, slf, intern(b"__lv_at"));
+// NameError#local_variables: the locals where it was made (`__lv_at`: NameError.new's LvAt, or the captured backtrace
+// of a raise by the VM once it is formatted); one raised by the VM and not formatted: its backtrace's top Ruby frame.
+cfa!(name_err_local_variables, |c, a, _b| {
+    let at = ivar_get(c, a.recv().v(c), intern(b"__lv_at"));
     let is = match c.data::<LvAt>(at) {
         Some(l) => l.0,
-        None => { let r = raw_bt_ruby_iseq(c, at); if r.is_null() { raw_bt_ruby_iseq(c, ivar_get(c, slf, s::bt)) } else { r } }
+        None => { let r = raw_bt_ruby_iseq(c, at); if r.is_null() { raw_bt_ruby_iseq(c, ivar_get(c, a.recv().v(c), s::bt)) } else { r } }
     };
     let names = crate::builtins::binding::iseq_var_names(c, is);
     let a = c.ary_new_capa(names.len());
     for n in names { c.ary_push(a, Value::sym(n)); }
     Ok(a)
-}
+});
 /// A NameError's captured backtrace about to be replaced: kept for local_variables unless NameError.new kept the place.
 pub fn keep_raw_bt(c: &mut Ctx, e: Value, raw: Value) {
     let k = intern(b"__lv_at");
     if ivar_get(c, e, k) == NIL && is_kind_of(c, e, c.vm().c_name_error.get()) { ivar_set_raw(c, e, k, raw); }
 }
-fn name_err_receiver(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if !ivar_defined(c, slf, s::receiver) { return arg_err(c, "no receiver is available"); }
-    Ok(ivar_get(c, slf, s::receiver))
-}
-fn nm_err_args(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let v = ivar_get(c, slf, intern(b"args")); Ok(if v == NIL { c.ary_new() } else { v }) }
-fn key_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
-    ivar_set_raw(c, slf, s::mesg, pos.first().copied().unwrap_or(NIL));
+cfa!(name_err_receiver, |c, a, _b| {
+    if !ivar_defined(c, a.recv().v(c), s::receiver) { return arg_err(c, "no receiver is available"); }
+    Ok(ivar_get(c, a.recv().v(c), s::receiver))
+});
+cfa!(nm_err_args, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), intern(b"args")); Ok(if v == NIL { c.ary_new() } else { v }) });
+cfa!(key_err_init, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
+    ivar_set_raw(c, a.recv().v(c), s::mesg, pos.get(0).map_or(NIL, |x| x.v(c)));
     if let Some(h) = kw {
-        if let Some(r) = crate::hash::hash_get_opt(c, h, sym_value("receiver"))? { ivar_set_raw(c, slf, s::receiver, r); }
-        if let Some(k) = crate::hash::hash_get_opt(c, h, sym_value("key"))? { ivar_set_raw(c, slf, s::key, k); }
+        if let Some(r) = crate::hash::hash_get_opt(c, h.v(c), sym_value("receiver"))? { ivar_set_raw(c, a.recv().v(c), s::receiver, r); }
+        if let Some(k) = crate::hash::hash_get_opt(c, h.v(c), sym_value("key"))? { ivar_set_raw(c, a.recv().v(c), s::key, k); }
     }
     Ok(NIL)
-}
-/// NoMatchingPatternKeyError.new(msg = nil, matchee: , key: )
-fn nmpk_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
-    check_argc(c, pos, 0, 1)?;
-    ivar_set_raw(c, slf, s::mesg, pos.first().copied().unwrap_or(NIL));
+});
+// NoMatchingPatternKeyError.new(msg = nil, matchee: , key: )
+cfa!(nmpk_err_init, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
+    pos.check_argc(c, 0, 1)?;
+    ivar_set_raw(c, a.recv().v(c), s::mesg, pos.get(0).map_or(NIL, |x| x.v(c)));
     if let Some(h) = kw {
-        if let Some(r) = crate::hash::hash_get_opt(c, h, sym_value("matchee"))? { ivar_set_raw(c, slf, s::receiver, r); }
-        if let Some(k) = crate::hash::hash_get_opt(c, h, sym_value("key"))? { ivar_set_raw(c, slf, s::key, k); }
+        if let Some(r) = crate::hash::hash_get_opt(c, h.v(c), sym_value("matchee"))? { ivar_set_raw(c, a.recv().v(c), s::receiver, r); }
+        if let Some(k) = crate::hash::hash_get_opt(c, h.v(c), sym_value("key"))? { ivar_set_raw(c, a.recv().v(c), s::key, k); }
     }
     Ok(NIL)
-}
-fn nmpk_err_matchee(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if !ivar_defined(c, slf, s::receiver) { return arg_err(c, "no matchee is available"); }
-    Ok(ivar_get(c, slf, s::receiver))
-}
-fn key_err_key(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if !ivar_defined(c, slf, s::key) { return arg_err(c, "no key is available"); }
-    Ok(ivar_get(c, slf, s::key))
-}
-fn frozen_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
-    ivar_set_raw(c, slf, s::mesg, pos.first().copied().unwrap_or(NIL));
-    if let Some(h) = kw { if let Some(r) = crate::hash::hash_get_opt(c, h, sym_value("receiver"))? { ivar_set_raw(c, slf, s::receiver, r); } }
+});
+cfa!(nmpk_err_matchee, |c, a, _b| {
+    if !ivar_defined(c, a.recv().v(c), s::receiver) { return arg_err(c, "no matchee is available"); }
+    Ok(ivar_get(c, a.recv().v(c), s::receiver))
+});
+cfa!(key_err_key, |c, a, _b| {
+    if !ivar_defined(c, a.recv().v(c), s::key) { return arg_err(c, "no key is available"); }
+    Ok(ivar_get(c, a.recv().v(c), s::key))
+});
+cfa!(frozen_err_init, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
+    ivar_set_raw(c, a.recv().v(c), s::mesg, pos.get(0).map_or(NIL, |x| x.v(c)));
+    if let Some(h) = kw { if let Some(r) = crate::hash::hash_get_opt(c, h.v(c), sym_value("receiver"))? { ivar_set_raw(c, a.recv().v(c), s::receiver, r); } }
     Ok(NIL)
-}
-fn stop_iter_result(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"result"))) }
-fn sysexit_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(stop_iter_result, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"result"))) });
+cfa!(sysexit_init, |c, a, _b| {
     let mut st = 0;
     let mut i = 0;
-    if let Some(&v) = a.first() {
-        if v == TRUE { st = 0; i = 1; } else if v == FALSE { st = 1; i = 1; } else if v.is_fixnum() { st = v.as_fix(); i = 1; }
+    if let Some(x) = a.get(0) {
+        if x.v(c) == TRUE { st = 0; i = 1; } else if x.v(c) == FALSE { st = 1; i = 1; } else if x.v(c).is_fixnum() { st = x.v(c).as_fix(); i = 1; }
     }
-    let msg = a.get(i).copied().unwrap_or(NIL);   // none: the message is the class name, as CRuby
-    ivar_set_raw(c, slf, s::mesg, msg);
-    ivar_set_raw(c, slf, s::status, Value::fix(st));
+    // none: the message is the class name, as CRuby
+    ivar_set_raw(c, a.recv().v(c), s::mesg, a.get(i).map_or(NIL, |m| m.v(c)));
+    ivar_set_raw(c, a.recv().v(c), s::status, Value::fix(st));
     Ok(NIL)
-}
-fn sysexit_status(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let v = ivar_get(c, slf, s::status); Ok(if v == NIL { Value::fix(0) } else { v }) }
-fn sysexit_success(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let v = ivar_get(c, slf, s::status); Ok(Value::bool(v == NIL || v == Value::fix(0))) }
-/// uncaught_throw_init: (tag, value, *exception's arguments)
-fn uncaught_init(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 2, usize::MAX)?;
-    exc_initialize(c, slf, &a[2..], b)?;
-    ivar_set_raw(c, slf, intern(b"tag"), a[0]);
-    ivar_set_raw(c, slf, intern(b"value"), a[1]);
+});
+cfa!(sysexit_status, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(if v == NIL { Value::fix(0) } else { v }) });
+cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(Value::bool(v == NIL || v == Value::fix(0))) });
+// uncaught_throw_init: (tag, value, *exception's arguments)
+cfa!(uncaught_init, |c, a, b| {
+    a.check_argc(c, 2, usize::MAX)?;
+    exc_initialize(c, a.recv().v(c), &a.from(2).vals(c), b)?;
+    ivar_set_raw(c, a.recv().v(c), intern(b"tag"), a.arg(0).v(c));
+    ivar_set_raw(c, a.recv().v(c), intern(b"value"), a.arg(1).v(c));
     Ok(NIL)
-}
-/// uncaught_throw_to_s: the message is a format string given the tag
-fn uncaught_to_s(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let m = ivar_get(c, slf, s::mesg);
-    if m == NIL { return exc_to_s(c, slf, a, b); }
-    let tag = ivar_get(c, slf, intern(b"tag"));
-    funcall(c, slf, intern(b"format"), &[m, tag], std::ptr::null())
-}
-fn uncaught_tag(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"tag"))) }
-fn uncaught_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, intern(b"value"))) }
-/// syserr_eqq: a SystemCallError (or anything with #errno) whose errno is the class's Errno
-fn syserr_eqq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (exc, sce) = (a[0], c.vm().c_system_call_error.get());
-    if !is_kind_of(c, exc, sce) {
-        if !respond_to(c, exc, intern(b"errno"), false) { return Ok(FALSE); }
-    } else if slf == sce { return Ok(TRUE); }
-    let num = funcall(c, exc, intern(b"errno"), &[], std::ptr::null())?;
-    let e = funcall(c, slf, intern(b"const_get"), &[Value::sym(intern(b"Errno"))], std::ptr::null())?;
-    Ok(Value::bool(if num.is_fixnum() { num == e } else { crate::builtins::array_methods::rb_eq(c, num, e)? }))
-}
+});
+// uncaught_throw_to_s: the message is a format string given the tag
+cfa!(uncaught_to_s, |c, a, b| {
+    let m = ivar_get(c, a.recv().v(c), s::mesg);
+    if m == NIL { return exc_to_s(c, a.recv().v(c), &a.vals(c), b); }
+    let tag = ivar_get(c, a.recv().v(c), intern(b"tag"));
+    funcall(c, a.recv().v(c), intern(b"format"), &[m, tag], std::ptr::null())
+});
+cfa!(uncaught_tag, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"tag"))) });
+cfa!(uncaught_value, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"value"))) });
+// syserr_eqq: a SystemCallError (or anything with #errno) whose errno is the class's Errno
+cfa!(syserr_eqq, |c, a, _b| {
+    let sce = c.vm().c_system_call_error.get();
+    if !is_kind_of(c, a.arg(0).v(c), sce) {
+        if !respond_to(c, a.arg(0).v(c), intern(b"errno"), false) { return Ok(FALSE); }
+    } else if a.recv().v(c) == sce { return Ok(TRUE); }
+    // parked: the errno and the class's Errno (each call runs Ruby code)
+    c.park(2, |c, p| {
+        p.set(0, funcall(c, a.arg(0).v(c), intern(b"errno"), &[], std::ptr::null())?);
+        p.set(1, funcall(c, a.recv().v(c), intern(b"const_get"), &[Value::sym(intern(b"Errno"))], std::ptr::null())?);
+        let (num, e) = (p.get(0), p.get(1));
+        Ok(Value::bool(if num.is_fixnum() { num == e } else { crate::builtins::array_methods::rb_eq(c, num, e)? }))
+    })
+});
 cfa!(syscallerr_init, |c, a, _b| {
     // syserr_initialize; the message / errno / func arguments by their slots, a class's Errno constant in a park slot
     let k = real_class_of(c, a.recv().v(c));
@@ -944,10 +964,10 @@ cfa!(syscallerr_init, |c, a, _b| {
     Ok(NIL)
     })
 });
-fn syscallerr_errno(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(ivar_get(c, slf, s::errno)) }
+cfa!(syscallerr_errno, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), s::errno)) });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(name_err_init, exc_set_backtrace, exc_full_message, syntax_err_detailed_message, syscallerr_init);
+    cfa_pairs!(loc_dup, loc_marshal_dump, bt_limit, lje_reason, lje_exit_value, syntax_err_init, key_err_init, nmpk_err_init, frozen_err_init, sysexit_init, name_err_init, exc_set_backtrace, exc_full_message, syntax_err_detailed_message, syscallerr_init, exc_exception, exc_to_s, exc_message, exc_detailed_message, exc_inspect, exc_backtrace, exc_backtrace_locations, loc_path, loc_abs_path, loc_lineno, loc_label, loc_base_label, loc_to_s, loc_inspect, k_caller_locations, th_each_caller_location, exc_cause, exc_eq, exc_s_to_tty, name_err_name, name_err_local_variables, name_err_receiver, nm_err_args, nmpk_err_matchee, key_err_key, stop_iter_result, sysexit_status, sysexit_success, uncaught_init, uncaught_to_s, uncaught_tag, uncaught_value, syserr_eqq, syscallerr_errno);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);
@@ -1001,7 +1021,7 @@ pub fn init(c: &mut Ctx) {
     define_private_cfunc(c, vmr.c_system_call_error.get(), "initialize", syscallerr_init, -1);
     define_singleton_cfunc(c, vmr.c_system_call_error.get(), "===", syserr_eqq, 1);
     define_cfunc(c, vmr.c_system_call_error.get(), "errno", syscallerr_errno, 0);
-    define_cfunc(c, vmr.c_local_jump_error.get(), "reason", |c, s, _a, _b| { let r = ivar_get(c, s, intern(b"__reason")); Ok(if r == NIL { sym_value("noreason") } else { r }) }, 0);
-    define_cfunc(c, vmr.c_local_jump_error.get(), "exit_value", |c, s, _a, _b| Ok(ivar_get(c, s, intern(b"__exit_value"))), 0);
+    define_cfunc(c, vmr.c_local_jump_error.get(), "reason", lje_reason, 0);
+    define_cfunc(c, vmr.c_local_jump_error.get(), "exit_value", lje_exit_value, 0);
     let _ = sym_str;
 }
