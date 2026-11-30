@@ -2098,24 +2098,28 @@ fn w_ljust(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, sl
 fn w_rjust(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, slf, a, b, s_rjust, b'r') }
 fn w_center(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { w_justify(c, slf, a, b, s_center, b'c') }
 // lines(chomp: true) of a wide string drops the separator only (not a "\r" before "\n"), as CRuby
-fn w_lines(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if !wide(c, slf) { return s_lines(c, slf, a, blk); }
-    let kw = kw_arg(c, a);
-    if let Some(h) = kw { only_chomp_kw(c, h)?; }
-    let chomp = match kw { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("chomp"))?.is_some_and(|v| v.truthy()), None => false };
-    let pos: Vec<Value> = if kw.is_some() { a[..a.len() - 1].to_vec() } else { a.to_vec() };
-    let sep = match pos.first() { Some(&x) if is_string(x) => Some(c.str_bytes(x).to_vec()), Some(_) => None, None => crate::builtins::encoding::code_to_bytes(c.str_enc(slf), 10) };
-    let r = match sep { Some(sb) if chomp && !sb.is_empty() => {
-        let r = via_u8(c, slf, &pos, Blk::NONE, s_lines, false, false)?;
-        let n = c.ary_len(r);
-        for i in 0..n { let x = c.ary_get(r, i); if c.str_bytes(x).ends_with(&sb) { let l = c.str_bytes(x).len() - sb.len(); c.str_modify(x)?.b.truncate(l); } }
-        r
-    } _ => via_u8(c, slf, a, Blk::NONE, s_lines, false, false)? };
-    if blk.is_null() { return Ok(r); }
-    let n = c.ary_len(r);
-    for i in 0..n { let x = c.ary_get(r, i); yield1(c, blk, x)?; }
-    Ok(slf)
-}
+// slots entry: `slf` and the Strings of `r` are read from roots after each GC point (stale-Value writer: the old by-value `slf` / `r` locals)
+cfa!(w_lines, |c, a, blk| {
+    if !wide(c, a.recv().v(c)) { return s_lines::slots(c, a.recv_slot(), a.slots(), blk); }
+    let (pos, kw) = a.kw_split(c);
+    if let Some(h) = kw { only_chomp_kw(c, h.v(c))?; }
+    let chomp = match kw { Some(h) => crate::hash::hash_get_opt(c, h.v(c), sym_value("chomp"))?.is_some_and(|v| v.truthy()), None => false };
+    let sep = match pos.get(0) { Some(x) if is_string(x.v(c)) => Some(c.str_bytes(x.v(c)).to_vec()), Some(_) => None, None => crate::builtins::encoding::code_to_bytes(c.str_enc(a.recv().v(c)), 10) };
+    c.park(1, |c, p| {
+        let r = match sep { Some(sb) if chomp && !sb.is_empty() => {
+            let r = via_u8(c, a.recv().v(c), &pos.vals(c), Blk::NONE, s_lines, false, false)?;
+            p.set(0, r);
+            let n = c.ary_len(p.get(0));
+            for i in 0..n { let x = c.ary_get(p.get(0), i); if c.str_bytes(x).ends_with(&sb) { let l = c.str_bytes(x).len() - sb.len(); c.str_modify(x)?.b.truncate(l); } }
+            p.get(0)
+        } _ => via_u8(c, a.recv().v(c), &a.vals(c), Blk::NONE, s_lines, false, false)? };
+        if blk.is_null() { return Ok(r); }
+        p.set(0, r);
+        let n = c.ary_len(p.get(0));
+        for i in 0..n { let x = c.ary_get(p.get(0), i); yield1(c, blk, x)?; }
+        Ok(a.recv().v(c))
+    })
+});
 wide_m!(w_upcase, s_upcase, false, false); wide_m!(w_upcase_b, s_upcase_b, true, false);
 wide_m!(w_downcase, s_downcase, false, false); wide_m!(w_downcase_b, s_downcase_b, true, false);
 wide_m!(w_swapcase, s_swapcase, false, false); wide_m!(w_swapcase_b, s_swapcase_b, true, false);
@@ -2129,7 +2133,7 @@ fn w_partition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_strin
 fn w_rpartition(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) && wide(c, slf) { via_u8(c, slf, a, b, s_rpartition, false, false) } else { s_rpartition(c, slf, a, b) } }
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
+    cfa_pairs!(s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, w_lines, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
