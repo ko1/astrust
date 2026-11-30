@@ -174,24 +174,27 @@ fn compact_info(c: &mut Ctx) -> RV {
 fn prof_raw_data(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     let Some(rs) = crate::gc::profile_records() else { return Ok(NIL) };
     let slot = std::mem::size_of::<RObj>() as i64;
-    let out = c.ary_new();
-    for r in rs {
-        let fl = c.hash_new();
-        for (k, v) in [("major_by", sym_value("force")), ("gc_by", sym_value("newobj")), ("have_finalizer", FALSE), ("immediate_sweep", TRUE),
-                       ("weak_references_count", Value::fix(0)), ("retained_weak_references_count", Value::fix(0))] { hash_set(c, fl, sym_value(k), v)?; }
-        let h = c.hash_new();
-        hash_set(c, h, sym_value("GC_FLAGS"), fl)?;
-        let t = c.float_new(r.time.as_secs_f64());
-        hash_set(c, h, sym_value("GC_TIME"), t)?;
-        let at = c.float_new(crate::gc::since_start(r.at));
-        hash_set(c, h, sym_value("GC_INVOKE_TIME"), at)?;
-        for (k, v) in [("HEAP_USE_SIZE", (r.stats.slots - r.stats.free) as i64 * slot), ("HEAP_TOTAL_SIZE", r.stats.slots as i64 * slot), ("HEAP_TOTAL_OBJECTS", r.stats.slots as i64), ("MOVED_OBJECTS", 0)] {
-            hash_set(c, h, sym_value(k), Value::fix(v))?;
+    // slots: 0 the result, 1 the GC_FLAGS Hash, 2 the record's Hash
+    c.park(3, |c, p| {
+        p.set(0, c.ary_new());
+        for r in rs {
+            p.set(1, c.hash_new());
+            for (k, v) in [("major_by", sym_value("force")), ("gc_by", sym_value("newobj")), ("have_finalizer", FALSE), ("immediate_sweep", TRUE),
+                           ("weak_references_count", Value::fix(0)), ("retained_weak_references_count", Value::fix(0))] { hash_set(c, p.get(1), sym_value(k), v)?; }
+            p.set(2, c.hash_new());
+            hash_set(c, p.get(2), sym_value("GC_FLAGS"), p.get(1))?;
+            let t = c.float_new(r.time.as_secs_f64());
+            hash_set(c, p.get(2), sym_value("GC_TIME"), t)?;
+            let at = c.float_new(crate::gc::since_start(r.at));
+            hash_set(c, p.get(2), sym_value("GC_INVOKE_TIME"), at)?;
+            for (k, v) in [("HEAP_USE_SIZE", (r.stats.slots - r.stats.free) as i64 * slot), ("HEAP_TOTAL_SIZE", r.stats.slots as i64 * slot), ("HEAP_TOTAL_OBJECTS", r.stats.slots as i64), ("MOVED_OBJECTS", 0)] {
+                hash_set(c, p.get(2), sym_value(k), Value::fix(v))?;
+            }
+            hash_set(c, p.get(2), sym_value("GC_IS_MARKED"), TRUE)?;
+            c.ary_push(p.get(0), p.get(2));
         }
-        hash_set(c, h, sym_value("GC_IS_MARKED"), TRUE)?;
-        c.ary_push(out, h);
-    }
-    Ok(out)
+        Ok(p.get(0))
+    })
 }
 /// gc_profile_dump_on
 /// gc_profile_dump_on's pieces (each one rb_io_write to the report's output)
