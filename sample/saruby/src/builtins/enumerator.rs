@@ -579,7 +579,8 @@ fn y_s_new(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
 }
 fn y_yield(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let kw = kw_given(c); y_yield_kw(c, slf, a, kw) }
 fn y_yield_kw(c: &mut Ctx, slf: Value, a: &[Value], kw: bool) -> RV {
-    let p = c.data::<RYielder>(slf).expect("a Yielder").blk;
+    // Yielder.allocate has no data: yielder_ptr's "uninitialized yielder"
+    let Some(p) = c.data::<RYielder>(slf).map(|y| y.blk) else { return arg_err(c, "uninitialized yielder") };
     let bb = c.proc_data(p).blk.clone();
     invoke_block_full(c, &bb, a, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), kw)
 }
