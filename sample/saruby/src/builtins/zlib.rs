@@ -174,8 +174,9 @@ fn to_ulong(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
     Ok(num_to_long(c, v)? as u64)
 }
 /// FIX2INT-style argument with a default for nil.
-fn int_arg(c: &mut Ctx, v: Option<&Value>, dflt: i32) -> Result<i32, Esc> {
-    match v { None => Ok(dflt), Some(&v) if v == NIL => Ok(dflt), Some(&v) => Ok(num_to_long(c, v)? as i32) }
+/// `v` is read by the caller just before the call and used at once.
+fn int_arg(c: &mut Ctx, v: Option<Value>, dflt: i32) -> Result<i32, Esc> {
+    match v { None => Ok(dflt), Some(v) if v == NIL => Ok(dflt), Some(v) => Ok(num_to_long(c, v)? as i32) }
 }
 
 // ---- RData payloads ----------------------------------------------------------------------
@@ -483,16 +484,16 @@ cfa!(zs_closed_p, |c, _a, _b| { with_z(c, _a.recv().v(c), false, |_c, z| Ok(Valu
 fn deflate_init(c: &mut Ctx, level: i32, wbits: i32, memlevel: i32, strategy: i32) -> Result<Box<Deflate>, Esc> {
     match Deflate::new(level, Z_DEFLATED, wbits, memlevel, strategy) { Ok(d) => Ok(d), Err(e) => raise_zlib_error(c, e, None) }
 }
-fn def_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 4)?;
-    let level = int_arg(c, a.first(), -1)?;
-    let wbits = int_arg(c, a.get(1), MAX_WBITS)?;
-    let memlevel = int_arg(c, a.get(2), DEF_MEM_LEVEL)?;
-    let strategy = int_arg(c, a.get(3), Z_DEFAULT_STRATEGY)?;
+cfa!(def_initialize, |c, a, _b| {
+    a.check_argc(c, 0, 4)?;
+    let level = int_arg(c, a.get(0).map(|x| x.v(c)), -1)?;
+    let wbits = int_arg(c, a.get(1).map(|x| x.v(c)), MAX_WBITS)?;
+    let memlevel = int_arg(c, a.get(2).map(|x| x.v(c)), DEF_MEM_LEVEL)?;
+    let strategy = int_arg(c, a.get(3).map(|x| x.v(c)), Z_DEFAULT_STRATEGY)?;
     let d = deflate_init(c, level, wbits, memlevel, strategy)?;
-    with_z(c, s, false, |_c, z| { z.eng = Eng::Def(d); z.flags |= FLAG_READY; Ok(NIL) })?;
-    Ok(s)
-}
+    with_z(c, a.recv().v(c), false, |_c, z| { z.eng = Eng::Def(d); z.flags |= FLAG_READY; Ok(NIL) })?;
+    Ok(a.recv().v(c))
+});
 cfa!(def_init_copy, |c, a, _b| {
     if a.recv().v(c) == a.arg(0).v(c) { return Ok(a.recv().v(c)); }
     let z2 = take_z(c, a.arg(0).v(c))?;
@@ -503,23 +504,22 @@ cfa!(def_init_copy, |c, a, _b| {
     Ok(a.recv().v(c))
 });
 
-fn level_of(c: &mut Ctx, v: Option<&Value>) -> Result<i32, Esc> { int_arg(c, v, -1) }
-fn def_s_deflate(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let lev = level_of(c, a.get(1))?;
-    let src = expect_str(c, a[0])?;
+cfa!(def_s_deflate, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let lev = int_arg(c, a.get(1).map(|x| x.v(c)), -1)?;
+    let src = expect_str(c, a.arg(0).v(c))?;
+    let bytes = c.str_bytes(src).to_vec();
     let d = deflate_init(c, lev, MAX_WBITS, DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY)?;
     let mut z = ZStream::new(false);
     z.eng = Eng::Def(d);
     z.flags |= FLAG_READY;
-    let bytes = c.str_bytes(src).to_vec();
     let cx = RunCx { obj: NIL, blk, reuse: NIL };
     let r = zstream_run(c, &mut z, &bytes, Z_FINISH, cx).and_then(|_| detach_buffer(c, &mut z, cx));
     let (r, e) = crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut z));
     if r.is_err() { return r; }
     e?;
     r
-}
+});
 fn do_deflate(c: &mut Ctx, z: &mut ZStream, src: Value, flush: i32, cx: RunCx) -> Result<(), Esc> {
     if src == NIL { return zstream_run(c, z, b"", Z_FINISH, cx); }
     let s = expect_str(c, src)?;
@@ -529,31 +529,31 @@ fn do_deflate(c: &mut Ctx, z: &mut ZStream, src: Value, flush: i32, cx: RunCx) -
     }
     Ok(())
 }
-fn def_deflate(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let flush = int_arg(c, a.get(1), Z_NO_FLUSH)?;
-    let cx = cx_of(c, s, blk);
-    with_z(c, s, true, |c, z| { do_deflate(c, z, a[0], flush, cx)?; detach_buffer(c, z, cx) })
-}
+cfa!(def_deflate, |c, a, blk| {
+    a.check_argc(c, 1, 2)?;
+    let flush = int_arg(c, a.get(1).map(|x| x.v(c)), Z_NO_FLUSH)?;
+    let cx = cx_of(c, a.recv().v(c), blk);
+    with_z(c, a.recv().v(c), true, |c, z| { do_deflate(c, z, a.arg(0).v(c), flush, cx)?; detach_buffer(c, z, cx) })
+});
 cfa!(def_addstr, |c, a, blk| {
     let cx = cx_of(c, a.recv().v(c), blk);
     with_z(c, a.recv().v(c), true, |c, z| { do_deflate(c, z, a.arg(0).v(c), Z_NO_FLUSH, cx)?; Ok(NIL) })?;
     Ok(a.recv().v(c))
 });
-fn def_flush(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let flush = int_arg(c, a.first(), Z_SYNC_FLUSH)?;
-    let cx = cx_of(c, s, blk);
-    with_z(c, s, true, |c, z| {
+cfa!(def_flush, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
+    let flush = int_arg(c, a.get(0).map(|x| x.v(c)), Z_SYNC_FLUSH)?;
+    let cx = cx_of(c, a.recv().v(c), blk);
+    with_z(c, a.recv().v(c), true, |c, z| {
         if flush != Z_NO_FLUSH { zstream_run(c, z, b"", flush, cx)?; }
         detach_buffer(c, z, cx)
     })
-}
-fn def_params(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    let level = int_arg(c, a.first(), -1)?;
-    let strategy = int_arg(c, a.get(1), Z_DEFAULT_STRATEGY)?;
-    let cx = cx_of(c, s, blk);
-    with_z(c, s, true, |c, z| {
+});
+cfa!(def_params, |c, a, blk| {
+    let level = int_arg(c, a.get(0).map(|x| x.v(c)), -1)?;
+    let strategy = int_arg(c, a.get(1).map(|x| x.v(c)), Z_DEFAULT_STRATEGY)?;
+    let cx = cx_of(c, a.recv().v(c), blk);
+    with_z(c, a.recv().v(c), true, |c, z| {
         let mut err = params_once(z, level, strategy);
         while err == Z_BUF_ERROR {
             rb_warning(c, "deflateParams() returned Z_BUF_ERROR")?;
@@ -563,7 +563,7 @@ fn def_params(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
         if err != Z_OK { let m = z.msg(); return raise_zlib_error(c, err, m); }
         Ok(NIL)
     })
-}
+});
 /// deflateParams on avail_out bytes after the buffer (it may flush a block).
 fn params_once(z: &mut ZStream, level: i32, strategy: i32) -> i32 {
     let null = z.buf.is_none();
@@ -597,13 +597,13 @@ cfa!(def_set_dictionary, |c, a, _b| {
 fn inflate_init(c: &mut Ctx, wbits: i32) -> Result<Box<Inflate>, Esc> {
     match Inflate::new(wbits) { Ok(i) => Ok(i), Err(e) => raise_zlib_error(c, e, None) }
 }
-fn inf_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let wbits = int_arg(c, a.first(), MAX_WBITS)?;
+cfa!(inf_initialize, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let wbits = int_arg(c, a.get(0).map(|x| x.v(c)), MAX_WBITS)?;
     let i = inflate_init(c, wbits)?;
-    with_z(c, s, false, |_c, z| { z.eng = Eng::Inf(i); z.flags |= FLAG_READY; Ok(NIL) })?;
-    Ok(s)
-}
+    with_z(c, a.recv().v(c), false, |_c, z| { z.eng = Eng::Inf(i); z.flags |= FLAG_READY; Ok(NIL) })?;
+    Ok(a.recv().v(c))
+});
 cfa!(inf_s_inflate, |c, a, blk| {
     let src = expect_str(c, a.arg(0).v(c))?;
     let i = inflate_init(c, MAX_WBITS)?;
@@ -633,51 +633,51 @@ cfa!(inf_add_dictionary, |c, a, _b| {
     crate::hash::hash_aset(c, dicts, sum, a.arg(0).v(c))?;
     Ok(a.recv().v(c))
 });
-fn inf_inflate(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    let (pos, opts) = match a.last() { Some(&h) if is_hash(h) && !a.is_empty() => (&a[..a.len() - 1], Some(h)), _ => (a, None) };
+cfa!(inf_inflate, |c, a, blk| {
+    let n = a.len();
+    let (pos, opts) = if n > 0 && is_hash(a.arg(n - 1).v(c)) { (a.first_n(n - 1), Some(a.arg(n - 1))) } else { (a, None) };
     let mut buffer = NIL;
     if let Some(h) = opts {
-        if let Some(b) = crate::hash::hash_get_opt(c, h, sym_value("buffer"))? { if b != NIL { buffer = expect_str(c, b)?; } }
+        if let Some(b) = crate::hash::hash_get_opt(c, h.v(c), sym_value("buffer"))? { if b != NIL { buffer = expect_str(c, b)?; } }
     }
-    check_argc(c, pos, 1, 1)?;
-    let src = pos[0];
+    pos.check_argc(c, 1, 1)?;
     // the output buffer parked: str_modify / with_z are GC points before it is stored in RZ.reuse
-    c.park(1, |c, bp| { bp.set(0, buffer); inf_inflate_in(c, s, src, bp.slot(0), blk) })
-}
-fn inf_inflate_in(c: &mut Ctx, s: Value, src: Value, bslot: &crate::slots::Slot, blk: Blk) -> RV {
-    let buffer = bslot.get();
+    c.park(1, |c, bp| { bp.set(0, buffer); inf_inflate_in(c, a.recv(), pos.arg(0), bp.slot(0), blk) })
+});
+fn inf_inflate_in(c: &mut Ctx, s: impl Rooted, src: impl Rooted, bslot: &crate::slots::Slot, blk: Blk) -> RV {
     // ZSTREAM_REUSE_BUFFER: the output goes to `buffer`
-    let (old_reuse, inited) = match c.data::<RZ>(s) { Some(r) => (r.reuse, r.z.is_some()), None => (NIL, false) };
+    let inited = match c.data::<RZ>(s.v(c)) { Some(r) => r.z.is_some(), None => false };
     if !inited { return in_progress(c); }
-    if buffer != NIL {
-        let reusing = with_z(c, s, true, |_c, z| Ok(Value::bool(z.flags & FLAG_REUSE_BUFFER != 0)))?.truthy() && old_reuse == buffer;
+    if bslot.get() != NIL {
+        let reusing = with_z(c, s.v(c), true, |_c, z| Ok(Value::bool(z.flags & FLAG_REUSE_BUFFER != 0)))?.truthy()
+            && c.data::<RZ>(s.v(c)).map(|r| r.reuse).unwrap_or(NIL) == bslot.get();
         if !reusing {
-            c.str_modify(buffer)?;
+            c.str_modify(bslot.get())?;
             let len = c.str_len(bslot.get());
             let capa = if len >= STEP_MAX { len } else { STEP_MAX };
             c.rstring_mut(bslot.get()).b.truncate(0);
-            with_z(c, s, true, |_c, z| { z.flags |= FLAG_REUSE_BUFFER; z.buf = Some(Vec::new()); z.capa = capa; Ok(NIL) })?;
-            if let Some(r) = c.data_mut::<RZ>(s) { r.reuse = bslot.get(); }
+            with_z(c, s.v(c), true, |_c, z| { z.flags |= FLAG_REUSE_BUFFER; z.buf = Some(Vec::new()); z.capa = capa; Ok(NIL) })?;
+            if let Some(r) = c.data_mut::<RZ>(s.v(c)) { r.reuse = bslot.get(); }
         }
     } else {
-        let was = with_z(c, s, true, |_c, z| {
+        let was = with_z(c, s.v(c), true, |_c, z| {
             let w = z.flags & FLAG_REUSE_BUFFER != 0;
             if w { z.flags &= !FLAG_REUSE_BUFFER; z.buf = None; }
             Ok(Value::bool(w))
         })?;
-        if was.truthy() { if let Some(r) = c.data_mut::<RZ>(s) { r.reuse = NIL; } }
+        if was.truthy() { if let Some(r) = c.data_mut::<RZ>(s.v(c)) { r.reuse = NIL; } }
     }
-    let cx = cx_of(c, s, blk);
-    with_z(c, s, true, |c, z| {
+    let cx = cx_of(c, s.v(c), blk);
+    with_z(c, s.v(c), true, |c, z| {
         if z.finished() {
-            if src == NIL { return detach_buffer(c, z, cx); }
-            let sv = expect_str(c, src)?;
+            if src.v(c) == NIL { return detach_buffer(c, z, cx); }
+            let sv = expect_str(c, src.v(c))?;
             let b = c.str_bytes(sv).to_vec();
             z.append_buffer(&b);
             if z.flags & FLAG_REUSE_BUFFER != 0 { c.str_modify(bslot.get())?.b.truncate(0); return Ok(bslot.get()); }
             return Ok(c.str_new_enc(b"", ENC_BINARY));
         }
-        do_inflate(c, z, src, cx)?;
+        do_inflate(c, z, src.v(c), cx)?;
         let dst = detach_buffer(c, z, cx)?;
         if z.finished() { z.passthrough_input(); }
         Ok(dst)
@@ -1209,14 +1209,15 @@ fn ecopts(c: &mut Ctx, ov: &crate::slots::Slot, g: &mut GzCore, opts: &crate::sl
 
 // ---- GzipWriter ---------------------------------------------------------------------------
 
-fn gzw_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opt) = match a.last() { Some(&h) if a.len() > 1 && is_hash(h) => (&a[..a.len() - 1], h), _ => (a, NIL) };
-    check_argc(c, pos, 1, 3)?;
+cfa!(gzw_initialize, |c, a, _b| {
+    let n = a.len();
+    let (pos, opt) = if n > 1 && is_hash(a.arg(n - 1).v(c)) { (a.first_n(n - 1), Some(a.arg(n - 1))) } else { (a, None) };
+    pos.check_argc(c, 1, 3)?;
     // slots: 0 the writer, 1 the io, 2 the options (every step below allocates)
     c.park(3, |c, p| {
-        p.set(0, s); p.set(1, pos[0]); p.set(2, opt);
-        let level = level_of(c, pos.get(1))?;
-        let strategy = int_arg(c, pos.get(2), Z_DEFAULT_STRATEGY)?;
+        p.set(0, a.recv().v(c)); p.set(1, pos.arg(0).v(c)); p.set(2, opt.map(|o| o.v(c)).unwrap_or(NIL));
+        let level = int_arg(c, pos.get(1).map(|x| x.v(c)), -1)?;
+        let strategy = int_arg(c, pos.get(2).map(|x| x.v(c)), Z_DEFAULT_STRATEGY)?;
         let d = deflate_init(c, level, -MAX_WBITS, DEF_MEM_LEVEL, strategy)?;
         with_gz(c, p.get(0), false, |c, g| {
             g.level = level;
@@ -1229,13 +1230,13 @@ fn gzw_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         init_path(c, p.get(0), p.get(1))?;
         Ok(p.get(0))
     })
-}
-fn gzw_flush(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    let flush = int_arg(c, a.first(), Z_SYNC_FLUSH)?;
+});
+cfa!(gzw_flush, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    let flush = int_arg(c, a.get(0).map(|x| x.v(c)), Z_SYNC_FLUSH)?;
     // slots: 0 the writer, 1 the io
     c.park(2, |c, p| {
-        p.set(0, s);
+        p.set(0, a.recv().v(c));
         with_gz_io(c, p.get(0), NIL, true, |c, g, io, _ob, _eco| {
             if flush != Z_NO_FLUSH { zstream_run(c, &mut g.z, b"", flush, NOCX)?; }
             write_raw(c, g, io)?;
@@ -1246,12 +1247,12 @@ fn gzw_flush(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         if respond_to(c, p.get(1), intern(b"flush"), false) { funcall(c, p.get(1), intern(b"flush"), &[], std::ptr::null())?; }
         Ok(p.get(0))
     })
-}
-fn gzw_write(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(gzw_write, |c, a, _b| {
     // slots: 0 the writer, 1 the String, 2 io, 3 orig_name, 4 comment, then the arguments (copies)
     c.park(5 + a.len(), |c, p| {
-        p.set(0, s);
-        for (i, &x) in a.iter().enumerate() { p.set(5 + i, x); }
+        p.set(0, a.recv().v(c));
+        for i in 0..a.len() { p.set(5 + i, a.arg(i).v(c)); }
         let mut total = 0usize;
         for i in 0..a.len() {
             let v = p.get(5 + i);
@@ -1277,7 +1278,7 @@ fn gzw_write(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         }
         Ok(Value::fix(total as i64))
     })
-}
+});
 cfa!(gzw_putc, |c, a, _b| {
     let ch = if is_string(a.arg(0).v(c)) { c.str_bytes(a.arg(0).v(c)).first().copied().unwrap_or(0) } else { num_to_long(c, a.arg(0).v(c))? as u8 };
     let (io, on, cm) = gz_vals(c, a.recv().v(c));
@@ -1287,12 +1288,13 @@ cfa!(gzw_putc, |c, a, _b| {
 
 // ---- GzipReader ---------------------------------------------------------------------------
 
-fn gzr_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opt) = match a.last() { Some(&h) if a.len() > 1 && is_hash(h) => (&a[..a.len() - 1], h), _ => (a, NIL) };
-    check_argc(c, pos, 1, 1)?;
+cfa!(gzr_initialize, |c, a, _b| {
+    let n = a.len();
+    let (pos, opt) = if n > 1 && is_hash(a.arg(n - 1).v(c)) { (a.first_n(n - 1), Some(a.arg(n - 1))) } else { (a, None) };
+    pos.check_argc(c, 1, 1)?;
     // slots: 0 the reader, 1 the io, 2 the options, 3 the original name, 4 the comment (every step below allocates)
     c.park(5, |c, p| {
-        p.set(0, s); p.set(1, pos[0]); p.set(2, opt);
+        p.set(0, a.recv().v(c)); p.set(1, pos.arg(0).v(c)); p.set(2, opt.map(|o| o.v(c)).unwrap_or(NIL));
         let i = inflate_init(c, -MAX_WBITS)?;
         with_gz(c, p.get(0), false, |c, g| {
             g.z.eng = Eng::Inf(i);
@@ -1307,7 +1309,7 @@ fn gzr_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         init_path(c, p.get(0), p.get(1))?;
         Ok(p.get(0))
     })
-}
+});
 fn ecopts_of(c: &Ctx, s: Value) -> Value { c.data::<RGz>(s).map(|r| r.ecopts).unwrap_or(NIL) }
 cfa!(gzr_rewind, |c, _a, _b| {
     with_gz_io(c, _a.recv().v(c), NIL, true, |c, g, io, _ob, _eco| {
@@ -1325,24 +1327,23 @@ cfa!(gzr_unused, |c, _a, _b| {
         match &g.z.input { None => Ok(NIL), Some(i) => { let i = i.clone(); Ok(bin(c, i)) } }
     })
 });
-fn gzr_read(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
-    let vlen = a.first().copied().unwrap_or(NIL);
-    let outbuf = a.get(1).copied().unwrap_or(NIL);
-    if vlen == NIL { return with_gz_io(c, s, outbuf, true, |c, g, io, ob, eco| gz_read_all(c, g, io, ob, eco)); }
-    let len = num_to_long(c, vlen)?;
-    with_gz(c, s, true, |_c, _g| Ok(NIL))?;
+cfa!(gzr_read, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
+    if a.get(0).map_or(true, |x| x.v(c) == NIL) {
+        return with_gz_io(c, a.recv().v(c), a.get(1).map_or(NIL, |x| x.v(c)), true, |c, g, io, ob, eco| gz_read_all(c, g, io, ob, eco));
+    }
+    let len = num_to_long(c, a.arg(0).v(c))?;
+    with_gz(c, a.recv().v(c), true, |_c, _g| Ok(NIL))?;
     if len < 0 { return arg_err(c, format!("negative length {} given", len)); }
-    with_gz_io(c, s, outbuf, true, |c, g, io, ob, _eco| gz_read(c, g, io, len, ob))
-}
-fn gzr_readpartial(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let outbuf = a.get(1).copied().unwrap_or(NIL);
-    with_gz(c, s, true, |_c, _g| Ok(NIL))?;
-    let len = num_to_long(c, a[0])?;
+    with_gz_io(c, a.recv().v(c), a.get(1).map_or(NIL, |x| x.v(c)), true, |c, g, io, ob, _eco| gz_read(c, g, io, len, ob))
+});
+cfa!(gzr_readpartial, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    with_gz(c, a.recv().v(c), true, |_c, _g| Ok(NIL))?;
+    let len = num_to_long(c, a.arg(0).v(c))?;
     if len < 0 { return arg_err(c, format!("negative length {} given", len)); }
-    if outbuf != NIL && !is_string(outbuf) { return type_err(c, format!("wrong argument type {} (expected String)", class_name_for_err(c, outbuf))); }
-    with_gz_io(c, s, outbuf, true, |c, g, io, ob, _eco| {
+    if a.get(1).is_some_and(|o| o.v(c) != NIL && !is_string(o.v(c))) { return type_err(c, format!("wrong argument type {} (expected String)", class_name_for_err(c, a.arg(1).v(c)))); }
+    with_gz_io(c, a.recv().v(c), a.get(1).map_or(NIL, |x| x.v(c)), true, |c, g, io, ob, _eco| {
         if len == 0 {
             if ob.v(c) == NIL { return Ok(c.str_new_enc(b"", ENC_BINARY)); }
             set_outbuf(c, ob.v(c), b"")?;
@@ -1356,7 +1357,7 @@ fn gzr_readpartial(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
         }
         shift_to(c, g, len as usize, ob)
     })
-}
+});
 cfa!(gzr_getc, |c, _a, _b| {
     with_gz_io(c, _a.recv().v(c), NIL, true, |c, g, io, _ob, eco| gz_getc(c, g, io, eco))
 });
@@ -1454,12 +1455,13 @@ fn charboundary(c: &mut Ctx, g: &mut GzCore, io: impl Rooted, n: usize) -> Resul
     }
     Ok(n)
 }
-fn gzr_gets_impl(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
-    with_gz(c, s, true, |_c, _g| Ok(NIL))?;
+// `a` is a fresh copy of the arguments, read into park slots before the first GC point
+fn gzr_gets_impl(c: &mut Ctx, s: impl Rooted, a: &[Value]) -> RV {
+    with_gz(c, s.v(c), true, |_c, _g| Ok(NIL))?;
     let mut limit: i64 = -1;
     // slots: 0 the separator, 1 the limit (the conversions allocate)
     let (rsb, s) = c.park(3, |c, p| {
-        p.set(2, s);
+        p.set(2, s.v(c));
         p.set(0, global_get("$/"));
         if !a.is_empty() {
             check_argc(c, a, 1, 2)?;
@@ -1550,7 +1552,7 @@ fn gzr_gets_impl(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
 /// The early return of gzreader_gets keeps gzfile_read's binary String.
 fn newstr_raw(c: &mut Ctx, b: Vec<u8>) -> RV { Ok(bin(c, b)) }
 cfa!(gzr_gets, |c, a, _b| {
-    let d = gzr_gets_impl(c, a.recv().v(c), &a.vals(c))?;
+    let d = gzr_gets_impl(c, a.recv(), &a.vals(c))?;
     // the line is parked while $_ is set
     c.park(1, |c, p| { p.set(0, d); if d != NIL { gvar_set(c, intern(b"$_"), p.get(0))?; } Ok(p.get(0)) })
 });
@@ -1559,36 +1561,36 @@ cfa!(gzr_readline, |c, a, b| {
     if d == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
     Ok(d)
 });
-fn gzr_each(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { let m = c.cur_method_name().unwrap_or(intern(b"each")); return crate::builtins::enumerator::enum_for(c, s, m, &[], NIL); }   // RETURN_ENUMERATOR(obj, 0, 0)
+cfa!(gzr_each, |c, a, blk| {
+    if blk.is_null() { let m = c.cur_method_name().unwrap_or(intern(b"each")); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), m, &[], NIL); }   // RETURN_ENUMERATOR(obj, 0, 0)
     // slots: the reader, then the arguments (copies): the block collects
     c.park(1 + a.len(), |c, p| {
-        p.set(0, s);
-        for (i, &x) in a.iter().enumerate() { p.set(1 + i, x); }
+        p.set(0, a.recv().v(c));
+        for i in 0..a.len() { p.set(1 + i, a.arg(i).v(c)); }
         loop {
             let args: Vec<Value> = (1..=a.len()).map(|i| p.get(i)).collect();
-            let l = gzr_gets_impl(c, p.get(0), &args)?;
+            let l = gzr_gets_impl(c, p.slot(0), &args)?;
             if l == NIL { break; }
             yield1(c, blk, l)?;
         }
         Ok(p.get(0))
     })
-}
-fn gzr_readlines(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(gzr_readlines, |c, a, _b| {
     // slots: the reader, the result, then the arguments (copies)
     c.park(2 + a.len(), |c, p| {
-        p.set(0, s);
-        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        p.set(0, a.recv().v(c));
+        for i in 0..a.len() { p.set(2 + i, a.arg(i).v(c)); }
         p.set(1, c.ary_new());
         loop {
             let args: Vec<Value> = (2..2 + a.len()).map(|i| p.get(i)).collect();
-            let l = gzr_gets_impl(c, p.get(0), &args)?;
+            let l = gzr_gets_impl(c, p.slot(0), &args)?;
             if l == NIL { break; }
             c.ary_push(p.get(1), l);
         }
         Ok(p.get(1))
     })
-}
+});
 cfa!(gzr_external_encoding, |c, _a, _b| {
     let e = with_gz(c, _a.recv().v(c), true, |_c, g| Ok(Value::fix(g.enc as i64)))?;
     Ok(crate::builtins::encoding::encoding_value(c, e.as_fix() as u8))
@@ -1596,26 +1598,32 @@ cfa!(gzr_external_encoding, |c, _a, _b| {
 
 // ---- Zlib.gzip / Zlib.gunzip --------------------------------------------------------------
 
-fn z_gzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opts) = match a.last() { Some(&h) if is_hash(h) => (&a[..a.len() - 1], Some(h)), _ => (a, None) };
-    let (mut level, mut strategy) = (NIL, NIL);
-    if let Some(h) = opts {
-        crate::hash::hash_each(c, h, |c, k, _| {
-            if k != sym_value("level") && k != sym_value("strategy") {
-                let ks = inspect_str(c, k)?;
-                return arg_err(c, format!("unknown keyword: {}", ks));
-            }
-            Ok(())
-        })?;
-        if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("level"))? { level = v; }
-        if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("strategy"))? { strategy = v; }
-    }
-    check_argc(c, pos, 1, 1)?;
-    let src = expect_str(c, pos[0])?;
-    let bytes = c.str_bytes(src).to_vec();
+cfa!(z_gzip, |c, a, _b| {
+    let n = a.len();
+    let (pos, opts) = if n > 0 && is_hash(a.arg(n - 1).v(c)) { (a.first_n(n - 1), Some(a.arg(n - 1))) } else { (a, None) };
+    // slots: the level and the strategy (hash_get_opt / expect_str / num_to_long can run Ruby code)
+    let (level, st, bytes) = c.park(2, |c, p| {
+        p.set(0, NIL); p.set(1, NIL);
+        if let Some(h) = opts {
+            crate::hash::hash_each(c, h.v(c), |c, k, _| {
+                if k != sym_value("level") && k != sym_value("strategy") {
+                    let ks = inspect_str(c, k)?;
+                    return arg_err(c, format!("unknown keyword: {}", ks));
+                }
+                Ok(())
+            })?;
+            if let Some(v) = crate::hash::hash_get_opt(c, h.v(c), sym_value("level"))? { p.set(0, v); }
+            if let Some(v) = crate::hash::hash_get_opt(c, h.v(c), sym_value("strategy"))? { p.set(1, v); }
+        }
+        pos.check_argc(c, 1, 1)?;
+        let src = expect_str(c, pos.arg(0).v(c))?;
+        let bytes = c.str_bytes(src).to_vec();
+        let level = int_arg(c, Some(p.get(0)), -1)?;
+        let st = int_arg(c, Some(p.get(1)), Z_DEFAULT_STRATEGY)?;
+        Ok((level, st, bytes))
+    })?;
     let mut g = GzCore::new(false);
-    g.level = int_arg(c, Some(&level), -1)?;
-    let st = int_arg(c, Some(&strategy), Z_DEFAULT_STRATEGY)?;
+    g.level = level;
     let d = deflate_init(c, g.level, -MAX_WBITS, DEF_MEM_LEVEL, st)?;
     g.z.eng = Eng::Def(d);
     g.z.flags |= FLAG_READY;
@@ -1634,7 +1642,7 @@ fn z_gzip(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     })();
     if g.z.ready() { return crate::vm::after_cleanup(c, r, true, |c, _| zstream_end(c, &mut g.z)).0; }
     r
-}
+});
 cfa!(z_gunzip, |c, a, _b| {
     let src = expect_str(c, a.arg(0).v(c))?;
     let b = c.str_bytes(src).to_vec();
@@ -1792,7 +1800,7 @@ end
 
 /// Run by the first `require "zlib"`.
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(z_adler32, z_crc32, z_adler32_combine, z_crc32_combine, z_crc_table, z_zlib_version, zs_end, zs_reset, zs_finish, zs_flush_next_in, zs_flush_next_out, zs_avail_out, zs_set_avail_out, zs_avail_in, zs_total_in, zs_total_out, zs_data_type, zs_adler, zs_finished_p, zs_closed_p, def_init_copy, def_addstr, def_set_dictionary, inf_s_inflate, inf_add_dictionary, inf_addstr, inf_sync, inf_sync_point_p, inf_set_dictionary, gzf_to_io, gzf_crc, gzf_mtime, gzf_level, gzf_os_code, gzf_orig_name, gzf_comment, gzf_lineno, gzf_set_lineno, gzw_set_mtime, gzw_set_orig_name, gzw_set_comment, gzf_close, gzf_finish, gzf_closed_p, gzf_eof_p, gzf_sync, gzf_set_sync, gzf_total_in, gzf_total_out, gzf_path, gzw_putc, gzr_rewind, gzr_unused, gzr_getc, gzr_readchar, gzr_getbyte, gzr_readbyte, gzr_each_char, gzr_each_byte, gzr_ungetc, gzr_ungetbyte, gzr_gets, gzr_readline, gzr_external_encoding, z_gunzip);
+    cfa_pairs!(def_initialize, def_s_deflate, def_deflate, def_flush, def_params, inf_initialize, inf_inflate, gzw_initialize, gzw_flush, gzw_write, gzr_initialize, gzr_read, gzr_readpartial, gzr_each, gzr_readlines, z_gzip, z_adler32, z_crc32, z_adler32_combine, z_crc32_combine, z_crc_table, z_zlib_version, zs_end, zs_reset, zs_finish, zs_flush_next_in, zs_flush_next_out, zs_avail_out, zs_set_avail_out, zs_avail_in, zs_total_in, zs_total_out, zs_data_type, zs_adler, zs_finished_p, zs_closed_p, def_init_copy, def_addstr, def_set_dictionary, inf_s_inflate, inf_add_dictionary, inf_addstr, inf_sync, inf_sync_point_p, inf_set_dictionary, gzf_to_io, gzf_crc, gzf_mtime, gzf_level, gzf_os_code, gzf_orig_name, gzf_comment, gzf_lineno, gzf_set_lineno, gzw_set_mtime, gzw_set_orig_name, gzw_set_comment, gzf_close, gzf_finish, gzf_closed_p, gzf_eof_p, gzf_sync, gzf_set_sync, gzf_total_in, gzf_total_out, gzf_path, gzw_putc, gzr_rewind, gzr_unused, gzr_getc, gzr_readchar, gzr_getbyte, gzr_readbyte, gzr_each_char, gzr_each_byte, gzr_ungetc, gzr_ungetbyte, gzr_gets, gzr_readline, gzr_external_encoding, z_gunzip);
     let (std_err, object) = (c.vm().c_standard_error.get(), c.vm().c_object.get());
     let m = define_module(c, "Zlib");
     let error = define_class_under(c, m, "Error", std_err);
