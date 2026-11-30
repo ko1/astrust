@@ -417,88 +417,85 @@ fn p_dyn(c: &mut Ctx, a: Args<'_>) -> RV {
     Ok(match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => c.ary_new_from(&a.vals(c)) })
 }
 
-fn k_putc(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 1)?;
-    let v = args[0];
+cfa!(k_putc, |c, a, _b| {
+    a.check_argc(c, 1, 1)?;
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     // rb_f_putc: $stdout.putc unless writing to STDOUT as is; a String gives its first character
-    if so != c.vm().stdout.get() || stdout_slow() || is_string(v) && c.str_bytes(v).first().is_some_and(|&b| b >= 0x80) {
-        return funcall(c, so, intern(b"putc"), args, std::ptr::null());
+    if so != c.vm().stdout.get() || stdout_slow() || is_string(a.arg(0).v(c)) && c.str_bytes(a.arg(0).v(c)).first().is_some_and(|&b| b >= 0x80) {
+        return funcall(c, so, intern(b"putc"), &a.vals(c), std::ptr::null());
     }
-    let b = if is_string(v) { vec![*c.str_bytes(v).first().unwrap_or(&0)] } else { vec![(crate::builtins::numeric_methods::num_to_long(c, v)? & 0xff) as u8] };
+    let b = if is_string(a.arg(0).v(c)) { vec![*c.str_bytes(a.arg(0).v(c)).first().unwrap_or(&0)] } else { vec![(crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))? & 0xff) as u8] };
     stdout_write(c, &b)?;
-    Ok(v)
-}
+    // #to_int may have collected: the argument is read from its slot again
+    Ok(a.arg(0).v(c))
+});
 
-fn k_printf(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_printf, |c, args, _b| {
     if args.is_empty() { return Ok(NIL); }
     // printf(io, fmt, ...): a non-String first argument is the destination (io.write)
-    if !is_string(args[0]) {
+    if !is_string(args.arg(0).v(c)) {
         if args.len() < 2 { return arg_err(c, "too few arguments"); }
         // the destination in a slot: format runs Ruby code
         return c.park(1, |c, p| {
-            p.set(0, args[0]);
-            let s = crate::builtins::sprintf::format(c, args[1], &args[2..])?;
+            p.set(0, args.arg(0).v(c));
+            let s = args.from(2).with_vals(c, |c, _d, v| crate::builtins::sprintf::format(c, args.arg(1).v(c), v))?;
             funcall(c, p.get(0), intern(b"write"), &[s], std::ptr::null())?;
             Ok(NIL)
         });
     }
-    let s = crate::builtins::sprintf::format(c, args[0], &args[1..])?;
+    let s = args.from(1).with_vals(c, |c, _d, v| crate::builtins::sprintf::format(c, args.arg(0).v(c), v))?;
     let b = c.str_bytes(s).to_vec();
     stdout_write(c, &b)?;
     Ok(NIL)
-}
+});
 
-fn k_sprintf(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_sprintf, |c, args, _b| {
     if args.is_empty() { return arg_err(c, "too few arguments"); }
-    crate::builtins::sprintf::format(c, args[0], &args[1..])
-}
+    // with_vals: the arguments on the machine stack for a short call (format is hot)
+    args.from(1).with_vals(c, |c, _d, v| crate::builtins::sprintf::format(c, args.arg(0).v(c), v))
+});
 
-/// Kernel#warn (warning.rb + rb_warn_m).
-fn k_warn(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
-    // the arguments are copies: parked first, and read from their slots at each use
-    c.park(args.len().max(1), |c, q| {
-        for (i, &a) in args.iter().enumerate() { q.set(i, a); }
-        k_warn_in(c, slf, args, &q)
-    })
-}
-fn k_warn_in(c: &mut Ctx, slf: Value, args: &[Value], q: &crate::gc::Park<'_>) -> RV {
-    let (args, kw) = match kw_arg(c, args) { Some(h) => (&args[..args.len() - 1], Some(h)), None => (args, None) };
-    let (mut uplevel, mut cat) = (NIL, NIL);
+// Kernel#warn (warning.rb + rb_warn_m).
+cfa!(k_warn, |c, a, _b| {
+    let (args, kw) = a.kw_split(c);
+    // parked: 0 uplevel:, 1 category: as given (the conversions and #to_sym run Ruby code); the arguments stay in their slots
+    c.park(2, |c, q| {
     if let Some(h) = kw {
-        crate::hash::hash_each(c, h, |c, k, v| {
-            if k == sym_value("uplevel") { uplevel = v; }
-            else if k == sym_value("category") { cat = v; }
+        crate::hash::hash_each(c, h.v(c), |c, k, v| {
+            if k == sym_value("uplevel") { q.set(0, v); }
+            else if k == sym_value("category") { q.set(1, v); }
             else { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); }
             Ok(())
         })?;
     }
-    if cat != NIL {
-        cat = if cat.is_sym() { cat } else if is_string(cat) { c.str_to_sym(cat) } else if cat.is_heap() && respond_to(c, cat, intern(b"to_sym"), true) {
-            let r = funcall(c, cat, intern(b"to_sym"), &[], std::ptr::null())?;
-            if !r.is_sym() { let k = class_name_for_err(c, cat); return type_err(c, format!("can't convert {} into Symbol ({}#to_sym gives {})", k, k, class_name_for_err(c, r))); }
+    let mut cat = NIL;
+    if q.get(1) != NIL {
+        cat = if q.get(1).is_sym() { q.get(1) } else if is_string(q.get(1)) { c.str_to_sym(q.get(1)) } else if q.get(1).is_heap() && respond_to(c, q.get(1), intern(b"to_sym"), true) {
+            let r = funcall(c, q.get(1), intern(b"to_sym"), &[], std::ptr::null())?;
+            if !r.is_sym() { let k = class_name_for_err(c, q.get(1)); return type_err(c, format!("can't convert {} into Symbol ({}#to_sym gives {})", k, k, class_name_for_err(c, r))); }
             r
-        } else { return type_err(c, format!("no implicit conversion of {} into Symbol", class_name_for_err(c, cat))); };
+        } else { return type_err(c, format!("no implicit conversion of {} into Symbol", class_name_for_err(c, q.get(1)))); };
         let i = crate::builtins::misc::warning_category(c, cat)?;
         if !crate::builtins::misc::warning_category_enabled(i) { return Ok(NIL); }
     }
     if c.vm().verbose.get() == NIL || args.is_empty() { return Ok(NIL); }
     let mut loc = None;
-    if uplevel != NIL {
-        let lev = crate::builtins::numeric_methods::num_to_long(c, uplevel)?;
+    if q.get(0) != NIL {
+        let lev = crate::builtins::numeric_methods::num_to_long(c, q.get(0))?;
         if lev < 0 { return arg_err(c, format!("negative level ({})", lev)); }
         loc = Some(crate::vm::backtrace_locs_uplevel(c, 1 + lev as usize).and_then(|v| v.into_iter().next()));
     }
-    let single = args.len() == 1 && uplevel == NIL && is_string(q.get(0)) && c.str_bytes(q.get(0)).last() == Some(&b'\n');
-    let out = if single { c.str_bytes(q.get(0)).to_vec() } else {
+    let single = args.len() == 1 && q.get(0) == NIL && is_string(args.arg(0).v(c)) && c.str_bytes(args.arg(0).v(c)).last() == Some(&b'\n');
+    let out = if single { c.str_bytes(args.arg(0).v(c)).to_vec() } else {
         let mut pre = match &loc { None => vec![], Some(None) => b"warning: ".to_vec(), Some(Some(l)) => format!("{}:{}: warning: ", l.file, l.line).into_bytes() };
-        for i in 0..args.len() { puts_one(c, q.get(i), &mut pre)?; }
+        for i in 0..args.len() { puts_one(c, args.arg(i).v(c), &mut pre)?; }
         pre
     };
-    if slf == c.vm().m_warning.get() { return stderr_write(c, &out).map(|_| NIL); }
+    if a.recv().v(c) == c.vm().m_warning.get() { return stderr_write(c, &out).map(|_| NIL); }
     warning_write_cat(c, &out, cat)?;
     Ok(NIL)
-}
+    })
+});
 
 // ---- raise ------------------------------------------------------------------------------
 
@@ -533,10 +530,10 @@ pub fn make_exception_from_args(c: &mut Ctx, args: &[Value]) -> RV {
 
 /// extract_raise_opts: `cause:` taken out of a trailing keyword Hash (UNDEF: not given).
 /// The arguments come back as an Array: the Hash made here would be referenced only by a Vec.
-fn take_cause(c: &mut Ctx, args: &[Value]) -> Result<(Value, Value), Esc> {
-    // args are stale once the Array is made (it may collect): asked before, the Hash is read from the Array
-    let has_kw = kw_arg(c, args).is_some();
-    let a = c.ary_new_from(args);
+fn take_cause(c: &mut Ctx, args: Args<'_>) -> Result<(Value, Value), Esc> {
+    // the Array is made from the slots' values as they are now; the Hash is read from the Array afterwards
+    let has_kw = args.kw(c).is_some();
+    let a = args.with_vals(c, |c, _d, v| c.ary_new_from(v));
     if !has_kw { return Ok((a, UNDEF)); }
     take_cause_kw(c, a)
 }
@@ -632,7 +629,7 @@ pub fn exception_setup(c: &mut Ctx, args: &[Value]) -> RV {
     })
 }
 
-fn k_raise(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_raise, |c, args, _b| {
     let (arr, cause) = take_cause(c, args)?;
     if c.ary_len(arr) == 0 {
         if cause != UNDEF { return arg_err(c, "only cause is given with no arguments"); }
@@ -654,10 +651,11 @@ fn k_raise(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         Ok(p.get(2))
     })?;
     Err(raise_exc(c, e))
-}
+});
 
 // ---- control ------------------------------------------------------------------------------
 
+// By value on purpose (hot): the receiver is used at once, and the block is not a Value.
 fn k_loop(c: &mut Ctx, slf: Value, _args: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, s::loop_, &[], NIL); }
     loop {
@@ -680,6 +678,7 @@ fn k_loop(c: &mut Ctx, slf: Value, _args: &[Value], blk: Blk) -> RV {
 // (Ruby thread, tag): a throw only reaches a catch of its own thread
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
+// By value on purpose (hot): the tag is parked at entry when it matters (precise); the machine stack is scanned otherwise.
 fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
     let tag = if args.is_empty() { new_object(c, c.vm().c_object.get()) } else { args[0] };
     if !crate::gc::PRECISE {
@@ -739,25 +738,25 @@ cfa!(k_throw, |c, a, _b| {
     Err(Esc)
 });
 
-fn k_block_given(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(k_block_given, |c, _args, _b| {
     // the cfunc frame's caller
     Ok(Value::bool(c.caller_frame().is_some_and(|p| crate::rt::frame_block_given(c, p))))
-}
+});
 
-/// Kernel#lambda called as a method (send, a block-pass): a literal block becomes a lambda; a Proc must be one.
-fn k_lambda(c: &mut Ctx, _s: Value, _args: &[Value], blk: Blk) -> RV {
+// Kernel#lambda called as a method (send, a block-pass): a literal block becomes a lambda; a Proc must be one.
+cfa!(k_lambda, |c, _args, blk| {
     if blk.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
     let literal = c.block_copy(blk).is_some_and(|b| b.proc_val.get() == UNDEF && matches!(b.kind, BlockKind::Iseq(_)));
     let p = block_to_proc(c, blk)?;
     if literal { c.proc_data_mut(p).is_lambda = true; }
     else if !c.proc_data(p).is_lambda { return arg_err(c, "the lambda method requires a literal block"); }
     Ok(p)
-}
+});
 
-fn k_proc(c: &mut Ctx, _s: Value, _args: &[Value], blk: Blk) -> RV {
+cfa!(k_proc, |c, _args, blk| {
     if blk.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
     block_to_proc(c, blk)
-}
+});
 
 /// The method of the nearest Ruby frame below the running builtin (`send :__method__` skips send).
 fn ruby_caller_me(c: &Ctx) -> *const MethodEntry {
@@ -766,43 +765,42 @@ fn ruby_caller_me(c: &Ctx) -> *const MethodEntry {
     std::ptr::null()
 }
 
-fn k_method_name(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(k_method_name, |c, _args, _b| {
     let me = ruby_caller_me(c);
     Ok(c.me_ref(me).map_or(NIL, |m| Value::sym(m.name)))
-}
+});
 
-fn k_callee_name(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(k_callee_name, |c, _args, _b| {
     let me = ruby_caller_me(c);
     if me.is_null() { return Ok(NIL); }
     Ok(Value::sym(crate::builtins::object::callee_name(c, me)))
-}
+});
 
-fn k_caller(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let Some((start, len)) = crate::builtins::exception::caller_range(c, args, |c| backtrace_lines_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
+cfa!(k_caller, |c, args, _b| {
+    let Some((start, len)) = crate::builtins::exception::caller_range_a(c, args, |c| backtrace_lines_n(c, 1, None).map_or(0, |v| v.len()))? else { return Ok(NIL) };
     let Some(lines) = backtrace_lines_n(c, 1 + start, len) else { return Ok(NIL) };
     Ok(c.ary_of_strs(lines.into_iter().map(|l| l.into_bytes()).collect(), ENC_UTF8))
-}
+});
 
-pub fn k_exit(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let st = match args.first() { None => 0, Some(&v) if v == TRUE => 0, Some(&v) if v == FALSE => 1, Some(&v) => crate::builtins::numeric_methods::num_to_long(c, v)? };
+cfa!(k_exit, |c, a, _b| {
+    let st = match a.get(0) { None => 0, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_long(c, v.v(c))? };
     let e = make_exception(c, c.vm().c_system_exit.get(), "exit");
     ivar_set_raw(c, e, s::status, Value::fix(st));
     Err(raise_exc(c, e))
-}
+});
 
-fn k_exit_bang(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_exit_bang, |c, a, _b| {
     // exit!(status = false): the default is 1
-    let st = match args.first() { None => 1, Some(&v) if v == TRUE => 0, Some(&v) if v == FALSE => 1, Some(&v) => crate::builtins::numeric_methods::num_to_long(c, v)? };
+    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_long(c, v.v(c))? };
     out_flush();
     crate::builtins::sys::_exit(st as i32)
-}
+});
 
 // the message parked: $stderr.puts and the SystemExit's allocation move it
-pub fn k_abort(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let m0 = args.first().copied();
+cfa!(k_abort, |c, a, _b| {
     c.park(1, |c, q| {
-        if let Some(m) = m0 {
-            q.set(0, expect_str(c, m)?);
+        if let Some(m) = a.get(0) {
+            q.set(0, expect_str(c, m.v(c))?);
             // rb_f_abort: $stderr.puts(msg)
             let se = *c.vm().globals.borrow().get(&intern(b"$stderr")).unwrap_or(&c.vm().stderr.get());
             if se == c.vm().stderr.get() { let mut b = c.str_bytes(q.get(0)).to_vec(); b.push(b'\n'); err_write(&b); } else { funcall(c, se, intern(b"puts"), &[q.get(0)], std::ptr::null())?; }
@@ -812,9 +810,9 @@ pub fn k_abort(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         ivar_set_raw(c, e, s::status, Value::fix(1));
         Err(raise_exc(c, e))
     })
-}
+});
 
-fn k_at_exit(c: &mut Ctx, _s: Value, _args: &[Value], blk: Blk) -> RV {
+cfa!(k_at_exit, |c, _args, blk| {
     if blk.is_null() { return arg_err(c, "called without a block"); }
     // END { }: registered the first time only
     if let Some(is) = c.block_copy(blk).and_then(|b| match b.kind { BlockKind::Iseq(is) => c.iseq_ref(is), _ => None }) {
@@ -823,32 +821,32 @@ fn k_at_exit(c: &mut Ctx, _s: Value, _args: &[Value], blk: Blk) -> RV {
     let p = block_to_proc(c, blk)?;
     c.ary_push(c.vm().at_exit.get(), p);
     Ok(p)
-}
+});
 
 /// ARGF (a lazily loaded prelude library).
 pub fn argf(c: &mut Ctx) -> RV { const_lookup(c, c.vm().top_cref.get(), intern(b"ARGF")) }
 fn argf_plain(c: &Ctx) -> bool { c.ary_len(c.vm().argv.get()) == 0 && const_get_at(c, c.vm().c_object.get(), intern(b"ARGF")).is_none() }
-fn k_gets(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_gets, |c, args, _b| {
     out_flush();
     // no file arguments: plain stdin without loading ARGF
     let src = if argf_plain(c) { *c.vm().globals.borrow().get(&intern(b"$stdin")).unwrap_or(&c.vm().stdin.get()) } else { argf(c)? };
-    let v = funcall_kw(c, src, intern(b"gets"), args, std::ptr::null(), kw_given(c))?;
+    let v = funcall_kw(c, src, intern(b"gets"), &args.vals(c), std::ptr::null(), kw_given(c))?;
     crate::builtins::svar::set_last_line(c, v);
     Ok(v)
-}
-/// rb_f_readline: ARGF.readline (or $stdin's, without file arguments)
-fn k_readline(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+});
+// rb_f_readline: ARGF.readline (or $stdin's, without file arguments)
+cfa!(k_readline, |c, args, _b| {
     out_flush();
     let src = if argf_plain(c) { *c.vm().globals.borrow().get(&intern(b"$stdin")).unwrap_or(&c.vm().stdin.get()) } else { argf(c)? };
-    let v = funcall_kw(c, src, intern(b"readline"), args, std::ptr::null(), kw_given(c))?;
+    let v = funcall_kw(c, src, intern(b"readline"), &args.vals(c), std::ptr::null(), kw_given(c))?;
     crate::builtins::svar::set_last_line(c, v);
     Ok(v)
-}
-fn k_readlines(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+});
+cfa!(k_readlines, |c, args, _b| {
     out_flush();
     let src = if argf_plain(c) { *c.vm().globals.borrow().get(&intern(b"$stdin")).unwrap_or(&c.vm().stdin.get()) } else { argf(c)? };
-    funcall_kw(c, src, intern(b"readlines"), args, std::ptr::null(), kw_given(c))
-}
+    funcall_kw(c, src, intern(b"readlines"), &args.vals(c), std::ptr::null(), kw_given(c))
+});
 
 /// Print a warning line unless $VERBOSE is nil.
 pub fn warn_str(c: &mut Ctx, msg: &str) { if c.vm().verbose.get() != NIL { err_write(msg.as_bytes()); } }
@@ -859,7 +857,7 @@ use crate::builtins::rational::kw_exception;
 
 /// rb_convert_to_integer: to_int (its errors ignored), then to_str, then to_i.  v parked: #to_int runs Ruby code.
 #[inline(never)]
-fn integer_conv(c: &mut Ctx, v: Value, _s: Value, _b: Blk) -> RV {
+fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
     crate::args::rooted(c, v, |c, vs| {
         if respond_to(c, vs.get(), s::to_int, true) {
             match funcall(c, vs.get(), s::to_int, &[], std::ptr::null()) {
@@ -870,7 +868,7 @@ fn integer_conv(c: &mut Ctx, v: Value, _s: Value, _b: Blk) -> RV {
             }
         }
         let v = vs.get();
-        if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer(c, _s, &[sv], _b); }
+        if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer(c, NIL, &[sv], b); }
         let cn = class_path(c, real_class_of(c, v));
         if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
         let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
@@ -880,15 +878,15 @@ fn integer_conv(c: &mut Ctx, v: Value, _s: Value, _b: Blk) -> RV {
     })
 }
 
-fn k_integer(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let (n, exc) = kw_exception(c, args)?;
-    let args = &args[..n];
-    check_argc(c, args, 1, 2)?;
-    let v = args[0];
-    let base0 = if args.len() > 1 && args[1] != NIL { crate::builtins::numeric_methods::num_to_long(c, args[1])? } else { 0 };
+cfa!(k_integer, |c, a, blk| {
+    let (n, exc) = if a.kw(c).is_none() { (a.len(), true) } else { kw_exception(c, &a.vals(c))? };
+    let args = a.first_n(n);
+    args.check_argc(c, 1, 2)?;
+    let base0 = if args.len() > 1 && args.arg(1).v(c) != NIL { crate::builtins::numeric_methods::num_to_long(c, args.arg(1).v(c))? } else { 0 };
     let r: RV = (|| {
-        if is_string(v) {
-            let b = c.str_bytes(v).to_vec();
+        // the argument is read from its slot at each use (#to_int, the allocations)
+        if is_string(args.arg(0).v(c)) {
+            let b = c.str_bytes(args.arg(0).v(c)).to_vec();
             if b.contains(&0) { return arg_err(c, "string contains null byte"); }
             // rb_int_parse_cstr: base <= 0 detects a prefix ("0..." included); below -1 the default is -base
             let base = if base0 < -1 {
@@ -900,22 +898,22 @@ fn k_integer(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
             let base = base as u32;
             match str_to_inum(c, &b, base, true) {
                 Some(x) => Ok(x),
-                None => { let ins = inspect_str(c, v)?; arg_err(c, format!("invalid value for Integer(): {}", ins)) }
+                None => { let ins = inspect_str(c, args.arg(0).v(c))?; arg_err(c, format!("invalid value for Integer(): {}", ins)) }
             }
-        } else if args.len() > 1 && args[1] != NIL {
+        } else if args.len() > 1 && args.arg(1).v(c) != NIL {
             arg_err(c, "base specified for non string value")
-        } else if v.is_fixnum() || is_bignum(v) { Ok(v) }
-        else if is_float(v) {
-            let f = float_val(v);
+        } else if args.arg(0).v(c).is_fixnum() || is_bignum(args.arg(0).v(c)) { Ok(args.arg(0).v(c)) }
+        else if is_float(args.arg(0).v(c)) {
+            let f = float_val(args.arg(0).v(c));
             if f.is_nan() || f.is_infinite() { return err(c, c.vm().c_float_domain_error.get(), crate::numeric::float_to_s(f)); }
             Ok(crate::builtins::numeric_methods::f64_to_int(c, f))
-        } else if v == NIL { type_err(c, "can't convert nil into Integer") }
+        } else if args.arg(0).v(c) == NIL { type_err(c, "can't convert nil into Integer") }
         else {
-            integer_conv(c, v, _s, _b)
+            integer_conv(c, args.arg(0).v(c), blk)
         }
     })();
     match r { Err(e) if !exc && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
-}
+});
 
 /// Digits of `radix` with single underscores between them, from b[i]; (end, digits seen).
 fn scan_digits(b: &[u8], mut i: usize, hex: bool) -> (usize, usize) {
@@ -983,40 +981,40 @@ pub fn parse_float_strict(_c: &mut Ctx, b: &[u8]) -> Option<f64> {
     Some(if neg { -v } else { v })
 }
 
-fn k_float(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    let (n, exc) = kw_exception(c, args)?;
-    let args = &args[..n];
-    check_argc(c, args, 1, 1)?;
-    let v = args[0];
+cfa!(k_float, |c, a, _b| {
+    let (n, exc) = if a.kw(c).is_none() { (a.len(), true) } else { kw_exception(c, &a.vals(c))? };
+    let args = a.first_n(n);
+    args.check_argc(c, 1, 1)?;
     let r: RV = (|| {
-        if is_float(v) { return Ok(v); }
-        if v.is_fixnum() { return Ok(c.float_new(v.as_fix() as f64)); }
-        if is_bignum(v) { return Ok(c.float_new(c.big(v).to_f64())); }
-        if is_string(v) {
-            let b = c.str_bytes(v).to_vec();
+        // the argument is read from its slot at each use (respond_to? and #to_f run Ruby code)
+        if is_float(args.arg(0).v(c)) { return Ok(args.arg(0).v(c)); }
+        if args.arg(0).v(c).is_fixnum() { return Ok(c.float_new(args.arg(0).v(c).as_fix() as f64)); }
+        if is_bignum(args.arg(0).v(c)) { return Ok(c.float_new(c.big(args.arg(0).v(c)).to_f64())); }
+        if is_string(args.arg(0).v(c)) {
+            let b = c.str_bytes(args.arg(0).v(c)).to_vec();
             if b.contains(&0) { return arg_err(c, "string for Float contains null byte"); }
-            match parse_float_strict(c, &b) { Some(f) => return Ok(c.float_new(f)), None => { let ins = inspect_str(c, v)?; return arg_err(c, format!("invalid value for Float(): {}", ins)); } }
+            match parse_float_strict(c, &b) { Some(f) => return Ok(c.float_new(f)), None => { let ins = inspect_str(c, args.arg(0).v(c))?; return arg_err(c, format!("invalid value for Float(): {}", ins)); } }
         }
-        if v == NIL { return type_err(c, "can't convert nil into Float"); }
-        if respond_to(c, v, s::to_f, true) {
-            let cn = class_name_for_err(c, v);   // before the call: v is stale after it
-            let r = funcall(c, v, s::to_f, &[], std::ptr::null())?;
+        if args.arg(0).v(c) == NIL { return type_err(c, "can't convert nil into Float"); }
+        if respond_to(c, args.arg(0).v(c), s::to_f, true) {
+            let cn = class_name_for_err(c, args.arg(0).v(c));
+            let r = funcall(c, args.arg(0).v(c), s::to_f, &[], std::ptr::null())?;
             if is_float(r) { return Ok(r); }
             return type_err(c, format!("can't convert {} into Float ({}#to_f gives {})", cn, cn, class_name_for_err(c, r)));
         }
-        type_err(c, format!("can't convert {} into Float", class_name_for_err(c, v)))
+        type_err(c, format!("can't convert {} into Float", class_name_for_err(c, args.arg(0).v(c))))
     })();
     match r { Err(e) if !exc && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
-}
+});
 
-fn k_string(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 1)?;
-    let v = args[0];
-    if is_string(v) { return Ok(v); }
+cfa!(k_string, |c, args, _b| {
+    args.check_argc(c, 1, 1)?;
+    let v = args.arg(0);
+    if is_string(v.v(c)) { return Ok(v.v(c)); }
     // the argument in a slot: respond_to? / to_str / to_s run Ruby code
     c.park(1, |c, p| {
-        p.set(0, v);
-        if crate::rt::conv_target(v) && respond_to(c, p.get(0), s::to_str, true) { return funcall(c, p.get(0), s::to_str, &[], std::ptr::null()); }
+        p.set(0, v.v(c));
+        if crate::rt::conv_target(v.v(c)) && respond_to(c, p.get(0), s::to_str, true) { return funcall(c, p.get(0), s::to_str, &[], std::ptr::null()); }
         // convert_type_with_id: rb_check_funcall (a respond_to? / method_missing of its own count)
         if let Some(r) = crate::string::check_funcall(c, p.get(0), s::to_s)? {
             if !is_string(r) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_name_for_err(c, p.get(0)), class_name_for_err(c, p.get(0)), class_name_for_err(c, r))); }
@@ -1024,15 +1022,15 @@ fn k_string(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
         }
         type_err(c, format!("can't convert {} into String", class_name_for_err(c, p.get(0))))
     })
-}
+});
 
-pub fn k_array(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 1)?;
-    let v = args[0];
-    if is_array(v) { return Ok(v); }
-    if v == NIL && !crate::rt::redef(crate::rt::R_IMM_CONV) { return Ok(c.ary_new()); }
-    array_conv(c, v)
-}
+cfa!(k_array, |c, args, _b| {
+    args.check_argc(c, 1, 1)?;
+    let v = args.arg(0);
+    if is_array(v.v(c)) { return Ok(v.v(c)); }
+    if v.v(c) == NIL && !crate::rt::redef(crate::rt::R_IMM_CONV) { return Ok(c.ary_new()); }
+    array_conv(c, v.v(c))
+});
 /// v parked: #to_ary / #to_a run Ruby code.
 #[inline(never)]
 fn array_conv(c: &mut Ctx, v: Value) -> RV {
@@ -1046,21 +1044,22 @@ fn array_conv(c: &mut Ctx, v: Value) -> RV {
     })
 }
 
-fn k_hash_conv(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 1)?;
-    let v = args[0];
-    if is_hash(v) { return Ok(v); }
-    if v == NIL || (is_array(v) && c.ary_len(v) == 0) { return Ok(c.hash_new()); }
+cfa!(k_hash_conv, |c, args, _b| {
+    args.check_argc(c, 1, 1)?;
+    let v = args.arg(0);
+    if is_hash(v.v(c)) { return Ok(v.v(c)); }
+    if v.v(c) == NIL || (is_array(v.v(c)) && c.ary_len(v.v(c)) == 0) { return Ok(c.hash_new()); }
     // the argument in a slot: #to_hash runs Ruby code before the error message names its class
     c.park(1, |c, p| {
-        p.set(0, v);
-        if let Some(h) = check_hash(c, v)? { return Ok(h); }
+        p.set(0, v.v(c));
+        if let Some(h) = check_hash(c, v.v(c))? { return Ok(h); }
         type_err(c, format!("can't convert {} into Hash", class_name_for_err(c, p.get(0))))
     })
-}
+});
 
 // ---- object identity / hash ----------------------------------------------------------------
 
+// A Values helper: it does not collect, and its callers read the receiver just before the call.
 pub fn obj_hash(_c: &mut Ctx, slf: Value, _args: &[Value], _b: Blk) -> RV {
     if is_integer(slf) { return crate::builtins::numeric_methods::int_hash(_c, slf, _args, _b); }
     // from the object id: a moving collection keeps it (CRuby's rb_objid_hash)
@@ -1248,12 +1247,12 @@ fn run_traces(c: &mut Ctx, name: Sym, v: Value) -> Result<(), Esc> {
     });
     r
 }
-/// Kernel#trace_var(name, cmd = block): cmd (a Proc or a String to eval) runs at each assignment.
-fn k_trace_var(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let name = crate::builtins::object::to_sym_arg(c, a[0])?;
+// Kernel#trace_var(name, cmd = block): cmd (a Proc or a String to eval) runs at each assignment.
+cfa!(k_trace_var, |c, a, b| {
+    a.check_argc(c, 1, 2)?;
+    let name = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?;
     let name = resolve_gvar(c, name);
-    let cmd = if a.len() == 2 { a[1] } else if !b.is_null() { block_to_proc(c, b)? } else { return arg_err(c, "tried to create Proc object without a block"); };
+    let cmd = if a.len() == 2 { a.arg(1).v(c) } else if !b.is_null() { block_to_proc(c, b)? } else { return arg_err(c, "tried to create Proc object without a block"); };
     if cmd == NIL { return untrace(c, name, None); }
     // slots: the command, the command list (TRACES is a root; both are read again after each allocation)
     c.park(2, |c, p| {
@@ -1266,31 +1265,35 @@ fn k_trace_var(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
         TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(NIL)
     })
-}
-/// Kernel#untrace_var(name, cmd = nil): the commands removed (all of them without cmd).
-fn k_untrace_var(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let name = crate::builtins::object::to_sym_arg(c, a[0])?;
+});
+// Kernel#untrace_var(name, cmd = nil): the commands removed (all of them without cmd).
+cfa!(k_untrace_var, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let name = crate::builtins::object::to_sym_arg(c, a.arg(0).v(c))?;
     let name = resolve_gvar(c, name);
     if !gvar_defined(c, name) {
         let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined global variable {}", sym_str(name)), Value::sym(name), NIL)?;
         return Err(raise_exc(c, e));
     }
-    untrace(c, name, a.get(1).copied())
-}
-fn untrace(c: &mut Ctx, name: Sym, cmd: Option<Value>) -> RV {
+    untrace(c, name, a.get(1))
+});
+fn untrace(c: &mut Ctx, name: Sym, cmd: Option<crate::args::Arg<'_>>) -> RV {
     let Some(l) = traces_of(c, name)? else { return Ok(if cmd.is_some() { NIL } else { c.ary_new() }) };
     match cmd {
         Some(x) => {
-            let Some(i) = c.ary(l).iter().position(|&y| y == x) else { return Ok(NIL) };
+            let Some(i) = c.ary(l).iter().position(|&y| y == x.v(c)) else { return Ok(NIL) };
             c.ary_mut(l).remove(i);
-            Ok(c.ary_new_from(&[x]))
+            Ok(c.ary_new_from(&[x.v(c)]))
         }
-        None => {
-            let all: Vec<Value> = c.ary(l).iter().rev().copied().collect();
-            c.ary_mut(l).clear();
-            Ok(c.ary_from_vec(all))
-        }
+        None => c.park(2, |c, p| {
+            // the list and the result parked: the commands leave the list before they are in the result
+            p.set(0, l);
+            let n = c.ary_len(p.get(0));
+            p.set(1, c.ary_new_capa(n));
+            for i in (0..n).rev() { let x = c.ary_get(p.get(0), i); c.ary_push(p.get(1), x); }
+            c.ary_mut(p.get(0)).clear();
+            Ok(p.get(1))
+        }),
     }
 }
 
@@ -1602,9 +1605,9 @@ pub fn feature_state(c: &Ctx, path: Value) -> FeatureState {
     }
 }
 
-/// $LOAD_PATH.resolve_feature_path: [:rb, path], [:so, "name.so"] for a feature saruby provides, or nil.
-fn lp_resolve_feature_path(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let sv = expect_str(c, a[0])?;
+// $LOAD_PATH.resolve_feature_path: [:rb, path], [:so, "name.so"] for a feature saruby provides, or nil.
+cfa!(lp_resolve_feature_path, |c, a, _b| {
+    let sv = expect_str(c, a.arg(0).v(c))?;
     let name = String::from_utf8_lossy(c.str_bytes(sv)).into_owned();
     let lp = expanded_load_path(c, true)?;
     let (kind, path) = match locate_feature(&name, &lp, false) {
@@ -1630,7 +1633,7 @@ fn lp_resolve_feature_path(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     };
     let ps = c.str_new(path.as_bytes());
     Ok(c.ary_new_from(&[Value::sym(intern(kind.as_bytes())), ps]))
-}
+});
 pub fn init_load_path(c: &mut Ctx, lp: Value) { define_singleton_cfunc(c, lp, "resolve_feature_path", lp_resolve_feature_path, 1); }
 
 pub fn load_file(c: &mut Ctx, path: &str) -> RV {
@@ -1661,8 +1664,8 @@ fn run_source_as(c: &mut Ctx, src: &[u8], file: &'static str, line: i32, interna
     r
 }
 
-fn k_require(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV { check_argc(c, args, 1, 1)?; require_feature(c, args[0], false) }
-fn k_require_relative(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV { check_argc(c, args, 1, 1)?; require_feature(c, args[0], true) }
+cfa!(k_require, |c, args, _b| { args.check_argc(c, 1, 1)?; require_feature(c, args.arg(0).v(c), false) });
+cfa!(k_require_relative, |c, args, _b| { args.check_argc(c, 1, 1)?; require_feature(c, args.arg(0).v(c), true) });
 thread_local! { static TOP_WRAPPER: std::cell::Cell<Value> = const { std::cell::Cell::new(NIL) }; }
 /// GC roots of this file's thread_locals (catch tags, the loading table, the load wrapper).
 pub fn visit_roots<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(m: &mut V) {
@@ -1672,9 +1675,9 @@ pub fn visit_roots<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(m: &mu
 }
 /// th->top_wrapper: the module of the wrapped load running (NIL outside one; rooted by its cref).
 pub fn top_wrapper() -> Value { TOP_WRAPPER.with(|w| w.get()) }
-fn k_load(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 2)?;
-    let name = feature_name(c, args[0])?;
+cfa!(k_load, |c, args, _b| {
+    args.check_argc(c, 1, 2)?;
+    let name = feature_name(c, args.arg(0).v(c))?;
     // rb_find_file: the name as given (no ".rb" added), in $LOAD_PATH unless explicit, else from the cwd
     let ex = if name.starts_with('~') { let nv = c.str_new(name.as_bytes()); String::from_utf8_lossy(&crate::builtins::file::expand(c, &[nv], true)?).into_owned() } else { name.clone() };
     let explicit = ex.starts_with('/') || ex.starts_with("./") || ex.starts_with("../");
@@ -1700,7 +1703,8 @@ fn k_load(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
             return Err(raise_exc(c, e));
         }
     };
-    let wrap = args.get(1).copied().unwrap_or(FALSE);
+    // read after the allocations above; its first use is the park below
+    let wrap = args.get(1).map_or(FALSE, |x| x.v(c));
     if wrap.truthy() {
         // load(file, true): run under an anonymous module, self = a clone of main extended with it
         // the module and the clone are parked: each allocation below may move them
@@ -1729,22 +1733,25 @@ fn k_load(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     }
     load_file(c, &p)?;
     Ok(TRUE)
-}
+});
 
 /// $/ was assigned (String#chomp reads it only then).
 pub static RS_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// -n / -p: Kernel#chomp and #chop on $_ (module functions, as CRuby's rb_define_global_function).
+fn on_line(c: &mut Ctx, a: Args<'_>, m: &[u8]) -> RV {
+    let l = crate::builtins::svar::last_line(c);
+    let s = expect_str(c, l)?;
+    let r = funcall(c, s, intern(m), &a.vals(c), std::ptr::null())?;
+    crate::builtins::svar::set_last_line(c, r);
+    Ok(r)
+}
+cfa!(k_chomp, |c, a, _b| { on_line(c, a, b"chomp") });
+cfa!(k_chop, |c, a, _b| { a.check_argc(c, 0, 0)?; on_line(c, a, b"chop") });
 pub fn define_dash_n(c: &mut Ctx) {
-    fn on_line(c: &mut Ctx, a: &[Value], m: &[u8]) -> RV {
-        let l = crate::builtins::svar::last_line(c);
-        let s = expect_str(c, l)?;
-        let r = funcall(c, s, intern(m), a, std::ptr::null())?;
-        crate::builtins::svar::set_last_line(c, r);
-        Ok(r)
-    }
+    cfa_pairs!(k_chomp, k_chop);
     let k = c.vm().m_kernel.get();
-    define_module_function(c, k, "chomp", |c, _s, a, _b| on_line(c, a, b"chomp"), -1);
-    define_module_function(c, k, "chop", |c, _s, a, _b| { check_argc(c, a, 0, 0)?; on_line(c, a, b"chop") }, -1);
+    define_module_function(c, k, "chomp", k_chomp, -1);
+    define_module_function(c, k, "chop", k_chop, -1);
 }
 /// rb_class_real(rb_vm_cbase()): where Kernel#autoload / #autoload? work.
 fn autoload_cbase(c: &Ctx) -> Value {
@@ -1757,14 +1764,14 @@ fn autoload_cbase(c: &Ctx) -> Value {
     while c.class(k).is_singleton { k = c.class(k).superclass; }
     k
 }
-fn k_autoload(c: &mut Ctx, _slf: Value, args: &[Value], b: Blk) -> RV { let k = autoload_cbase(c); m_autoload(c, k, args, b) }
-/// rb_mod_autoload / rb_autoload_str.
-fn m_autoload(c: &mut Ctx, k: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 2, 2)?;
+cfa!(k_autoload, |c, args, b| { let k = autoload_cbase(c); m_autoload(c, k, &args.vals(c), b) });
+// rb_mod_autoload / rb_autoload_str.
+cfa!(m_autoload, |c, args, _b| {
+    args.check_argc(c, 2, 2)?;
     // 0 the module, 1 the path argument, 2 the path String: to_sym_arg, to_path and the String allocate / run Ruby code
     c.park(3, |c, p| {
-        p.set(0, k); p.set(1, args[1]);
-        let nm = crate::builtins::object::to_sym_arg(c, args[0])?;
+        p.set(0, args.recv().v(c)); p.set(1, args.arg(1).v(c));
+        let nm = crate::builtins::object::to_sym_arg(c, args.arg(0).v(c))?;
         if is_string(p.get(1)) { p.set(2, p.get(1)); } else { let f = feature_name(c, p.get(1))?; let s = c.str_new(f.as_bytes()); p.set(2, s); }
         if !sym_bytes(nm).first().is_some_and(|b| b.is_ascii_uppercase()) {
             let e = make_name_error(c, c.vm().c_name_error.get(), &format!("autoload must be constant name: {}", sym_str(nm)), Value::sym(nm), p.get(0))?;
@@ -1779,7 +1786,7 @@ fn m_autoload(c: &mut Ctx, k: Value, args: &[Value], _b: Blk) -> RV {
         call_const_added(c, p.get(0), nm)?;
         Ok(NIL)
     })
-}
+});
 /// Run an autoload's require: `main.require(path)` as CRuby (so an overridden require sees it);
 /// saruby's own lazy features load directly.
 pub fn autoload_require(c: &mut Ctx, path: Value) -> Result<(), Esc> {
@@ -1789,18 +1796,20 @@ pub fn autoload_require(c: &mut Ctx, path: Value) -> Result<(), Esc> {
     Ok(())
 }
 
-fn m_ruby2_keywords(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
-    let k = if is_class_or_module(slf) { slf } else { c.vm().c_object.get() };
-    for &a in args {
-        let nm = crate::builtins::object::to_sym_arg(c, a)?;
-        let me = search_method(c, k, nm);
+cfa!(m_ruby2_keywords, |c, args, _b| {
+    // the class is read from the receiver's slot at each use (to_sym_arg and the exception allocate)
+    let kf = |c: &Ctx| if is_class_or_module(args.recv().v(c)) { args.recv().v(c) } else { c.vm().c_object.get() };
+    for ai in 0..args.len() {
+        let nm = crate::builtins::object::to_sym_arg(c, args.arg(ai).v(c))?;
+        let me = search_method(c, kf(c), nm);
         if me.is_null() {
-            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined method '{}' for {} '{}'", sym_str(nm), if c.class(k).is_module { "module" } else { "class" }, class_path(c, k)), Value::sym(nm), k)?;
+            let (is_mod, kp) = (c.class(kf(c)).is_module, class_path(c, kf(c)));
+            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined method '{}' for {} '{}'", sym_str(nm), if is_mod { "module" } else { "class" }, kp), Value::sym(nm), kf(c))?;
             return Err(raise_exc(c, e));
         }
         let wloc = match c.caller_frame() { Some(pf) => format!("{}:{}: warning: Skipping set of ruby2_keywords flag for {} ", frame_file(pf), pf.line(), sym_str(nm)), None => String::new() };
         let Some(me) = c.me_ref(me) else { continue };
-        if me.owner != k {
+        if me.owner != kf(c) {
             warning_write(c, format!("{}(can only set in method defining module)\n", wloc).as_bytes())?;
             continue;
         }
@@ -1824,11 +1833,11 @@ fn m_ruby2_keywords(c: &mut Ctx, slf: Value, args: &[Value], _b: Blk) -> RV {
         if !ok { warning_write(c, format!("{}(method accepts keywords or post arguments or method does not accept argument splat)\n", wloc).as_bytes())?; }
     }
     Ok(NIL)
-}
-fn h_s_r2k_hash_p(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
-    if !is_hash(args[0]) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, args[0]))); }
-    Ok(Value::bool(obj_flags(args[0]) & FL_KWHASH != 0))
-}
+});
+cfa!(h_s_r2k_hash_p, |c, args, _b| {
+    if !is_hash(args.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, args.arg(0).v(c)))); }
+    Ok(Value::bool(obj_flags(args.arg(0).v(c)) & FL_KWHASH != 0))
+});
 // rb_hash_dup: class, ivars, default / default_proc, compare_by_identity kept; the source read from its slot and
 // the copy parked across the allocations
 cfa!(h_s_r2k_hash, |c, a, b_| {
@@ -1844,7 +1853,7 @@ cfa!(h_s_r2k_hash, |c, a, b_| {
         Ok(q.get(0))
     })
 });
-fn m_s_nesting(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(m_s_nesting, |c, _args, _b| {
     let out = c.ary_new();
     let mut cr = c.caller_frame().map_or(std::ptr::null(), |f| f.cref());
     while let Some(r) = c.cref_ref(cr) {
@@ -1854,22 +1863,23 @@ fn m_s_nesting(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
         cr = prev;
     }
     Ok(out)
-}
-fn k_autoload_p(c: &mut Ctx, _slf: Value, args: &[Value], b: Blk) -> RV { let k = autoload_cbase(c); m_autoload_p(c, k, args, b) }
-fn m_autoload_p(c: &mut Ctx, k: Value, args: &[Value], _b: Blk) -> RV {
-    check_argc(c, args, 1, 2)?;
-    let nm = crate::builtins::object::to_sym_arg(c, args[0])?;
-    let inherit = args.get(1).map(|v| v.truthy()).unwrap_or(true);
-    let list: Vec<Value> = if inherit { ancestors(c, k).to_vec() } else { vec![k] };
+});
+cfa!(k_autoload_p, |c, args, b| { let k = autoload_cbase(c); m_autoload_p(c, k, &args.vals(c), b) });
+cfa!(m_autoload_p, |c, args, _b| {
+    args.check_argc(c, 1, 2)?;
+    let nm = crate::builtins::object::to_sym_arg(c, args.arg(0).v(c))?;
+    let inherit = args.get(1).map(|v| v.v(c).truthy()).unwrap_or(true);
+    // read after #to_sym; the loop below only looks tables up (&Ctx), nothing collects
+    let list: Vec<Value> = { let k = args.recv().read(c); if inherit { ancestors(c, k.v()).to_vec() } else { vec![k.v()] } };
     for kk in list {
         if const_get_at(c, kk, nm).is_some() { return Ok(NIL); }
         if let Autoload::Ready(p) = autoload_state(c, kk, nm) { return Ok(if c.str_bytes(p).starts_with(b"saruby/") { NIL } else { p }); }
         if c.class(kk).autoload.contains_key(&nm) { return Ok(NIL); }
     }
     Ok(NIL)
-}
+});
 
-fn k_dir(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(k_dir, |c, _args, _b| {
     let f = c.caller_frame().map_or("-", frame_file).to_string();
     // code from eval: no real path; a given file name's dirname as is
     if c.caller_frame().is_some_and(|x| x.kind == FK_EVAL) {
@@ -1880,7 +1890,7 @@ fn k_dir(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
     let e = crate::compile::file_enc(&f);
     let abs = std::path::PathBuf::from(crate::builtins::exception::realpath(&f).unwrap_or(f));
     Ok(c.str_new_enc(abs.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(".".into()).as_bytes(), e))
-}
+});
 
 // ---- eval / binding --------------------------------------------------------------------
 
@@ -1902,12 +1912,12 @@ cfa!(k_eval, |c, a, _b| {
     crate::builtins::binding::eval_in_binding(c, b, &srcb, enc, file, line)
 });
 
-fn k_binding(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV { crate::builtins::binding::binding_of_caller(c) }
+cfa!(k_binding, |c, _args, _b| { crate::builtins::binding::binding_of_caller(c) });
 
-fn k_local_variables(c: &mut Ctx, _s: Value, _args: &[Value], _b: Blk) -> RV {
+cfa!(k_local_variables, |c, _args, _b| {
     let b = crate::builtins::binding::binding_of_caller(c)?;
     crate::builtins::binding::local_variables(c, b)
-}
+});
 
 pub fn init(c: &mut Ctx) {
     let vmr = c.vm();
@@ -1916,7 +1926,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_print, k_p, k_puts, k_eval, h_s_r2k_hash, k_throw);
+    cfa_pairs!(k_putc, k_warn, k_exit, k_exit_bang, k_abort, k_integer, k_float, k_untrace_var, k_load, m_ruby2_keywords, m_autoload_p, k_print, k_p, k_puts, k_eval, h_s_r2k_hash, k_throw, k_printf, k_sprintf, k_raise, k_block_given, k_lambda, k_proc, k_method_name, k_callee_name, k_caller, k_at_exit, k_gets, k_readline, k_readlines, k_string, k_array, k_hash_conv, k_trace_var, lp_resolve_feature_path, k_require, k_require_relative, k_autoload, m_autoload, h_s_r2k_hash_p, m_s_nesting, k_autoload_p, k_dir, k_binding, k_local_variables);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);
