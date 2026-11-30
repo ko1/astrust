@@ -513,14 +513,15 @@ fn f_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 // ---- Enumerator#next / #peek ----------------------------------------------------------------
 
 /// next_ii: hand the packed values to #next, then give yield the value #feed left.
-fn enum_feed(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, e, args| {
-    let v = c.ary_new_from(args);
+fn enum_feed(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV {
+    let v = if a.len() == 1 { let x = a.arg(0).v(c); c.ary_new_from(&[x]) } else { a.with_vals(c, |c, _, args| c.ary_new_from(args)) };
     fiber_yield(c, v)?;
+    let e = a.recv_slot().get();   // the data slot: kept current by the collector
     let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
     let en = c.data_mut::<REnum>(e).expect("an Enumerator");
     let f = std::mem::replace(&mut en.feed, UNDEF);
     Ok(if f == UNDEF { NIL } else { f })
-}) }
+}
 /// next_i: the iteration's result goes into the StopIteration kept for #next.
 fn enum_body(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, e, _args| {
     let blk = Block::cfunc(c, enum_feed, e);

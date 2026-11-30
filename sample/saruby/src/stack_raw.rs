@@ -122,7 +122,18 @@ pub fn enter_base(c: &mut Ctx, fp: Fp, n: u32) -> Result<(), Esc> { enter(c, fp,
 
 #[inline(always)]
 pub fn put(st: Stk, at: usize, vals: &[Value]) {
-    for (i, v) in vals.iter().enumerate() { st[at + i].set(*v); }
+    let d = &st[at..at + vals.len()];
+    match *vals {
+        [] => {}
+        [a] => d[0].set(a),
+        [a, b] => { d[0].set(a); d[1].set(b); }
+        [a, b, c] => { d[0].set(a); d[1].set(b); d[2].set(c); }
+        _ => put_many(d, vals),
+    }
+}
+#[inline(never)]
+fn put_many(d: &[Slot], vals: &[Value]) {
+    for (s, v) in d.iter().zip(vals) { s.set(*v); }
 }
 
 #[inline(always)]

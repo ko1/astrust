@@ -177,7 +177,10 @@ fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 =
 /// A run_each block's body with its data `d` and the packed element in slots: the body collects.
 #[inline(always)]
 fn with_dv(c: &mut Ctx, a: crate::args::Args, f: impl FnOnce(&mut Ctx, &Slot, &Slot) -> RV) -> RV {
-    c.park(1, |c, q| { let v = pack(c, &a.vals(c)); q.set(0, v); f(c, a.recv_slot(), q.slot(0)) })
+    c.park(1, |c, q| {
+        let v = match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => { let vs = a.vals(c); c.ary_new_from(&vs) } };
+        q.set(0, v); f(c, a.recv_slot(), q.slot(0))
+    })
 }
 /// Run recv.each with a Rust block over the data in `ds`; Ok(true) if it was stopped early by `enum_stop`.
 /// `f` gets `blk` as its last argument: the Cfunc block's outer block, promoted with it if #each keeps it.
@@ -296,9 +299,11 @@ fn en_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     with_slot(c, d, |c, ds| { run_each(c, slf, map_blk, ds, &[], blk)?; Ok(ds.get()) })
 }
 /// Enumerable#map's #each block; Proc#arity of it is the outer block's (rb_lambda_call).
-pub fn map_blk(c: &mut Ctx, a: crate::args::Args, _: Blk, o: Blk) -> RV { a.with_vals(c, |c, d, args| {
-    with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; c.ary_push(d.get(), r); Ok(NIL) })
-}) }
+pub fn map_blk(c: &mut Ctx, a: crate::args::Args, _: Blk, o: Blk) -> RV {
+    let r = a.with_vals(c, |c, _d, args| yield_block(c, o, args))?;
+    c.ary_push(a.recv_slot().get(), r);
+    Ok(NIL)
+}
 #[inline(never)]
 fn en_flat_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf.v(c), "flat_map", a); }

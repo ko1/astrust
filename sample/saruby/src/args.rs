@@ -80,8 +80,15 @@ impl<'s> Args<'s> {
     /// A Cfunc block's by-value shim: its data (the receiver slot) and arguments as `Value`s, for a body not yet
     /// converted to slots.  Not to be kept across a GC point (docs/gc_moving.md 2.4).
     #[inline] pub fn with_vals<R>(self, c: &mut Ctx, f: impl FnOnce(&mut Ctx, Value, &[Value]) -> R) -> R {
-        let v = self.vals(c);
-        f(c, self.recv.get(), &v)
+        // 0-3 arguments on the machine stack, no ArgVals / Vec / memcpy
+        let d = self.recv.get();
+        match self.rest {
+            [] => f(c, d, &[]),
+            [a] => f(c, d, &[a.get()]),
+            [a, b] => f(c, d, &[a.get(), b.get()]),
+            [a, b, e] => f(c, d, &[a.get(), b.get(), e.get()]),
+            _ => { let v = self.vals(c); f(c, d, &v) }
+        }
     }
     /// The positional arguments and the keyword Hash's slot, when this call was given keywords (vm::kw_split on
     /// slots): the Hash stays rooted in its slot.
