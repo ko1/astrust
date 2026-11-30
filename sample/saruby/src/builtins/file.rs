@@ -291,6 +291,7 @@ cfa!(f_s_umask, |c, a, _b| {
     Ok(Value::fix(old as i64))
 });
 cfa!(f_s_mkfifo, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     let p = path_arg(c, a.arg(0).v(c))?;
     let m = match a.get(1) { Some(m) => mode_arg(c, m.v(c))?, None => 0o666 };
     if sys::mkfifo(&p.cstr(), m) < 0 { return Err(last_err_at(c, "rb_file_s_mkfifo - ", &p)); }
@@ -905,7 +906,10 @@ fn glob_helper(g: &mut Glob, path: &[u8], dirsep: bool, mut pt: PType, list: &[G
     }
     if brace {
         let mut alts = vec![];
-        brace_expand(&join_pattern(&list[0]), flags & FNM_NOESCAPE != 0, &mut alts);
+        let joined = join_pattern(&list[0]);
+        brace_expand(&joined, flags & FNM_NOESCAPE != 0, &mut alts);
+        // an unbalanced brace expands to itself: matching it again would recurse forever
+        if alts.len() == 1 && alts[0] == joined { return; }
         for a in alts {
             let l = std::rc::Rc::new(glob_make_pattern(&a, flags));
             glob_helper(g, path, dirsep, pt, &[(l, 0)], flags);

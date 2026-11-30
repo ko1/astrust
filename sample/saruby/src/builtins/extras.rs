@@ -115,7 +115,7 @@ fn k_global_variables(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
     Ok(out)
 }
 fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 3)?;
+    check_argc(c, a, 1, 3)?;
     let cmd = if is_string(a[0]) { *c.str_bytes(a[0]).first().unwrap_or(&b'?') } else { num_to_long(c, a[0])? as u8 };
     let name = match cmd {
         b'e' => "exist?", b'f' => "file?", b'd' => "directory?", b'r' => "readable?", b'R' => "readable_real?", b'w' => "writable?", b'W' => "writable_real?",
@@ -123,6 +123,7 @@ fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         b'b' => "blockdev?", b'c' => "chardev?", b'u' => "setuid?", b'g' => "setgid?", b'k' => "sticky?", b'o' => "owned?", b'O' => "owned?", b'G' => "grpowned?",
         b'M' => "mtime", b'A' => "atime", b'C' => "ctime", b'-' => "identical?",
         b'=' | b'<' | b'>' => {
+            if a.len() != 3 { return argc_err(c, a.len(), 3, 3); }
             return c.park(1, |c, p| {
                 p.set(0, funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[1..2], std::ptr::null())?);
                 let t2 = funcall(c, c.vm().c_file.get(), intern(b"mtime"), &a[2..3], std::ptr::null())?;
@@ -131,6 +132,7 @@ fn k_test(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
         _ => return arg_err(c, format!("unknown command '{}'", cmd as char)),
     };
+    if a.len() != if cmd == b'-' { 3 } else { 2 } { return argc_err(c, a.len(), if cmd == b'-' { 3 } else { 2 }, if cmd == b'-' { 3 } else { 2 }); }
     funcall(c, c.vm().c_file.get(), intern(name.as_bytes()), &a[1..], std::ptr::null())
 }
 fn io_wait(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
