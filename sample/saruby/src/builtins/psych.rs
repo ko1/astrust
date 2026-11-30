@@ -5,6 +5,8 @@
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use crate::array::*;
 use crate::builtins::encoding::{default_internal, ENC_UTF16BE, ENC_UTF16LE};
 use crate::builtins::kernel::*;
@@ -116,25 +118,25 @@ fn syntax_error(c: &mut Ctx, e: &yp::YError, path: Value) -> Esc {
 
 struct Ids { loc: Sym, ss: Sym, es: Sym, sd: Sym, ed: Sym, al: Sym, sc: Sym, sq: Sym, eq: Sym, sm: Sym, em: Sym }
 
-fn p_native_parse(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (handler, yaml, path) = (a[0], a[1], a[2]);
-    let (io, bytes, enc) = if respond_to(c, yaml, intern(b"read"), false) {
-        let ee = funcall(c, yaml, intern(b"external_encoding"), &[], std::ptr::null())?;
+cfa!(p_native_parse, |c, a, _b| {
+    let (slf, handler, yaml, path) = (a.recv(), a.arg(0), a.arg(1), a.arg(2));
+    let (has_io, bytes, enc) = if respond_to(c, yaml.v(c), intern(b"read"), false) {
+        let ee = funcall(c, yaml.v(c), intern(b"external_encoding"), &[], std::ptr::null())?;
         let ei = if ee == NIL { ENC_BINARY } else { crate::builtins::encoding::to_enc(c, ee)? };
         let pe = if ei == ENC_ASCII || ei == ENC_UTF8 { yp::UTF8_ENCODING } else if ei == ENC_UTF16LE { yp::UTF16LE_ENCODING } else if ei == ENC_UTF16BE { yp::UTF16BE_ENCODING } else { yp::ANY_ENCODING };
-        (yaml, Vec::new(), pe)
+        (true, Vec::new(), pe)
     } else {
-        let s = expect_str(c, yaml)?;
+        let s = expect_str(c, yaml.v(c))?;
         let e = c.str_enc(s);
-        if e == ENC_UTF8 { (NIL, c.str_bytes(s).to_vec(), yp::UTF8_ENCODING) }
-        else if e == ENC_UTF16LE { (NIL, c.str_bytes(s).to_vec(), yp::UTF16LE_ENCODING) }
-        else if e == ENC_UTF16BE { (NIL, c.str_bytes(s).to_vec(), yp::UTF16BE_ENCODING) }
-        else { (NIL, export_utf8(c, s), yp::UTF8_ENCODING) }
+        if e == ENC_UTF8 { (false, c.str_bytes(s).to_vec(), yp::UTF8_ENCODING) }
+        else if e == ENC_UTF16LE { (false, c.str_bytes(s).to_vec(), yp::UTF16LE_ENCODING) }
+        else if e == ENC_UTF16BE { (false, c.str_bytes(s).to_vec(), yp::UTF16BE_ENCODING) }
+        else { (false, export_utf8(c, s), yp::UTF8_ENCODING) }
     };
     let ids = Ids { loc: intern(b"event_location"), ss: intern(b"start_stream"), es: intern(b"end_stream"), sd: intern(b"start_document"), ed: intern(b"end_document"),
         al: intern(b"alias"), sc: intern(b"scalar"), sq: intern(b"start_sequence"), eq: intern(b"end_sequence"), sm: intern(b"start_mapping"), em: intern(b"end_mapping") };
     c.park(7, |c, q| {
-    q.set(0, slf); q.set(1, handler); q.set(2, io); q.set(3, path);
+    q.set(0, slf.v(c)); q.set(1, handler.v(c)); q.set(2, if has_io { yaml.v(c) } else { NIL }); q.set(3, path.v(c));
     let mut p = Parser::new(Src { c, io: q.slot(2), s: bytes, pos: 0, err: None }, enc);
     loop {
         let r = p.parse();
@@ -201,20 +203,21 @@ fn p_native_parse(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         if done { return Ok(q.get(0)); }
     }
     })
-}
+});
 
-/// Parser#parse(yaml, path = ...) of psych 4's psych.so (psych 5 defines it in parser.rb).
-fn p_parse(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let path = if a.len() == 2 { a[1] } else if respond_to(c, a[0], intern(b"path"), false) { funcall(c, a[0], intern(b"path"), &[], std::ptr::null())? } else { c.str_new(b"<unknown>") };
-    let h = ivar_get(c, slf, intern(b"@handler"));
-    p_native_parse(c, slf, &[h, a[0], path], b)
-}
-fn p_mark(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let m = c.data::<PParser>(slf).map(|d| d.mark).unwrap_or_default();
+// Parser#parse(yaml, path = ...) of psych 4's psych.so (psych 5 defines it in parser.rb).
+cfa!(p_parse, |c, a, b| {
+    a.check_argc(c, 1, 2)?;
+    let path = if a.len() == 2 { a.arg(1).v(c) } else if respond_to(c, a.arg(0).v(c), intern(b"path"), false) { funcall(c, a.arg(0).v(c), intern(b"path"), &[], std::ptr::null())? } else { c.str_new(b"<unknown>") };
+    let h = ivar_get(c, a.recv().v(c), intern(b"@handler"));
+    // by-value entry: h, the yaml argument and path are read just before the call and nothing collects in between
+    p_native_parse(c, a.recv().v(c), &[h, a.arg(0).v(c), path], b)
+});
+cfa!(p_mark, |c, a, _b| {
+    let m = c.data::<PParser>(a.recv().v(c)).map(|d| d.mark).unwrap_or_default();
     let k = match const_get_at(c, C_PARSER.get(c), intern(b"Mark")) { Some(k) => k, None => return err(c, c.vm().c_name_error.get(), "uninitialized constant Psych::Parser::Mark") };
     funcall(c, k, intern(b"new"), &[Value::fix(m.index as i64), Value::fix(m.line as i64), Value::fix(m.column as i64)], std::ptr::null())
-}
+});
 
 // ---- emitter ------------------------------------------------------------------------------------
 
@@ -249,105 +252,119 @@ fn num2int(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     if n > i32::MAX as i64 || n < i32::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too {} to convert to 'int'", n, if n < 0 { "small" } else { "big" })); }
     Ok(n)
 }
-fn e_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
+cfa!(e_initialize, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     if a.len() == 2 {
-        let o = a[1];
-        let lw = funcall(c, o, intern(b"line_width"), &[], std::ptr::null())?;
-        let ind = funcall(c, o, intern(b"indentation"), &[], std::ptr::null())?;
-        let can = funcall(c, o, intern(b"canonical"), &[], std::ptr::null())?;
-        let lw = num2int(c, lw)?;
-        let ind = num2int(c, ind)?;
-        let pe = em_mut(c, slf)?;
+        let o = a.arg(1);
+        // lw / ind are parked: the next calls run Ruby
+        let (lw, ind, can) = c.park(2, |c, p| {
+            let lw = funcall(c, o.v(c), intern(b"line_width"), &[], std::ptr::null())?;
+            p.set(0, lw);
+            let ind = funcall(c, o.v(c), intern(b"indentation"), &[], std::ptr::null())?;
+            p.set(1, ind);
+            let can = funcall(c, o.v(c), intern(b"canonical"), &[], std::ptr::null())? == TRUE;
+            let lw = num2int(c, p.get(0))?;
+            let ind = num2int(c, p.get(1))?;
+            Ok((lw, ind, can))
+        })?;
+        let pe = em_mut(c, a.recv().v(c))?;
         pe.em.set_width(lw);
         pe.em.set_indent(ind);
-        pe.em.canonical = can == TRUE;
+        pe.em.canonical = can;
     }
-    em_mut(c, slf)?.io = a[0];
-    Ok(slf)
-}
-fn e_start_stream(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if !a[0].is_fixnum() { return check_type(c, a[0], "Integer"); }
-    let e = num2int(c, a[0])?;
-    emit(c, slf, EventData::StreamStart { encoding: e as i32 })
-}
-fn e_end_stream(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { emit(c, slf, EventData::StreamEnd) }
-fn e_start_document(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (version, tags, imp) = (a[0], a[1], a[2]);
-    if !crate::array::is_array(version) { return check_type(c, version, "Array"); }
-    let vl = c.ary(version).len();
+    em_mut(c, a.recv().v(c))?.io = a.arg(0).v(c);
+    Ok(a.recv().v(c))
+});
+cfa!(e_start_stream, |c, a, _b| {
+    if !a.arg(0).v(c).is_fixnum() { return check_type(c, a.arg(0).v(c), "Integer"); }
+    let e = num2int(c, a.arg(0).v(c))?;
+    emit(c, a.recv().v(c), EventData::StreamStart { encoding: e as i32 })
+});
+cfa!(e_end_stream, |c, a, _b| { emit(c, a.recv().v(c), EventData::StreamEnd) });
+cfa!(e_start_document, |c, a, _b| {
+    let (version, tags, imp) = (a.arg(0), a.arg(1), a.arg(2));
+    if !crate::array::is_array(version.v(c)) { return check_type(c, version.v(c), "Array"); }
+    let vl = c.ary(version.v(c)).len();
     let ver = if vl > 0 {
-        let (ma, mi) = (c.ary(version).first().copied().unwrap_or(NIL), c.ary(version).get(1).copied().unwrap_or(NIL));
+        let ma = c.ary(version.v(c)).first().copied().unwrap_or(NIL);
         let ma = num2int(c, ma)?;
+        let mi = c.ary(version.v(c)).get(1).copied().unwrap_or(NIL);
         let mi = num2int(c, mi)?;
         Some((ma as i32, mi as i32))
     } else { None };
     let mut tl = Vec::new();
-    if tags.truthy() {
-        if !crate::array::is_array(tags) { return check_type(c, tags, "Array"); }
-        let n = c.ary(tags).len();
+    if tags.v(c).truthy() {
+        if !crate::array::is_array(tags.v(c)) { return check_type(c, tags.v(c), "Array"); }
+        let n = c.ary(tags.v(c)).len();
         for i in 0..n {
-            let Some(t) = c.ary(tags).get(i).copied() else { break };
+            let Some(t) = c.ary(tags.v(c)).get(i).copied() else { break };
             if !crate::array::is_array(t) { return check_type(c, t, "Array"); }
             if c.ary(t).len() < 2 { return err(c, c.vm().c_runtime_error.get(), "tag tuple must be of length 2"); }
             let (h, p) = (c.ary(t)[0], c.ary(t)[1]);
-            let h = expect_str(c, h)?;
-            let p = expect_str(c, p)?;
-            let h = cstr_arg(c, h)?;
-            let p = cstr_arg(c, p)?;
+            // h and p are parked: each conversion can run Ruby (to_str)
+            let (h, p) = c.park(2, |c, pk| {
+                pk.set(0, h); pk.set(1, p);
+                let hs = expect_str(c, pk.get(0))?;
+                pk.set(0, hs);
+                let ps = expect_str(c, pk.get(1))?;
+                pk.set(1, ps);
+                let h = cstr_arg(c, pk.get(0))?;
+                let p = cstr_arg(c, pk.get(1))?;
+                Ok((h, p))
+            })?;
             tl.push((h, p));
         }
     }
-    emit(c, slf, EventData::DocumentStart { version: ver, tags: tl, implicit: ctrue(imp) })
-}
-fn e_end_document(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { emit(c, slf, EventData::DocumentEnd { implicit: ctrue(a[0]) }) }
-fn e_scalar(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_string(a[0]) { return check_type(c, a[0], "String"); }
-    let value = export_utf8(c, a[0]);
-    let anchor = opt_str(c, a[1])?;
-    let tag = opt_str(c, a[2])?;
-    let style = num2int(c, a[5])?;
-    emit(c, slf, EventData::Scalar { anchor, tag, value, plain_implicit: ctrue(a[3]), quoted_implicit: ctrue(a[4]), style: style as i32 })
-}
-fn e_start_sequence(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let anchor = opt_str(c, a[0])?;
-    let tag = opt_str(c, a[1])?;
-    let style = num2int(c, a[3])?;
-    emit(c, slf, EventData::SequenceStart { anchor, tag, implicit: ctrue(a[2]), style: style as i32 })
-}
-fn e_end_sequence(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { emit(c, slf, EventData::SequenceEnd) }
-fn e_start_mapping(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let anchor = opt_str(c, a[0])?;
-    let tag = opt_str(c, a[1])?;
-    let style = num2int(c, a[3])?;
-    emit(c, slf, EventData::MappingStart { anchor, tag, implicit: ctrue(a[2]), style: style as i32 })
-}
-fn e_end_mapping(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { emit(c, slf, EventData::MappingEnd) }
-fn e_alias(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let anchor = opt_str(c, a[0])?.unwrap_or_default();
-    emit(c, slf, EventData::Alias { anchor })
-}
-fn e_canonical(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(em_mut(c, slf)?.em.canonical)) }
-fn e_set_canonical(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { em_mut(c, slf)?.em.canonical = a[0] == TRUE; Ok(a[0]) }
-fn e_indentation(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(em_mut(c, slf)?.em.best_indent as i64)) }
-fn e_set_indentation(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = num2int(c, a[0])?; em_mut(c, slf)?.em.set_indent(n); Ok(a[0]) }
-fn e_line_width(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(em_mut(c, slf)?.em.best_width as i64)) }
-fn e_set_line_width(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n = num2int(c, a[0])?; em_mut(c, slf)?.em.set_width(n); Ok(a[0]) }
+    emit(c, a.recv().v(c), EventData::DocumentStart { version: ver, tags: tl, implicit: ctrue(imp.v(c)) })
+});
+cfa!(e_end_document, |c, a, _b| { emit(c, a.recv().v(c), EventData::DocumentEnd { implicit: ctrue(a.arg(0).v(c)) }) });
+cfa!(e_scalar, |c, a, _b| {
+    if !is_string(a.arg(0).v(c)) { return check_type(c, a.arg(0).v(c), "String"); }
+    let value = export_utf8(c, a.arg(0).v(c));
+    let anchor = opt_str(c, a.arg(1).v(c))?;
+    let tag = opt_str(c, a.arg(2).v(c))?;
+    let style = num2int(c, a.arg(5).v(c))?;
+    emit(c, a.recv().v(c), EventData::Scalar { anchor, tag, value, plain_implicit: ctrue(a.arg(3).v(c)), quoted_implicit: ctrue(a.arg(4).v(c)), style: style as i32 })
+});
+cfa!(e_start_sequence, |c, a, _b| {
+    let anchor = opt_str(c, a.arg(0).v(c))?;
+    let tag = opt_str(c, a.arg(1).v(c))?;
+    let style = num2int(c, a.arg(3).v(c))?;
+    emit(c, a.recv().v(c), EventData::SequenceStart { anchor, tag, implicit: ctrue(a.arg(2).v(c)), style: style as i32 })
+});
+cfa!(e_end_sequence, |c, a, _b| { emit(c, a.recv().v(c), EventData::SequenceEnd) });
+cfa!(e_start_mapping, |c, a, _b| {
+    let anchor = opt_str(c, a.arg(0).v(c))?;
+    let tag = opt_str(c, a.arg(1).v(c))?;
+    let style = num2int(c, a.arg(3).v(c))?;
+    emit(c, a.recv().v(c), EventData::MappingStart { anchor, tag, implicit: ctrue(a.arg(2).v(c)), style: style as i32 })
+});
+cfa!(e_end_mapping, |c, a, _b| { emit(c, a.recv().v(c), EventData::MappingEnd) });
+cfa!(e_alias, |c, a, _b| {
+    let anchor = opt_str(c, a.arg(0).v(c))?.unwrap_or_default();
+    emit(c, a.recv().v(c), EventData::Alias { anchor })
+});
+cfa!(e_canonical, |c, a, _b| { Ok(Value::bool(em_mut(c, a.recv().v(c))?.em.canonical)) });
+cfa!(e_set_canonical, |c, a, _b| { em_mut(c, a.recv().v(c))?.em.canonical = a.arg(0).v(c) == TRUE; Ok(a.arg(0).v(c)) });
+cfa!(e_indentation, |c, a, _b| { Ok(Value::fix(em_mut(c, a.recv().v(c))?.em.best_indent as i64)) });
+cfa!(e_set_indentation, |c, a, _b| { let n = num2int(c, a.arg(0).v(c))?; em_mut(c, a.recv().v(c))?.em.set_indent(n); Ok(a.arg(0).v(c)) });
+cfa!(e_line_width, |c, a, _b| { Ok(Value::fix(em_mut(c, a.recv().v(c))?.em.best_width as i64)) });
+cfa!(e_set_line_width, |c, a, _b| { let n = num2int(c, a.arg(0).v(c))?; em_mut(c, a.recv().v(c))?.em.set_width(n); Ok(a.arg(0).v(c)) });
 
 // ---- to_ruby / class_loader ---------------------------------------------------------------------
 
-fn tr_build_exception(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(tr_build_exception, |c, a, _b| {
     // the message in a slot: allocate runs Ruby code
     c.park(1, |c, p| {
-        p.set(0, a[1]);
-        let e = funcall(c, a[0], intern(b"allocate"), &[], std::ptr::null())?;
+        p.set(0, a.arg(1).v(c));
+        let e = funcall(c, a.arg(0).v(c), intern(b"allocate"), &[], std::ptr::null())?;
         ivar_set_raw(c, e, intern(b"mesg"), p.get(0));
         Ok(e)
     })
-}
-/// rb_path_to_class.
-fn cl_path2class(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    let path = expect_str(c, a[0])?;
+});
+// rb_path_to_class.
+cfa!(cl_path2class, |c, a, _b| {
+    let path = expect_str(c, a.arg(0).v(c))?;
     let enc = c.str_enc(path);
     if !crate::builtins::encoding::ascii_compat(enc) { return arg_err(c, "invalid class path encoding (non ASCII)"); }
     let b = c.str_bytes(path).to_vec();
@@ -386,7 +403,7 @@ fn cl_path2class(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
         first = false;
     }
     Ok(k)
-}
+});
 
 /// rb_define_module_under / rb_define_class_under: an existing constant is reopened.
 fn module_under(c: &mut Ctx, outer: Value, name: &str) -> Value {
@@ -396,7 +413,7 @@ fn class_under(c: &mut Ctx, outer: Value, name: &str, sup: Value) -> Value {
     match const_get_at(c, outer, intern(name.as_bytes())) { Some(k) if is_class_or_module(k) => k, _ => define_class_under(c, outer, name, sup) }
 }
 
-fn libyaml_version(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.ary_new_from(&[Value::fix(0), Value::fix(2), Value::fix(5)])) }
+cfa!(libyaml_version, |c, _a, _b| { Ok(c.ary_new_from(&[Value::fix(0), Value::fix(2), Value::fix(5)])) });
 
 /// Run by the first `require "psych.so"`.
 pub fn init(c: &mut Ctx) -> RV {
@@ -404,6 +421,7 @@ pub fn init(c: &mut Ctx) -> RV {
     let o = c.vm().c_object.get();
     let m = module_under(c, o, "Psych");
     M_PSYCH.set(c, m);
+    cfa_pairs!(libyaml_version, p_native_parse, p_parse, p_mark, e_initialize, e_start_stream, e_end_stream, e_start_document, e_end_document, e_scalar, e_start_sequence, e_end_sequence, e_start_mapping, e_end_mapping, e_alias, e_canonical, e_set_canonical, e_indentation, e_set_indentation, e_line_width, e_set_line_width, tr_build_exception, cl_path2class);
     define_singleton_cfunc(c, m, "libyaml_version", libyaml_version, 0);
 
     let p = class_under(c, m, "Parser", o);
