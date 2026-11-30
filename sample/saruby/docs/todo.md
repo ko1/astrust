@@ -292,6 +292,9 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
     - [ ] [P1][S] heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`（2 回破られた: Hash#each、Array#inject。2026-11-28）
 - [ ] [P2][M] 動的検査の追加（review2 §3）: 割り当ての N 回目だけで GC する mode・乱数の schedule・full / minor の交互、失敗の記録と再生と自動の最小化（moving_worklist.rb は schedule を残さない）、GC 後に全部の根と edge が今の空間を指すかの検査（遅い mode）
 - [ ] [P1][L] 2026-11-30 13:20 lead: master b00704a で、走査をビルドから外した構成（`make GC=copy FEATURES="gc_check precise no_stack_scan"`、終わりの形）の見出しの数字 = 2336 / 2530（crash 128、timeout 66、手元 8 並列・60 s、load 14）。0bead4e（PRECISE_ALL の構成）は 2307 / 2515（crash 146）。落ちる組の一覧は trials/2026-11-28-saruby-phase1c-cfunc-abi/README.md「Crash worklist 2026-11-30b」
+- [ ] [P1][L] 2026-11-30 18:03 JST lead: lead/merge-hc 2247708（→ master d1085af）で終わりの形の見出しの数字 = **2457 / 2565（crash 32、timeout 76）**、手元 8 並列・60 s。落ちる 32 本は trials/2026-11-28-saruby-phase1c-cfunc-abi/out/hl-2247708/。worklist d の agent が作業中。timeout 76 本は stress で遅いだけか未確認（cov_fn175 は 9 分走って abort なし）
+- [ ] [P2][S] CodeQL の関門（codeql/gate.sh）が、reuse_test / aot_fork_test の残す sample/saruby/preload_store で抽出の下限に落ちる（2026-11-30 agent が 2 回踏んだ）。gate.sh の最初で消すか、テストが後始末する
+- [ ] [P2][S] Integer#fdiv 系: 2026-11-30 733d7db で infinite bignum ÷ 0 の panic を直した。ほかの big_fdiv_int の空の magnitude の入口が無いか確かめる
 - [ ] [P2][S] 既定ビルドの panic（2026-11-30 に rubyharness に入ったテストで見つかった。マージ前から）: fix11_misc_1130（src/args.rs:60:68）、fix12_misc_1130（src/bignum.rs:316:13）
 - [ ] [P2][M] hot path かもしれない変更の小さなベンチ（2026-11-30 sp4 の 21 ベンチでは遅くなったものなし、trials/2026-11-30-saruby-phase1c-perf/。ただし次は 21 ベンチで通らない）: Regexp 検索の park、Array#flat_map の slot、大文字小文字の変換系の cfa!、パターンマッチの deconstruct の #[cold]、Module#const_get の park 2
 - [ ] [P2][S] String#-@ の同一性: `s = "ab".dup.freeze; -s` のあとのリテラル `-"ab"` が s と同じ object でなくなった（pin を消したため、2026-11-30）。CRuby の振る舞いを確かめて合わせる
@@ -368,6 +371,8 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
   ブランチカバレッジ（CV-1、2026-11-27 merge）: 基準値は t/hand + t/cov で行 50384 / 54004、ブランチ 26843 / 33609（通っていない 6766）。`json.rs` は 0 行（使われていないのか届いていないのか未確認）。次は rubyspec と CRuby test/ を branch build で流して基準に合わせる（user の方針: 既存のテスト群 → 上流 → 自前）。その後に自前のテスト
 
 ## 性能（上 3 つの後。新規には起こさない）
+
+- [ ] [P3][M] 2026-11-30 sp4（trials/2026-11-30-saruby-hc-perf/ round 2、master d1085af vs 5b189f8）で残った遅れ: `(1..n).each_with_index`（mb_ewi_range）plain 1.038 / AOT 1.032（命令数 0.997 / 0.995、手元の cycles では同じだった）、Enumerator#next plain 1.022（命令 +4%、invoke_cblock の 77 命令）。同じ命令数で回ごとに入れ替わる遅れ（object plain 1.039、pm_aset 1.046、gcchurn 1.039 など）はコード配置と見ている（推定、alignment は未調査）
 
 - [ ] [P3][L][推定] rclass 除去（a1217f5）の代償を取り戻す: poly +0.85%（interp）/ +1.17%（AOT）、object +0.3%、optcarrot +0.36%/フレーム（命令数）。原因は call_slow のキャッシュ hit 経路で c を引き回すレジスタ移動 ~2.7 命令/呼び出し、ivar 読みの miss 呼び出しに c を渡す 1 命令、new_object のクラスの ivar 数読み 1 命令（user 2026-11-22「高速化は別途考えましょう」）
 - [ ] [P3][M][推定] codegen-units=1 への再ベースラインで悪くなった行（16 の分割の運だった可能性）: str plain +8.65 %、nesteddata plain +3.24 %、gen_gc plain +2.32 %、closures +2.13 / AOT +3.96 %。`#[inline]` の明示（kalloc / 文字列確保）で決定的に取り戻せるか（~/ruby/src/trials/2026-11-26-saruby-codegen-units）
