@@ -271,12 +271,13 @@ fn check_str(c: &mut Ctx, v: Value) -> RV {
     if is_string(v) || (v.is_heap() && respond_to(c, v, intern(b"to_str"), true)) { expect_str(c, v) } else { Ok(NIL) }
 }
 
-fn s_hexencode(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { hexencode(c, a[0]) }
-fn i_update(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "update") }
-fn i_finish(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "finish") }
-fn i_reset(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "reset") }
-fn i_block_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { unimpl(c, s, "block_length") }
+cfa!(s_hexencode, |c, a, _b| { hexencode(c, a.arg(0).v(c)) });
+cfa!(i_update, |c, a, _b| { unimpl(c, a.recv().v(c), "update") });
+cfa!(i_finish, |c, a, _b| { unimpl(c, a.recv().v(c), "finish") });
+cfa!(i_reset, |c, a, _b| { unimpl(c, a.recv().v(c), "reset") });
+cfa!(i_block_length, |c, a, _b| { unimpl(c, a.recv().v(c), "block_length") });
 cfa!(i_new, |c, a, _b| { let n = obj_clone(c, a.recv().v(c))?; c.park(1, |c, p| { p.set(0, n); call0(c, n, b"reset")?; Ok(p.get(0)) }) });
+// by-value helper: its inputs are read just before the call and it stages them in park slots before any GC point
 fn digest_of(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
     check_argc(c, a, 0, 1)?;
     // slots: the digest object, the data, the result (every call runs Ruby code)
@@ -296,26 +297,26 @@ fn digest_of(c: &mut Ctx, s: Value, a: &[Value]) -> RV {
         }
     })
 }
-fn i_digest(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { digest_of(c, s, a) }
-fn i_digest_bang(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    c.park(2, |c, p| { p.set(0, s); let v = call0(c, s, b"finish")?; p.set(1, v); call0(c, p.get(0), b"reset")?; Ok(p.get(1)) })
-}
-fn i_hexdigest(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let v = digest_of(c, s, a)?; hexencode(c, v) }
-fn i_hexdigest_bang(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { let v = i_digest_bang(c, s, a, b)?; hexencode(c, v) }
-fn i_to_s(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { call0(c, s, b"hexdigest") }
-fn i_inspect(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
+cfa!(i_digest, |c, a, _b| { digest_of(c, a.recv().v(c), &a.vals(c)) });
+cfa!(i_digest_bang, |c, a, _b| {
+    c.park(2, |c, p| { p.set(0, a.recv().v(c)); let v = call0(c, a.recv().v(c), b"finish")?; p.set(1, v); call0(c, p.get(0), b"reset")?; Ok(p.get(1)) })
+});
+cfa!(i_hexdigest, |c, a, _b| { let v = digest_of(c, a.recv().v(c), &a.vals(c))?; hexencode(c, v) });
+cfa!(i_hexdigest_bang, |c, a, b| { let v = i_digest_bang(c, a.recv().v(c), &a.vals(c), b)?; hexencode(c, v) });
+cfa!(i_to_s, |c, a, _b| { call0(c, a.recv().v(c), b"hexdigest") });
+cfa!(i_inspect, |c, a, b| {
     // the class name is read before the digest is made (the receiver goes stale then)
-    let name = class_path(c, real_class_of(c, s));
-    let h = i_hexdigest(c, s, &[], b)?;
+    let name = class_path(c, real_class_of(c, a.recv().v(c)));
+    let h = i_hexdigest(c, a.recv().v(c), &[], b)?;
     let mut out = format!("#<{}: ", name).into_bytes();
     out.extend_from_slice(c.str_bytes(h));
     out.push(b'>');
     Ok(c.str_new(&out))
-}
-fn i_equal(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
+});
+cfa!(i_equal, |c, a, b| {
     // 0 / 1 the two digests (the first kept while the second is made), 2 self, 3 the other: every step runs Ruby code
     c.park(4, |c, p| {
-        p.set(2, s); p.set(3, a[0]);
+        p.set(2, a.recv().v(c)); p.set(3, a.arg(0).v(c));
         let dm = digest_mod(c);
         let inst = const_get_at(c, dm, intern(b"Instance")).unwrap_or(NIL);
         if is_kind_of(c, p.get(3), inst) {
@@ -329,30 +330,30 @@ fn i_equal(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
         p.set(0, expect_str(c, p.get(0))?); p.set(1, expect_str(c, p.get(1))?);
         Ok(Value::bool(c.str_bytes(p.get(0)) == c.str_bytes(p.get(1))))
     })
-}
-fn i_digest_length(c: &mut Ctx, s: Value, _a: &[Value], b: Blk) -> RV {
-    let d = i_digest(c, s, &[], b)?;
+});
+cfa!(i_digest_length, |c, a, b| {
+    let d = i_digest(c, a.recv().v(c), &[], b)?;
     let d = expect_str(c, d)?;
     Ok(Value::fix(c.str_bytes(d).len() as i64))
-}
-fn i_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { call0(c, s, b"digest_length") }
+});
+cfa!(i_length, |c, a, _b| { call0(c, a.recv().v(c), b"digest_length") });
 
-fn c_s_digest(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(c_s_digest, |c, a, _b| {
     if a.is_empty() { return arg_err(c, "no data given"); }
     // slots: the data String, the new digest, then the initialize arguments (copies)
     c.park(2 + a.len(), |c, p| {
-        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
+        for i in 0..a.len() { p.set(2 + i, a.arg(i).v(c)); }
         let str = expect_str(c, p.get(2))?;
         p.set(0, str);
-        let o = call0(c, k, b"allocate")?;
+        let o = call0(c, a.recv().v(c), b"allocate")?;
         p.set(1, o);
         let rest: Vec<Value> = (3..2 + a.len()).map(|i| p.get(i)).collect();
         funcall(c, p.get(1), intern(b"initialize"), &rest, nb())?;
         call1(c, p.get(1), b"digest", p.get(0))
     })
-}
-fn c_s_hexdigest(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV { let v = funcall(c, k, intern(b"digest"), a, nb())?; hexencode(c, v) }
-fn c_init(_c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(s) }
+});
+cfa!(c_s_hexdigest, |c, a, _b| { let v = funcall(c, a.recv().v(c), intern(b"digest"), &a.vals(c), nb())?; hexencode(c, v) });
+cfa!(c_init, |c, a, _b| { Ok(a.recv().v(c)) });
 
 fn superclass(c: &Ctx, k: Value) -> Value {
     let mut s = c.class(k).superclass;
@@ -403,11 +404,11 @@ cfa!(b_copy, |c, a, _b| {
     ctx(c, a.recv().v(c))?.st = st;
     Ok(a.recv().v(c))
 });
-fn b_reset(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = algo_of_class(c, real_class_of(c, s))?;
-    ctx(c, s)?.st = Hasher::new(a);
-    Ok(s)
-}
+cfa!(b_reset, |c, a, _b| {
+    let al = algo_of_class(c, real_class_of(c, a.recv().v(c)))?;
+    ctx(c, a.recv().v(c))?.st = Hasher::new(al);
+    Ok(a.recv().v(c))
+});
 cfa!(b_update, |c, a, _b| {
     algo_of_class(c, real_class_of(c, a.recv().v(c)))?;
     let str = expect_str(c, a.arg(0).v(c))?;
@@ -415,20 +416,20 @@ cfa!(b_update, |c, a, _b| {
     ctx(c, a.recv().v(c))?.st.update(&bytes);
     Ok(a.recv().v(c))
 });
-fn b_finish(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let a = algo_of_class(c, real_class_of(c, s))?;
-    let d = ctx(c, s)?;
-    let st = std::mem::replace(&mut d.st, Hasher::new(a));
+cfa!(b_finish, |c, a, _b| {
+    let al = algo_of_class(c, real_class_of(c, a.recv().v(c)))?;
+    let d = ctx(c, a.recv().v(c))?;
+    let st = std::mem::replace(&mut d.st, Hasher::new(al));
     let out = st.finish();
     Ok(c.str_new_enc(&out, ENC_BINARY))
-}
-fn b_digest_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let a = algo_of_class(c, real_class_of(c, s))?; Ok(Value::fix(a.digest_len() as i64)) }
-fn b_block_length(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let a = algo_of_class(c, real_class_of(c, s))?; Ok(Value::fix(a.block_len() as i64)) }
+});
+cfa!(b_digest_length, |c, a, _b| { let a = algo_of_class(c, real_class_of(c, a.recv().v(c)))?; Ok(Value::fix(a.digest_len() as i64)) });
+cfa!(b_block_length, |c, a, _b| { let a = algo_of_class(c, real_class_of(c, a.recv().v(c)))?; Ok(Value::fix(a.block_len() as i64)) });
 
 /// Init_digest
 pub fn init(c: &mut Ctx) {
     let ob = c.vm().c_object.get();
-    cfa_pairs!(i_new, b_copy, b_update);
+    cfa_pairs!(c_init, c_s_digest, i_new, b_copy, b_update, s_hexencode, i_update, i_finish, i_reset, i_block_length, i_digest, i_digest_bang, i_hexdigest, i_hexdigest_bang, i_to_s, i_inspect, i_equal, i_digest_length, i_length, c_s_hexdigest, b_reset, b_finish, b_digest_length, b_block_length, bb_s, bb_class, bb_inst);
     let m = match const_get_at(c, ob, intern(b"Digest")) { Some(v) if is_class_or_module(v) && c.class(v).is_module => v, _ => define_module(c, "Digest") };
     define_module_function(c, m, "hexencode", s_hexencode, 1);
     let i = define_module_under(c, m, "Instance");
@@ -490,9 +491,9 @@ fn bubblebabble(c: &mut Ctx, v: Value) -> RV {
     p.push(b'x');
     Ok(c.str_new_enc(&p, ENC_BINARY))
 }
-fn bb_s(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { bubblebabble(c, a[0]) }
-fn bb_class(c: &mut Ctx, k: Value, a: &[Value], _b: Blk) -> RV { let v = funcall(c, k, intern(b"digest"), a, nb())?; bubblebabble(c, v) }
-fn bb_inst(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let v = call0(c, s, b"digest")?; bubblebabble(c, v) }
+cfa!(bb_s, |c, a, _b| { bubblebabble(c, a.arg(0).v(c)) });
+cfa!(bb_class, |c, a, _b| { let v = funcall(c, a.recv().v(c), intern(b"digest"), &a.vals(c), nb())?; bubblebabble(c, v) });
+cfa!(bb_inst, |c, a, _b| { let v = call0(c, a.recv().v(c), b"digest")?; bubblebabble(c, v) });
 /// Init_bubblebabble
 pub fn init_bubblebabble(c: &mut Ctx) {
     let m = digest_mod(c);
