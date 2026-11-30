@@ -303,6 +303,12 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [x] [P2][S] curry の ArgumentError が「given 68729946546020」のように番地を引数の数として出す（cov_curry254_1130、cov_comp198_1130、cov_prelude13_1128。値は毎回変わる。2026-12-01 abi-kernel agent・lead）
   - 2026-12-01 30ed158 で修正（arity を to_int で変換、nil は省略扱い）、master afb62ee。3 本とも CRuby との差が減った（lead の vs_cruby）
 - [ ] [P2][M] JSON の Gen / Parser が GC をまたいで Value を Rust の変数に持つ（opts・State・coder の proc・on_load・obj_class / ary_class・decimal の class）。入口の 37 関数は 2026-12-01 bf729b6 で slots にしたが、gen_from / Parser の中身は by-value のまま。moving では古い番地を読む。Gen / Parser の Value を park か Rooted に置く（lead、JSON の merge の監査で）
+- [ ] [P1][M] 終わりの形のビルド（copy、走査なし）+ stress で、master でも 3 回とも失敗するもの（2026-12-01 lead、mfib の関門で 9dc1b21 と 7fb5b69 を単体 3 回ずつ・120 s。両方とも同じ結果）。既定ビルドではどれも通る
+  - exit 1（stress のときだけ例外か結果違い。stale な値の読みの疑い）: ary_index_enum_offset_1124、autoload_main_require_1123e、copy_hooks_encoding_convert_1022、cov_fn229_1130、cov_fn273_1130、cov_fn73_1129、cov_frz51_1129、cov_stdlib312_1201、data_lazy_version_1124v、date_types_fraction_marshal_1123、enum_size_args_1125e、autoload_cpath_features_order（mobj の関門）
+  - abort（signal 6）: cov_dupcl310_1201、cov_fn275_1130、cov_fn291_1201、cov_fn293_1201、cov_gvsep333_1201、cov_spv308_1201、cov_opas307_1201（stress-crash agent が 2026-12-01 08:00 JST から作業中）
+  - 4G で殺される（143）: cov_ary104_1130、cov_ary91_1129、cov_comb304_1201、cov_ensz298_1201、cov_fn255_1130、cov_fn259_1130、cov_range106_1130
+  - 120 s で終わらない（124）: cov_branch16 / 27 / 42、cov_coerce300、cov_fn111 / 113 / 121 / 131 / 151 / 84 / 86 / 96、cov_mod194、cov_stcmp256、cov_step260、cov_succ192、cov_weak330（再帰の深さと stress の 2 乗の項目、既定ビルドでも終わらない 18 本の項目と重なるものがある）
+- [ ] [P3][S] 毎回の関門で出力が変わる 10 本（cov_fn103 / 151 / 157 / 177 / 181 / 197 / 201 / 217 / 223 / 241_1130）: 時刻か乱数を出していると見ているが未確認（2026-12-01 lead、mobj・mfib・mjs の関門で同じ顔ぶれ）。決まった出力にするか関門の比較から外す
 - [ ] [P3][S] cov_fn84_1129 は単体で 36〜45 s（既定ビルド、load 4）。関門の 8 並列・60 s で時間切れになることがある（2026-12-01 mjs の関門で新しいビルドだけ 124、単体で再実行すると出力は同じ）。テストを軽くするか関門の上限を見直す
 - [ ] [P2][M] slots の入口（cfa!）の手間: exc_initialize / exc_s_exception を slots にすると raise 1 回あたり約 280 命令（+8.9%）、k_loop / k_catch は AOT で +1.3%。そのため 2026-12-01 の変換で by-value のまま残した（abi-kernel agent）。by-value の ABI を消し切る前に入口を安くする
 - [ ] [P2][S] 再帰の深さの上限: 機械スタック 1 GB（lib.rs STACK_BYTES）で SystemStackError まで約 61.9 万フレーム（CRuby は約 1 万）。GC のたびに全フレームを見るので stress で深さの 2 乗に効き、cov_fn121 / cov_fn84 / sstack_rearm_1121 / cov_fn151 が 600 s を超える（2026-12-01 stress6 agent）。CRuby 並みの上限にするかは user に確認中
