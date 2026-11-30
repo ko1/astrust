@@ -637,6 +637,11 @@ fn inf_inflate(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
     }
     check_argc(c, pos, 1, 1)?;
     let src = pos[0];
+    // the output buffer parked: str_modify / with_z are GC points before it is stored in RZ.reuse
+    c.park(1, |c, bp| { bp.set(0, buffer); inf_inflate_in(c, s, src, bp.slot(0), blk) })
+}
+fn inf_inflate_in(c: &mut Ctx, s: Value, src: Value, bslot: &crate::slots::Slot, blk: Blk) -> RV {
+    let buffer = bslot.get();
     // ZSTREAM_REUSE_BUFFER: the output goes to `buffer`
     let (old_reuse, inited) = match c.data::<RZ>(s) { Some(r) => (r.reuse, r.z.is_some()), None => (NIL, false) };
     if !inited { return in_progress(c); }
@@ -644,11 +649,11 @@ fn inf_inflate(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
         let reusing = with_z(c, s, true, |_c, z| Ok(Value::bool(z.flags & FLAG_REUSE_BUFFER != 0)))?.truthy() && old_reuse == buffer;
         if !reusing {
             c.str_modify(buffer)?;
-            let len = c.str_len(buffer);
+            let len = c.str_len(bslot.get());
             let capa = if len >= STEP_MAX { len } else { STEP_MAX };
-            c.rstring_mut(buffer).b.truncate(0);
+            c.rstring_mut(bslot.get()).b.truncate(0);
             with_z(c, s, true, |_c, z| { z.flags |= FLAG_REUSE_BUFFER; z.buf = Some(Vec::new()); z.capa = capa; Ok(NIL) })?;
-            if let Some(r) = c.data_mut::<RZ>(s) { r.reuse = buffer; }
+            if let Some(r) = c.data_mut::<RZ>(s) { r.reuse = bslot.get(); }
         }
     } else {
         let was = with_z(c, s, true, |_c, z| {
@@ -665,7 +670,7 @@ fn inf_inflate(c: &mut Ctx, s: Value, a: &[Value], blk: Blk) -> RV {
             let sv = expect_str(c, src)?;
             let b = c.str_bytes(sv).to_vec();
             z.append_buffer(&b);
-            if z.flags & FLAG_REUSE_BUFFER != 0 { c.str_modify(buffer)?.b.truncate(0); return Ok(buffer); }
+            if z.flags & FLAG_REUSE_BUFFER != 0 { c.str_modify(bslot.get())?.b.truncate(0); return Ok(bslot.get()); }
             return Ok(c.str_new_enc(b"", ENC_BINARY));
         }
         do_inflate(c, z, src, cx)?;
@@ -1161,13 +1166,14 @@ fn init_path(c: &mut Ctx, ov: Value, io: Value) -> Result<(), Esc> {
     }
 }
 /// rb_io_extract_encoding_option + rb_gzfile_ecopts.
-fn ecopts(c: &mut Ctx, ov: Value, g: &mut GzCore, opts: Value) -> Result<(), Esc> {
+/// `ov` and `opts` are slots: each use re-reads them (hash_get_opt / to_enc are GC points).
+fn ecopts(c: &mut Ctx, ov: &crate::slots::Slot, g: &mut GzCore, opts: &crate::slots::Slot) -> Result<(), Esc> {
     use crate::builtins::encoding as en;
-    if opts == NIL { return Ok(()); }
+    if opts.get() == NIL { return Ok(()); }
     let mut ext: Option<u8> = None;
     let mut int: Option<u8> = None;
     let mut given = false;
-    if let Some(e) = crate::hash::hash_get_opt(c, opts, sym_value("encoding"))? {
+    if let Some(e) = crate::hash::hash_get_opt(c, opts.get(), sym_value("encoding"))? {
         if e != NIL {
             given = true;
             if is_string(e) {
@@ -1180,8 +1186,8 @@ fn ecopts(c: &mut Ctx, ov: Value, g: &mut GzCore, opts: Value) -> Result<(), Esc
             } else { ext = Some(en::to_enc(c, e)?); }
         }
     }
-    if let Some(e) = crate::hash::hash_get_opt(c, opts, sym_value("external_encoding"))? { if e != NIL { given = true; ext = Some(en::to_enc(c, e)?); } }
-    if let Some(e) = crate::hash::hash_get_opt(c, opts, sym_value("internal_encoding"))? { if e != NIL { given = true; int = Some(en::to_enc(c, e)?); } }
+    if let Some(e) = crate::hash::hash_get_opt(c, opts.get(), sym_value("external_encoding"))? { if e != NIL { given = true; ext = Some(en::to_enc(c, e)?); } }
+    if let Some(e) = crate::hash::hash_get_opt(c, opts.get(), sym_value("internal_encoding"))? { if e != NIL { given = true; int = Some(en::to_enc(c, e)?); } }
     if !given { return Ok(()); }
     let ext = ext.unwrap_or(g.enc);
     let int = int.or_else(|| if ext != ENC_BINARY { en::default_internal() } else { None });
@@ -1189,7 +1195,7 @@ fn ecopts(c: &mut Ctx, ov: Value, g: &mut GzCore, opts: Value) -> Result<(), Esc
         Some(i) if i != ext => { g.enc = i; g.enc2 = Some(ext); }
         _ => { g.enc = ext; g.enc2 = None; }
     }
-    if g.enc2.is_some() { if let Some(r) = c.data_mut::<RGz>(ov) { r.ecopts = opts; } }
+    if g.enc2.is_some() { if let Some(r) = c.data_mut::<RGz>(ov.get()) { r.ecopts = opts.get(); } }
     Ok(())
 }
 
@@ -1209,7 +1215,7 @@ fn gzw_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
             g.z.eng = Eng::Def(d);
             g.z.flags |= FLAG_READY;
             if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.io = p.get(1); }
-            ecopts(c, p.get(0), g, p.get(2))?;
+            ecopts(c, p.slot(0), g, p.slot(2))?;
             Ok(NIL)
         })?;
         init_path(c, p.get(0), p.get(1))?;
@@ -1287,7 +1293,7 @@ fn gzr_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
             let (on, cm) = read_header(c, g, p.slot(1), Fixed::imm(NIL))?;
             p.set(3, on); p.set(4, cm);
             if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.orig_name = p.get(3); r.comment = p.get(4); }
-            ecopts(c, p.get(0), g, p.get(2))?;
+            ecopts(c, p.slot(0), g, p.slot(2))?;
             Ok(NIL)
         })?;
         init_path(c, p.get(0), p.get(1))?;
