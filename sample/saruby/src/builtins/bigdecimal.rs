@@ -1434,7 +1434,13 @@ fn coerce_relop(c: &mut Ctx, x: Value, y: Value, op: &str) -> RV {
 fn addsub(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize, op: i32) -> RV {
     let env = env_keep(c, [&mut s, &mut r])?;
     let mut a = slf(c, s)?;
-    let mut b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
+    // get_bd_must may allocate (Integer / Float / Rational operand): a.v (self) is read back from a slot
+    let mut b = c.park(1, |c, p| {
+        p.set(0, s);
+        let b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
+        a.v = p.get(0);
+        Ok(b)
+    })?;
     if a.r.is_nan() { return check_get_v(c, a, &env); }
     if b.r.is_nan() { return check_get_v(c, b, &env); }
     let mut cr;
@@ -1856,8 +1862,12 @@ fn m_divmod(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
             // rb_assoc_new's arguments: gcc evaluates the second (mod) first
             let mv = check_get(c, m, &env)?;
             check_exception(c, &d, false, &env)?;
-            let q = to_i_real(c, &d, &env)?;
-            Ok(c.ary_new_from(&[q, mv]))
+            // mv is parked while to_i_real allocates (a bignum)
+            c.park(1, |c, p| {
+                p.set(0, mv);
+                let q = to_i_real(c, &d, &env)?;
+                Ok(c.ary_new_from(&[q, p.get(0)]))
+            })
         }
         None => coerce_bin(c, s, a0, "divmod"),
     }
@@ -2066,9 +2076,14 @@ fn m_to_r(c: &mut Ctx, mut s: Value, _a: &[Value], _b: Blk) -> RV {
 }
 fn m_decimal_shift(c: &mut Ctx, mut s: Value, a: &[Value], _b: Blk) -> RV {
     let env = env_keep(c, [&mut s])?;
+    // s parked while the argument is converted (av.v is s, returned below)
+    let (mut shift, s) = c.park(1, |c, p| {
+        p.set(0, s);
+        let iv = to_integer(c, a[0])?;
+        let sh = num_to_long(c, iv)? as isize;
+        Ok((sh, p.get(0)))
+    })?;
     let av = slf(c, s)?;
-    let iv = to_integer(c, a[0])?;
-    let mut shift = num_to_long(c, iv)? as isize;
     let ar = &av.r;
     if ar.is_zero() || ar.is_nan() || ar.is_inf() || shift == 0 { return check_get_v(c, av, &env); }
     let mut exponent_shift = if shift > 0 { shift / BASE_FIG as isize } else { (shift + 1) / BASE_FIG as isize - 1 };
