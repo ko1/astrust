@@ -12,40 +12,9 @@
  */
 
 import gc_reach
+import gc_src
 
-/** `e` is a may-GC call returning Value, possibly behind `?` / parentheses. */
-predicate freshValue(Expr e) {
-  gcCall(e) and valueTyped(e)
-  or
-  freshValue(e.(TryExpr).getExpr()) and valueTyped(e)
-  or
-  freshValue(e.(ParenExpr).getExpr())
-  or
-  // `funcall(c, ..)?` where the call is RV: the `?` is the Value
-  gcCall(e.(TryExpr).getExpr()) and valueTyped(e)
-}
-
-predicate fresh(Ssa::Definition def) {
-  exists(Expr rhs | def.(Ssa::WriteDefinition).assigns(rhs) and freshValue(rhs)) and own(def.getControlFlowNode().getAstNode())
-}
-
-module S = Stale<fresh/1>;
-
-/** The innermost call under `e` (through `?` / parentheses). */
-Call srcCall(Expr e) {
-  result = e or result = srcCall(e.(TryExpr).getExpr()) or result = srcCall(e.(ParenExpr).getExpr())
-}
-
-/** The value is a class or module (non-moving space, docs/gc_moving.md 4). */
-predicate classSource(Ssa::Definition def) {
-  exists(Expr rhs | def.(Ssa::WriteDefinition).assigns(rhs) |
-    srcCall(rhs).getStaticTarget().getName().getText().regexpMatch(
-      "define_(class|module)\\w*|(new|alloc)_(class|module)\\w*|(class|module)_(new|under|at)\\w*|\\w*singleton_class\\w*|\\w*metaclass\\w*|(real_)?class_of|\\w*_class_under|\\w*_module_under|const_(get|lookup)\\w*|path2(class|module)|\\w*superclass\\w*|\\w*ancestors?\\w*")
-  )
-}
-
-/** Code that runs once at start up: classes are being defined, no collection is meaningful yet. */
-predicate bootFn(AstNode n) { fnName(n).regexpMatch("init|init_\\w+|\\w+_init|setup|boot\\w*|define_\\w+|install\\w*") }
+module S = Stale<freshDef/1>;
 
 from Ssa::Definition def, int first, int n, string tag
 where

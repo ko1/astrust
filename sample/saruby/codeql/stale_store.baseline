@@ -1,0 +1,32 @@
+# stale_store ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (a work item), FALSE = false positive.
+# Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
+src/builtins/array_methods.rs	slots	stale fresh Value 'y' stored by .ary_push()	TRUE	a_flat_map: y (yield1 result) is held across check_array (to_ary may run Ruby code) and then pushed with ary_push
+src/builtins/enumerator.rs	y_s_new	stale param Value 'slf' stored by the payload given to alloc()	FALSE	slf is the receiver class Enumerator::Yielder; klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/io_buffer.rs	new_instance	stale param Value 'klass' stored by the payload given to alloc()	FALSE	klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/json.rs	bad_utf8	stale param Value 'src' stored by ivar_set_raw()	TRUE	src (a String parameter) is stale after make_exception allocates; stored into @invalid_object
+src/builtins/json.rs	value	stale param Value 'v' stored by ivar_set_raw()	TRUE	v (a non-flonum Float, heap) is stale after make_exception; stored into @invalid_object
+src/builtins/json.rs	value	stale fresh Value 'st' stored by a field assignment	TRUE	st (new_object) is stale after hash_new, then kept in the generator struct (a Rust local) and used as an ivar holder
+src/builtins/json.rs	st_initialize	stale fresh Value 'h' stored by ivar_set_raw()	TRUE	h (hash_new) is held across merge_into (hashing a key may run Ruby code), then stored as @opts
+src/builtins/json.rs	object	stale fresh Value 'v' stored by hash_aset()	TRUE	v (parsed value) is held across hash_lookup (calls #hash / #eql?), then hash_aset
+src/builtins/json_generator.rs	gen_error	stale param Value 'invalid' stored by ivar_set_raw()	TRUE	invalid (a parameter) is stale after funcall(:new); stored as @invalid_object
+src/builtins/json_generator.rs	slots	stale fresh Value 'id' stored by hash_aset()	TRUE	id (funcall result) is stale after str_new_enc; hash_aset key
+src/builtins/json_generator.rs	slots	stale fresh Value 'ary' stored by hash_aset()	TRUE	ary (funcall result) is stale after str_new; hash_aset value
+src/builtins/json_parser.rs	json_path	stale param Value 'dup_key' stored by .ary_push()	TRUE	dup_key (a parameter Value, a key String) is held across the loop's allocations, then ary_push
+src/builtins/marshal.rs	r_ivar	stale fresh Value 'x' stored by ivar_set_raw()	TRUE	x (self.object result) is held across ivar_encoding (may allocate / call Ruby), then ivar_set_raw
+src/builtins/misc.rs	prof_raw_data	stale fresh Value 'fl' stored by hash_set()	TRUE	fl is stale after hash_new for h; hash_set value
+src/builtins/misc.rs	prof_raw_data	stale fresh Value 'h' stored by .ary_push()	TRUE	h is stale after the float_new / hash_set calls that fill it; ary_push value
+src/builtins/object.rs	alias_method	stale param Value 'klass' stored by a field assignment	FALSE	o.owner = klass: klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4); MethodEntry.owner is visited by visit_me, which asserts no class moved
+src/builtins/object.rs	alloc_instance	stale param Value 'klass' stored by obj_set_klass()	FALSE	obj_set_klass(.., klass): klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/object.rs	alloc_instance	stale param Value 'klass' stored by obj_set_klass()	FALSE	obj_set_klass(.., klass): klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/object.rs	alloc_instance	stale param Value 'klass' stored by obj_set_klass()	FALSE	obj_set_klass(.., klass): klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/objspace.rs	wrap_internal	stale param Value 'v' stored by ivar_set_raw()	TRUE	v (a parameter) is stale after new_object allocates; stored as __obj
+src/builtins/objspace.rs	reachable_objects_from_root	stale fresh Value 'r' stored by hash_set()	TRUE	r (ary_from_vec) is stale after hash_new / str_new; hash_set value
+src/builtins/ractor.rs	alloc_ractor	stale param Value 'klass' stored by the payload given to alloc_with()	FALSE	alloc_with(klass, ..): klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/builtins/ractor.rs	r_s_store_if_absent	stale fresh Value 'k' stored by hash_aset()	FALSE	k is the result of local_key / key_sym: a Symbol (immediate, never moves)
+src/builtins/strscan.rs	ss_initialize	stale fresh Value 'sv' stored by a deref assignment	TRUE	sv (expect_str result) is held across hash_get_opt (may run Ruby code), then stored in RScan.str
+src/builtins/thread.rs	slots	stale fresh Value 'k' stored by hash_set()	FALSE	k is the result of key_sym: a Symbol (immediate, never moves)
+src/builtins/zlib.rs	inf_inflate	stale fresh Value 'buffer' stored by a field assignment	TRUE	buffer (a parameter String) is held across str_modify / with_z, then stored in RZ.reuse
+src/builtins/zlib.rs	ecopts	stale param Value 'opts' stored by a field assignment	TRUE	opts (a parameter Hash) is held across hash_get_opt / to_enc, then stored in RGz.ecopts
+src/rt.rs	raise_local_jump	stale param Value 'v' stored by ivar_set_raw()	TRUE	v (a parameter) is stale after make_exception_rb; stored as __exit_value
+src/vm.rs	name_class_in	stale param Value 'outer' stored by a field assignment	FALSE	cd.lexical_parent = outer: klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
+src/vm.rs	ivar_set	stale param Value 'val' stored by ivar_set_raw()	TRUE	val (a parameter) is held across modify_check_slow, whose chilled-string path warns (allocates); not run to confirm

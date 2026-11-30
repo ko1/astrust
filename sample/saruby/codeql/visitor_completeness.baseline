@@ -1,0 +1,5 @@
+# visitor_completeness ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (a work item), FALSE = false positive.
+# Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
+src/builtins/binding.rs	RBinding	field 'cref' holds a Value but RData::visit never mentions it	FALSE	cref is a raw pointer to a Cref; every Cref is in vm.crefs, a root visited in vm.rs (the Values are behind it, not owned here)
+src/vm.rs	Block	field 'cref' holds a Value but a visit* / scan* / iter_mut function never mentions it	FALSE	cref is a raw pointer to a Cref; every Cref is in vm.crefs, a root (vm.rs visit of crefs)
+src/vm.rs	MethodEntry	field 'cref' holds a Value but a visit* / scan* / iter_mut function never mentions it	FALSE	cref is a raw pointer to a Cref; every Cref is in vm.crefs, a root (vm.rs visit of crefs)
