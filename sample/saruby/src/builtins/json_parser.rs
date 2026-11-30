@@ -324,7 +324,7 @@ impl<'a> M<'a> {
                 let n = if f.ph == Ph::ArrayComma { count - 1 } else { count };
                 c.ary_push(path, Value::fix(n));
             } else if inner && dup_key != UNDEF {
-                c.ary_push(path, dup_key);
+                c.ary_push(path, dk.get());
             } else if count & 1 == 1 {
                 let k = c.ary_get(self.stack(), child - 1);
                 c.ary_push(path, k);
