@@ -49,6 +49,7 @@ pub static DIE_NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::
 pub(super) fn die(name: &str, what: &str) -> ! {
     eprintln!("astrust gc={name}: {what}");
     if let Some(f) = DIE_NOTE.get() { eprintln!("astrust gc={name}: where: {}", f()); }
+    #[cfg(feature = "gc_check")] super::sched::bundle("gc-die");
     std::process::abort()
 }
 

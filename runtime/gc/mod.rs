@@ -20,6 +20,8 @@ pub mod mark_bitmap;
 pub mod arena;
 pub mod copy;
 pub mod copy_gen;
+#[cfg(feature = "gc_check")]
+pub mod sched;
 
 /// One word in every object, owned by the backend (mark / free bits today,
 /// forwarding state for a moving backend).  Only `new()` makes one, so an object
@@ -220,6 +222,7 @@ impl Control {
         b.collect(lang, pending);
         lang.collected();
         self.collections += 1;
+        #[cfg(feature = "gc_check")] sched::collected();
         self.allocated_at_gc = b.stats().allocated;
         let t = t0.elapsed();
         self.time += t;
@@ -232,6 +235,7 @@ impl Control {
         b.collect_minor(lang, pending);
         lang.collected();
         self.collections += 1;
+        #[cfg(feature = "gc_check")] sched::collected();
         self.minors += 1;
         self.allocated_at_gc = b.stats().allocated;
         let t = t0.elapsed();
@@ -242,6 +246,8 @@ impl Control {
     /// The collection an allocation asks for: the backend says whether it is a minor or a full one.
     #[inline(always)]
     pub fn collect_due<L: GcLang, B: GcBackend<L>>(&mut self, b: &mut B, lang: &mut L, pending: Option<&mut L::Obj>) {
+        #[cfg(feature = "gc_check")]
+        if sched::major() { return self.collect(b, lang, pending); }
         if B::GENERATIONAL && !b.major_due() { self.collect_minor(b, lang, pending) } else { self.collect(b, lang, pending) }
     }
 }
@@ -278,7 +284,10 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     pub fn alloc_fixed<F: FnOnce() -> L::Obj>(&mut self, lang: &mut L, make: F) -> NonNull<L::Obj> {
         if !B::MOVING { return self.alloc(lang, make); }
         let obj = make();
+        #[cfg(not(feature = "gc_check"))]
         let obj = if self.ctl.stress != 0 { self.stress_alloc(lang, obj) } else { obj };
+        #[cfg(feature = "gc_check")]
+        let obj = if self.ctl.stress != 0 || sched::active() { self.stress_alloc(lang, obj) } else { obj };
         let p = self.backend.alloc_fixed(lang, &mut self.ctl, move || obj);
         if self.ctl.hook { lang.allocated(p, &self.ctl); }
         p
@@ -288,12 +297,16 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     #[cold]
     #[inline(never)]
     fn alloc_slow(&mut self, lang: &mut L, obj: L::Obj) -> NonNull<L::Obj> {
+        #[cfg(not(feature = "gc_check"))]
         let obj = if self.ctl.stress != 0 { self.stress_alloc(lang, obj) } else { obj };
+        #[cfg(feature = "gc_check")]
+        let obj = if self.ctl.stress != 0 || sched::active() { self.stress_alloc(lang, obj) } else { obj };
         let p = self.backend.alloc(lang, &mut self.ctl, move || obj);
         if self.ctl.hook { lang.allocated(p, &self.ctl); }
         p
     }
 
+    #[cfg(not(feature = "gc_check"))]
     #[cold]
     #[inline(never)]
     fn stress_alloc(&mut self, lang: &mut L, mut obj: L::Obj) -> L::Obj {
@@ -303,6 +316,23 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
                 self.ctl.stress_count = 0;
                 self.ctl.collect_due(&mut self.backend, lang, Some(&mut obj));
             }
+        }
+        obj
+    }
+
+    // gc_check: every allocation takes an ordinal; SARUBY_GC_AT / SARUBY_GC_RANDOM pick the ones that collect (sched.rs)
+    #[cfg(feature = "gc_check")]
+    #[cold]
+    #[inline(never)]
+    fn stress_alloc(&mut self, lang: &mut L, mut obj: L::Obj) -> L::Obj {
+        let scheduled = sched::tick();
+        if !self.ctl.disabled {
+            let mut go = scheduled;
+            if self.ctl.stress != 0 {
+                self.ctl.stress_count += 1;
+                if self.ctl.stress_count >= self.ctl.stress { self.ctl.stress_count = 0; go = true; }
+            }
+            if go { self.ctl.collect_due(&mut self.backend, lang, Some(&mut obj)); }
         }
         obj
     }
@@ -323,9 +353,15 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     }
 
     /// Stress mode: collect at every `n`-th allocation (0 = off).  The test for the rooting discipline.
+    #[cfg(not(feature = "gc_check"))]
     pub fn set_stress(&mut self, n: usize) { self.ctl.stress = n; self.ctl.stress_count = 0; self.ctl.slow = n != 0 || self.ctl.hook; }
+    #[cfg(feature = "gc_check")]
+    pub fn set_stress(&mut self, n: usize) { self.ctl.stress = n; self.ctl.stress_count = 0; self.ctl.slow = n != 0 || self.ctl.hook || sched::active(); }
     /// Call `GcLang::allocated` for every allocation from now on (or stop).  Costs nothing when off.
+    #[cfg(not(feature = "gc_check"))]
     pub fn set_alloc_hook(&mut self, on: bool) { self.ctl.hook = on; self.ctl.slow = on || self.ctl.stress != 0; }
+    #[cfg(feature = "gc_check")]
+    pub fn set_alloc_hook(&mut self, on: bool) { self.ctl.hook = on; self.ctl.slow = on || self.ctl.stress != 0 || sched::active(); }
     pub fn stress(&self) -> usize { self.ctl.stress }
     /// GC.disable / GC.enable; returns the previous state.
     pub fn set_disabled(&mut self, d: bool) -> bool { std::mem::replace(&mut self.ctl.disabled, d) }
