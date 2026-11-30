@@ -118,12 +118,16 @@ pub fn to_f(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
 }
 
 fn coerce_fail<T>(c: &mut Ctx, a: Value, b: Value, cmp: bool) -> Result<T, Esc> {
-    // a's class first: inspect_str below may collect
-    let apath = class_path(c, real_class_of(c, a));
-    let bdesc = if b == NIL || b == TRUE || b == FALSE { class_name_for_err(c, b) } else if is_float(b) || b.is_fixnum() || b.is_sym() { inspect_str(c, b)? } else { class_path(c, real_class_of(c, b)) };
-    // rb_cmperr: special constants and Floats by inspect, others by class
-    if cmp { let bs = if !b.is_heap() || is_float(b) { inspect_str(c, b).unwrap_or(bdesc) } else { class_path(c, real_class_of(c, b)) }; return arg_err(c, format!("comparison of {} with {} failed: coercion was not possible", apath, bs)); }
-    type_err(c, format!("{} can't be coerced into {}", bdesc, apath))
+    // b parked (a Float is a heap object): every String below may collect
+    c.park(1, |c, p| {
+        p.set(0, b);
+        let apath = class_path(c, real_class_of(c, a));
+        let b = p.get(0);
+        let bdesc = if b == NIL || b == TRUE || b == FALSE { class_name_for_err(c, b) } else if is_float(b) || b.is_fixnum() || b.is_sym() { inspect_str(c, b)? } else { class_path(c, real_class_of(c, b)) };
+        // rb_cmperr: special constants and Floats by inspect, others by class
+        if cmp { let b = p.get(0); let bs = if !b.is_heap() || is_float(b) { inspect_str(c, b).unwrap_or(bdesc) } else { class_path(c, real_class_of(c, b)) }; return arg_err(c, format!("comparison of {} with {} failed: coercion was not possible", apath, bs)); }
+        type_err(c, format!("{} can't be coerced into {}", bdesc, apath))
+    })
 }
 
 /// a op b via b.coerce(a)
