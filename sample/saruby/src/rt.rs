@@ -462,6 +462,8 @@ pub fn srb_ivar_set_out(c: &mut Ctx, slf: Value, name: Sym, v: Value, ic: &IvarC
 pub fn srb_ivar_arith_out(c: &mut Ctx, slf: Value, name: Sym, sub: bool, v: Value, line: Pos, ic: &IvarCache, cc: &OpCc) -> RV {
     let cur = srb_ivar_get_out(slf, name, ic, c);
     let r = crate::opt::srb_arith_out(c, cur, v, if sub { s::minus } else { s::plus }, line, cc)?;
+    // self, which the operator (Ruby code) may have moved: read back from the frame
+    let slf = if crate::gc::PRECISE { c.self_val() } else { slf };
     srb_ivar_set_out(c, slf, name, r, ic)
 }
 
