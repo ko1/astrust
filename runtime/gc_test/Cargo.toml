@@ -6,5 +6,6 @@ edition = "2021"
 
 [features]
 no_stack_scan = []
+gc_check = []
 
 [workspace]

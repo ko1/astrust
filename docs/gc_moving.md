@@ -895,3 +895,27 @@ Flagged (not class / module / literal / Encoding in the strict sense): the `//o`
 pools (String#-@, Marshal interned keys).  They are immutable and shared, so nothing breaks, but the pool grows with the
 program's data; moving them would need nodes not to hold them by address.  No mutable object lives in fixed space.
 Pooled `-@` strings made from a frozen receiver are movable.
+
+## Schedule modes and the failure bundle (gc_check builds only, 2026-11-30)
+
+`SARUBY_GC_STRESS=n` collects at every n-th allocation.  To replay and bisect a failure, a gc_check build (`runtime/gc/sched.rs`) also numbers
+allocations from boot (ordinal 1, 2, ...; fixed-space allocations included, a disabled GC still takes an ordinal) and collects at chosen ones.
+The default build has none of this (disassembly of `libsaruby.so` identical).  A bad value exits 2 at boot.
+
+| env | meaning |
+|---|---|
+| `SARUBY_GC_AT=N` | exactly one forced collection, at allocation ordinal N |
+| `SARUBY_GC_AT=N1,N2,...` | a list; an item may be a range `A-B` (every ordinal in it) or `A-` (from A on) |
+| `SARUBY_GC_RANDOM=seed:p/k` | collect at ordinal n when `splitmix64(seed ^ n*golden) % k < p` (`seed:1/100` = about 1 %); the same seed and program give the same ordinals |
+| `SARUBY_GC_MAJOR=1` | every collection (stress, scheduled, threshold) is a major one: copy_gen's minor is replaced by a full collection |
+
+They combine with `SARUBY_GC_STRESS` and `SARUBY_GC_PRECISE_ALL`.  Natural (threshold) collections still happen as usual.
+
+On a panic, a gc_check "stale Value" abort or a collector `die`, one line goes to stderr:
+
+    GCSCHED-FAIL kind=<panic|stale|gc-die> ordinal=<alloc ordinal reached> gcs=<collections so far> stress=<env|-> at=<env|-> random=<env|-> major=<0|1> file=<first non-option argument>
+
+(only when one of the env vars above is set).  A SIGSEGV from a poisoned page prints no line.
+`sample/saruby/tools/gc_bisect.rb <saruby> <file.rb>` takes a file that crashes under `SARUBY_GC_STRESS=1` and finds the ordinal N for which
+`SARUBY_GC_AT=N` alone crashes (prefix schedules `1-H` doubled then bisected, then `AT=M`; when no single collection reproduces it reports the
+range of ordinals that does).  Results: `~/ruby/src/trials/2026-11-30-saruby-gc-schedule/`.
