@@ -17,6 +17,8 @@ use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 static M_JSON: Global = Global::new();
 static C_STATE: Global = Global::new();
@@ -214,58 +216,78 @@ impl Gen {
         Ok(())
     }
 }
+/// Argument `i`, or nil when absent.
+fn opt_arg(c: &Ctx, a: crate::args::Args<'_>, i: usize) -> Value { match a.get(i) { Some(x) => x.v(c), None => NIL } }
 fn generate_with(c: &mut Ctx, x: Value, opts: Value) -> RV {
-    let mut g = gen_from(c, opts)?;
-    g.value(c, x)?;
-    Ok(c.str_from_vec(std::mem::take(&mut g.out)))
+    // slot 0 the object, slot 1 the options (gen_from allocates)
+    c.park(2, |c, p| {
+        p.set(0, x); p.set(1, opts);
+        let mut g = gen_from(c, p.get(1))?;
+        g.value(c, p.get(0))?;
+        Ok(c.str_from_vec(std::mem::take(&mut g.out)))
+    })
 }
-fn j_generate(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?; generate_with(c, a[0], a.get(1).copied().unwrap_or(NIL)) }
+cfa!(j_generate, |c, a, _b| { a.check_argc(c, 1, 2)?; generate_with(c, a.arg(0).v(c), opt_arg(c, a, 1)) });
 fn pretty_opts(c: &mut Ctx, extra: Value) -> RV {
-    let h = c.hash_new();
-    for (k, v) in [("indent", "  "), ("space", " "), ("object_nl", "\n"), ("array_nl", "\n")] { let s = c.str_new(v.as_bytes()); hash_set(c, h, sym_value(k), s)?; }
-    if extra != NIL { let e = if is_hash(extra) { extra } else { funcall(c, extra, intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, h, e)?; }
-    Ok(h)
+    // slot 0 the options Hash, slot 1 `extra`
+    c.park(2, |c, p| {
+        p.set(1, extra);
+        p.set(0, c.hash_new());
+        for (k, v) in [("indent", "  "), ("space", " "), ("object_nl", "\n"), ("array_nl", "\n")] { let s = c.str_new(v.as_bytes()); hash_set(c, p.get(0), sym_value(k), s)?; }
+        if p.get(1) != NIL { let e = if is_hash(p.get(1)) { p.get(1) } else { funcall(c, p.get(1), intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, p.get(0), e)?; }
+        Ok(p.get(0))
+    })
 }
-fn j_pretty_generate(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?; let o = pretty_opts(c, a.get(1).copied().unwrap_or(NIL))?; generate_with(c, a[0], o) }
-fn j_dump(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match a.last() { Some(&l) if is_hash(l) && a.len() > 1 => (&a[..a.len() - 1], Some(l)), _ => (a, None) };
-    let h = c.hash_new();
-    hash_set(c, h, sym_value("allow_nan"), TRUE)?; hash_set(c, h, sym_value("max_nesting"), FALSE)?;
-    if let Some(k) = kw { merge_into(c, h, k)?; }
-    let mut io = NIL;
-    for &x in &pos[1..] { if x.is_fixnum() { hash_set(c, h, sym_value("max_nesting"), x)?; } else if x != NIL { io = x; } }
-    let s = generate_with(c, pos[0], h)?;
-    if io == NIL { return Ok(s); }
-    funcall(c, io, intern(b"write"), &[s], std::ptr::null())?;
-    Ok(io)
-}
-/// obj.to_json(state = nil) for the core classes.
-fn o_to_json(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let st = a.first().copied().unwrap_or(NIL);
-    let core = s.is_imm() || is_float(s) || is_bignum(s) || ((is_string(s) || is_array(s) || is_hash(s)) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, s)));
-    if core { return generate_with(c, s, st); }
+cfa!(j_pretty_generate, |c, a, _b| { a.check_argc(c, 1, 2)?; let o = pretty_opts(c, opt_arg(c, a, 1))?; generate_with(c, a.arg(0).v(c), o) });
+cfa!(j_dump, |c, a, _b| {
+    let n = a.len();
+    let has_kw = n > 1 && is_hash(a.arg(n - 1).v(c));
+    let npos = if has_kw { n - 1 } else { n };
+    // slot 0 the options Hash
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        hash_set(c, p.get(0), sym_value("allow_nan"), TRUE)?; hash_set(c, p.get(0), sym_value("max_nesting"), FALSE)?;
+        if has_kw { merge_into(c, p.get(0), a.arg(n - 1).v(c))?; }
+        let mut io = None;
+        for i in 1..npos { if a.arg(i).v(c).is_fixnum() { hash_set(c, p.get(0), sym_value("max_nesting"), a.arg(i).v(c))?; } else if a.arg(i).v(c) != NIL { io = Some(i); } }
+        let s = generate_with(c, a.arg(0).v(c), p.get(0))?;
+        let Some(i) = io else { return Ok(s) };
+        funcall(c, a.arg(i).v(c), intern(b"write"), &[s], std::ptr::null())?;
+        Ok(a.arg(i).v(c))
+    })
+});
+// obj.to_json(state = nil) for the core classes.
+cfa!(o_to_json, |c, a, _b| {
+    let core = { let s = a.recv().read(c); s.v().is_imm() || is_float(s.v()) || is_bignum(s.v()) || ((is_string(s.v()) || is_array(s.v()) || is_hash(s.v())) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, s.v()))) };
+    if core { return generate_with(c, a.recv().v(c), opt_arg(c, a, 0)); }
     // generic objects (and subclasses of core classes) become their to_s
-    let mut g = gen_from(c, st)?;
-    if is_array(s) || is_hash(s) { let k = obj_klass(s); obj_set_klass(s, if is_array(s) { c.vm().c_array.get() } else { c.vm().c_hash.get() }); let r = g.value(c, s); obj_set_klass(s, k); r?; }
-    else { let t = crate::rt::srb_tostr(c, s)?; if !g.string(c.str_bytes(t)) { return Err(bad_utf8(c, t)); } }
+    let mut g = gen_from(c, opt_arg(c, a, 0))?;
+    if is_array(a.recv().v(c)) || is_hash(a.recv().v(c)) {
+        let k = obj_klass(a.recv().v(c));
+        obj_set_klass(a.recv().v(c), if is_array(a.recv().v(c)) { c.vm().c_array.get() } else { c.vm().c_hash.get() });
+        let r = g.value(c, a.recv().v(c));
+        obj_set_klass(a.recv().v(c), k);
+        r?;
+    }
+    else { let t = crate::rt::srb_tostr(c, a.recv().v(c))?; if !g.string(c.str_bytes(t)) { return Err(bad_utf8(c, t)); } }
     Ok(c.str_from_vec(std::mem::take(&mut g.out)))
-}
-fn st_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(st_initialize, |c, a, _b| {
     // slot 0 the State, slot 1 its opts Hash (merge_into may run Ruby code)
     c.park(2, |c, p| {
-        p.set(0, s); p.set(1, c.hash_new());
-        if let Some(&o) = a.first() { if o != NIL { let o = if is_hash(o) { o } else { funcall(c, o, intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, p.get(1), o)?; } }
+        p.set(0, a.recv().v(c)); p.set(1, c.hash_new());
+        if let Some(o) = a.get(0) { if o.v(c) != NIL { let o = if is_hash(o.v(c)) { o.v(c) } else { funcall(c, o.v(c), intern(b"to_h"), &[], std::ptr::null())? }; merge_into(c, p.get(1), o)?; } }
         ivar_set_raw(c, p.get(0), intern(b"@opts"), p.get(1)); ivar_set_raw(c, p.get(0), intern(b"@depth"), Value::fix(0));
         Ok(NIL)
     })
-}
-fn st_generate(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { generate_with(c, a[0], s) }
-/// State readers / writers are keyed by the called method's name.
-fn st_get(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(st_generate, |c, a, _b| { generate_with(c, a.arg(0).v(c), a.recv().v(c)) });
+// State readers / writers are keyed by the called method's name.
+cfa!(st_get, |c, _a, _b| {
     let name = c.cur_method_name().map(crate::symbol::sym_str).unwrap_or_default();
     let key = name.trim_end_matches('?');
-    if key == "depth" { return Ok(ivar_get(c, s, intern(b"@depth"))); }
-    let v = opt(c, ivar_get(c, s, intern(b"@opts")), key)?;
+    if key == "depth" { return Ok(ivar_get(c, _a.recv().v(c), intern(b"@depth"))); }
+    let v = opt(c, ivar_get(c, _a.recv().v(c), intern(b"@opts")), key)?;
     Ok(match (key, v) {
         (_, Some(v)) if name.ends_with('?') => Value::bool(v.truthy()),
         (_, Some(v)) => v,
@@ -274,16 +296,16 @@ fn st_get(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
         _ if name.ends_with('?') => FALSE,
         _ => NIL,
     })
-}
-fn st_set(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(st_set, |c, a, _b| {
     let name = c.cur_method_name().map(crate::symbol::sym_str).unwrap_or_default();
     let key = name.trim_end_matches('=');
-    if key == "depth" { ivar_set_raw(c, s, intern(b"@depth"), a[0]); return Ok(a[0]); }
-    hash_set(c, ivar_get(c, s, intern(b"@opts")), sym_value(key), a[0])?;
-    Ok(a[0])
-}
-fn st_aref(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { let k = if is_string(a[0]) { c.str_to_sym(a[0]) } else { a[0] }; Ok(hash_get_opt(c, ivar_get(c, s, intern(b"@opts")), k)?.unwrap_or(NIL)) }
-fn st_to_h(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.hash_dup(ivar_get(c, s, intern(b"@opts")))) }
+    if key == "depth" { ivar_set_raw(c, a.recv().v(c), intern(b"@depth"), a.arg(0).v(c)); return Ok(a.arg(0).v(c)); }
+    hash_set(c, ivar_get(c, a.recv().v(c), intern(b"@opts")), sym_value(key), a.arg(0).v(c))?;
+    Ok(a.arg(0).v(c))
+});
+cfa!(st_aref, |c, a, _b| { let k = if is_string(a.arg(0).v(c)) { c.str_to_sym(a.arg(0).v(c)) } else { a.arg(0).v(c) }; Ok(hash_get_opt(c, ivar_get(c, a.recv().v(c), intern(b"@opts")), k)?.unwrap_or(NIL)) });
+cfa!(st_to_h, |c, _a, _b| { Ok(c.hash_dup(ivar_get(c, _a.recv().v(c), intern(b"@opts")))) });
 
 // ---- parser -----------------------------------------------------------------------------------
 
@@ -493,73 +515,87 @@ fn decimal_class(c: &mut Ctx, k: Value) -> Result<Option<(Value, Sym)>, Esc> {
     }
 }
 fn parse_with(c: &mut Ctx, src: Value, opts: Value, bang: bool) -> RV {
-    let src = expect_str(c, src)?;
-    let mut p = Parser { src: c.str_bytes(src).to_vec(), pos: 0, symbolize: opt_bool(c, opts, "symbolize_names")?, allow_nan: bang || opt_bool(c, opts, "allow_nan")?, freeze: opt_bool(c, opts, "freeze")?,
-        max_nesting: match opt(c, opts, "max_nesting")? { Some(m) if m.is_fixnum() => m.as_fix().max(0) as usize, _ => 0 }, depth: 0,
-        trailing_comma: opt_bool(c, opts, "allow_trailing_comma")?, comments: opt_bool(c, opts, "allow_comments")?, dup_key: opt(c, opts, "allow_duplicate_key")?.map(|v| v.truthy()).unwrap_or(false), obj_class: NIL, ary_class: NIL, on_load: NIL, decimal: None };
-    if let Some(pr) = opt(c, opts, "on_load")? { p.on_load = pr; }
-    if let Some(k) = opt(c, opts, "decimal_class")? { p.decimal = decimal_class(c, k)?; }
-    if let Some(k) = opt(c, opts, "object_class")? { if k != NIL && k != c.vm().c_hash.get() { p.obj_class = k; } }
-    if let Some(k) = opt(c, opts, "array_class")? { if k != NIL && k != c.vm().c_array.get() { p.ary_class = k; } }
+    // slot 0 the source String, slot 1 the options (each opt lookup may run Ruby code)
+    c.park(2, |c, sl| {
+    sl.set(0, src); sl.set(1, opts);
+    let s = expect_str(c, sl.get(0))?;
+    sl.set(0, s);
+    let mut p = Parser { src: c.str_bytes(sl.get(0)).to_vec(), pos: 0, symbolize: opt_bool(c, sl.get(1), "symbolize_names")?, allow_nan: bang || opt_bool(c, sl.get(1), "allow_nan")?, freeze: opt_bool(c, sl.get(1), "freeze")?,
+        max_nesting: match opt(c, sl.get(1), "max_nesting")? { Some(m) if m.is_fixnum() => m.as_fix().max(0) as usize, _ => 0 }, depth: 0,
+        trailing_comma: opt_bool(c, sl.get(1), "allow_trailing_comma")?, comments: opt_bool(c, sl.get(1), "allow_comments")?, dup_key: opt(c, sl.get(1), "allow_duplicate_key")?.map(|v| v.truthy()).unwrap_or(false), obj_class: NIL, ary_class: NIL, on_load: NIL, decimal: None };
+    if let Some(pr) = opt(c, sl.get(1), "on_load")? { p.on_load = pr; }
+    if let Some(k) = opt(c, sl.get(1), "decimal_class")? { p.decimal = decimal_class(c, k)?; }
+    if let Some(k) = opt(c, sl.get(1), "object_class")? { if k != NIL && k != c.vm().c_hash.get() { p.obj_class = k; } }
+    if let Some(k) = opt(c, sl.get(1), "array_class")? { if k != NIL && k != c.vm().c_array.get() { p.ary_class = k; } }
     let v = p.value(c)?;
     p.ws();
     if p.pos < p.src.len() { return p.fail(c, &format!("unexpected token at end of stream '{}'", p.frag(p.pos)), p.pos); }
     Ok(v)
+    })
 }
-fn j_parse(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?; parse_with(c, a[0], a.get(1).copied().unwrap_or(NIL), false) }
-fn j_parse_bang(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { check_argc(c, a, 1, 2)?; parse_with(c, a[0], a.get(1).copied().unwrap_or(NIL), true) }
-fn j_load(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, kw) = match a.last() { Some(&l) if is_hash(l) && a.len() > 1 => (&a[..a.len() - 1], l), _ => (a, NIL) };
-    let mut src = pos[0];
-    let blank_ok = if kw != NIL { hash_get_opt(c, kw, sym_value("allow_blank"))?.map_or(true, |v| v.truthy()) } else { true };
-    if src == NIL && blank_ok { return Ok(NIL); }
-    if !is_string(src) {
-        if respond_to(c, src, intern(b"to_str"), true) { src = expect_str(c, src)?; }
-        else if respond_to(c, src, intern(b"to_io"), true) { let io = funcall(c, src, intern(b"to_io"), &[], std::ptr::null())?; src = funcall(c, io, intern(b"read"), &[], std::ptr::null())?; }
-        else { src = funcall(c, src, intern(b"read"), &[], std::ptr::null())?; }
-    }
-    // json 3: only an empty source is blank (whitespace is a parse error)
-    if blank_ok && is_string(src) && c.str_len(src) == 0 { return Ok(NIL); }
-    let h = c.hash_new();
-    hash_set(c, h, sym_value("allow_nan"), TRUE)?;
-    if let Some(&p) = pos.get(1) { if p != NIL { hash_set(c, h, sym_value("on_load"), p)?; } }
-    if kw != NIL { merge_into(c, h, kw)?; }
-    parse_with(c, src, h, false)
-}
-fn j_load_file(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let s = funcall(c, c.vm().c_file.get(), intern(b"read"), &a[..1], std::ptr::null())?;
-    parse_with(c, s, a.get(1).copied().unwrap_or(NIL), false)
-}
+cfa!(j_parse, |c, a, _b| { a.check_argc(c, 1, 2)?; parse_with(c, a.arg(0).v(c), opt_arg(c, a, 1), false) });
+cfa!(j_parse_bang, |c, a, _b| { a.check_argc(c, 1, 2)?; parse_with(c, a.arg(0).v(c), opt_arg(c, a, 1), true) });
+cfa!(j_load, |c, a, _b| {
+    let n = a.len();
+    let has_kw = n > 1 && is_hash(a.arg(n - 1).v(c));
+    let npos = if has_kw { n - 1 } else { n };
+    let blank_ok = if has_kw { hash_get_opt(c, a.arg(n - 1).v(c), sym_value("allow_blank"))?.map_or(true, |v| v.truthy()) } else { true };
+    // slot 0 the source (replaced by its String / read result), slot 1 the options Hash
+    c.park(2, |c, p| {
+        p.set(0, a.arg(0).v(c));
+        if p.get(0) == NIL && blank_ok { return Ok(NIL); }
+        if !is_string(p.get(0)) {
+            if respond_to(c, p.get(0), intern(b"to_str"), true) { let s = expect_str(c, p.get(0))?; p.set(0, s); }
+            else if respond_to(c, p.get(0), intern(b"to_io"), true) { let io = funcall(c, p.get(0), intern(b"to_io"), &[], std::ptr::null())?; let s = funcall(c, io, intern(b"read"), &[], std::ptr::null())?; p.set(0, s); }
+            else { let s = funcall(c, p.get(0), intern(b"read"), &[], std::ptr::null())?; p.set(0, s); }
+        }
+        // json 3: only an empty source is blank (whitespace is a parse error)
+        if blank_ok && is_string(p.get(0)) && c.str_len(p.get(0)) == 0 { return Ok(NIL); }
+        p.set(1, c.hash_new());
+        hash_set(c, p.get(1), sym_value("allow_nan"), TRUE)?;
+        if npos > 1 && a.arg(1).v(c) != NIL { hash_set(c, p.get(1), sym_value("on_load"), a.arg(1).v(c))?; }
+        if has_kw { merge_into(c, p.get(1), a.arg(n - 1).v(c))?; }
+        parse_with(c, p.get(0), p.get(1), false)
+    })
+});
+cfa!(j_load_file, |c, a, _b| {
+    let s = funcall(c, c.vm().c_file.get(), intern(b"read"), &[a.arg(0).v(c)], std::ptr::null())?;
+    parse_with(c, s, opt_arg(c, a, 1), false)
+});
 // JSON::Coder: options plus a callback for values JSON has no notation for
-fn coder_initialize(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV {
-    let o = a.first().copied().unwrap_or(NIL);
-    let o = if o == NIL { c.hash_new() } else { o };
-    ivar_set_raw(c, s, intern(b"@opts"), o);
-    let pr = if b.is_null() { NIL } else { block_to_proc(c, b)? };
-    ivar_set_raw(c, s, intern(b"@proc"), pr);
-    Ok(NIL)
-}
-fn coder_dump(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut g = gen_from(c, ivar_get(c, s, intern(b"@opts")))?;
-    g.coder = ivar_get(c, s, intern(b"@proc")); g.strict = true;
+cfa!(coder_initialize, |c, a, b| {
+    // slot 0 the options Hash, held across the Proc's allocation
+    c.park(1, |c, p| {
+        p.set(0, opt_arg(c, a, 0));
+        if p.get(0) == NIL { p.set(0, c.hash_new()); }
+        ivar_set_raw(c, a.recv().v(c), intern(b"@opts"), p.get(0));
+        let pr = if b.is_null() { NIL } else { block_to_proc(c, b)? };
+        ivar_set_raw(c, a.recv().v(c), intern(b"@proc"), pr);
+        Ok(NIL)
+    })
+});
+cfa!(coder_dump, |c, a, _b| {
+    let mut g = gen_from(c, ivar_get(c, a.recv().v(c), intern(b"@opts")))?;
+    g.coder = ivar_get(c, a.recv().v(c), intern(b"@proc")); g.strict = true;
     if g.opts == NIL || opt(c, g.opts, "max_nesting")?.is_none() { g.max_nesting = 100; }
-    g.value(c, a[0])?;
+    g.value(c, a.arg(0).v(c))?;
     let out = c.str_from_vec(std::mem::take(&mut g.out));
-    match a.get(1) { Some(&io) if io != NIL => { funcall(c, io, intern(b"write"), &[out], std::ptr::null())?; Ok(io) } _ => Ok(out) }
-}
-fn coder_load(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { parse_with(c, a[0], ivar_get(c, s, intern(b"@opts")), false) }
-fn j_aref(c: &mut Ctx, s: Value, a: &[Value], b: Blk) -> RV { if is_string(a[0]) { j_parse(c, s, a, b) } else { j_generate(c, s, a, b) } }
-fn k_j(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    for &x in a { let s = generate_with(c, x, NIL)?; let mut b = c.str_bytes(s).to_vec(); b.push(b'\n'); stdout_write(c, &b)?; }
+    match a.get(1) { Some(io) if io.v(c) != NIL => { funcall(c, io.v(c), intern(b"write"), &[out], std::ptr::null())?; Ok(io.v(c)) } _ => Ok(out) }
+});
+cfa!(coder_load, |c, a, _b| { parse_with(c, a.arg(0).v(c), ivar_get(c, a.recv().v(c), intern(b"@opts")), false) });
+cfa!(j_aref, |c, a, b| { if is_string(a.arg(0).v(c)) { j_parse(c, a.recv().v(c), &a.vals(c), b) } else { j_generate(c, a.recv().v(c), &a.vals(c), b) } });
+cfa!(k_j, |c, a, _b| {
+    for i in 0..a.len() { let s = generate_with(c, a.arg(i).v(c), NIL)?; let mut b = c.str_bytes(s).to_vec(); b.push(b'\n'); stdout_write(c, &b)?; }
     Ok(NIL)
-}
-fn k_jj(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    for &x in a { let o = pretty_opts(c, NIL)?; let s = generate_with(c, x, o)?; let mut b = c.str_bytes(s).to_vec(); b.push(b'\n'); stdout_write(c, &b)?; }
+});
+cfa!(k_jj, |c, a, _b| {
+    for i in 0..a.len() { let o = pretty_opts(c, NIL)?; let s = generate_with(c, a.arg(i).v(c), o)?; let mut b = c.str_bytes(s).to_vec(); b.push(b'\n'); stdout_write(c, &b)?; }
     Ok(NIL)
-}
+});
 
 pub fn init(c: &mut Ctx) {
     if M_JSON.get(c) != NIL { return; }
+    cfa_pairs!(st_generate, st_get, st_set, st_aref, st_to_h, coder_load, j_aref, j_generate, j_pretty_generate, j_dump, o_to_json, st_initialize, j_parse, j_parse_bang, j_load, j_load_file, coder_initialize, coder_dump, k_j, k_jj);
     let (c_standard_error, c_object, m_kernel) = (c.vm().c_standard_error.get(), c.vm().c_object.get(), c.vm().m_kernel.get());
     let m = define_module(c, "JSON");
     M_JSON.set(c, m);
@@ -592,6 +628,6 @@ pub fn init(c: &mut Ctx) {
     define_cfunc(c, c_object, "to_json", o_to_json, -1);
     define_module_function(c, m_kernel, "j", k_j, -1);
     define_module_function(c, m_kernel, "jj", k_jj, -1);
-    define_module_function(c, m_kernel, "JSON", |c, s, a, b| j_aref(c, s, a, b), -1);
+    define_module_function(c, m_kernel, "JSON", j_aref, -1);
     let _ = num_to_long;
 }

@@ -20,6 +20,8 @@ use crate::array::*;
 use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static M_JSON: Global = Global::new();
@@ -1106,23 +1108,23 @@ fn parse_run(c: &mut Ctx, cfg: &Config, bytes: &[u8], st: &mut St, roots: Roots<
 
 fn config_of(c: &Ctx, v: Value) -> Option<Config> { c.data::<PConfig>(v).map(|p| p.cfg) }
 
-fn pc_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 1)?;
-    if !v2(c) { check_frozen(c, slf)?; }
-    let cfg = config_init(c, a[0])?;
-    let p = c.data_mut::<PConfig>(slf).expect("a ParserConfig");
+cfa!(pc_initialize, |c, a, _b| {
+    a.check_argc(c, 1, 1)?;
+    if !v2(c) { check_frozen(c, a.recv().v(c))?; }
+    let cfg = config_init(c, a.arg(0).v(c))?;
+    let p = c.data_mut::<PConfig>(a.recv().v(c)).expect("a ParserConfig");
     p.cfg = cfg; p.set = true;
-    Ok(slf)
-}
-fn pc_parse(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let cfg = config_of(c, slf).expect("a ParserConfig");
-    parse(c, &cfg, a[0])
-}
-fn parser_s_parse(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    if v2(c) { convert_encoding(c, a[0])?; }
-    let cfg = config_init(c, a[1])?;
-    parse(c, &cfg, a[0])
-}
+    Ok(a.recv().v(c))
+});
+cfa!(pc_parse, |c, a, _b| {
+    let cfg = config_of(c, a.recv().v(c)).expect("a ParserConfig");
+    parse(c, &cfg, a.arg(0).v(c))
+});
+cfa!(parser_s_parse, |c, a, _b| {
+    if v2(c) { convert_encoding(c, a.arg(0).v(c))?; }
+    let cfg = config_init(c, a.arg(1).v(c))?;
+    parse(c, &cfg, a.arg(0).v(c))
+});
 
 // ---- ResumableParser --------------------------------------------------------------------------
 
@@ -1150,26 +1152,24 @@ fn rp_acquire(c: &mut Ctx, v: Value, lock: bool) -> Result<(), Esc> {
     if lock { rp(c, v).in_use = true; }
     Ok(())
 }
-fn rp_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_frozen(c, slf)?;
-    if a.len() > 1 || (a.len() == 1 && !is_hash(a[0])) { return Err(argc_error(c, a.len(), 0, 0)); }
-    // the parser in a slot: config_init allocates
-    crate::args::rooted(c, slf, |c, sl| {
-        let cfg = config_init(c, a.first().copied().unwrap_or(NIL))?;
-        rp(c, sl.get()).cfg = cfg;
-        Ok(sl.get())
-    })
-}
+cfa!(rp_initialize, |c, a, _b| {
+    check_frozen(c, a.recv().v(c))?;
+    if a.len() > 1 || (a.len() == 1 && !is_hash(a.arg(0).v(c))) { return Err(argc_error(c, a.len(), 0, 0)); }
+    // the parser stays in its argument slot while config_init allocates
+    let cfg = config_init(c, a.get(0).map_or(NIL, |x| x.v(c)))?;
+    rp(c, a.recv().v(c)).cfg = cfg;
+    Ok(a.recv().v(c))
+});
 fn argc_error(c: &mut Ctx, given: usize, min: usize, max: usize) -> Esc {
     let m = if min == max { format!("wrong number of arguments (given {}, expected {})", given, min) } else { format!("wrong number of arguments (given {}, expected {}..{})", given, min, max) };
     arg_err::<()>(c, m).unwrap_err()
 }
-fn rp_feed(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_frozen(c, slf)?;
-    rp_acquire(c, slf, false)?;
+cfa!(rp_feed, |c, a, _b| {
+    check_frozen(c, a.recv().v(c))?;
+    rp_acquire(c, a.recv().v(c), false)?;
     // the parser in a slot: the conversion allocates
-    crate::args::rooted(c, slf, |c, sl| {
-        let s = convert_encoding(c, a[0])?;
+    crate::args::rooted(c, a.recv().v(c), |c, sl| {
+        let s = convert_encoding(c, a.arg(0).v(c))?;
         if c.str_len(s) == 0 { return Ok(sl.get()); }
         let b = c.str_bytes(s).to_vec();
         let r = rp(c, sl.get());
@@ -1180,8 +1180,8 @@ fn rp_feed(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         r.has_buf = true;
         Ok(sl.get())
     })
-}
-fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { crate::args::rooted(c, slf, |c, sl| rp_parse_in(c, sl)) }
+});
+cfa!(rp_parse, |c, _a, _b| { crate::args::rooted(c, _a.recv().v(c), |c, sl| rp_parse_in(c, sl)) });
 fn rp_parse_in(c: &mut Ctx, sl: &crate::slots::Slot) -> RV {
     rp_acquire(c, sl.get(), true)?;
     {
@@ -1223,16 +1223,16 @@ fn rp_parse_in(c: &mut Ctx, sl: &crate::slots::Slot) -> RV {
     let _ = stack;
     match err { Some(e) => Err(e), None => Ok(Value::bool(complete)) }
 }
-fn rp_value_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    rp_acquire(c, slf, false)?;
-    let r = rp(c, slf);
+cfa!(rp_value_p, |c, _a, _b| {
+    rp_acquire(c, _a.recv().v(c), false)?;
+    let r = rp(c, _a.recv().v(c));
     let Some(st) = r.st.as_ref() else { return Ok(FALSE) };
     let (stack, done) = (st.stack, st.frames.last().map(|f| f.ph == Ph::Done).unwrap_or(false));
     Ok(Value::bool(c.ary_len(stack) > 0 && done))
-}
-fn rp_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    rp_acquire(c, slf, false)?;
-    let r = rp(c, slf);
+});
+cfa!(rp_value, |c, _a, _b| {
+    rp_acquire(c, _a.recv().v(c), false)?;
+    let r = rp(c, _a.recv().v(c));
     if let Some(st) = r.st.as_mut() {
         if st.frames.last().map(|f| f.ph == Ph::Done).unwrap_or(false) {
             st.frames.pop();
@@ -1244,18 +1244,18 @@ fn rp_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         }
     }
     arg_err(c, "no ready value")
-}
-fn rp_clear(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    rp_acquire(c, slf, false)?;
-    let r = rp(c, slf);
+});
+cfa!(rp_clear, |c, _a, _b| {
+    rp_acquire(c, _a.recv().v(c), false)?;
+    let r = rp(c, _a.recv().v(c));
     r.has_buf = false; r.buf = Vec::new(); r.complete = true; r.parsed = 0; r.incomplete = 0; r.st = None;
-    Ok(slf)
-}
-fn rp_partial_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    rp_acquire(c, slf, true)?;
+    Ok(_a.recv().v(c))
+});
+cfa!(rp_partial_value, |c, _a, _b| {
+    rp_acquire(c, _a.recv().v(c), true)?;
     // the parser in a slot: partial_value allocates
-    crate::args::rooted(c, slf, |c, sl| { let r = partial_value(c, sl.get()); rp(c, sl.get()).in_use = false; r })
-}
+    crate::args::rooted(c, _a.recv().v(c), |c, sl| { let r = partial_value(c, sl.get()); rp(c, sl.get()).in_use = false; r })
+});
 fn partial_value(c: &mut Ctx, slf: Value) -> RV {
     // slots: 0 the parser, 1 the copy of its stack (the allocations below may move both)
     c.park(2, |c, q| { q.set(0, slf); partial_value_in(c, q.slot(0), q.slot(1)) })
@@ -1292,29 +1292,29 @@ fn partial_value_in(c: &mut Ctx, sp: &Slot, sc: &Slot) -> RV {
     }
     }))))
 }
-fn rp_rest(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = rp(c, slf);
+cfa!(rp_rest, |c, _a, _b| {
+    let r = rp(c, _a.recv().v(c));
     if !r.has_buf { return Ok(c.str_new(b"")); }
     let cur = r.st.as_ref().map(|s| s.cur).unwrap_or(0);
     let b = r.buf[cur.min(r.buf.len())..].to_vec();
     Ok(c.str_from_vec(b))
-}
-fn rp_eos_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = rp(c, slf);
+});
+cfa!(rp_eos_p, |c, _a, _b| {
+    let r = rp(c, _a.recv().v(c));
     let cur = r.st.as_ref().map(|s| s.cur).unwrap_or(0);
     Ok(Value::bool(!r.has_buf || cur >= r.buf.len()))
-}
-fn rp_partial_value_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = rp(c, slf);
+});
+cfa!(rp_partial_value_p, |c, _a, _b| {
+    let r = rp(c, _a.recv().v(c));
     let Some(st) = r.st.as_ref() else { return Ok(FALSE) };
     let (stack, done) = (st.stack, st.frames.last().map(|f| f.ph == Ph::Done).unwrap_or(true));
     Ok(Value::bool(c.ary_len(stack) > 0 && !done))
-}
-fn rp_parsed_bytes(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let r = rp(c, slf);
+});
+cfa!(rp_parsed_bytes, |c, _a, _b| {
+    let r = rp(c, _a.recv().v(c));
     let n = (r.parsed + r.incomplete) as i64;
     Ok(c.int_from_i64(n))
-}
+});
 
 // ---- allocation and init ----------------------------------------------------------------------
 
@@ -1340,6 +1340,7 @@ pub fn class_under(c: &mut Ctx, outer: Value, name: &str, sup: Value) -> Value {
 
 /// Init_parser, run by `require "json/ext/parser"`.
 pub fn init(c: &mut Ctx) -> RV {
+    cfa_pairs!(pc_initialize, pc_parse, parser_s_parse, rp_initialize, rp_feed, rp_parse, rp_value_p, rp_value, rp_clear, rp_partial_value, rp_rest, rp_eos_p, rp_partial_value_p, rp_parsed_bytes);
     let f = c.str_new(b"json/common");
     require_feature(c, f, false)?;
     let o = c.vm().c_object.get();
