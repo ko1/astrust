@@ -377,7 +377,10 @@ cfa!(k_init_copy, |c, a, _b| {
     Ok(a.recv().v(c))
 });
 cfa!(k_init_dup, |c, a, _b| {
-    funcall(c, a.recv().v(c), s::initialize_copy, &[a.arg(0).v(c)], std::ptr::null())?;
+    // initialize_clone is arity -1 (freeze:): the one positional argument is checked here
+    let (pos, _) = a.kw_split(c);
+    pos.check_argc(c, 1, 1)?;
+    funcall(c, a.recv().v(c), s::initialize_copy, &[pos.arg(0).v(c)], std::ptr::null())?;
     Ok(a.recv().v(c))
 });
 cfa!(k_extend, |c, a, _b| {

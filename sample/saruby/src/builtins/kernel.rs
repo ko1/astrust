@@ -831,16 +831,14 @@ cfa!(k_gets, |c, args, _b| {
     // no file arguments: plain stdin without loading ARGF
     let src = if argf_plain(c) { *c.vm().globals.borrow().get(&intern(b"$stdin")).unwrap_or(&c.vm().stdin.get()) } else { argf(c)? };
     let v = funcall_kw(c, src, intern(b"gets"), &args.vals(c), std::ptr::null(), kw_given(c))?;
-    crate::builtins::svar::set_last_line(c, v);
-    Ok(v)
+    crate::args::rooted(c, v, |c, vs| { crate::builtins::svar::set_last_line(c, vs.get()); Ok(vs.get()) })
 });
 // rb_f_readline: ARGF.readline (or $stdin's, without file arguments)
 cfa!(k_readline, |c, args, _b| {
     out_flush();
     let src = if argf_plain(c) { *c.vm().globals.borrow().get(&intern(b"$stdin")).unwrap_or(&c.vm().stdin.get()) } else { argf(c)? };
     let v = funcall_kw(c, src, intern(b"readline"), &args.vals(c), std::ptr::null(), kw_given(c))?;
-    crate::builtins::svar::set_last_line(c, v);
-    Ok(v)
+    crate::args::rooted(c, v, |c, vs| { crate::builtins::svar::set_last_line(c, vs.get()); Ok(vs.get()) })
 });
 cfa!(k_readlines, |c, args, _b| {
     out_flush();
@@ -1171,22 +1169,30 @@ pub fn gvar_set(c: &mut Ctx, shown: Sym, v: Value) -> RV {
             if v != NIL && !(v.is_heap() && is_kind_of(c, v, c.vm().c_match_data.get())) {
                 return type_err(c, format!("wrong argument type {} (expected MatchData)", class_name_for_err(c, v)));
             }
-            crate::builtins::svar::set_last_match(c, v); return Ok(v);
+            // v parked: the first set in a thread allocates the table
+            return crate::args::rooted(c, v, |c, vs| { crate::builtins::svar::set_last_match(c, vs.get()); Ok(vs.get()) });
         }
-        b"$_" => { crate::builtins::svar::set_last_line(c, v); return Ok(v); }
+        b"$_" => { return crate::args::rooted(c, v, |c, vs| { crate::builtins::svar::set_last_line(c, vs.get()); Ok(vs.get()) }); }
         b"$@" => {
             if c.errinfo == NIL { return arg_err(c, "$! not set"); }
-            let e = c.errinfo;
-            funcall(c, e, intern(b"set_backtrace"), &[v], std::ptr::null())?;
-            return Ok(v);
+            // v parked: set_backtrace allocates and the result is v
+            return crate::args::rooted(c, v, |c, vs| {
+                let e = c.errinfo;
+                funcall(c, e, intern(b"set_backtrace"), &[vs.get()], std::ptr::null())?;
+                Ok(vs.get())
+            });
         }
         b"$VERBOSE" => { c.vm().verbose.set(if v == NIL { NIL } else { Value::bool(v.truthy()) }); return Ok(v); }
         b"$DEBUG" => { c.vm().debug_flag.set(v.truthy()); crate::vm::update_raise_hooks(); }
-        b"$0" => { crate::builtins::process::set_dollar_zero(c, v)?; return Ok(v); }
+        b"$0" => { return crate::args::rooted(c, v, |c, vs| { crate::builtins::process::set_dollar_zero(c, vs.get())?; Ok(vs.get()) }); }
         b"$stdout" | b"$stderr" => {
-            if !respond_to(c, v, intern(b"write"), true) {
-                return type_err(c, format!("{} must have write method, {} given", sym_str(shown), class_path(c, real_class_of(c, v))));
-            }
+            // v parked: respond_to may run Ruby code
+            v = crate::args::rooted(c, v, |c, vs| {
+                if !respond_to(c, vs.get(), intern(b"write"), true) {
+                    return type_err(c, format!("{} must have write method, {} given", sym_str(shown), class_path(c, real_class_of(c, vs.get()))));
+                }
+                Ok(vs.get())
+            })?;
         }
         b"$/" | b"$\\" | b"$," | b"$;" => {
             if nb == b"$/" { RS_SET.store(true, std::sync::atomic::Ordering::Relaxed); }
@@ -1205,7 +1211,7 @@ pub fn gvar_set(c: &mut Ctx, shown: Sym, v: Value) -> RV {
         }
         b"$." => { let n = crate::builtins::numeric_methods::num_to_long(c, v)?; v = Value::fix(n as i32 as i64); }
         b"$-i" => { if v != NIL { v = expect_str(c, v)?; } }
-        b"$=" => { gvar_warn(c, "variable $= is no longer effective; ignored", true)?; return Ok(v); }
+        b"$=" => { return crate::args::rooted(c, v, |c, vs| { gvar_warn(c, "variable $= is no longer effective; ignored", true)?; Ok(vs.get()) }); }
         _ => {}
     }
     c.vm().globals.borrow_mut().insert(name, v);
@@ -1742,8 +1748,7 @@ fn on_line(c: &mut Ctx, a: Args<'_>, m: &[u8]) -> RV {
     let l = crate::builtins::svar::last_line(c);
     let s = expect_str(c, l)?;
     let r = funcall(c, s, intern(m), &a.vals(c), std::ptr::null())?;
-    crate::builtins::svar::set_last_line(c, r);
-    Ok(r)
+    crate::args::rooted(c, r, |c, rs| { crate::builtins::svar::set_last_line(c, rs.get()); Ok(rs.get()) })
 }
 cfa!(k_chomp, |c, a, _b| { on_line(c, a, b"chomp") });
 cfa!(k_chop, |c, a, _b| { a.check_argc(c, 0, 0)?; on_line(c, a, b"chop") });

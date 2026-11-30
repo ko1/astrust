@@ -1444,8 +1444,9 @@ fn autoload_key(k: Value, name: Sym) -> u64 { (k.raw() as u64) ^ ((name.0 as u64
 
 /// Run the autoload of k::name (rb_autoload_load): one thread loads, the others wait for it.
 pub fn do_autoload(c: &mut Ctx, k: Value, name: Sym) -> Result<Option<Value>, Esc> {
-    let me = crate::builtins::thread::current_thread(c);
     let path = loop {
+        // the thread is read again each round: waiting runs other threads and may collect
+        let me = crate::builtins::thread::current_thread(c);
         if c.class(k).autoload_runs().iter().any(|r| r.name == name && r.thread != me) {
             let key = autoload_key(k, name);
             crate::builtins::thread::block_on(c, |c| Ok(!c.class(k).autoload_runs().iter().any(|r| r.name == name)), Some(key), None, true)?;
@@ -1463,8 +1464,14 @@ pub fn do_autoload(c: &mut Ctx, k: Value, name: Sym) -> Result<Option<Value>, Es
         crate::builtins::kernel::autoload_require(c, path)?;
         return Ok(const_get_at(c, k, name));
     }
+    let me = crate::builtins::thread::current_thread(c);
     c.class_mut(k).cx_mut().autoloading.push(AutoloadRun { name, thread: me, value: UNDEF, loc: None });
-    let r = crate::builtins::kernel::autoload_require(c, path);
+    // path parked across the require (it runs Ruby code); the thread is read again after it
+    c.park(1, |c, pp| {
+    pp.set(0, path);
+    let r = crate::builtins::kernel::autoload_require(c, pp.get(0));
+    let me = crate::builtins::thread::current_thread(c);
+    let path = pp.get(0);
     let runs = &mut c.class_mut(k).cx_mut().autoloading;
     let run = runs.iter().position(|r| r.name == name && r.thread == me).map(|i| runs.remove(i));
     crate::builtins::blop::notify(c, autoload_key(k, name));
@@ -1482,6 +1489,7 @@ pub fn do_autoload(c: &mut Ctx, k: Value, name: Sym) -> Result<Option<Value>, Es
         },
     }
     Ok(const_get_at(c, k, name))
+    })
 }
 
 /// Some constant was made private or deprecated (const_access_check has work to do).

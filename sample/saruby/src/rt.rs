@@ -1088,7 +1088,9 @@ pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, tmp: Value, 
         &lit
     } else { block_from_value(c, blkv, &mut holder)? };
     let fl = flags & !CF_ATTR | if has_kw { CF_KW | if !ci.kinds.contains(&AK_KW) { CF_KW_SPLAT } else { 0 } } else { 0 };
-    let attr_val = if flags & CF_ATTR != 0 && total > 0 { base[1 + total].get() } else { UNDEF };
+    // the assigned value waits in base[1] (tmp is no longer needed): a moving GC updates the slot, not a local
+    let attr = flags & CF_ATTR != 0 && total > 0;
+    if attr { let av = base[1 + total].get(); base[1].set(av); }
     let r = call_cached(c, cc, mid, base, total as u32, blk, fl);
     std::hint::black_box((&tmp, &kw, &blkv));
     let r = match r {
@@ -1096,7 +1098,7 @@ pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, tmp: Value, 
         r => r,
     };
     lit = holder; let _ = lit;
-    if attr_val != UNDEF { r.map(|_| attr_val) } else { r }
+    if attr { r.map(|_| base[1].get()) } else { r }
 }
 
 /// A call whose only argument is a splat (no block, keywords or attribute assignment).

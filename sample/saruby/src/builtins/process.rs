@@ -47,13 +47,17 @@ pub fn set_proctitle(c: &mut Ctx, title: Value) -> Result<(), Esc> {
 }
 /// `$0 = v`: a frozen String, and the process title.
 pub fn set_dollar_zero(c: &mut Ctx, v: Value) -> RV {
-    let s = expect_str(c, v)?;
-    set_proctitle(c, s)?;
-    if ARGV0.get(c) == NIL { let o = c.vm().dollar_zero.get(); ARGV0.set(c, o); }
-    let s = c.str_copy(s);
-    crate::heap::obj_set_flags(s, crate::object::FL_FROZEN);
-    c.vm().dollar_zero.set(s);
-    Ok(s)
+    // the string is parked: set_proctitle and the copy allocate
+    c.park(1, |c, p| {
+        let s = expect_str(c, v)?;
+        p.set(0, s);
+        set_proctitle(c, p.get(0))?;
+        if ARGV0.get(c) == NIL { let o = c.vm().dollar_zero.get(); ARGV0.set(c, o); }
+        let s = c.str_copy(p.get(0));
+        crate::heap::obj_set_flags(s, crate::object::FL_FROZEN);
+        c.vm().dollar_zero.set(s);
+        Ok(s)
+    })
 }
 /// [packed status, Process::Status] of the last `$?` read: the same object until the status changes.
 static LAST_ST: Global = Global::new();
