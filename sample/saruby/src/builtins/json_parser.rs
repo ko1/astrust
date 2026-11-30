@@ -86,8 +86,9 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
     if !is_hash(opts) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, opts))); }
     if c.hash_len(opts) == 0 { return Ok(cfg); }
     let three = !v2(c);
-    // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code
-    c.park(1, |c, q| {
+    // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code;
+    // slots 1 / 2 hold on_load / decimal_class once set (cfg is a Rust local)
+    c.park(3, |c, q| {
     each_pair(c, opts, |c, k, v| {
         if sym_is(k, b"max_nesting") { cfg.max_nesting = if v.truthy() { if v.is_fixnum() { v.as_fix() as i32 as i64 } else { crate::builtins::numeric_methods::num_to_long(c, v)? as i32 as i64 } } else { 0 }; }
         else if sym_is(k, b"allow_nan") { cfg.allow_nan = v.truthy(); }
@@ -104,21 +105,23 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
                 if !is_proc(p) { return type_err(c, "on_load must be a Proc"); }
             }
             cfg.on_load = if p.truthy() { p } else { NIL };
+            q.set(1, cfg.on_load);
         }
         else if sym_is(k, b"allow_duplicate_key") { cfg.dup = if v.truthy() { Dup::Ignore } else { Dup::Raise }; }
         else if sym_is(k, b"decimal_class") {
             if v.truthy() {
-                if respond_to(c, v, intern(b"try_convert"), false) { cfg.decimal_class = v; cfg.decimal_mid = intern(b"try_convert"); }
-                else if respond_to(c, v, intern(b"new"), false) { cfg.decimal_class = v; cfg.decimal_mid = intern(b"new"); }
+                if respond_to(c, v, intern(b"try_convert"), false) { cfg.decimal_class = v; q.set(2, v); cfg.decimal_mid = intern(b"try_convert"); }
+                else if respond_to(c, v, intern(b"new"), false) { cfg.decimal_class = v; q.set(2, v); cfg.decimal_mid = intern(b"new"); }
                 else if is_class_or_module(v) && !c.class(v).is_module {
                     let name = class_path(c, v);
                     match name.rfind(':') {
                         Some(i) => {
                             let path = c.str_new(name[..i - 1].as_bytes());
                             cfg.decimal_class = funcall(c, c.vm().c_object.get(), intern(b"const_get"), &[path], std::ptr::null())?;
+                            q.set(2, cfg.decimal_class);
                             cfg.decimal_mid = intern(name[i + 1..].as_bytes());
                         }
-                        None => { cfg.decimal_class = c.vm().m_kernel.get(); cfg.decimal_mid = intern(name.as_bytes()); }
+                        None => { cfg.decimal_class = c.vm().m_kernel.get(); q.set(2, cfg.decimal_class); cfg.decimal_mid = intern(name.as_bytes()); }
                     }
                 }
             }
@@ -127,6 +130,7 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
         Ok(())
     })?;
     unknown_keywords(c, q.get(0))?;
+    cfg.on_load = q.get(1); cfg.decimal_class = q.get(2);
     Ok(cfg)
     })
 }
@@ -185,14 +189,23 @@ struct St {
 /// fields of M cost json_parse 0.2 % instructions).
 struct M<'a> { src: &'a [u8], st: &'a mut St, cfg: &'a Config, roots: Roots<'a> }
 #[cfg(feature = "precise")]
-struct Roots<'a> { rs: &'a Slot, rc: &'a Slot }
+struct Roots<'a> { rs: &'a Slot, rc: &'a Slot, ro: &'a Slot, rd: &'a Slot }
 #[cfg(not(feature = "precise"))]
 struct Roots<'a>(std::marker::PhantomData<&'a Slot>);
 impl<'a> Roots<'a> {
+    // ro / rd: cfg's on_load / decimal_class (cfg is a Rust copy of the owner's, which the collector cannot update)
     #[cfg(feature = "precise")]
-    #[inline(always)] fn new(rs: &'a Slot, rc: &'a Slot) -> Self { Roots { rs, rc } }
+    #[inline(always)] fn new(rs: &'a Slot, rc: &'a Slot, ro: &'a Slot, rd: &'a Slot) -> Self { Roots { rs, rc, ro, rd } }
     #[cfg(not(feature = "precise"))]
-    #[inline(always)] fn new(_rs: &'a Slot, _rc: &'a Slot) -> Self { Roots(std::marker::PhantomData) }
+    #[inline(always)] fn new(_rs: &'a Slot, _rc: &'a Slot, _ro: &'a Slot, _rd: &'a Slot) -> Self { Roots(std::marker::PhantomData) }
+    #[cfg(feature = "precise")]
+    #[inline(always)] fn on_load(&self, _v: Value) -> Value { self.ro.get() }
+    #[cfg(not(feature = "precise"))]
+    #[inline(always)] fn on_load(&self, v: Value) -> Value { v }
+    #[cfg(feature = "precise")]
+    #[inline(always)] fn decimal_class(&self, _v: Value) -> Value { self.rd.get() }
+    #[cfg(not(feature = "precise"))]
+    #[inline(always)] fn decimal_class(&self, v: Value) -> Value { v }
     #[cfg(feature = "precise")]
     #[inline(always)] fn stack(&self, _v: Value) -> Value { self.rs.get() }
     #[cfg(not(feature = "precise"))]
@@ -202,6 +215,16 @@ impl<'a> Roots<'a> {
     #[cfg(not(feature = "precise"))]
     #[inline(always)] fn cache(&self, v: Value) -> Value { v }
     #[inline(always)] fn set_cache(&self, v: Value) { #[cfg(feature = "precise")] self.rc.set(v); #[cfg(not(feature = "precise"))] let _ = v; }
+}
+
+/// Roots over slots whose on_load / decimal_class are cfg's current ones (no allocation since cfg was read).
+#[inline(always)]
+fn roots_of<'a>(rs: &'a Slot, rc: &'a Slot, ro: &'a Slot, rd: &'a Slot, cfg: &Config) -> Roots<'a> {
+    #[cfg(feature = "precise")]
+    { ro.set(cfg.on_load); rd.set(cfg.decimal_class); }
+    #[cfg(not(feature = "precise"))]
+    let _ = cfg;
+    Roots::new(rs, rc, ro, rd)
 }
 
 static SCAN: [bool; 256] = {
@@ -286,8 +309,10 @@ impl<'a> M<'a> {
     #[inline(always)] fn byte(&self, i: usize) -> u8 { self.src.get(i).copied().unwrap_or(0) }
 
     /// json_path_new: the path of the innermost value at the time of the error.
-    fn json_path(&self, c: &mut Ctx, dup_key: Value) -> Value {
+    fn json_path(&self, c: &mut Ctx, dk: &Slot) -> Value {
+        // dup_key is read from its slot after the allocation of `path`
         let path = c.ary_new();
+        let dup_key = dk.get();
         let head = self.st.frames.len();
         let vlen = c.ary_len(self.stack());
         for d in 1..head {
@@ -311,14 +336,18 @@ impl<'a> M<'a> {
         path
     }
     /// A ParserError for `msg` (already formatted) at `at`.
-    fn error_msg(&mut self, c: &mut Ctx, mut msg: Vec<u8>, at: usize, dup_key: Value) -> PE {
+    fn error_msg(&mut self, c: &mut Ctx, msg: Vec<u8>, at: usize, dup_key: Value) -> PE {
+        // dup_key parked: the exception is allocated before json_path reads it
+        c.park_low(1, |c, dk| { dk.set(0, dup_key); self.error_msg_in(c, msg, at, dk.slot(0)) })
+    }
+    fn error_msg_in(&mut self, c: &mut Ctx, mut msg: Vec<u8>, at: usize, dk: &Slot) -> PE {
         let k = E_PARSER.get(c);
         if self.st.resumable {
             let e = new_exc(c, k, &msg);
             ivar_set_raw(c, e, intern(b"@line"), Value::fix(0));
             ivar_set_raw(c, e, intern(b"@column"), Value::fix(0));
             // the exception parked while its path is made
-            let e = c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dup_key); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) });
+            let e = c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dk); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) });
             return PE::Rb(raise_exc(c, e));
         }
         let (line, col) = position(self.src, at, self.st.v2);
@@ -326,7 +355,7 @@ impl<'a> M<'a> {
         let e = new_exc(c, k, &msg);
         ivar_set_raw(c, e, intern(b"@line"), Value::fix(line));
         ivar_set_raw(c, e, intern(b"@column"), Value::fix(col));
-        let e = if self.st.v2 { e } else { c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dup_key); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) }) };
+        let e = if self.st.v2 { e } else { c.park_low(1, |c, q| { q.set(0, e); let p = self.json_path(c, dk); ivar_set_raw(c, q.get(0), intern(b"@json_path"), p); q.get(0) }) };
         PE::Rb(raise_exc(c, e))
     }
     /// raise_parse_error_at(fmt, at, eos)
@@ -340,7 +369,7 @@ impl<'a> M<'a> {
     fn syntax(&mut self, c: &mut Ctx, fmt: &str) -> PE { let at = self.st.cur; self.fail(c, fmt, at, false) }
 
     fn push(&mut self, c: &mut Ctx, v: Value) -> PR<()> {
-        let v = if self.cfg.on_load != NIL { call_proc(c, self.cfg.on_load, &[v], std::ptr::null())? } else { v };
+        let v = if self.cfg.on_load != NIL { call_proc(c, self.on_load(), &[v], std::ptr::null())? } else { v };
         c.ary_push(self.stack(), v);
         Ok(())
     }
@@ -642,7 +671,7 @@ impl<'a> M<'a> {
     fn decimal(&mut self, c: &mut Ctx, a: usize, b: usize) -> PR<Value> {
         let src = self.src;
         let text = c.str_new_enc(&src[a..b], ENC_BINARY);
-        Ok(funcall(c, self.cfg.decimal_class, self.cfg.decimal_mid, &[text], std::ptr::null())?)
+        Ok(funcall(c, self.decimal_class(), self.cfg.decimal_mid, &[text], std::ptr::null())?)
     }
     /// json_parse_number (3.x); None for an invalid number. The cursor is past the sign.
     fn number(&mut self, c: &mut Ctx, negative: bool, start: usize) -> PR<Option<Value>> {
@@ -828,6 +857,8 @@ impl<'a> M<'a> {
     }
     fn vlen(&self, c: &Ctx) -> usize { c.ary_len(self.stack()) }
     /// st.stack / st.cache: read back from their slots where objects move (gc::kept).
+    #[inline(always)] fn on_load(&self) -> Value { self.roots.on_load(self.cfg.on_load) }
+    #[inline(always)] fn decimal_class(&self) -> Value { self.roots.decimal_class(self.cfg.decimal_class) }
     #[inline(always)] fn stack(&self) -> Value { self.roots.stack(self.st.stack) }
     #[inline(always)] fn cache(&self) -> Value { self.roots.cache(self.st.cache) }
 
@@ -1036,12 +1067,22 @@ fn convert_encoding(c: &mut Ctx, src: Value) -> RV {
 
 /// cParser_parse: one document from `src`.
 fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
+    // cfg's on_load / decimal_class are parked first: convert_encoding and new_state allocate
+    #[cfg(feature = "precise")]
+    { return crate::gc::result_slot(c, |c, ro| crate::gc::result_slot(c, |c, rd| { ro.set(cfg.on_load); rd.set(cfg.decimal_class); parse_in(c, cfg, src, ro, rd) })); }
+    #[cfg(not(feature = "precise"))]
+    { let (ro, rd) = (Slot::new(NIL), Slot::new(NIL)); parse_in(c, cfg, src, &ro, &rd) }
+}
+#[inline(always)]
+fn parse_in(c: &mut Ctx, cfg: &Config, src: Value, ro: &Slot, rd: &Slot) -> RV {
+    #[cfg(not(feature = "precise"))]
+    let _ = (ro, rd);
     let s = convert_encoding(c, src)?;
     let bytes = c.str_bytes(s).to_vec();
     let mut st = new_state(c, false);
     st.frames.push(Frame { t: FT::Root, ph: Ph::Value, vhead: 0, start: 0 });
     #[cfg(feature = "precise")]
-    { crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| { rs.set(st.stack); parse_run(c, cfg, &bytes, &mut st, Roots::new(rs, rc)) })) }
+    { crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| { rs.set(st.stack); parse_run(c, cfg, &bytes, &mut st, Roots::new(rs, rc, ro, rd)) })) }
     #[cfg(not(feature = "precise"))]
     { parse_run(c, cfg, &bytes, &mut st, Roots(std::marker::PhantomData)) }
 }
@@ -1152,12 +1193,12 @@ fn rp_parse(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     }
     let initial = st.cur;
     // st (its stack / cache) is out of the ResumableParser while it runs: slots meanwhile, written back after
-    let r = crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
+    let r = crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| crate::gc::result_slot(c, |c, ro| crate::gc::result_slot(c, |c, rd| {
         rs.set(st.stack); rc.set(st.cache);
-        let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: Roots::new(rs, rc) }; m.run(c) };
+        let r = { let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: roots_of(rs, rc, ro, rd, &cfg) }; m.run(c) };
         st.stack = crate::gc::kept(rs, st.stack); st.cache = crate::gc::kept(rc, st.cache);
         Ok(r)
-    }));
+    }))));
     let r = match r { Ok(r) => r, Err(e) => { let p = rp(c, slf); p.buf = buf; p.st = Some(st); p.in_use = false; return Err(e); } };
     let (complete, err) = match r { Ok(b) => (b, None), Err(PE::Eos) => (false, None), Err(PE::Rb(e)) => (true, Some(e)) };
     let parsed = st.cur.saturating_sub(initial);
@@ -1210,20 +1251,25 @@ fn rp_partial_value(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     r
 }
 fn partial_value(c: &mut Ctx, slf: Value) -> RV {
-    let (cfg, frames, stack0, buf) = {
-        let r = rp(c, slf);
+    // slots: 0 the parser, 1 the copy of its stack (the allocations below may move both)
+    c.park(2, |c, q| { q.set(0, slf); partial_value_in(c, q.slot(0), q.slot(1)) })
+}
+fn partial_value_in(c: &mut Ctx, sp: &Slot, sc: &Slot) -> RV {
+    let (frames, stack0, buf) = {
+        let r = rp(c, sp.get());
         let Some(st) = r.st.as_ref() else { return Ok(NIL) };
-        (r.cfg, st.frames.clone(), st.stack, r.buf.clone())
+        (st.frames.clone(), st.stack, r.buf.clone())
     };
     if c.ary_len(stack0) == 0 { return Ok(NIL); }
-    let copy = c.ary_new_from(&[]);
+    sc.set(c.ary_new_from(&[]));
+    let (copy, stack0, cfg) = { let r = rp(c, sp.get()); (sc.get(), r.st.as_ref().unwrap().stack, r.cfg) };
     c.ary_concat(copy, stack0);
     let mut st = St { cur: 0, stack: copy, frames, nesting: 0, in_array: 1, cache: NIL, resumable: true, v2: false };
     let top = *st.frames.last().unwrap();
     if top.t == FT::Object && (top.ph == Ph::Value || top.ph == Ph::ObjectColon) { c.ary_push(copy, NIL); }
-    crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| {
+    crate::gc::result_slot(c, |c, rs| crate::gc::result_slot(c, |c, rc| crate::gc::result_slot(c, |c, ro| crate::gc::result_slot(c, |c, rd| {
     rs.set(copy);
-    let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: Roots::new(rs, rc) };
+    let mut m = M { src: &buf, st: &mut st, cfg: &cfg, roots: roots_of(rs, rc, ro, rd, &cfg) };
     loop {
         let f = *m.st.frames.last().unwrap();
         let copy = m.stack();
@@ -1238,7 +1284,7 @@ fn partial_value(c: &mut Ctx, slf: Value) -> RV {
             }
         }
     }
-    }))
+    }))))
 }
 fn rp_rest(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
     let r = rp(c, slf);
