@@ -539,7 +539,9 @@ class Set
   def ==(o)
     return true if equal?(o)
     return false unless o.is_a?(Set)
-    __saruby__.__set_eq(@__h, __saruby__.__ivget(o, :__h))
+    h = __saruby__.__ivget(o, :__h)
+    return false unless Hash === @__h && Hash === h   # an allocated / half-loaded Set has no table
+    __saruby__.__set_eq(@__h, h)
   end
   def hash = to_a.map(&:hash).sort.hash
   alias eql? ==
