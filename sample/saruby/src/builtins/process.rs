@@ -7,6 +7,8 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
+use crate::args::{Args, Rooted};
+use crate::{cfa, cfa_pairs};
 use crate::heap::Global;
 use crate::array::*;
 use crate::builtins::exception::{raise_errno, raise_errno_plain};
@@ -74,16 +76,16 @@ fn signaled(st: i32) -> bool { ((st & 0x7f) + 1) as i8 >> 1 > 0 }
 fn stopped(st: i32) -> bool { st & 0xff == 0x7f }
 fn st_raw(c: &Ctx, s: Value) -> i32 { let v = ivar_get(c, s, intern(b"@st")); if v.is_fixnum() { v.as_fix() as i32 } else { 0 } }
 fn st_pid_of(c: &Ctx, s: Value) -> i64 { let v = ivar_get(c, s, intern(b"@pid")); if v.is_fixnum() { v.as_fix() } else { 0 } }
-fn st_exitstatus(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let st = st_raw(c, s); Ok(if exited(st) { Value::fix(exitstatus(st) as i64) } else { NIL }) }
-fn st_to_i(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(st_raw(c, s) as i64)) }
-fn st_pid(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(st_pid_of(c, s))) }
-fn st_success(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let st = st_raw(c, s); Ok(if exited(st) { Value::bool(exitstatus(st) == 0) } else { NIL }) }
-fn st_exited(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(exited(st_raw(c, s)))) }
-fn st_signaled(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(signaled(st_raw(c, s)))) }
-fn st_stopped(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(stopped(st_raw(c, s)))) }
-fn st_termsig(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let st = st_raw(c, s); Ok(if signaled(st) { Value::fix((st & 0x7f) as i64) } else { NIL }) }
-fn st_stopsig(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let st = st_raw(c, s); Ok(if stopped(st) { Value::fix(exitstatus(st) as i64) } else { NIL }) }
-fn st_coredump(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(st_raw(c, s) & 0x80 != 0 && signaled(st_raw(c, s)))) }
+cfa!(st_exitstatus, |c, a, _b| { let st = st_raw(c, a.recv().v(c)); Ok(if exited(st) { Value::fix(exitstatus(st) as i64) } else { NIL }) });
+cfa!(st_to_i, |c, a, _b| { Ok(Value::fix(st_raw(c, a.recv().v(c)) as i64)) });
+cfa!(st_pid, |c, a, _b| { Ok(Value::fix(st_pid_of(c, a.recv().v(c)))) });
+cfa!(st_success, |c, a, _b| { let st = st_raw(c, a.recv().v(c)); Ok(if exited(st) { Value::bool(exitstatus(st) == 0) } else { NIL }) });
+cfa!(st_exited, |c, a, _b| { Ok(Value::bool(exited(st_raw(c, a.recv().v(c))))) });
+cfa!(st_signaled, |c, a, _b| { Ok(Value::bool(signaled(st_raw(c, a.recv().v(c))))) });
+cfa!(st_stopped, |c, a, _b| { Ok(Value::bool(stopped(st_raw(c, a.recv().v(c))))) });
+cfa!(st_termsig, |c, a, _b| { let st = st_raw(c, a.recv().v(c)); Ok(if signaled(st) { Value::fix((st & 0x7f) as i64) } else { NIL }) });
+cfa!(st_stopsig, |c, a, _b| { let st = st_raw(c, a.recv().v(c)); Ok(if stopped(st) { Value::fix(exitstatus(st) as i64) } else { NIL }) });
+cfa!(st_coredump, |c, a, _b| { Ok(Value::bool(st_raw(c, a.recv().v(c)) & 0x80 != 0 && signaled(st_raw(c, a.recv().v(c))))) });
 fn st_desc(c: &Ctx, s: Value) -> String {
     let st = st_raw(c, s);
     let mut d = format!("pid {}", st_pid_of(c, s));
@@ -92,12 +94,12 @@ fn st_desc(c: &Ctx, s: Value) -> String {
     else { d.push_str(&format!(" exit {}", exitstatus(st))); }
     d
 }
-fn st_to_s(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.str_new(st_desc(c, s).as_bytes())) }
-fn st_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(c.str_new(format!("#<Process::Status: {}>", st_desc(c, s)).as_bytes())) }
-fn st_eq(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if a[0].is_fixnum() { return Ok(Value::bool(st_raw(c, s) as i64 == a[0].as_fix())); }
-    Ok(Value::bool(a[0].is_heap() && real_class_of(c, a[0]) == real_class_of(c, s) && st_raw(c, a[0]) == st_raw(c, s)))
-}
+cfa!(st_to_s, |c, a, _b| { Ok(c.str_new(st_desc(c, a.recv().v(c)).as_bytes())) });
+cfa!(st_inspect, |c, a, _b| { Ok(c.str_new(format!("#<Process::Status: {}>", st_desc(c, a.recv().v(c))).as_bytes())) });
+cfa!(st_eq, |c, a, _b| {
+    if a.arg(0).v(c).is_fixnum() { return Ok(Value::bool(st_raw(c, a.recv().v(c)) as i64 == a.arg(0).v(c).as_fix())); }
+    Ok(Value::bool(a.arg(0).v(c).is_heap() && real_class_of(c, a.arg(0).v(c)) == real_class_of(c, a.recv().v(c)) && st_raw(c, a.arg(0).v(c)) == st_raw(c, a.recv().v(c))))
+});
 
 // ---- signals ----------------------------------------------------------------------------------
 
@@ -113,10 +115,13 @@ extern "C" fn on_signal(sig: i32) { PENDING.fetch_or(1 << sig, Ordering::SeqCst)
 pub fn signo_arg(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
     if v.is_fixnum() { let n = v.as_fix(); if !(0..65).contains(&n) { return arg_err(c, format!("invalid signal number ({})", n)); } return Ok(n as i32); }
     let name = if v.is_sym() { crate::symbol::sym_str(v.as_sym()) } else if is_string(v) { String::from_utf8_lossy(c.str_bytes(v)).into_owned() } else {
-        // rb_check_string_type
-        let s = if v.is_heap() && !is_class_or_module(v) && respond_to(c, v, intern(b"to_str"), true) { funcall(c, v, intern(b"to_str"), &[], std::ptr::null())? } else { NIL };
-        if !is_string(s) { let k = class_path(c, real_class_of(c, v)); return arg_err(c, format!("bad signal type {}", k)); }
-        String::from_utf8_lossy(c.str_bytes(s)).into_owned()
+        // rb_check_string_type; v parked: respond_to? and to_str run Ruby code
+        c.park(1, |c, p| {
+            p.set(0, v);
+            let s = if v.is_heap() && !is_class_or_module(v) && respond_to(c, p.get(0), intern(b"to_str"), true) { funcall(c, p.get(0), intern(b"to_str"), &[], std::ptr::null())? } else { NIL };
+            if !is_string(s) { let k = class_path(c, real_class_of(c, p.get(0))); return arg_err(c, format!("bad signal type {}", k)); }
+            Ok(String::from_utf8_lossy(c.str_bytes(s)).into_owned())
+        })?
     };
     let (neg, n) = match name.strip_prefix('-') { Some(r) => (true, r), None => (false, name.as_str()) };
     let n = n.strip_prefix("SIG").unwrap_or(n);
@@ -139,15 +144,15 @@ fn swap_func(sig: i32, f: u8, os_old: usize) -> u8 {
     t[sig as usize] = f;
     old
 }
-fn signal_trap(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
+cfa!(signal_trap, |c, a, blk| {
     if a.is_empty() || a.len() > 2 || (a.len() == 1 && blk.is_null()) { if a.len() == 1 { return arg_err(c, "tried to create Proc object without a block"); } return argc_err(c, a.len(), 1, 2); }
     // the signal and the command in slots: signo_arg, block_to_proc and the strings below allocate / run Ruby code
     c.park(2, |c, p| {
-        p.set(0, a[0]);
-        if a.len() == 2 { p.set(1, a[1]); }
+        p.set(0, a.arg(0).v(c));
+        if a.len() == 2 { p.set(1, a.arg(1).v(c)); }
         signal_trap_in(c, p, a.len(), blk)
     })
-}
+});
 fn signal_trap_in(c: &mut Ctx, p: crate::gc::Park<'_>, alen: usize, blk: Blk) -> RV {
     let sig = signo_arg(c, p.get(0))?;
     if sig < 0 {
@@ -221,25 +226,26 @@ pub fn run_exit_trap(c: &mut Ctx) -> Result<(), Esc> {
     };
     r
 }
-fn signal_list(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(signal_list, |c, a, _b| {
     c.park(1, |c, p| {
         p.set(0, c.hash_new());
         // the names are fstrings (the same objects every call)
         for (n, v) in SIGNALS { let s = c.str_new(n.as_bytes()); let k = funcall(c, s, intern(b"-@"), &[], std::ptr::null())?; crate::hash::hash_set(c, p.get(0), k, Value::fix(*v as i64))?; }
         Ok(p.get(0))
     })
-}
-fn signal_signame(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])? as i32;
+});
+cfa!(signal_signame, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))? as i32;
     Ok(match signame(n) { Some(s) => c.str_new(s.as_bytes()), None => NIL })
-}
-fn p_kill(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(p_kill, |c, a, _b| {
     if a.len() < 2 { return argc_err(c, a.len(), 2, -1); }
-    let sig = signo_arg(c, a[0])?;
+    let sig = signo_arg(c, a.arg(0).v(c))?;
     let me = sys::getpid();
     let mut to_self = false;
-    for &p in &a[1..] {
-        let pid = num_to_long(c, p)? as i32;
+    // each pid is read from its slot: to_int may run Ruby code
+    for i in 1..a.len() {
+        let pid = num_to_long(c, a.arg(i).v(c))? as i32;
         if pid == me && matches!(sig, 1 | 2 | 3 | 10 | 12 | 14 | 15) {
             // untrapped: CRuby's own handler raises SignalException / Interrupt in the main thread
             let hs = HANDLERS.get(c);
@@ -272,34 +278,41 @@ fn p_kill(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         }
     }
     Ok(Value::fix(a.len() as i64 - 1))
-}
+});
 
 // ---- sleep ------------------------------------------------------------------------------------
 
 /// rb_time_interval: seconds of a Numeric, or of what #divmod(1) gives; never negative.
 pub fn time_interval(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
-    let secs = if crate::numeric::is_numeric(v) || crate::builtins::rational::is_rational(c, v) {
-        crate::builtins::numeric_methods::to_f(c, v)?
-    } else if !is_string(v) && v != NIL && respond_to(c, v, intern(b"divmod"), true) {
-        let r = funcall(c, v, intern(b"divmod"), &[Value::fix(1)], std::ptr::null())?;
-        if !is_array(r) || c.ary_len(r) != 2 { let k = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} into time interval", k)); }
-        let (i, f) = (c.ary_get(r, 0), c.ary_get(r, 1));
-        crate::builtins::numeric_methods::to_f(c, i)? + crate::builtins::numeric_methods::to_f(c, f)?
-    } else { let k = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} into time interval", k)); };
-    if secs < 0.0 { return arg_err(c, "time interval must not be negative"); }
-    Ok(secs)
+    // v (0) and the divmod result (1) parked: to_f / respond_to? / divmod run Ruby code
+    c.park(2, |c, p| {
+        p.set(0, v);
+        let secs = if crate::numeric::is_numeric(v) || crate::builtins::rational::is_rational(c, v) {
+            crate::builtins::numeric_methods::to_f(c, p.get(0))?
+        } else if !is_string(v) && v != NIL && respond_to(c, p.get(0), intern(b"divmod"), true) {
+            let r = funcall(c, p.get(0), intern(b"divmod"), &[Value::fix(1)], std::ptr::null())?;
+            p.set(1, r);
+            if !is_array(r) || c.ary_len(r) != 2 { let k = class_path(c, real_class_of(c, p.get(0))); return type_err(c, format!("can't convert {} into time interval", k)); }
+            let i = c.ary_get(p.get(1), 0);
+            let fi = crate::builtins::numeric_methods::to_f(c, i)?;
+            let f = c.ary_get(p.get(1), 1);
+            fi + crate::builtins::numeric_methods::to_f(c, f)?
+        } else { let k = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} into time interval", k)); };
+        if secs < 0.0 { return arg_err(c, "time interval must not be negative"); }
+        Ok(secs)
+    })
 }
 
-fn k_sleep(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
+cfa!(k_sleep, |c, a, _b| {
     let t0 = std::time::Instant::now();
     // rb_f_sleep: a non-blocking fiber's scheduler gets the arguments as they are
     let sch = crate::builtins::thread::scheduler_current(c);
     if sch != NIL {
-        crate::builtins::thread::sched_kernel_sleep(c, sch, args)?;
+        crate::builtins::thread::sched_kernel_sleep(c, sch, &a.vals(c))?;
         return Ok(Value::fix(t0.elapsed().as_secs() as i64));
     }
-    check_argc(c, args, 0, 1)?;
-    let dur = match args.first() { Some(&v) if v != NIL => Some(time_interval(c, v)?), _ => None };
+    a.check_argc(c, 0, 1)?;
+    let dur = match a.get(0) { Some(v) if v.v(c) != NIL => Some(time_interval(c, v.v(c))?), _ => None };
     // CRuby: RangeError (secs_to_timespec); here NaN / +Inf slept for 1e9 s (a hang, with no GC involved)
     if let Some(d) = dur { if !d.is_finite() { return err(c, c.vm().c_range_error.get(), if d.is_nan() { "NaN out of Time range" } else { "Inf out of Time range" }); } }
     out_flush();
@@ -308,7 +321,7 @@ fn k_sleep(c: &mut Ctx, _s: Value, args: &[Value], _b: Blk) -> RV {
     // and the sleep goes on (CRuby 4.0: a handler does not end `sleep`, forever or timed)
     crate::builtins::thread::sleep(c, dur)?;
     Ok(Value::fix(t0.elapsed().as_secs_f64().round() as i64))
-}
+});
 
 // ---- spawn / exec -----------------------------------------------------------------------------
 
@@ -329,9 +342,13 @@ fn needs_shell(s: &str) -> bool {
         || matches!(first, "!" | "." | ":" | "break" | "case" | "continue" | "do" | "done" | "elif" | "else" | "esac" | "eval" | "exec" | "exit" | "export" | "fi" | "for" | "if" | "in" | "readonly" | "return" | "set" | "shift" | "then" | "times" | "trap" | "unset" | "until" | "while")
 }
 fn cstring(c: &mut Ctx, v: Value) -> Result<CString, Esc> {
-    let sv = if is_string(v) { v } else if respond_to(c, v, intern(b"to_path"), true) && !v.is_sym() { funcall(c, v, intern(b"to_path"), &[], std::ptr::null())? } else { expect_str(c, v)? };
-    if c.str_bytes(sv).contains(&0) { return arg_err(c, "string contains null byte"); }
-    Ok(CString::new(c.str_bytes(sv)).unwrap())
+    // v parked: respond_to? and to_path / to_str run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        let sv = if is_string(v) { v } else if respond_to(c, p.get(0), intern(b"to_path"), true) && !v.is_sym() { funcall(c, p.get(0), intern(b"to_path"), &[], std::ptr::null())? } else { expect_str(c, p.get(0))? };
+        if c.str_bytes(sv).contains(&0) { return arg_err(c, "string contains null byte"); }
+        Ok(CString::new(c.str_bytes(sv)).unwrap())
+    })
 }
 fn fd_of(c: &mut Ctx, v: Value) -> Result<Option<i32>, Esc> {
     if v.is_fixnum() { return Ok(Some(v.as_fix() as i32)); }
@@ -597,11 +614,16 @@ pub fn spawn_exec(c: &mut Ctx, sp: &mut Spec) -> Result<i32, Esc> {
 /// rb_check_hash_type: a Hash, what to_hash gives, or None.
 fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if is_hash(v) { return Ok(Some(v)); }
-    if !v.is_heap() || is_string(v) || !respond_to(c, v, intern(b"to_hash"), true) { return Ok(None); }
-    let h = funcall(c, v, intern(b"to_hash"), &[], std::ptr::null())?;
-    if h == NIL { return Ok(None); }
-    if !is_hash(h) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", k, k, class_path(c, real_class_of(c, h)))); }
-    Ok(Some(h))
+    if !v.is_heap() || is_string(v) { return Ok(None); }
+    // v parked: respond_to? and to_hash run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if !respond_to(c, p.get(0), intern(b"to_hash"), true) { return Ok(None); }
+        let h = funcall(c, p.get(0), intern(b"to_hash"), &[], std::ptr::null())?;
+        if h == NIL { return Ok(None); }
+        if !is_hash(h) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", k, k, class_path(c, real_class_of(c, h)))); }
+        Ok(Some(h))
+    })
 }
 /// Split spawn-style arguments into (env, command words, options) as rb_exec_getargs: the options first.
 /// The words are `a[lo..hi]` (re-read from the args: to_hash may move them).
@@ -677,13 +699,14 @@ pub fn wait_child(c: &mut Ctx, pid: i32) {
     let mut st = 0;
     loop { let r = sys::waitpid(pid, &mut st, 0); if r >= 0 { set_last_status(c, pid, st); break; } if sys::errno() != sys::EINTR { break; } }
 }
-fn k_spawn(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts, a) = split_args(c, a)?;
+cfa!(k_spawn, |c, a, _b| {
+    // split_args stages the arguments read here at once; spawn_spec takes what it returned, with nothing between
+    let (env, cmd, opts, a) = split_args(c, &a.vals(c))?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     Ok(Value::fix(spawn_exec(c, &mut sp)? as i64))
-}
-fn k_system(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts, a) = split_args(c, a)?;
+});
+cfa!(k_system, |c, a, _b| {
+    let (env, cmd, opts, a) = split_args(c, &a.vals(c))?;
     // env, options and the arguments in slots: the option lookup and its conversion run Ruby code
     let n = a.len();
     let (env, opts, exc, a) = c.park(2 + n, |c, p| {
@@ -705,9 +728,9 @@ fn k_system(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         return err(c, c.vm().c_runtime_error.get(), format!("Command failed with {}: {}", d.splitn(3, ' ').nth(2).unwrap_or(""), sp.argv.last().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default()));
     }
     Ok(Value::bool(exited(st) && exitstatus(st) == 0))
-}
-fn k_backtick(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let mut sp = spawn_spec(c, None, &a[..1], None)?;
+});
+cfa!(k_backtick, |c, a, _b| {
+    let mut sp = spawn_spec(c, None, &a.first_n(1).vals(c), None)?;
     let mut p = [0i32; 2];
     if sys::pipe2(&mut p, sys::O_CLOEXEC) < 0 { return Err(raise_errno(c, sys::errno(), "pipe")); }
     sp.redirect.push((1, p[1]));
@@ -738,25 +761,25 @@ fn k_backtick(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     // `` leaves no status when there was no child to wait for
     if rp < 0 { crate::builtins::thread::set_last_status(c, NO_STATUS); } else { set_last_status(c, pid, st); }
     Ok(c.str_from_vec_enc(out, crate::builtins::encoding::default_external()))
-}
-fn k_exec(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (env, cmd, opts, a) = split_args(c, a)?;
+});
+cfa!(k_exec, |c, a, _b| {
+    let (env, cmd, opts, a) = split_args(c, &a.vals(c))?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     if !sp.prog.as_bytes().contains(&b'/') { sp.path = find_exe(&sp); }
     crate::builtins::io::flush_all(c);
     let stage = match child_setup(&sp) { Ok(()) => { do_exec(&sp); Stage::Exec } Err(s) => s };
     let e = sys::errno();
     Err(raise_errno_plain(c, e, &stage_msg(&sp, stage as u32)))
-}
+});
 /// Block every signal in the calling (non-interpreter) thread.
 pub fn block_signals_in_this_thread() {
     sys::block_all_signals();
 }
-fn p_itimer(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let f = crate::builtins::numeric_methods::to_f(c, a[0])?;
+cfa!(p_itimer, |c, a, _b| {
+    let f = crate::builtins::numeric_methods::to_f(c, a.arg(0).v(c))?;
     sys::set_itimer_real(f.floor() as i64, ((f - f.floor()) * 1e6) as i64);
     Ok(NIL)
-}
+});
 static DIE_SIGNAL: AtomicI32 = AtomicI32::new(0);
 /// An uncaught SignalException ends the process by that signal once the exit handlers ran.
 pub fn die_by_signal_at_exit(sig: i32) { DIE_SIGNAL.store(sig, Ordering::Relaxed); }
@@ -770,15 +793,15 @@ pub fn child_exit(c: &mut Ctx, r: RV) -> ! {
     let st = crate::finish(c, r.is_err());
     std::process::exit(st);
 }
-/// Process._fork: the fork(2) that Kernel#fork goes through (a hook point since 3.1).
-fn p_underscore_fork(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+// Process._fork: the fork(2) that Kernel#fork goes through (a hook point since 3.1).
+cfa!(p_underscore_fork, |c, a, _b| {
     crate::builtins::io::flush_all(c);
     let pid = sys::fork();
     if pid < 0 { return Err(raise_errno(c, sys::errno(), "fork(2)")); }
     if pid == 0 { after_fork_child(c); }
     Ok(Value::fix(pid as i64))
-}
-fn k_fork(c: &mut Ctx, _s: Value, _a: &[Value], blk: Blk) -> RV {
+});
+cfa!(k_fork, |c, a, blk| {
     if crate::builtins::ractor::isolated(c) { return err(c, crate::builtins::ractor::isolation_error_class(c), "can not fork from non-main Ractors"); }
     let parent = sys::getpid();
     let pv = funcall(c, c.vm().m_process.get(), intern(b"_fork"), &[], std::ptr::null());
@@ -791,31 +814,31 @@ fn k_fork(c: &mut Ctx, _s: Value, _a: &[Value], blk: Blk) -> RV {
         child_exit(c, r);
     }
     Ok(pv)
-}
-fn wait_impl(c: &mut Ctx, a: &[Value]) -> Result<Option<(i32, i32)>, Esc> {
-    check_argc(c, a, 0, 2)?;
-    let pid = match a.first() { Some(&p) if p != NIL => num_to_long(c, p)? as i32, _ => -1 };
-    let flags = match a.get(1) { Some(&f) if f != NIL => num_to_long(c, f)? as i32, _ => 0 };
+});
+fn wait_impl(c: &mut Ctx, a: Args) -> Result<Option<(i32, i32)>, Esc> {
+    a.check_argc(c, 0, 2)?;
+    let pid = match a.get(0) { Some(p) if p.v(c) != NIL => num_to_long(c, p.v(c))? as i32, _ => -1 };
+    let flags = match a.get(1) { Some(f) if f.v(c) != NIL => num_to_long(c, f.v(c))? as i32, _ => 0 };
     out_flush();
     let (r, st) = waitpid_retry(c, pid, flags)?;
     if r == 0 { return Ok(None); }
     set_last_status(c, r, st);
     Ok(Some((r, st)))
 }
-/// Process::Status.wait(pid = -1, flags = 0): the status ($? is left alone); pid -1 when there is no such child.
-fn st_s_wait(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
-    let pid = match a.first() { Some(&p) if p != NIL => num_to_long(c, p)? as i32, _ => -1 };
-    let flags = match a.get(1) { Some(&f) if f != NIL => num_to_long(c, f)? as i32, _ => 0 };
+// Process::Status.wait(pid = -1, flags = 0): the status ($? is left alone); pid -1 when there is no such child.
+cfa!(st_s_wait, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
+    let pid = match a.get(0) { Some(p) if p.v(c) != NIL => num_to_long(c, p.v(c))? as i32, _ => -1 };
+    let flags = match a.get(1) { Some(f) if f.v(c) != NIL => num_to_long(c, f.v(c))? as i32, _ => 0 };
     let (r, st) = match waitpid_retry(c, pid, flags) { Ok(x) => x, Err(e) => { if !is_kind_of(c, c.esc_val, c.vm().c_system_call_error.get()) { return Err(e); } c.esc = EscKind::None; (-1, 0) } };
     if r == 0 { return Ok(NIL); }
     Ok(new_status(c, r, st))
-}
-fn p_wait(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(match wait_impl(c, a)? { Some((p, _)) => Value::fix(p as i64), None => NIL }) }
-fn p_wait2(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(p_wait, |c, a, _b| { Ok(match wait_impl(c, a)? { Some((p, _)) => Value::fix(p as i64), None => NIL }) });
+cfa!(p_wait2, |c, a, _b| {
     Ok(match wait_impl(c, a)? { Some((p, st)) => { let s = new_status(c, p, st); c.ary_new_from(&[Value::fix(p as i64), s]) } None => NIL })
-}
-fn p_waitall(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+});
+cfa!(p_waitall, |c, a, _b| {
     // 0 the result, 1 the status (waits and allocations in between)
     c.park(2, |c, p| {
         p.set(0, c.ary_new());
@@ -830,26 +853,26 @@ fn p_waitall(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
         }
         Ok(p.get(0))
     })
-}
+});
 /// A Process constant defined by lib saruby/process (loaded on first reference).
 fn lazy_class(c: &mut Ctx, name: &[u8]) -> RV {
     match const_get_inherit(c, c.vm().m_process.get(), intern(name))? { Some(k) => Ok(k), None => err(c, c.vm().c_name_error.get(), format!("uninitialized constant Process::{}", String::from_utf8_lossy(name))) }
 }
-/// Process.detach: a Process::Waiter thread (lib saruby/process) that reaps `pid`.
-fn p_detach(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let pid = num_to_long(c, a[0])? as i32;
+// Process.detach: a Process::Waiter thread (lib saruby/process) that reaps `pid`.
+cfa!(p_detach, |c, a, _b| {
+    let pid = num_to_long(c, a.arg(0).v(c))? as i32;
     lazy_class(c, b"Waiter")?;
     let im = c.vm().m_internal.get();
     funcall(c, im, intern(b"__waiter_start"), &[Value::fix(pid as i64)], std::ptr::null())
-}
-/// The detach thread's body: wait for `pid`; its status, or nil when it is not a child.
-fn p_detach_wait(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let pid = num_to_long(c, a[0])? as i32;
+});
+// The detach thread's body: wait for `pid`; its status, or nil when it is not a child.
+cfa!(p_detach_wait, |c, a, _b| {
+    let pid = num_to_long(c, a.arg(0).v(c))? as i32;
     match waitpid_retry(c, pid, 0) {
         Ok((r, st)) => { set_last_status(c, r, st); Ok(new_status(c, r, st)) }
         Err(e) => { if !is_kind_of(c, c.esc_val, c.vm().c_system_call_error.get()) { return Err(e); } c.esc = EscKind::None; Ok(NIL) }
     }
-}
+});
 
 // ---- clocks / ids -----------------------------------------------------------------------------
 
@@ -880,61 +903,81 @@ fn timespec_value(c: &mut Ctx, t: &sys::Timespec, unit: Value) -> RV {
         o => return arg_err(c, format!("unexpected unit: {}", o)),
     })
 }
-fn clock_gettime(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
-    let id = clock_id(c, a[0])?;
+cfa!(clock_gettime, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
+    let id = clock_id(c, a.arg(0).v(c))?;
     let mut t = sys::Timespec { sec: 0, nsec: 0 };
-    if sys::clock_gettime(id, &mut t) < 0 { let d = inspect_str(c, a[0])?; return Err(raise_errno_plain(c, sys::errno(), &format!("clock_gettime({})", d))); }
-    timespec_value(c, &t, a.get(1).copied().unwrap_or(NIL))
-}
-fn clock_getres(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 2)?;
+    if sys::clock_gettime(id, &mut t) < 0 { let d = inspect_str(c, a.arg(0).v(c))?; return Err(raise_errno_plain(c, sys::errno(), &format!("clock_gettime({})", d))); }
+    // the unit is a Symbol or nil (timespec_value allocates only after reading it)
+    timespec_value(c, &t, a.get(1).map_or(NIL, |u| u.v(c)))
+});
+cfa!(clock_getres, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     // the emulated clocks' resolutions (gettimeofday / getrusage / clock(): 1 us, time(): 1 s, times(): 1 tick)
-    if a[0].is_sym() {
-        let ns = match crate::symbol::sym_str(a[0].as_sym()).as_str() {
+    if a.arg(0).v(c).is_sym() {
+        let ns = match crate::symbol::sym_str(a.arg(0).v(c).as_sym()).as_str() {
             "GETTIMEOFDAY_BASED_CLOCK_REALTIME" | "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID" | "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID" => 1000,
             "TIME_BASED_CLOCK_REALTIME" => 1_000_000_000,
             "TIMES_BASED_CLOCK_MONOTONIC" | "TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID" => 10_000_000,
-            _ => { let d = inspect_str(c, a[0])?; return Err(raise_errno_plain(c, 22, &format!("clock_getres({})", d))); }
+            _ => { let d = inspect_str(c, a.arg(0).v(c))?; return Err(raise_errno_plain(c, 22, &format!("clock_getres({})", d))); }
         };
-        return timespec_value(c, &sys::Timespec { sec: ns / 1_000_000_000, nsec: ns % 1_000_000_000 }, a.get(1).copied().unwrap_or(NIL));
+        return timespec_value(c, &sys::Timespec { sec: ns / 1_000_000_000, nsec: ns % 1_000_000_000 }, a.get(1).map_or(NIL, |u| u.v(c)));
     }
-    let id = clock_id(c, a[0])?;
+    let id = clock_id(c, a.arg(0).v(c))?;
     let mut t = sys::Timespec { sec: 0, nsec: 0 };
-    if sys::clock_getres(id, &mut t) < 0 { let d = inspect_str(c, a[0])?; return Err(raise_errno_plain(c, sys::errno(), &format!("clock_getres({})", d))); }
-    timespec_value(c, &t, a.get(1).copied().unwrap_or(NIL))
-}
-fn p_times(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
+    if sys::clock_getres(id, &mut t) < 0 { let d = inspect_str(c, a.arg(0).v(c))?; return Err(raise_errno_plain(c, sys::errno(), &format!("clock_getres({})", d))); }
+    timespec_value(c, &t, a.get(1).map_or(NIL, |u| u.v(c)))
+});
+cfa!(p_times, |c, a, _b| {
     let mut t = sys::Tms { utime: 0, stime: 0, cutime: 0, cstime: 0 };
     sys::times(&mut t);
     let k = lazy_class(c, b"Tms")?;
-    let v: Vec<Value> = [t.utime, t.stime, t.cutime, t.cstime].iter().map(|&x| c.float_new(x as f64 / 100.0)).collect();
-    funcall(c, k, intern(b"new"), &v, std::ptr::null())
-}
+    // the Floats parked: each float_new may collect
+    c.park(4, |c, p| {
+        for (i, x) in [t.utime, t.stime, t.cutime, t.cstime].into_iter().enumerate() { let f = c.float_new(x as f64 / 100.0); p.set(i, f); }
+        let v = [p.get(0), p.get(1), p.get(2), p.get(3)];
+        funcall(c, k, intern(b"new"), &v, std::ptr::null())
+    })
+});
 const RLIMITS: &[(&str, i32)] = &[("AS", 9), ("CORE", 4), ("CPU", 0), ("DATA", 2), ("FSIZE", 1), ("MEMLOCK", 8), ("MSGQUEUE", 12), ("NICE", 13), ("NOFILE", 7),
     ("NPROC", 6), ("RSS", 5), ("RTPRIO", 14), ("RTTIME", 15), ("SIGPENDING", 11), ("STACK", 3)];
 /// rb_check_string_type for a Symbol too: the name's bytes, or None.
 fn name_arg(c: &mut Ctx, v: Value) -> Result<Option<Vec<u8>>, Esc> {
     if v.is_sym() { return Ok(Some(crate::symbol::sym_str(v.as_sym()).into_bytes())); }
     if is_string(v) { return Ok(Some(c.str_bytes(v).to_vec())); }
-    if !v.is_heap() || !respond_to(c, v, intern(b"to_str"), true) { return Ok(None); }
-    let s = funcall(c, v, intern(b"to_str"), &[], std::ptr::null())?;
-    if s == NIL { return Ok(None); }
-    if !is_string(s) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
-    Ok(Some(c.str_bytes(s).to_vec()))
+    if !v.is_heap() { return Ok(None); }
+    // v parked: respond_to? and to_str run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if !respond_to(c, p.get(0), intern(b"to_str"), true) { return Ok(None); }
+        let s = funcall(c, p.get(0), intern(b"to_str"), &[], std::ptr::null())?;
+        if s == NIL { return Ok(None); }
+        if !is_string(s) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
+        Ok(Some(c.str_bytes(s).to_vec()))
+    })
 }
 fn rlimit_resource(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
-    match name_arg(c, v)? {
-        Some(n) => match RLIMITS.iter().find(|r| r.0.as_bytes() == n.as_slice()) { Some(r) => Ok(r.1), None => arg_err(c, format!("invalid resource name: {}", String::from_utf8_lossy(&n))) },
-        None => Ok(num_to_long(c, v)? as i32),
-    }
+    // v parked: name_arg runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        match name_arg(c, v)? {
+            Some(n) => match RLIMITS.iter().find(|r| r.0.as_bytes() == n.as_slice()) { Some(r) => Ok(r.1), None => arg_err(c, format!("invalid resource name: {}", String::from_utf8_lossy(&n))) },
+            None => Ok(num_to_long(c, p.get(0))? as i32),
+        }
+    })
 }
 /// NUM2RLIM: an Integer (to_int) as an unsigned 64-bit limit; negatives wrap as in C.
 fn rlim_num(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
-    let v = if is_integer(v) { v } else if v.is_heap() && !is_float(v) && respond_to(c, v, intern(b"to_int"), true) {
-        let r = funcall(c, v, intern(b"to_int"), &[], std::ptr::null())?;
-        if !is_integer(r) { let k = class_name_for_err(c, v); return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_path(c, real_class_of(c, r)))); }
-        r
+    // v parked: respond_to? and to_int run Ruby code
+    let v = if is_integer(v) { v } else if v.is_heap() && !is_float(v) {
+        let r = c.park(1, |c, p| {
+            p.set(0, v);
+            if !respond_to(c, p.get(0), intern(b"to_int"), true) { return Ok(Err(num_to_long(c, p.get(0))? as u64)); }
+            let r = funcall(c, p.get(0), intern(b"to_int"), &[], std::ptr::null())?;
+            if !is_integer(r) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_path(c, real_class_of(c, r)))); }
+            Ok(Ok(r))
+        })?;
+        match r { Ok(r) => r, Err(n) => return Ok(n) }
     } else { return Ok(num_to_long(c, v)? as u64) };
     if v.is_fixnum() { return Ok(v.as_fix() as u64); }
     let b = c.big(v);
@@ -943,26 +986,30 @@ fn rlim_num(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
     err(c, c.vm().c_range_error.get(), "bignum too big to convert into 'unsigned long long'")
 }
 fn rlimit_value(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
-    match name_arg(c, v)? {
-        Some(n) => match n.as_slice() { b"INFINITY" | b"SAVED_MAX" | b"SAVED_CUR" => Ok(u64::MAX), _ => arg_err(c, format!("invalid resource value: {}", String::from_utf8_lossy(&n))) },
-        None => rlim_num(c, v),
-    }
+    // v parked: name_arg runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        match name_arg(c, v)? {
+            Some(n) => match n.as_slice() { b"INFINITY" | b"SAVED_MAX" | b"SAVED_CUR" => Ok(u64::MAX), _ => arg_err(c, format!("invalid resource value: {}", String::from_utf8_lossy(&n))) },
+            None => rlim_num(c, p.get(0)),
+        }
+    })
 }
-fn p_getrlimit(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let r = rlimit_resource(c, a[0])?;
+cfa!(p_getrlimit, |c, a, _b| {
+    let r = rlimit_resource(c, a.arg(0).v(c))?;
     let mut l = sys::Rlimit { cur: 0, max: 0 };
     if sys::getrlimit(r, &mut l) < 0 { return Err(raise_errno_plain(c, sys::errno(), "getrlimit")); }
     // cur (a bignum when unlimited) parked: making max collects (stale-Value writer: the `cv` local)
     c.park(1, |c, p| { p.set(0, c.int_from_i128(l.cur as i128)); let mv = c.int_from_i128(l.max as i128); Ok(c.ary_new_from(&[p.get(0), mv])) })
-}
-fn p_setrlimit(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 2, 3)?;
-    let res = rlimit_resource(c, a[0])?;
-    let cur = rlimit_value(c, a[1])?;
-    let max = match a.get(2) { Some(&m) => rlimit_value(c, m)?, None => cur };
+});
+cfa!(p_setrlimit, |c, a, _b| {
+    a.check_argc(c, 2, 3)?;
+    let res = rlimit_resource(c, a.arg(0).v(c))?;
+    let cur = rlimit_value(c, a.arg(1).v(c))?;
+    let max = match a.get(2) { Some(m) => rlimit_value(c, m.v(c))?, None => cur };
     if sys::setrlimit(res, &sys::Rlimit { cur, max }) < 0 { return Err(raise_errno_plain(c, sys::errno(), "setrlimit")); }
     Ok(NIL)
-}
+});
 
 // ---- user / group ids, priority -------------------------------------------------------------
 
@@ -1007,27 +1054,31 @@ fn mode_num(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
 }
 /// OBJ2UID / OBJ2GID: an Integer, or a user (group) name looked up through NSS (getpwnam_r / getgrnam_r).
 fn id_arg(c: &mut Ctx, v: Value, group: bool) -> Result<u32, Esc> {
-    if !is_string(v) && !(v.is_heap() && !is_integer(v) && respond_to(c, v, intern(b"to_str"), true)) { return uid_num(c, v); }
-    let sv = expect_str(c, v)?;
-    if c.str_bytes(sv).contains(&0) { return arg_err(c, "string contains null byte"); }
-    let n = CString::new(c.str_bytes(sv)).unwrap();
-    let id = if group { sys::getgrnam(&n).map(|g| g.gid) } else { sys::getpwnam(&n).map(|p| p.uid) };
-    match id {
-        Some(i) => Ok(i),
-        None => arg_err(c, format!("can't find {} for {}", if group { "group" } else { "user" }, n.to_string_lossy())),
-    }
+    // v parked: respond_to? and to_str run Ruby code
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if !is_string(v) && !(v.is_heap() && !is_integer(v) && respond_to(c, p.get(0), intern(b"to_str"), true)) { return uid_num(c, p.get(0)); }
+        let sv = expect_str(c, p.get(0))?;
+        if c.str_bytes(sv).contains(&0) { return arg_err(c, "string contains null byte"); }
+        let n = CString::new(c.str_bytes(sv)).unwrap();
+        let id = if group { sys::getgrnam(&n).map(|g| g.gid) } else { sys::getpwnam(&n).map(|p| p.uid) };
+        match id {
+            Some(i) => Ok(i),
+            None => arg_err(c, format!("can't find {} for {}", if group { "group" } else { "user" }, n.to_string_lossy())),
+        }
+    })
 }
-/// Process.__nss(kind, key): [fields] of getpwnam (0) / getpwuid (1) / getgrnam (2) / getgrgid (3), nil if absent.
-fn p_nss(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let kind = a[0].as_fix();
+// Process.__nss(kind, key): [fields] of getpwnam (0) / getpwuid (1) / getgrnam (2) / getgrgid (3), nil if absent.
+cfa!(p_nss, |c, a, _b| {
+    let kind = a.arg(0).v(c).as_fix();
     // the password field is BINARY, as etc.c's rb_str_new_cstr
     let pass = |c: &mut Ctx, b: &[u8]| c.str_new_enc(b, ENC_BINARY);
     let n = if kind % 2 == 0 {
-        let sv = expect_str(c, a[1])?;
+        let sv = expect_str(c, a.arg(1).v(c))?;
         if c.str_bytes(sv).contains(&0) { return arg_err(c, "string contains null byte"); }
         Some(CString::new(c.str_bytes(sv)).unwrap())
     } else { None };
-    let id = if kind % 2 == 1 { uid_num(c, a[1])? } else { 0 };
+    let id = if kind % 2 == 1 { uid_num(c, a.arg(1).v(c))? } else { 0 };
     if kind < 2 {
         let Some(p) = (match &n { Some(n) => sys::getpwnam(n), None => sys::getpwuid(id) }) else { return Ok(NIL) };
         // each new String goes into the parked result before the next allocation (a Vec of them is no root)
@@ -1053,7 +1104,7 @@ fn p_nss(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
             Ok(k.get(0))
         })
     }
-}
+});
 const KEEP: u32 = u32::MAX;
 fn cred_ok(c: &mut Ctx, r: i32) -> Result<(), Esc> { if r < 0 { Err(raise_errno(c, sys::errno(), "")) } else { Ok(()) } }
 // CRuby's SAVED_USER_ID / SAVED_GROUP_ID and under_uid_switch / under_gid_switch (index: 0 user, 1 group)
@@ -1074,7 +1125,7 @@ fn p_set_uid(c: &mut Ctx, a: Value, which: u8) -> RV {
     Ok(Value::fix(id as i64))
 }
 fn ids_ary(c: &mut Ctx, ids: &[u32]) -> Value { let v: Vec<Value> = ids.iter().map(|&i| Value::fix(i as i64)).collect(); c.ary_new_from(&v) }
-fn p_groups(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { groups_value(c) }
+cfa!(p_groups, |c, a, _b| { groups_value(c) });
 fn groups_value(c: &mut Ctx) -> RV {
     let n = sys::getgroups(&mut []);
     if n < 0 { return Err(raise_errno(c, sys::errno(), "getgroups")); }
@@ -1085,64 +1136,77 @@ fn groups_value(c: &mut Ctx) -> RV {
     Ok(ids_ary(c, &g))
 }
 static MAXGROUPS: AtomicI32 = AtomicI32::new(65536);
-fn p_set_groups(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let l = expect_array(c, a[0])?;
-    let n = c.ary_len(l);
-    if n > MAXGROUPS.load(Ordering::Relaxed) as usize { return arg_err(c, format!("too many groups, {} max", MAXGROUPS.load(Ordering::Relaxed))); }
-    let mut g = vec![];
-    for i in 0..n { let x = c.ary_get(l, i); g.push(id_arg(c, x, true)?); }
+cfa!(p_set_groups, |c, a, _b| {
+    // the list parked: id_arg runs Ruby code
+    let g = c.park(1, |c, pk| {
+        let l = expect_array(c, a.arg(0).v(c))?;
+        pk.set(0, l);
+        let n = c.ary_len(l);
+        if n > MAXGROUPS.load(Ordering::Relaxed) as usize { return arg_err(c, format!("too many groups, {} max", MAXGROUPS.load(Ordering::Relaxed))); }
+        let mut g = vec![];
+        for i in 0..n { let x = c.ary_get(pk.get(0), i); g.push(id_arg(c, x, true)?); }
+        Ok(g)
+    })?;
     if sys::setgroups(&g) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     groups_value(c)
-}
-fn p_initgroups(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let u = cstring(c, a[0])?;
-    let g = id_arg(c, a[1], true)?;
+});
+cfa!(p_initgroups, |c, a, _b| {
+    let u = cstring(c, a.arg(0).v(c))?;
+    let g = id_arg(c, a.arg(1).v(c), true)?;
     if sys::initgroups(&u, g) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     groups_value(c)
-}
-fn p_set_maxgroups(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
+});
+cfa!(p_set_maxgroups, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, format!("maxgroups {} should be positive", n)); }
     MAXGROUPS.store(n.min(65536) as i32, Ordering::Relaxed);
-    Ok(a[0])
-}
-fn p_getpriority(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (w, who) = (num_to_long(c, a[0])? as i32, num_to_long(c, a[1])? as i32);
+    Ok(a.arg(0).v(c))
+});
+cfa!(p_getpriority, |c, a, _b| {
+    let (w, who) = (num_to_long(c, a.arg(0).v(c))? as i32, num_to_long(c, a.arg(1).v(c))? as i32);
     let r = sys::getpriority_raw(w, who);
     if r < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(Value::fix(20 - r as i64))
-}
-fn p_setpriority(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (w, who, pr) = (num_to_long(c, a[0])? as i32, num_to_long(c, a[1])? as i32, num_to_long(c, a[2])? as i32);
+});
+cfa!(p_setpriority, |c, a, _b| {
+    let (w, who, pr) = (num_to_long(c, a.arg(0).v(c))? as i32, num_to_long(c, a.arg(1).v(c))? as i32, num_to_long(c, a.arg(2).v(c))? as i32);
     if sys::setpriority(w, who, pr) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     Ok(Value::fix(0))
-}
-/// Process::Sys.setresuid / setresgid (-1 keeps an id).
-fn sys_setres(c: &mut Ctx, a: &[Value], group: bool) -> RV {
+});
+// Process::Sys.setresuid / setresgid (-1 keeps an id).
+// (the three ids are a.arg(1..4); a.arg(0) is the group flag)
+cfa!(h_setresid, |c, a, _b| {
+    let group = a.arg(0).v(c).truthy();
     check_switch(c, group)?;
     let mut ids = [KEEP; 3];
-    for i in 0..3 { if !(a[i].is_fixnum() && a[i].as_fix() == -1) { ids[i] = id_arg(c, a[i], group)?; } }
+    for i in 0..3 { let x = a.arg(1 + i); if !(x.v(c).is_fixnum() && x.v(c).as_fix() == -1) { ids[i] = id_arg(c, x.v(c), group)?; } }
     let rc = if group { sys::setresgid(ids[0], ids[1], ids[2]) } else { sys::setresuid(ids[0], ids[1], ids[2]) };
     cred_ok(c, rc)?;
     Ok(NIL)
-}
-/// Process.__setid(kind, a, b): libc setuid / setgid / setreuid / setregid (all threads; names resolved through NSS).
-fn p_setid(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let kind = a[0].as_fix();
+});
+cfa!(p_setpgid, |c, a, _b| {
+    let p = num_to_long(c, a.arg(0).v(c))? as i32;
+    let g = num_to_long(c, a.arg(1).v(c))? as i32;
+    if sys::setpgid(p, g) < 0 { return Err(raise_errno(c, sys::errno(), "")); }
+    Ok(Value::fix(0))
+});
+// Process.__setid(kind, a, b): libc setuid / setgid / setreuid / setregid (all threads; names resolved through NSS).
+cfa!(p_setid, |c, a, _b| {
+    let kind = a.arg(0).v(c).as_fix();
     let group = kind % 2 == 1;
     check_switch(c, group)?;
-    let x = id_arg(c, a[1], group)?;
+    let x = id_arg(c, a.arg(1).v(c), group)?;
     let rc = match kind {
         0 => sys::setuid(x), 1 => sys::setgid(x),
-        _ => { let y = id_arg(c, a[2], group)?; if group { sys::setregid(x, y) } else { sys::setreuid(x, y) } }
+        _ => { let y = id_arg(c, a.arg(2).v(c), group)?; if group { sys::setregid(x, y) } else { sys::setreuid(x, y) } }
     };
     cred_ok(c, rc)?;
     Ok(NIL)
-}
-fn p_daemon(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
-    let nochdir = match a.first() { Some(&v) => bool_opt(c, v, "nochdir")?, None => false };
-    let noclose = match a.get(1) { Some(&v) => bool_opt(c, v, "noclose")?, None => false };
+});
+cfa!(p_daemon, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
+    let nochdir = match a.get(0) { Some(v) => bool_opt(c, v.v(c), "nochdir")?, None => false };
+    let noclose = match a.get(1) { Some(v) => bool_opt(c, v.v(c), "noclose")?, None => false };
     crate::builtins::io::flush_all(c);
     // daemon(3): the parent leaves at once (no exit handlers); the child gets a new session
     let pid = sys::fork();
@@ -1156,12 +1220,12 @@ fn p_daemon(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if fd >= 0 { for t in 0..3 { sys::dup2(fd, t); } if fd > 2 { sys::close(fd); } }
     }
     Ok(Value::fix(0))
-}
-fn p_exit_bang(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let st = match a.first() { None => 1, Some(&v) if v == TRUE => 0, Some(&v) if v == FALSE => 1, Some(&v) => num_to_long(c, v)? };
+});
+cfa!(p_exit_bang, |c, a, _b| {
+    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => num_to_long(c, v.v(c))? };
     out_flush();
     sys::_exit(st as i32)
-}
+});
 
 /// Boot.
 extern "C" fn sig_do_nothing(_sig: i32) {}
@@ -1174,6 +1238,10 @@ pub fn init(c: &mut Ctx) {
     SAVED_ID[0].store(sys::geteuid(), Ordering::Relaxed); SAVED_ID[1].store(sys::getegid(), Ordering::Relaxed);
     let h = c.alloc(vmr.c_array.get(), Body::Array(crate::avec::AVec::new()));
     HANDLERS.set_vm(vmr, h);
+    cfa_pairs!(st_exitstatus, st_to_i, st_pid, st_success, st_exited, st_signaled, st_stopped, st_termsig, st_stopsig, st_coredump, st_to_s, st_inspect, st_eq, st_s_wait,
+        signal_trap, signal_list, signal_signame, p_kill, k_sleep, k_spawn, k_system, k_backtick, k_exec, p_itimer, p_underscore_fork, k_fork, p_wait, p_wait2, p_waitall, p_detach, p_detach_wait,
+        clock_gettime, clock_getres, p_times, p_getrlimit, p_setrlimit, p_nss, p_groups, p_set_groups, p_initgroups, p_set_maxgroups, p_getpriority, p_setpriority, p_setid, p_daemon, p_exit_bang,
+        p_setpgid, h_setresid);
     let mf = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_module_function(c, p, n, f, a);
     // CRuby: singleton only (Kernel has the instance methods); the "__" ones are the prelude's helpers
     let sf = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p, n, f, a);
@@ -1188,7 +1256,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "egid", |_c, _s, _a, _b| Ok(Value::fix(sys::getegid() as i64)), 0);
     mf(c, "getpgrp", |_c, _s, _a, _b| Ok(Value::fix(sys::getpgid(0) as i64)), 0);
     mf(c, "getpgid", |c, _s, a, _b| { let p = num_to_long(c, a[0])? as i32; let r = sys::getpgid(p); if r < 0 { return Err(raise_errno(c, sys::errno(), "")); } Ok(Value::fix(r as i64)) }, 1);
-    mf(c, "setpgid", |c, _s, a, _b| { let (p, g) = (num_to_long(c, a[0])? as i32, num_to_long(c, a[1])? as i32); if sys::setpgid(p, g) < 0 { return Err(raise_errno(c, sys::errno(), "")); } Ok(Value::fix(0)) }, 2);
+    mf(c, "setpgid", p_setpgid, 2);
     mf(c, "setsid", |c, _s, _a, _b| { let r = sys::setsid(); if r < 0 { return Err(raise_errno(c, sys::errno(), "")); } Ok(Value::fix(r as i64)) }, 0);
     mf(c, "kill", p_kill, -1); mf(c, "wait", p_wait, -1); mf(c, "waitpid", p_wait, -1); mf(c, "wait2", p_wait2, -1); mf(c, "waitpid2", p_wait2, -1); mf(c, "waitall", p_waitall, 0);
     mf(c, "detach", p_detach, 1); sf(c, "fork", k_fork, 0); sf(c, "spawn", k_spawn, -1); sf(c, "exec", k_exec, -1); sf(c, "exit!", p_exit_bang, -1); sf(c, "exit", k_exit, -1);
@@ -1200,7 +1268,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "maxgroups", |_c, _s, _a, _b| Ok(Value::fix(MAXGROUPS.load(Ordering::Relaxed) as i64)), 0); mf(c, "maxgroups=", p_set_maxgroups, 1);
     mf(c, "getpriority", p_getpriority, 2); mf(c, "setpriority", p_setpriority, 3); mf(c, "daemon", p_daemon, -1);
     hf(c, "__detach_wait", p_detach_wait, 1);
-    hf(c, "__setresid", |c, _s, a, _b| sys_setres(c, &a[1..4], a[0].truthy()), 4);
+    hf(c, "__setresid", h_setresid, 4);
     hf(c, "__resid", |c, _s, a, _b| { let mut ids = [0u32; 3]; if if a[0].truthy() { sys::getresgid(&mut ids) } else { sys::getresuid(&mut ids) } < 0 { return Err(raise_errno(c, sys::errno(), "")); } Ok(ids_ary(c, &ids)) }, 1);
     hf(c, "__setid", p_setid, 3); hf(c, "__nss", p_nss, 2);
     hf(c, "__chk", |c, _s, a, _b| { check_switch(c, a[0].truthy())?; Ok(NIL) }, 1);
