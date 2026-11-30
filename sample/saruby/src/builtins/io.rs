@@ -1729,6 +1729,7 @@ cfa!(io_set_cloexec, |c, a, _b| {
     Ok(a.arg(0).v(c))
 });
 cfa!(io_fcntl, |c, a, _b| {
+    a.check_argc(c, 1, 2)?;
     let cmd = num_to_long(c, a.arg(0).v(c))? as i32; let arg = match a.get(1) { Some(v) if v.v(c).is_fixnum() => v.v(c).as_fix() as i32, _ => 0 };
     let io = get_io(c, a.recv().v(c))?;
     let r = sys::fcntl(io.fd, cmd, arg);
