@@ -97,14 +97,14 @@ fn econv_exception_p(c: &mut Ctx, ec: &Econv, q: &crate::gc::Park<'_>) -> Option
     if de != NIL { set(c, q.get(0), b"__tc_dst", de); }
     Some(q.get(0))
 }
-pub fn exc_source_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_src")) }
-pub fn exc_destination_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_dst")) }
-pub fn exc_source_encoding_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_src_name")) }
-pub fn exc_destination_encoding_name(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_dst_name")) }
-pub fn exc_error_bytes(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_bytes")) }
-pub fn exc_readagain_bytes(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_again")) }
-pub fn exc_incomplete_input(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_incomplete")) }
-pub fn exc_error_char(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(attr(c, slf, b"__tc_char")) }
+cfa!(exc_source_encoding, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_src")) });
+cfa!(exc_destination_encoding, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_dst")) });
+cfa!(exc_source_encoding_name, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_src_name")) });
+cfa!(exc_destination_encoding_name, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_dst_name")) });
+cfa!(exc_error_bytes, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_bytes")) });
+cfa!(exc_readagain_bytes, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_again")) });
+cfa!(exc_incomplete_input, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_incomplete")) });
+cfa!(exc_error_char, |c, _a, _b| { Ok(attr(c, _a.recv().v(c), b"__tc_char")) });
 
 /// econv_description
 fn description(sname: &str, dname: &str, ecflags: u32, mut m: String) -> String {
@@ -439,6 +439,7 @@ fn to_i32(c: &mut Ctx, v: Value) -> Result<i64, Esc> { crate::builtins::numeric_
 
 /// econv_args: (sname, dname, senc, denc, ecflags, opts)
 #[allow(clippy::type_complexity)]
+// Values helper: callers pass fresh reads, and nothing collects before the arguments are parked below.
 fn econv_args(c: &mut Ctx, a: &[Value]) -> Result<(String, String, Option<u8>, Option<u8>, u32, Opts), Esc> {
     let kw = kw_arg(c, a);
     let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
@@ -475,11 +476,11 @@ fn to_int_val(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
 }
 
 // parked: q0 self, q1 the convpath Array (each element's conversion runs Ruby code)
-fn ec_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(ec_initialize, |c, a, _b| {
     c.park(2, |c, q| {
-        q.set(0, slf);
+        q.set(0, a.recv().v(c));
         if c.data::<REconv>(q.get(0)).is_some_and(|r| r.ec.is_some()) { return type_err(c, "already initialized"); }
-        let convpath = if a.len() == 1 { crate::array::check_array(c, a[0])? } else { None };
+        let convpath = if a.len() == 1 { crate::array::check_array(c, a.arg(0).v(c))? } else { None };
         let (ec, senc, denc) = if let Some(cp) = convpath {
             q.set(1, cp);
             let mut ec = Econv::empty();
@@ -517,25 +518,25 @@ fn ec_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             ec.sname = sname; ec.dname = dname;
             (ec, senc, denc)
         } else {
-            let (sn, dn, se, de, f, o) = econv_args(c, a)?;
+            let (sn, dn, se, de, f, o) = econv_args(c, &a.vals(c))?;
             match open_opts(c, &sn, &dn, f, &o) { Some(ec) => (ec, se, de), None => return Err(open_exc(c, &sn, &dn, f)) }
         };
         let (senc, denc) = if ec.sname.is_empty() && ec.dname.is_empty() { (senc, denc) } else { (senc.or(enc_id(&ec.sname)), denc.or(enc_id(&ec.dname))) };
         *c.data_mut::<REconv>(q.get(0)).unwrap() = REconv { ec: Some(ec), senc, denc };
         Ok(q.get(0))
     })
-}
+});
 
-fn ec_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let cname = class_path(c, real_class_of(c, slf));
-    let s = match c.data::<REconv>(slf).and_then(|r| r.ec.as_ref()) {
+cfa!(ec_inspect, |c, _a, _b| {
+    let cname = class_path(c, real_class_of(c, _a.recv().v(c)));
+    let s = match c.data::<REconv>(_a.recv().v(c)).and_then(|r| r.ec.as_ref()) {
         None => format!("#<{}: uninitialized>", cname),
         Some(ec) => description(&ec.sname, &ec.dname, ec.flags, format!("#<{}: ", cname)) + ">",
     };
     Ok(c.str_new_enc(s.as_bytes(), ENC_BINARY))
-}
-fn ec_convpath(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let items: Vec<(&'static str, &'static str)> = ec_of(c, slf)?.elems.iter().map(|e| (e.tc.tr.src, e.tc.tr.dst)).collect();
+});
+cfa!(ec_convpath, |c, _a, _b| {
+    let items: Vec<(&'static str, &'static str)> = ec_of(c, _a.recv().v(c))?.elems.iter().map(|e| (e.tc.tr.src, e.tc.tr.dst)).collect();
     // the result parked while each entry is made
     c.park(1, |c, q| {
         q.set(0, c.ary_new());
@@ -545,9 +546,9 @@ fn ec_convpath(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         }
         Ok(q.get(0))
     })
-}
-fn ec_source_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let e = ecm(c, slf)?.senc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) }
-fn ec_destination_encoding(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let e = ecm(c, slf)?.denc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) }
+});
+cfa!(ec_source_encoding, |c, _a, _b| { let e = ecm(c, _a.recv().v(c))?.senc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) });
+cfa!(ec_destination_encoding, |c, _a, _b| { let e = ecm(c, _a.recv().v(c))?.denc; Ok(e.map(|e| en::encoding_value(c, e)).unwrap_or(NIL)) });
 
 fn res_sym(r: Res) -> Value {
     sym_value(match r {
@@ -556,16 +557,15 @@ fn res_sym(r: Res) -> Value {
     })
 }
 
-/// econv_primitive_convert
-fn ec_primitive_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let kw = kw_arg(c, a);
-    let pos = if kw.is_some() { &a[..a.len() - 1] } else { a };
+// econv_primitive_convert
+cfa!(ec_primitive_convert, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
     if pos.len() < 2 || pos.len() > 5 { return argc_err(c, a.len(), 2, 5); }
-    let g = |i: usize| pos.get(i).copied().unwrap_or(NIL);
+    let g = |c: &Ctx, i: usize| pos.get(i).map(|x| x.v(c)).unwrap_or(NIL);
     // parked: q0 self, q1 the input, q2 the output, q3..5 offset / size / flags, q6 the keywords — each
     // conversion below may run Ruby code
     c.park(7, |c, q| {
-    for (i, v) in [slf, g(0), g(1), g(2), g(3), g(4), kw.unwrap_or(NIL)].into_iter().enumerate() { q.set(i, v); }
+    for (i, v) in [a.recv().v(c), g(c, 0), g(c, 1), g(c, 2), g(c, 3), g(c, 4), kw.map(|k| k.v(c)).unwrap_or(NIL)].into_iter().enumerate() { q.set(i, v); }
     ecm(c, q.get(0))?;
     let mut off: i64 = if q.get(3) == NIL { 0 } else { to_i32(c, q.get(3))? };
     let mut size: i64 = if q.get(4) == NIL { 0 } else { to_i32(c, q.get(4))? };
@@ -610,7 +610,7 @@ fn ec_primitive_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if let Some(d) = ecm(c, q.get(0))?.denc { c.rstring_mut(q.get(2)).set_enc(d); }
     Ok(res_sym(res))
     })
-}
+});
 
 /// primitive_convert(q0's source q1, destination q2, nil, nil, flags) and its error / finished checks: q2.
 #[inline(always)]
@@ -625,11 +625,11 @@ fn ec_convert_rest(c: &mut Ctx, q: &crate::gc::Park, flags: i64, finished_err: b
     Ok(q.get(2))
 }
 // parked: q0 self, q1 the source copy, q2 the destination (to_str and the allocations move self)
-fn ec_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let src = a[0];
+cfa!(ec_convert, |c, a, _b| {
+    let src = a.arg(0);
     c.park(3, |c, q| {
-        q.set(0, slf);
-        q.set(1, src);
+        q.set(0, a.recv().v(c));
+        q.set(1, src.v(c));
         let s = expect_str(c, q.get(1))?;
         q.set(1, s);
         ecm(c, q.get(0))?;
@@ -637,17 +637,17 @@ fn ec_convert(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         q.set(2, c.str_new_enc(b"", ENC_BINARY));
         ec_convert_rest(c, &q, ev::PARTIAL_INPUT as i64, true)
     })
-}
-fn ec_finish(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    ecm(c, slf)?;
+});
+cfa!(ec_finish, |c, _a, _b| {
+    ecm(c, _a.recv().v(c))?;
     c.park(3, |c, q| {
-        q.set(0, slf);
+        q.set(0, _a.recv().v(c));
         q.set(2, c.str_new_enc(b"", ENC_BINARY));
         ec_convert_rest(c, &q, 0, false)
     })
-}
-fn ec_primitive_errinfo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let le = ec_of(c, slf)?.last_error.clone();
+});
+cfa!(ec_primitive_errinfo, |c, _a, _b| {
+    let le = ec_of(c, _a.recv().v(c))?.last_error.clone();
     let r = res_sym(le.result.unwrap_or(Res::SourceBufferEmpty));
     // [result, src, dst, error_bytes, readagain]: each String pushed into the parked Array as it is made
     c.park(1, |c, q| {
@@ -656,11 +656,11 @@ fn ec_primitive_errinfo(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         for b in [le.src.as_bytes(), le.dst.as_bytes(), &le.error_bytes[..], &le.readagain[..]] { let x = c.str_new_enc(b, ENC_BINARY); c.ary_push(q.get(0), x); }
         Ok(q.get(0))
     })
-}
-fn ec_insert_output(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(ec_insert_output, |c, a, _b| {
     c.park(1, |c, q| {
-    q.set(0, slf);
-    let s = expect_str(c, a[0])?;
+    q.set(0, a.recv().v(c));
+    let s = expect_str(c, a.arg(0).v(c))?;
     let ins = ec_of(c, q.get(0))?.insert_encoding();
     let to = enc_id(ins).unwrap_or(ENC_BINARY);
     let from = c.str_enc(s);
@@ -670,12 +670,12 @@ fn ec_insert_output(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     if !ec_of(c, q.get(0))?.insert_output(&conv, ins) { return arg_err(c, "too big string"); }
     Ok(NIL)
     })
-}
-fn ec_putback(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
+});
+cfa!(ec_putback, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     c.park(1, |c, q| {
-    q.set(0, slf);
-    let max = match a.first() { Some(&m) if m != NIL => Some(to_i32(c, m)?), _ => None };
+    q.set(0, a.recv().v(c));
+    let max = match a.get(0) { Some(m) if m.v(c) != NIL => Some(to_i32(c, m.v(c))?), _ => None };
     let ec = ec_of(c, q.get(0))?;
     let pb = ec.putbackable();
     let n = match max { None => pb, Some(m) => (m.max(0) as usize).min(pb) };
@@ -683,39 +683,39 @@ fn ec_putback(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     let senc = ecm(c, q.get(0))?.senc;
     Ok(c.str_from_vec_enc(v, senc.unwrap_or(ENC_BINARY)))
     })
-}
-fn ec_last_error(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let ec = ec_of(c, slf)?.clone();
+});
+cfa!(ec_last_error, |c, _a, _b| {
+    let ec = ec_of(c, _a.recv().v(c))?.clone();
     Ok(econv_exception(c, &ec).unwrap_or(NIL))
-}
-fn ec_replacement(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (b, e) = ec_of(c, slf)?.replacement();
+});
+cfa!(ec_replacement, |c, _a, _b| {
+    let (b, e) = ec_of(c, _a.recv().v(c))?.replacement();
     Ok(c.str_from_vec_enc(b, enc_id(&e).unwrap_or(ENC_BINARY)))
-}
-fn ec_set_replacement(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(ec_set_replacement, |c, a, _b| {
     c.park(2, |c, q| {
-    q.set(0, slf); q.set(1, a[0]);
+    q.set(0, a.recv().v(c)); q.set(1, a.arg(0).v(c));
     let s = expect_str(c, q.get(1))?;
     let (b, e) = (c.str_bytes(s).to_vec(), en::enc_name(c.str_enc(s)));
     if !ec_of(c, q.get(0))?.set_replacement(&b, e) { return err(c, c.vm().c_undef_conv_error.get(), "replacement character setup failed"); }
     Ok(q.get(1))
     })
-}
-fn ec_eq(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    ecm(c, slf)?;
-    let Some(o) = c.data::<REconv>(a[0]) else { return Ok(NIL) };
+});
+cfa!(ec_eq, |c, a, _b| {
+    ecm(c, a.recv().v(c))?;
+    let Some(o) = c.data::<REconv>(a.arg(0).v(c)) else { return Ok(NIL) };
     let Some(e2) = o.ec.as_ref() else { return Ok(FALSE) };
-    let e1 = c.data::<REconv>(slf).unwrap().ec.as_ref().unwrap();
+    let e1 = c.data::<REconv>(a.recv().v(c)).unwrap().ec.as_ref().unwrap();
     let same = e1.sname == e2.sname && e1.dname == e2.dname && e1.flags == e2.flags && e1.replacement == e2.replacement
         && e1.elems.len() == e2.elems.len() && e1.elems.iter().zip(&e2.elems).all(|(x, y)| std::ptr::eq(x.tc.tr, y.tc.tr));
     Ok(Value::bool(same))
-}
-fn ec_s_asciicompat_encoding(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (n, _) = enc_arg(c, a[0])?;
+});
+cfa!(ec_s_asciicompat_encoding, |c, a, _b| {
+    let (n, _) = enc_arg(c, a.arg(0).v(c))?;
     Ok(match ev::asciicompat_encoding(&n) { Some(r) => encobj(c, r), None => NIL })
-}
-fn ec_s_search_convpath(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (sn, dn, _, _, f, _) = econv_args(c, a)?;
+});
+cfa!(ec_s_search_convpath, |c, a, _b| {
+    let (sn, dn, _, _, f, _) = econv_args(c, &a.vals(c))?;
     let Some(path) = ev::search_path(&sn, &dn) else { return Err(open_exc(c, &sn, &dn, f)) };
     let Some(decos) = ev::decorator_names(f) else { return Err(open_exc(c, &sn, &dn, f)) };
     // new Arrays / Strings go into the parked result, not a Vec (docs/gc_moving.md 2.4); p1: the held-back last pair
@@ -730,11 +730,11 @@ fn ec_s_search_convpath(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         if hold { c.ary_push(p.get(0), p.get(1)); }
         Ok(p.get(0))
     })
-}
+});
 
 /// Encoding::Converter, defined on its first reference ("saruby/econv", builtins/prelude.rs).
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(s_encode, s_encode_bang);
+    cfa_pairs!(ec_primitive_convert, ec_putback, s_encode, s_encode_bang, exc_source_encoding, exc_destination_encoding, exc_source_encoding_name, exc_destination_encoding_name, exc_error_bytes, exc_readagain_bytes, exc_incomplete_input, exc_error_char, ec_initialize, ec_inspect, ec_convpath, ec_source_encoding, ec_destination_encoding, ec_convert, ec_finish, ec_primitive_errinfo, ec_insert_output, ec_last_error, ec_replacement, ec_set_replacement, ec_eq, ec_s_asciicompat_encoding, ec_s_search_convpath);
     if c.vm().c_econv.get() != NIL { return; }
     let k = define_class_under(c, c.vm().c_encoding.get(), "Converter", c.vm().c_object.get());
     class_set_alloc(c, k, AllocKind::None);

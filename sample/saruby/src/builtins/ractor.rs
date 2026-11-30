@@ -22,6 +22,8 @@ use crate::vm::*;
 use std::collections::VecDeque;
 use crate::gc::Park;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 /// One port's queue (struct ractor_queue); messages are already copied / moved.
 struct PortQ { id: u64, q: VecDeque<Value>, closed: bool }
@@ -459,30 +461,31 @@ fn port_close(c: &mut Ctx, pt: Value) -> RV {
     Ok(pt)
 }
 
-fn p_s_new(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let r = current(c); Ok(new_port(c, r)) }
-fn p_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(p_s_new, |c, _a, _b| { let r = current(c); Ok(new_port(c, r)) });
+cfa!(p_send, |c, a, _b| {
     let (pos, mv) = move_kw(c, a)?;
-    check_argc(c, pos, 1, 1)?;
+    pos.check_argc(c, 1, 1)?;
     // the receiver comes back from a slot: the payload copy collects
-    c.park(1, |c, q| { q.set(0, s); port_send(c, s, pos[0], mv)?; Ok(q.get(0)) })
-}
-fn p_receive(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { port_receive(c, s) }
-fn p_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { port_close(c, s) }
-fn p_closed(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let (o, id) = port(c, s); Ok(Value::bool(port_closed(c, o, id))) }
-fn p_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let (o, id) = port(c, s);
+    c.park(1, |c, q| { q.set(0, a.recv().v(c)); port_send(c, a.recv().v(c), pos.arg(0).v(c), mv)?; Ok(q.get(0)) })
+});
+cfa!(p_receive, |c, _a, _b| { port_receive(c, _a.recv().v(c)) });
+cfa!(p_close, |c, _a, _b| { port_close(c, _a.recv().v(c)) });
+cfa!(p_closed, |c, _a, _b| { let (o, id) = port(c, _a.recv().v(c)); Ok(Value::bool(port_closed(c, o, id))) });
+cfa!(p_inspect, |c, _a, _b| {
+    let (o, id) = port(c, _a.recv().v(c));
     let t = format!("#<Ractor::Port to:#{} id:{}>", rr(c, o).id, id);
     Ok(c.str_new(t.as_bytes()))
-}
+});
 /// (positional args, move:) of a send.
-fn move_kw<'a>(c: &mut Ctx, a: &'a [Value]) -> Result<(&'a [Value], bool), Esc> {
-    let Some(h) = kw_arg(c, a) else { return Ok((a, false)) };
+fn move_kw<'a>(c: &mut Ctx, a: crate::args::Args<'a>) -> Result<(crate::args::Args<'a>, bool), Esc> {
+    let (pos, kw) = a.kw_split(c);
+    let Some(h) = kw else { return Ok((a, false)) };
     let mut mv = false;
-    crate::hash::hash_each(c, h, |c, k, v| {
+    crate::hash::hash_each(c, h.v(c), |c, k, v| {
         if k == sym_value("move") { mv = v.truthy(); } else { let s = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", s)); }
         Ok(())
     })?;
-    Ok((&a[..a.len() - 1], mv))
+    Ok((pos, mv))
 }
 
 // ---- Ractor ---------------------------------------------------------------------------------
@@ -504,14 +507,14 @@ fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, q: &Park<'_>) -> Value {
     q.get(3)
 }
 
-/// Ractor.new(*args, name: nil) { |*args| }: the block runs isolated, self = the new Ractor.
-fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let (args, kw) = match kw_arg(c, a) { Some(h) => (&a[..a.len() - 1], Some(h)), None => (a, None) };
+// Ractor.new(*args, name: nil) { |*args| }: the block runs isolated, self = the new Ractor.
+cfa!(r_s_new, |c, a, b| {
+    let (args, kw) = a.kw_split(c);
     // parked: 0 loc, 1 name, 2 the isolated Proc, 3 the Ractor, 4 the payloads, 5 the arguments (a copy of the
     // slice goes stale at the first GC point)
     let r = c.park(6, |c, q| {
         let npos = args.len();
-        let argv = c.ary_new_from(a);
+        let argv = c.ary_new_from(&a.vals(c));
         q.set(5, argv);
         if kw.is_some() {
             let h = c.ary_get(q.get(5), npos);
@@ -538,7 +541,7 @@ fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
         let p = block_to_proc(c, b)?;
         let p = isolate(c, p)?;
         q.set(2, p);
-        let r = alloc_ractor(c, slf, id, &q);
+        let r = alloc_ractor(c, a.recv().v(c), id, &q);
         c.proc_data_mut(q.get(2)).blk.self_.set(r);
         // the arguments travel as messages do (rb_ractor_send_parameters)
         let pl = c.ary_new_capa(npos);
@@ -561,7 +564,7 @@ fn r_s_new(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
     })?;
     // it starts at once, as CRuby's runs in parallel: its status is not "created" after this
     c.park(1, |c, q| { q.set(0, r); thread::pass(c)?; Ok(q.get(0)) })
-}
+});
 
 /// rb_proc_isolate_bang: the block may not use outer variables or `yield`; a copy runs.
 fn isolate(c: &mut Ctx, p: Value) -> RV {
@@ -624,38 +627,38 @@ fn finish(c: &mut Ctx, r: Value, v: Value, aborted: bool) {
     crate::builtins::blop::notify(c, k);
 }
 
-fn r_s_current(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(current(c)) }
-fn r_s_main(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(MAIN_R.get(c)) }
-fn r_s_main_p(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(thread::current_ractor(c) == NIL)) }
-fn r_s_count(_c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(1 + LIVE.load(Relaxed) as i64)) }
-fn r_s_receive(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { let p = rr(c, current(c)).default_port; port_receive(c, p) }
-fn r_receive(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let p = rr(c, s).default_port; port_receive(c, p) }
-fn r_send(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
+cfa!(r_s_current, |c, _a, _b| { Ok(current(c)) });
+cfa!(r_s_main, |c, _a, _b| { Ok(MAIN_R.get(c)) });
+cfa!(r_s_main_p, |c, _a, _b| { Ok(Value::bool(thread::current_ractor(c) == NIL)) });
+cfa!(r_s_count, |_c, _a, _b| { Ok(Value::fix(1 + LIVE.load(Relaxed) as i64)) });
+cfa!(r_s_receive, |c, _a, _b| { let p = rr(c, current(c)).default_port; port_receive(c, p) });
+cfa!(r_receive, |c, _a, _b| { let p = rr(c, _a.recv().v(c)).default_port; port_receive(c, p) });
+cfa!(r_send, |c, a, _b| {
     let (pos, mv) = move_kw(c, a)?;
-    check_argc(c, pos, 1, 1)?;
+    pos.check_argc(c, 1, 1)?;
     c.park(1, |c, q| {
-        q.set(0, s);
-        let p = rr(c, s).default_port;
-        port_send(c, p, pos[0], mv)?;
+        q.set(0, a.recv().v(c));
+        let p = rr(c, a.recv().v(c)).default_port;
+        port_send(c, p, pos.arg(0).v(c), mv)?;
         Ok(q.get(0))
     })
-}
-fn r_close(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let p = rr(c, s).default_port; port_close(c, p) }
-fn r_default_port(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rr(c, s).default_port) }
-fn r_name(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { Ok(rr(c, s).name) }
+});
+cfa!(r_close, |c, _a, _b| { let p = rr(c, _a.recv().v(c)).default_port; port_close(c, p) });
+cfa!(r_default_port, |c, _a, _b| { Ok(rr(c, _a.recv().v(c)).default_port) });
+cfa!(r_name, |c, _a, _b| { Ok(rr(c, _a.recv().v(c)).name) });
 fn status(c: &Ctx, r: Value) -> &'static str {
     let x = rr(c, r);
     if x.done { return "terminated"; }
     if x.thread == NIL || r == current(c) { return "running"; }
     match thread::thread_state(c, x.thread) { (false, _, _) => "created", (_, _, true) => "terminated", (_, true, _) => "blocking", _ => "running" }
 }
-fn r_inspect(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    let x = rr(c, s);
+cfa!(r_inspect, |c, _a, _b| {
+    let x = rr(c, _a.recv().v(c));
     let name = if x.name != NIL { format!(" {}", String::from_utf8_lossy(c.str_bytes(x.name))) } else { String::new() };
     let loc = if x.loc != NIL { format!(" {}", String::from_utf8_lossy(c.str_bytes(x.loc))) } else { String::new() };
-    let t = format!("#<Ractor:#{}{}{} {}>", x.id, name, loc, status(c, s));
+    let t = format!("#<Ractor:#{}{}{} {}>", x.id, name, loc, status(c, _a.recv().v(c)));
     Ok(c.str_new(t.as_bytes()))
-}
+});
 /// Wait for the end; the value (or RemoteError) for the successor only.
 // r in the caller's slot: other ractors run during the wait
 fn wait_end(c: &mut Ctx, r: &crate::slots::Slot) -> Result<(), Esc> {
@@ -684,41 +687,41 @@ fn take_value(c: &mut Ctx, r: Value) -> RV {
 }
 /// CRuby's join / select make a Port in the caller to monitor with: its id is used up.
 fn burn_port_id(c: &mut Ctx) { let me = current(c); rr_mut(c, me).next_port += 1; }
-fn r_join(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
+cfa!(r_join, |c, _a, _b| {
     c.park(1, |c, q| {
-        q.set(0, s);
+        q.set(0, _a.recv().v(c));
         burn_port_id(c);
         wait_end(c, q.slot(0))?;
         if rr(c, q.get(0)).aborted { take_value(c, q.get(0))?; }
         Ok(q.get(0))
     })
-}
-fn r_value(c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV {
-    c.park(1, |c, q| { q.set(0, s); burn_port_id(c); wait_end(c, q.slot(0))?; take_value(c, q.get(0)) })
-}
-fn r_monitor(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_port(c, a[0]) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
-    let x = rr(c, s);
-    if !x.done { rr_mut(c, s).monitors.push(a[0]); return Ok(TRUE); }
+});
+cfa!(r_value, |c, _a, _b| {
+    c.park(1, |c, q| { q.set(0, _a.recv().v(c)); burn_port_id(c); wait_end(c, q.slot(0))?; take_value(c, q.get(0)) })
+});
+cfa!(r_monitor, |c, a, _b| {
+    if !is_port(c, a.arg(0).v(c)) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
+    let x = rr(c, a.recv().v(c));
+    if !x.done { rr_mut(c, a.recv().v(c)).monitors.push(a.arg(0).raw()); return Ok(TRUE); }
     let tok = sym_value(if x.aborted { "aborted" } else { "exited" });
-    port_send(c, a[0], tok, false)?;
+    port_send(c, a.arg(0).v(c), tok, false)?;
     Ok(FALSE)
-}
-fn r_unmonitor(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if !is_port(c, a[0]) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
-    rr_mut(c, s).monitors.retain(|&m| m != a[0]);
-    Ok(s)
-}
-/// Ractor.select(*ports_or_ractors): [port, message] or [ractor, its value], the first ready in order.
-fn r_s_select(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if a.is_empty() { return arg_err(c, "specify at least one Ractor::Port or Ractor"); }
-    for &x in a { if !is_ractor(c, x) && !is_port(c, x) { return arg_err(c, "should be Ractor::Port or Ractor"); } }
+});
+cfa!(r_unmonitor, |c, a, _b| {
+    if !is_port(c, a.arg(0).v(c)) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
+    rr_mut(c, a.recv().v(c)).monitors.retain(|&m| m != a.arg(0).raw());   // no GC point inside the retain
+    Ok(a.recv().v(c))
+});
+// Ractor.select(*ports_or_ractors): [port, message] or [ractor, its value], the first ready in order.
+cfa!(r_s_select, |c, a, _b| {
+    if a.len() == 0 { return arg_err(c, "specify at least one Ractor::Port or Ractor"); }
+    for i in 0..a.len() { let x = a.arg(i).read(c); if !is_ractor(c, x.v()) && !is_port(c, x.v()) { return arg_err(c, "should be Ractor::Port or Ractor"); } }
     let me = current(c);
-    for &x in a { if is_ractor(c, x) { burn_port_id(c); } }
-    for &x in a { if is_port(c, x) { let (o, _) = port(c, x); if o != me { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); } } }
+    for i in 0..a.len() { if is_ractor(c, a.arg(i).v(c)) { burn_port_id(c); } }
+    for i in 0..a.len() { let x = a.arg(i).read(c); if is_port(c, x.v()) { let (o, _) = port(c, x.v()); if o != me { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); } } }
     // the arguments parked (slot i): other ractors run during the wait
     c.park(a.len(), |c, q| {
-        for (i, &x) in a.iter().enumerate() { q.set(i, x); }
+        for i in 0..a.len() { q.set(i, a.arg(i).v(c)); }
         let ready = |c: &Ctx| (0..a.len()).position(|i| { let x = q.get(i); if is_ractor(c, x) { rr(c, x).done } else { let (o, id) = port(c, x); port_ready(c, o, id) } });
         let k = evt(c);
         thread::block_on(c, |c| Ok(ready(c).is_some()), Some(k), None, false)?;
@@ -727,27 +730,27 @@ fn r_s_select(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
         let v = if is_ractor(c, x) { take_value(c, x)? } else { let (o, id) = port(c, x); match take(c, o, id) { Some(v) => v, None => return closed_err(c) } };
         Ok(c.ary_new_from(&[q.get(i), v]))
     })
-}
+});
 fn local_key(c: &mut Ctx, k: Value) -> RV { thread::key_sym(c, k) }
-fn r_aref(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if s != current(c) { return err(c, c.vm().c_runtime_error.get(), "Cannot get ractor local storage for non-current ractor"); }
-    let k = local_key(c, a[0])?;
-    let h = rr(c, s).locals;
+cfa!(r_aref, |c, a, _b| {
+    if a.recv().v(c) != current(c) { return err(c, c.vm().c_runtime_error.get(), "Cannot get ractor local storage for non-current ractor"); }
+    let k = local_key(c, a.arg(0).v(c))?;
+    let h = rr(c, a.recv().v(c)).locals;
     Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL))
-}
-fn r_aset(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    if s != current(c) { return err(c, c.vm().c_runtime_error.get(), "Cannot set ractor local storage for non-current ractor"); }
-    let k = local_key(c, a[0])?;
-    let h = rr(c, s).locals;
-    hash_aset(c, h, k, a[1])?;
-    Ok(a[1])
-}
-fn r_s_aref(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV { let r = current(c); r_aref(c, r, a, b) }
-fn r_s_aset(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV { let r = current(c); r_aset(c, r, a, b) }
-fn r_s_store_if_absent(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
+});
+cfa!(r_aset, |c, a, _b| {
+    if a.recv().v(c) != current(c) { return err(c, c.vm().c_runtime_error.get(), "Cannot set ractor local storage for non-current ractor"); }
+    let k = local_key(c, a.arg(0).v(c))?;
+    let h = rr(c, a.recv().v(c)).locals;
+    hash_aset(c, h, k, a.arg(1).v(c))?;
+    Ok(a.arg(1).v(c))
+});
+cfa!(r_s_aref, |c, a, b| { let r = current(c); r_aref(c, r, &a.vals(c), b) });
+cfa!(r_s_aset, |c, a, b| { let r = current(c); r_aset(c, r, &a.vals(c), b) });
+cfa!(r_s_store_if_absent, |c, a, b| {
     // the block runs Ruby code: the key and the locals Hash are read again from park slots
     c.park(2, |c, p| {
-        let k = local_key(c, a[0])?;
+        let k = local_key(c, a.arg(0).v(c))?;
         p.set(0, k);
         let r = current(c);
         p.set(1, rr(c, r).locals);
@@ -757,30 +760,26 @@ fn r_s_store_if_absent(c: &mut Ctx, _s: Value, a: &[Value], b: Blk) -> RV {
         hash_aset(c, p.get(1), p.get(0), v)?;
         Ok(v)
     })
-}
-fn r_s_shareable_p(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV { Ok(Value::bool(shareable(c, a[0]))) }
-fn r_s_make_shareable(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, copy) = match kw_arg(c, a) {
-        Some(h) => {
-            let mut cp = false;
-            crate::hash::hash_each(c, h, |c, k, v| { if k == sym_value("copy") { cp = v.truthy(); } else { let s = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", s)); } Ok(()) })?;
-            (&a[..a.len() - 1], cp)
-        }
-        None => (a, false),
-    };
-    check_argc(c, pos, 1, 1)?;
-    let v = if copy { payload(c, pos[0], false)? } else { pos[0] };
+});
+cfa!(r_s_shareable_p, |c, a, _b| { Ok(Value::bool(shareable(c, a.arg(0).v(c)))) });
+cfa!(r_s_make_shareable, |c, a, _b| {
+    let (pos, kw) = a.kw_split(c);
+    let mut copy = false;
+    if let Some(h) = kw {
+        crate::hash::hash_each(c, h.v(c), |c, k, v| { if k == sym_value("copy") { copy = v.truthy(); } else { let s = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", s)); } Ok(()) })?;
+    }
+    pos.check_argc(c, 1, 1)?;
+    let v = if copy { payload(c, pos.arg(0).v(c), false)? } else { pos.arg(0).v(c) };
     make_shareable(c, v)
-}
+});
 /// Ractor.shareable_proc / shareable_lambda(self: nil) { }
-fn shareable_proc(c: &mut Ctx, a: &[Value], b: Blk, lambda: bool) -> RV {
+fn shareable_proc(c: &mut Ctx, a: crate::args::Args, b: Blk, lambda: bool) -> RV {
     if b.is_null() { return arg_err(c, "tried to create Proc object without a block"); }
-    let mut slf = NIL;
-    if let Some(h) = kw_arg(c, a) { if let Some(v) = hash_get_opt(c, h, sym_value("self"))? { slf = v; } }
-    if !shareable(c, slf) { let s = inspect_str(c, slf)?; return isolation(c, format!("self should be shareable: {}", s)); }
     // q0 the new Proc, q1 self: the allocations move them
     c.park(2, |c, q| {
-        q.set(1, slf);
+        q.set(1, NIL);
+        if let Some(h) = a.kw(c) { if let Some(v) = hash_get_opt(c, h.v(c), sym_value("self"))? { q.set(1, v); } }
+        if !shareable(c, q.get(1)) { let s = inspect_str(c, q.get(1))?; return isolation(c, format!("self should be shareable: {}", s)); }
         let p = block_to_proc(c, b)?;
         let blk = c.proc_data(p).blk.clone();
         let k = c.vm().c_proc.get();
@@ -793,6 +792,9 @@ fn shareable_proc(c: &mut Ctx, a: &[Value], b: Blk, lambda: bool) -> RV {
         Ok(q.get(0))
     })
 }
+cfa!(r_s_shareable_proc, |c, a, b| shareable_proc(c, a, b, false));
+cfa!(r_s_shareable_lambda, |c, a, b| shareable_proc(c, a, b, true));
+cfa!(re_ractor, |c, a, _b| Ok(ivar_get(c, a.recv().v(c), intern(b"@ractor"))));
 
 // ---- isolation checks (multi() is true; called from rt.rs / vm.rs / object.rs slow paths) ----
 
@@ -910,11 +912,12 @@ pub fn class_ivar_set_check(c: &mut Ctx, k: Value, name: Sym) -> Result<(), Esc>
 
 // ---- Ractor::MovedObject ----------------------------------------------------------------------
 
-fn moved_missing(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV { error(c, &E_MOVED, "can not send any methods to a moved object") }
+cfa!(moved_missing, |c, _a, _b| { error(c, &E_MOVED, "can not send any methods to a moved object") });
 
 /// The "saruby/ractor" feature: Ractor is defined on first reference.
 pub fn init(c: &mut Ctx) {
     if C_RACTOR.get(c) != NIL { return; }
+    cfa_pairs!(r_s_shareable_proc, r_s_shareable_lambda, re_ractor, r_s_new, r_s_select, r_s_make_shareable, p_s_new, p_send, p_receive, p_close, p_closed, p_inspect, r_s_current, r_s_main, r_s_main_p, r_s_count, r_s_receive, r_receive, r_send, r_close, r_default_port, r_name, r_inspect, r_join, r_value, r_monitor, r_unmonitor, r_aref, r_aset, r_s_aref, r_s_aset, r_s_store_if_absent, r_s_shareable_p, moved_missing);
     let vmr = c.vm();
     let ob = vmr.c_object.get();
     let k = define_class(c, "Ractor", ob);
@@ -930,7 +933,7 @@ pub fn init(c: &mut Ctx) {
     sub(c, &E_MOVED, "MovedError", e);
     define_class_under(c, k, "UnsafeError", e);
     let re = E_REMOTE.get(c);
-    define_cfunc(c, re, "ractor", |c, s, _a, _b| Ok(ivar_get(c, s, intern(b"@ractor"))), 0);
+    define_cfunc(c, re, "ractor", re_ractor, 0);
     let mo = define_class_under(c, k, "MovedObject", vmr.c_basic_object.get());
     class_set_alloc(c, mo, AllocKind::None);
     C_MOVED.set(c, mo);
@@ -948,8 +951,8 @@ pub fn init(c: &mut Ctx) {
     ds(c, "receive", r_s_receive, 0); ds(c, "recv", r_s_receive, 0); ds(c, "select", r_s_select, -1);
     ds(c, "[]", r_s_aref, 1); ds(c, "[]=", r_s_aset, 2); ds(c, "store_if_absent", r_s_store_if_absent, 1);
     ds(c, "shareable?", r_s_shareable_p, 1); ds(c, "make_shareable", r_s_make_shareable, -1);
-    ds(c, "shareable_proc", |c, _s, a, b| shareable_proc(c, a, b, false), -1);
-    ds(c, "shareable_lambda", |c, _s, a, b| shareable_proc(c, a, b, true), -1);
+    ds(c, "shareable_proc", r_s_shareable_proc, -1);
+    ds(c, "shareable_lambda", r_s_shareable_lambda, -1);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     d(c, "send", r_send, -1); d(c, "<<", r_send, -1); d(c, "close", r_close, 0); d(c, "default_port", r_default_port, 0);
     d(c, "name", r_name, 0); d(c, "inspect", r_inspect, 0); d(c, "to_s", r_inspect, 0);
