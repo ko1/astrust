@@ -16,11 +16,11 @@ use crate::vm::*;
 use crate::args::Rooted;
 use crate::{cfa, cfa_pairs};
 
-fn sym_proc_call(c: &mut Ctx, data: Value, args: &[Value], blk: Blk, _o: Blk) -> RV {
+fn sym_proc_call(c: &mut Ctx, a: crate::args::Args, blk: Blk, _o: Blk) -> RV { a.with_vals(c, |c, data, args| {
     if args.is_empty() { return arg_err(c, "no receiver given"); }
     let mid = data.as_sym();
     funcall_flags(c, args[0], mid, &args[1..], blk, CF_PUBLIC_SEND)
-}
+}) }
 
 /// A Proc of class `klass` running block `b`; `b` stays on the stack (rooted) until the slot holds it.
 fn new_proc(c: &mut Ctx, klass: Value, b: Block, is_lambda: bool, from_method: Value) -> Value {
@@ -194,7 +194,7 @@ cfa!(proc_curry, |c, a, _b| {
     make_curry(c, slf.v(c), arity, got)
 });
 // data is the block's own copy: parked, as the calls below collect
-fn curry_call(c: &mut Ctx, data: Value, args: &[Value], _blk: Blk, _o: Blk) -> RV {
+fn curry_call(c: &mut Ctx, a: crate::args::Args, _blk: Blk, _o: Blk) -> RV { a.with_vals(c, |c, data, args| {
     let arity = c.ary_get(data, 1).as_fix();
     c.park(1, |c, p| {
         p.set(0, c.ary_get(data, 0));
@@ -205,7 +205,7 @@ fn curry_call(c: &mut Ctx, data: Value, args: &[Value], _blk: Blk, _o: Blk) -> R
         if (c.ary_len(all) as i64) >= arity { let v = c.ary(all).to_vec(); return call_proc(c, p.get(0), &v, std::ptr::null()); }
         make_curry(c, p.get(0), arity, all)
     })
-}
+}) }
 fn make_curry(c: &mut Ctx, p: Value, arity: i64, got: Value) -> RV {
     let lambda = c.proc_data(p).is_lambda;
     let data = c.ary_new_from(&[p, Value::fix(arity), got]);
@@ -245,7 +245,7 @@ cfa!(proc_compose_left, |c, a, _b| {
     Ok(new_proc(c, c.vm().c_proc.get(), b, lambda, NIL))
 });
 // data is the block's own copy: parked with the first result across the calls
-fn compose_call(c: &mut Ctx, data: Value, args: &[Value], blk: Blk, _o: Blk) -> RV {
+fn compose_call(c: &mut Ctx, a: crate::args::Args, blk: Blk, _o: Blk) -> RV { a.with_vals(c, |c, data, args| {
     let kw = block_kw(c);
     c.park(2, |c, p| {
         p.set(0, data);
@@ -253,7 +253,7 @@ fn compose_call(c: &mut Ctx, data: Value, args: &[Value], blk: Blk, _o: Blk) -> 
         p.set(1, x);
         funcall(c, c.ary_get(p.get(0), 1), s::call, &[p.get(1)], std::ptr::null())
     })
-}
+}) }
 // rb_proc_s_new: proc_new (a Proc of another class is copied into `slf`), then #initialize with the arguments.
 cfa!(proc_s_new, |c, a, b| {
     let slf = a.recv();
@@ -385,7 +385,7 @@ cfa!(meth_call, |c, a, b| {
 });
 cfa!(meth_to_proc, |c, a, _b| {
     let slf = a.recv();
-    let mut b = Block::cfunc(c, |_c, _d, _a, _b, _o| Ok(NIL), NIL);
+    let mut b = Block::cfunc(c, |_c, _a, _b, _o| Ok(NIL), NIL);
     b.kind = BlockKind::Method;
     b.data.set(slf.v(c));
     b.self_.set(c.method_obj(slf.v(c)).recv);

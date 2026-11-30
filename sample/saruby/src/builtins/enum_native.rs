@@ -79,7 +79,7 @@ fn collect(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
     if crate::gc::PRECISE && !args.is_empty() { return collect_args(c, obj, args); }
     let d = c.ary_new();
     crate::args::rooted(c, d, |c, ds| {
-        run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, args, Blk::NONE)?;
+        run_each(c, obj, |c, ba, _, _o| with_dv(c, ba, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, args, Blk::NONE)?;
         Ok(ds.get())
     })
 }
@@ -92,7 +92,7 @@ fn collect_args(c: &mut Ctx, obj: impl Rooted, args: &[Value]) -> RV {
         let d = c.ary_new();
         crate::args::rooted(c, d, |c, ds| {
             let a: Vec<Value> = (0..args.len()).map(|i| p.get(i)).collect();
-            run_each(c, obj, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, &a, Blk::NONE)?;
+            run_each(c, obj, |c, ba, _, _o| with_dv(c, ba, |c, d, v| { c.ary_push(d.get(), v.get()); Ok(NIL) }), ds, &a, Blk::NONE)?;
             Ok(ds.get())
         })
     })
@@ -176,8 +176,11 @@ fn enum_yield_n(c: &mut Ctx, o: Blk, argc: usize, v: Value) -> RV {
 fn pack(c: &mut Ctx, args: &[Value]) -> Value { match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) } }
 /// A run_each block's body with its data `d` and the packed element in slots: the body collects.
 #[inline(always)]
-fn with_dv(c: &mut Ctx, d: Value, args: &[Value], f: impl FnOnce(&mut Ctx, &Slot, &Slot) -> RV) -> RV {
-    c.park(2, |c, q| { q.set(0, d); let v = pack(c, args); q.set(1, v); f(c, q.slot(0), q.slot(1)) })
+fn with_dv(c: &mut Ctx, a: crate::args::Args, f: impl FnOnce(&mut Ctx, &Slot, &Slot) -> RV) -> RV {
+    c.park(1, |c, q| {
+        let v = match a.len() { 0 => NIL, 1 => a.arg(0).v(c), _ => { let vs = a.vals(c); c.ary_new_from(&vs) } };
+        q.set(0, v); f(c, a.recv_slot(), q.slot(0))
+    })
 }
 /// Run recv.each with a Rust block over the data in `ds`; Ok(true) if it was stopped early by `enum_stop`.
 /// `f` gets `blk` as its last argument: the Cfunc block's outer block, promoted with it if #each keeps it.
@@ -185,9 +188,11 @@ fn run_each(c: &mut Ctx, recv: impl Rooted, f: CBlockFn, ds: &Slot, args: &[Valu
     let r = if let (true, Some((lo, hi))) = (args.is_empty(), int_range(c, recv.v(c))) {
         // Integer ranges: no #each dispatch, no Ruby block frames; the data read from its slot at each call
         let mut i = lo;
-        let mut r = Ok(NIL);
-        while i <= hi { if let Err(e) = f(c, ds.get(), &[Value::fix(i)], Blk::NONE, blk) { r = Err(e); break; } i += 1; }
-        r
+        c.park(1, |c, q| {
+            let mut r = Ok(NIL);
+            while i <= hi { q.set(0, Value::fix(i)); if let Err(e) = f(c, crate::args::Args::of_slots(ds, q.slots(1)), Blk::NONE, blk) { r = Err(e); break; } i += 1; }
+            Ok(r)
+        })?
     } else {
         let b = Block::cfunc_for(c, f, ds.get(), blk);
         let kw = kw_arg(c, args).is_some();
@@ -244,7 +249,7 @@ pub fn take_items(c: &mut Ctx, obj: Value, n: usize) -> Result<Option<Value>, Es
         if n == 0 { return Ok(Some(c.ary_new())); }
         let d = data_new(c, 1, &[Value::fix(n as i64)]);
         crate::args::rooted(c, d, |c, ds| {
-            run_each_stop(c, obj, |c, d, args, _, _| with_dv(c, d, args, |c, d, v| {
+            run_each_stop(c, obj, |c, ba, _, _| with_dv(c, ba, |c, d, v| {
                 let out = c.ary_get(d.get(), 0);
                 c.ary_push(out, v.get());
                 if c.ary_len(out) as i64 >= c.ary_get(d.get(), 1).as_fix() { return enum_stop(c, d.get()); }
@@ -294,20 +299,22 @@ fn en_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     with_slot(c, d, |c, ds| { run_each(c, slf, map_blk, ds, &[], blk)?; Ok(ds.get()) })
 }
 /// Enumerable#map's #each block; Proc#arity of it is the outer block's (rb_lambda_call).
-pub fn map_blk(c: &mut Ctx, d: Value, args: &[Value], _: Blk, o: Blk) -> RV {
-    with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; c.ary_push(d.get(), r); Ok(NIL) })
+pub fn map_blk(c: &mut Ctx, a: crate::args::Args, _: Blk, o: Blk) -> RV {
+    let r = a.with_vals(c, |c, _d, args| yield_block(c, o, args))?;
+    c.ary_push(a.recv_slot().get(), r);
+    Ok(NIL)
 }
 #[inline(never)]
 fn en_flat_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf.v(c), "flat_map", a); }
     let d = c.ary_new();
     with_slot(c, d, |c, ds| {
-        run_each(c, slf, |c, out, args, _, o| c.park(2, |c, q| {
+        run_each(c, slf, |c, ba, _, o| ba.with_vals(c, |c, out, args| c.park(2, |c, q| {
             q.set(0, out);
             q.set(1, yield_block(c, o, args)?);
             match check_array(c, q.get(1))? { Some(ra) => c.ary_concat(q.get(0), ra), None => c.ary_push(q.get(0), q.get(1)) }
             Ok(NIL)
-        }), ds, &[], blk)?;
+        })), ds, &[], blk)?;
         Ok(ds.get())
     })
 }
@@ -316,13 +323,13 @@ fn en_filter_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV
     if blk.is_null() { return no_blk(c, slf.v(c), "filter_map", a); }
     let d = c.ary_new();
     with_slot(c, d, |c, ds| {
-        run_each(c, slf, |c, d, args, _, o| with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; if r.truthy() { c.ary_push(d.get(), r); } Ok(NIL) }), ds, &[], blk)?;
+        run_each(c, slf, |c, ba, _, o| ba.with_vals(c, |c, d, args| with_slot(c, d, |c, d| { let r = yield_block(c, o, args)?; if r.truthy() { c.ary_push(d.get(), r); } Ok(NIL) })), ds, &[], blk)?;
         Ok(ds.get())
     })
 }
 fn select_impl(c: &mut Ctx, slf: impl Rooted, blk: Blk, want: bool) -> RV {
     with_data(c, 1, &[Value::bool(want)], |c, ds| {
-        run_each(c, slf, |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+        run_each(c, slf, |c, ba, _, o| { let n = ba.len(); with_dv(c, ba, |c, d, v| {
             if enum_yield(c, o, n, v.get())?.truthy() == c.ary_get(d.get(), 1).truthy() { c.ary_push(c.ary_get(d.get(), 0), v.get()); }
             Ok(NIL)
         }) }, ds, &[], blk)?;
@@ -346,23 +353,23 @@ fn en_to_a_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> RV {
 fn en_each_with_index_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf.v(c), "each_with_index", a); }
     let d = c.ary_new_from(&[Value::fix(0)]);
-    with_slot(c, d, |c, ds| run_each(c, slf, |c, d, args, _, o| {
+    with_slot(c, d, |c, ds| run_each(c, slf, |c, ba, _, o| ba.with_vals(c, |c, d, args| {
         let i = c.ary_get(d, 0);
         c.ary_mut(d)[0] = Value::fix(i.as_fix() + 1);
         let v = pack(c, args);
         yield_block(c, o, &[v, i])
-    }, ds, a, blk))?;
+    }), ds, a, blk))?;
     Ok(slf.v(c))
 }
 cfa!(en_each_with_object, |c, a, blk| {
     if blk.is_null() { return no_blk(c, a.recv().v(c), "each_with_object", &a.vals(c)); }
-    run_each(c, a.recv(), |c, m, args, _, o| with_dv(c, m, args, |c, m, v| yield_block(c, o, &[v.get(), m.get()])), a.slots().first().unwrap(), &[], blk)?;
+    run_each(c, a.recv(), |c, ba, _, o| with_dv(c, ba, |c, m, v| yield_block(c, o, &[v.get(), m.get()])), a.slots().first().unwrap(), &[], blk)?;
     Ok(a.arg(0).v(c))
 });
 #[inline(never)]
 fn en_include_gen(c: &mut Ctx, slf: impl Rooted, x: Value) -> RV {
     let d = c.ary_new_from(&[x]);
-    let hit = with_slot(c, d, |c, ds| run_each_stop(c, slf, |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+    let hit = with_slot(c, d, |c, ds| run_each_stop(c, slf, |c, ba, _, _o| with_dv(c, ba, |c, d, v| {
         if crate::builtins::array_methods::rb_eq(c, v.get(), c.ary_get(d.get(), 0))? { return enum_stop(c, d.get()); }
         Ok(NIL)
     }), ds, Blk::NONE))?;
@@ -370,9 +377,9 @@ fn en_include_gen(c: &mut Ctx, slf: impl Rooted, x: Value) -> RV {
 }
 #[cold]
 #[inline(never)]
-fn find_multi(c: &mut Ctx, d: Value, args: &[Value], o: Blk) -> RV {
-    let n = args.len();
-    with_dv(c, d, args, |c, d, v| {
+fn find_multi(c: &mut Ctx, ba: crate::args::Args, o: Blk) -> RV {
+    let n = ba.len();
+    with_dv(c, ba, |c, d, v| {
         if enum_yield_n(c, o, n, v.get())?.truthy() { c.ary_mut(d.get())[0] = v.get(); return enum_stop(c, d.get()); }
         Ok(NIL)
     })
@@ -383,9 +390,9 @@ cfa!(en_find, |c, a, blk| {
     if let Some(r) = crate::builtins::hash_methods::find_lambda(c, a.recv().v(c), &a.vals(c), blk) { return r; }
     let d = c.ary_new_from(&[NIL]);
     let found = with_slot(c, d, |c, ds| {
-        let hit = run_each_stop(c, a.recv(), |c, d, args, _, o| {
-            if let &[_] = args { return with_dv(c, d, args, |c, d, v| { if yield1(c, o, v.get())?.truthy() { c.ary_mut(d.get())[0] = v.get(); return enum_stop(c, d.get()); } Ok(NIL) }); }
-            find_multi(c, d, args, o)
+        let hit = run_each_stop(c, a.recv(), |c, ba, _, o| {
+            if ba.len() == 1 { return with_dv(c, ba, |c, d, v| { if yield1(c, o, v.get())?.truthy() { c.ary_mut(d.get())[0] = v.get(); return enum_stop(c, d.get()); } Ok(NIL) }); }
+            find_multi(c, ba, o)
         }, ds, blk)?;
         Ok(if hit { Some(c.ary_get(ds.get(), 0)) } else { None })
     })?;
@@ -398,7 +405,7 @@ cfa!(en_count, |c, a, blk| {
     let mode = if !a.is_empty() { 1 } else if !blk.is_null() { 2 } else { 0 };
     let d = c.ary_new_from(&[Value::fix(0), Value::fix(mode), a.get(0).map_or(NIL, |x| x.v(c))]);
     with_slot(c, d, |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, o| with_slot(c, d, |c, d| {
+        run_each(c, a.recv(), |c, ba, _, o| ba.with_vals(c, |c, d, args| with_slot(c, d, |c, d| {
             let hit = match c.ary_get(d.get(), 1).as_fix() {
                 0 => true,
                 1 => { let v = pack(c, args); crate::builtins::array_methods::rb_eq(c, v, c.ary_get(d.get(), 2))? }
@@ -406,7 +413,7 @@ cfa!(en_count, |c, a, blk| {
             };
             if hit { let n = c.ary_get(d.get(), 0).as_fix() + 1; c.ary_mut(d.get())[0] = Value::fix(n); }
             Ok(NIL)
-        }), ds, &[], blk)?;
+        })), ds, &[], blk)?;
         Ok(c.ary_get(ds.get(), 0))
     })
 });
@@ -429,7 +436,7 @@ cfa!(en_minmax_by, |c, a, blk| {
     if blk.is_null() { return no_blk(c, a.recv().v(c), "minmax_by", &a.vals(c)); }
     let d = c.ary_new_from(&[NIL, NIL, NIL, NIL, NIL, NIL, NIL, Value::fix(0)]);
     with_slot(c, d, |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, o| c.park(5, |c, q| {
+        run_each(c, a.recv(), |c, ba, _, o| ba.with_vals(c, |c, d, args| c.park(5, |c, q| {
             // q0 d, q1 vi, q2 vj, q3 i, q4 j
             q.set(0, d);
             q.set(3, pack(c, args));
@@ -446,7 +453,7 @@ cfa!(en_minmax_by, |c, a, blk| {
             let s = q.slots(5);
             minmax_by_pair(c, &s[0], &s[1], &s[2], &s[3], &s[4])?;
             Ok(NIL)
-        }), ds, &[], blk)?;
+        })), ds, &[], blk)?;
         if c.ary_get(ds.get(), 7).as_fix() & 2 != 0 {
             let (l, lv) = (c.ary_get(ds.get(), 5), c.ary_get(ds.get(), 6));
             c.park(4, |c, q| { q.set(0, lv); q.set(1, lv); q.set(2, l); q.set(3, l); minmax_by_update(c, ds, q.slots(4)) })?;
@@ -471,21 +478,21 @@ fn minmax_by_one(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, mx: bool) -> R
         // the state and each value parked across the calls (docs/gc_moving.md 2.2)
         return c.park(1, |c, q| {
             q.set(0, d);
-            run_each(c, a.recv(), |c, d, args, _, o| c.park(2, |c, r| {
+            run_each(c, a.recv(), |c, ba, _, o| ba.with_vals(c, |c, d, args| c.park(2, |c, r| {
                 r.set(0, d);
                 let v = pack(c, args);
                 r.set(1, v);
                 let k = enum_yield(c, o, args.len(), v)?;
                 Nmin::on(c, r.slot(0), o).add(c, r.get(1), k)?;
                 Ok(NIL)
-            }), q.slot(0), &[], blk)?;
+            })), q.slot(0), &[], blk)?;
             Nmin::on(c, q.slot(0), blk).finish(c)
         });
     }
     // d: [unused, best, best key, set?, max?]
     let d = c.ary_new_from(&[NIL, NIL, NIL, FALSE, Value::bool(mx)]);
     with_slot(c, d, |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+        run_each(c, a.recv(), |c, ba, _, o| { let n = ba.len(); with_dv(c, ba, |c, d, v| {
             let k = enum_yield(c, o, n, v.get())?;
             with_slot(c, k, |c, k| {
                 let take = if c.ary_get(d.get(), 3) == FALSE { true } else {
@@ -531,7 +538,7 @@ cfa!(en_group_by, |c, a, blk| {
     if blk.is_null() { return no_blk(c, a.recv().v(c), "group_by", &a.vals(c)); }
     let acc0 = c.hash_new();
     with_slot(c, acc0, |c, hs| {
-        run_each(c, a.recv(), |c, h, args, _, o| { let n = args.len(); with_dv(c, h, args, |c, h, v| {
+        run_each(c, a.recv(), |c, ba, _, o| { let n = ba.len(); with_dv(c, ba, |c, h, v| {
             let k = enum_yield(c, o, n, v.get())?;
             // the key in a slot while the group is looked up and made
             with_slot(c, k, |c, ks| {
@@ -559,7 +566,7 @@ fn en_inject_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV {
     let acc = match (a.len(), blk.is_null()) { (2, _) | (1, false) => a.arg(0).v(c), _ => acc };
     let d = c.ary_new_from(&[acc, op]);
     with_slot(c, d, |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, o| with_dv(c, d, args, |c, d, v| {
+        run_each(c, a.recv(), |c, ba, _, o| with_dv(c, ba, |c, d, v| {
             let acc = c.ary_get(d.get(), 0);
             if acc == UNDEF { c.ary_mut(d.get())[0] = v.get(); return Ok(NIL); }
             let op = c.ary_get(d.get(), 1);
@@ -588,7 +595,7 @@ fn slice_cons(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, cons: bool) -> RV
     let sz = if respond_to(c, slf.v(c), s::size, true) { funcall(c, slf.v(c), s::size, &[], std::ptr::null())? } else { NIL };
     if cons && sz.is_fixnum() && (n as u64) > sz.as_fix() as u64 { return Ok(slf.v(c)); }
     with_data(c, 1, &[Value::fix(n.min(1 << 60)), Value::bool(cons)], |c, ds| {
-        run_each(c, slf, |c, d, args, _, o| with_dv(c, d, args, |c, d, v| {
+        run_each(c, slf, |c, ba, _, o| with_dv(c, ba, |c, d, v| {
             let buf = c.ary_get(d.get(), 0);
             let n = c.ary_get(d.get(), 1).as_fix() as usize;
             c.ary_push(buf, v.get());
@@ -675,7 +682,7 @@ pub fn direct_body(c: &Ctx, me: *const MethodEntry, klass: Value) -> Option<(CFu
 cfa!(en_partition, |c, a, blk| {
     if blk.is_null() { return no_blk(c, a.recv().v(c), "partition", &a.vals(c)); }
     with_data(c, 2, &[], |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, o| { let n = args.len(); with_dv(c, d, args, |c, d, v| {
+        run_each(c, a.recv(), |c, ba, _, o| { let n = ba.len(); with_dv(c, ba, |c, d, v| {
             let i = if enum_yield(c, o, n, v.get())?.truthy() { 0 } else { 1 };
             c.ary_push(c.ary_get(d.get(), i), v.get());
             Ok(NIL)
@@ -691,7 +698,7 @@ cfa!(en_tally, |c, a, blk| {
         h
     };
     with_slot(c, h, |c, hs| {
-        run_each(c, a.recv(), |c, h, args, _, _o| with_dv(c, h, args, |c, h, v| { crate::hash::hash_tally_up(c, h.get(), v.get())?; Ok(NIL) }), hs, &[], Blk::NONE)?;
+        run_each(c, a.recv(), |c, ba, _, _o| with_dv(c, ba, |c, h, v| { crate::hash::hash_tally_up(c, h.get(), v.get())?; Ok(NIL) }), hs, &[], Blk::NONE)?;
         Ok(hs.get())
     })
 });
@@ -705,7 +712,7 @@ cfa!(en_take, |c, a, blk| {
     if n == 0 { return Ok(c.ary_new()); }
     let fib = crate::fiber::current(c);
     with_data(c, 1, &[Value::fix(n), fib], |c, ds| {
-        run_each(c, a.recv(), |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+        run_each(c, a.recv(), |c, ba, _, _o| with_dv(c, ba, |c, d, v| {
             let d = d.get();
             let out = c.ary_get(d, 0);
             c.ary_push(out, v.get());
@@ -729,7 +736,7 @@ cfa!(en_first, |c, a, blk| {
     let fib = crate::fiber::current(c);
     let d = c.ary_new_from(&[NIL, fib]);
     with_slot(c, d, |c, ds| {
-        let r = run_each(c, a.recv(), |c, d, args, _, _o| with_dv(c, d, args, |c, d, v| {
+        let r = run_each(c, a.recv(), |c, ba, _, _o| with_dv(c, ba, |c, d, v| {
             let d = d.get();
             c.ary_mut(d)[0] = v.get();
             let f = c.ary_get(d, 1);
@@ -747,7 +754,7 @@ cfa!(en_first, |c, a, blk| {
 cfa!(e_each, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     c.park(1, |c, q| {
-        run_each(c, a.arg(0), |c, _d, args, _, o| { let v = pack(c, args); enum_yield(c, o, args.len(), v) }, q.slot(0), &a.from(1).vals(c), blk)?;
+        run_each(c, a.arg(0), |c, ba, _, o| ba.with_vals(c, |c, _d, args| { let v = pack(c, args); enum_yield(c, o, args.len(), v) }), q.slot(0), &a.from(1).vals(c), blk)?;
         Ok(a.arg(0).v(c))
     })
 });
@@ -778,7 +785,7 @@ fn set_merge_one(c: &mut Ctx, h: impl Rooted, e: impl Rooted, blk: Blk) -> RV {
     let ee = crate::symbol::intern(b"each_entry");
     let has_ee = respond_to(c, e.v(c), ee, true);
     if !has_ee && !respond_to(c, e.v(c), s::each, true) { return arg_err(c, "value must be enumerable"); }
-    let f: CBlockFn = |c, h, args, _, o| with_dv(c, h, args, |c, h, v| {
+    let f: CBlockFn = |c, ba, _, o| with_dv(c, ba, |c, h, v| {
         let k = if o.is_null() { v.get() } else { yield1(c, o, v.get())? };
         crate::hash::hash_aset(c, h.get(), k, TRUE)?;
         Ok(NIL)

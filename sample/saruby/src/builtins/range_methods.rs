@@ -72,7 +72,7 @@ fn range_each_r(c: &mut Ctx, slf: impl Rooted, mut f: impl FnMut(&mut Ctx, Value
             q.set(0, c.str_new(&bb));
             q.set(1, c.str_new(&eb));
             q.set(2, c.ary_new());
-            let collect = Block::cfunc(c, |c, d, args, _b, _o| { c.ary_push(d, args[0]); Ok(NIL) }, q.get(2));
+            let collect = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| { c.ary_push(d, args[0]); Ok(NIL) }), q.get(2));
             let ev = if excl { TRUE } else { FALSE };
             funcall(c, q.get(0), s::upto, &[q.get(1), ev], &collect)?;
             for i in 0..c.ary_len(q.get(2)) { let v = Value::sym(intern(c.str_bytes(c.ary_get(q.get(2), i)))); if !f(c, v)? { break; } }
@@ -93,7 +93,7 @@ fn range_each_r(c: &mut Ctx, slf: impl Rooted, mut f: impl FnMut(&mut Ctx, Value
         }
         return c.park(1, |c, q| {
             q.set(0, c.ary_new());
-            let collect = Block::cfunc(c, |c, d, args, _b, _o| { c.ary_push(d, args[0]); Ok(NIL) }, q.get(0));
+            let collect = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| { c.ary_push(d, args[0]); Ok(NIL) }), q.get(0));
             let ev = if excl { TRUE } else { FALSE };
             let (b, e, _) = c.range_parts(slf.v(c));
             funcall(c, b, s::upto, &[e, ev], &collect)?;
@@ -108,7 +108,7 @@ fn range_each_r(c: &mut Ctx, slf: impl Rooted, mut f: impl FnMut(&mut Ctx, Value
             return c.park(2, |c, q| {
                 q.set(0, tmp);
                 q.set(1, c.ary_new());
-                let collect = Block::cfunc(c, |c, d, args, _b, _o| { c.ary_push(d, args[0]); Ok(NIL) }, q.get(1));
+                let collect = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| { c.ary_push(d, args[0]); Ok(NIL) }), q.get(1));
                 let ev = if excl { TRUE } else { FALSE };
                 let e = c.range_parts(slf.v(c)).1;
                 funcall(c, q.get(0), s::upto, &[e, ev], &collect)?;
@@ -165,14 +165,14 @@ fn cant_iterate<T>(c: &mut Ctx, v: Value) -> Result<T, Esc> { type_err(c, format
 fn discrete(c: &mut Ctx, v: Value) -> bool { v.is_fixnum() || respond_to(c, v, s::succ, false) }
 fn is_numeric_obj(c: &Ctx, v: Value) -> bool { crate::numeric::is_numeric(v) || (v.is_heap() && is_kind_of(c, v, c.vm().c_numeric.get())) }
 /// range_reverse_size
-fn reverse_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
+fn reverse_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, slf, _a| {
     let (b, e, x) = c.range_parts(slf);
     if e == NIL { return cant_iterate(c, e); }
     if is_integer(b) { if is_numeric_obj(c, e) { return crate::builtins::numeric_methods::interval_step_size(c, b, e, Value::fix(1), x); } return cant_iterate(c, e); }
     if b == NIL { if is_integer(e) { return Ok(c.float_new(f64::INFINITY)); } return cant_iterate(c, e); }
     if !discrete(c, b) { return cant_iterate(c, e); }
     Ok(NIL)
-}
+}) }
 cfa!(r_reverse_each, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { let sz = crate::builtins::numeric_methods::size_proc(c, reverse_size, slf.v(c)); return crate::builtins::enumerator::enum_for(c, slf.v(c), intern(b"reverse_each"), &a.vals(c), sz); }

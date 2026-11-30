@@ -133,7 +133,20 @@ pub fn enter_base(c: &mut Ctx, _fp: Fp, n: u32) -> Result<(), Esc> {
 /// st[at..] = vals.
 #[inline(always)]
 pub fn put(st: Stk, at: usize, vals: &[Value]) {
-    for (s, v) in st[at..at + vals.len()].iter().zip(vals) { crate::gc::live(*v, "stack::put (staging values)"); s.set(*v); }
+    // 0-3 arguments are the common case: straight stores (a loop here became a `call memcpy` on the block-call path)
+    #[inline(always)] fn one(s: &Slot, v: Value) { crate::gc::live(v, "stack::put (staging values)"); s.set(v); }
+    let d = &st[at..at + vals.len()];
+    match *vals {
+        [] => {}
+        [a] => one(&d[0], a),
+        [a, b] => { one(&d[0], a); one(&d[1], b); }
+        [a, b, c] => { one(&d[0], a); one(&d[1], b); one(&d[2], c); }
+        _ => put_many(d, vals),
+    }
+}
+#[inline(never)]
+fn put_many(d: &[Slot], vals: &[Value]) {
+    for (s, v) in d.iter().zip(vals) { crate::gc::live(*v, "stack::put (staging values)"); s.set(*v); }
 }
 
 /// st[from..to] = nil.  A plain loop: the range is short, often empty.

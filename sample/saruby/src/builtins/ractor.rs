@@ -580,7 +580,7 @@ fn isolate(c: &mut Ctx, p: Value) -> RV {
 }
 
 /// The body of a Ractor's main thread.
-fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
+fn ractor_main(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, r, _a| {
     let st = std::mem::replace(&mut rr_mut(c, r).start, NIL);
     let p = c.ary_get(st, 0);
     let args = c.ary_get(st, 1);
@@ -592,7 +592,7 @@ fn ractor_main(c: &mut Ctx, r: Value, _a: &[Value], _b: Blk, _o: Blk) -> RV {
         let failed = res.is_err();
         crate::vm::after_cleanup(c, res, true, |c, v| { let raising = c.esc == EscKind::Raise; finish(c, q.get(0), if failed && !raising { NIL } else { v }, failed); Ok(()) }).0
     })
-}
+}) }
 /// ractor_notify_exit: ports close, monitors hear :exited / :aborted.
 fn finish(c: &mut Ctx, r: Value, v: Value, aborted: bool) {
     let x = rr_mut(c, r);

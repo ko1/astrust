@@ -51,11 +51,13 @@ impl Rooted for Arg<'_> { #[inline(always)] fn v(self, _: &Ctx) -> Value { self.
 
 /// The receiver and the positional arguments of a builtin's activation (koruby's self ref + korb_slice).
 #[derive(Clone, Copy)]
-pub struct Args<'s> { recv: &'s Slot, rest: &'s [Slot] }
+pub struct Args<'s> { recv: &'s Slot, rest: &'s [Slot] }   // wb-audit: a view of stack slots, only ever a call's argument (CBlockFn's), never a field
 impl<'s> Args<'s> {
-    /// The call glue's (cfa!'s entries'): no builtin makes one.
+    /// The call glue's (cfa!'s entries', the VM's Cfunc block call, run_each's integer-range loop): no other builtin makes one.
     #[doc(hidden)] #[inline(always)] pub fn of_slots(recv: &'s Slot, rest: &'s [Slot]) -> Args<'s> { Args { recv, rest } }
     #[inline(always)] pub fn recv(self) -> Arg<'s> { Arg(self.recv) }
+    /// The receiver's slot, for a helper that takes a root.
+    #[inline(always)] pub fn recv_slot(self) -> &'s Slot { self.recv }
     /// Argument i (panics when absent, as `a[i]` did: for fixed-arity builtins).
     #[inline(always)] pub fn arg(self, i: usize) -> Arg<'s> { Arg(&self.rest[i]) }
     #[inline(always)] pub fn get(self, i: usize) -> Option<Arg<'s>> { self.rest.get(i).map(Arg) }
@@ -74,6 +76,19 @@ impl<'s> Args<'s> {
         let n = self.rest.len();
         if n <= 8 { let mut a = [NIL; 8]; for (d, s) in a.iter_mut().zip(self.rest) { *d = s.get(); } ArgVals { inl: a, n, heap: Vec::new() } }
         else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(std::cell::Cell::get).collect() } }
+    }
+    /// A Cfunc block's by-value shim: its data (the receiver slot) and arguments as `Value`s, for a body not yet
+    /// converted to slots.  Not to be kept across a GC point (docs/gc_moving.md 2.4).
+    #[inline] pub fn with_vals<R>(self, c: &mut Ctx, f: impl FnOnce(&mut Ctx, Value, &[Value]) -> R) -> R {
+        // 0-3 arguments on the machine stack, no ArgVals / Vec / memcpy
+        let d = self.recv.get();
+        match self.rest {
+            [] => f(c, d, &[]),
+            [a] => f(c, d, &[a.get()]),
+            [a, b] => f(c, d, &[a.get(), b.get()]),
+            [a, b, e] => f(c, d, &[a.get(), b.get(), e.get()]),
+            _ => { let v = self.vals(c); f(c, d, &v) }
+        }
     }
     /// The positional arguments and the keyword Hash's slot, when this call was given keywords (vm::kw_split on
     /// slots): the Hash stays rooted in its slot.

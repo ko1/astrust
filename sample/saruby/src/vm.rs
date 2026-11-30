@@ -89,9 +89,9 @@ impl Iseq {
 
 // ---- blocks ---------------------------------------------------------------------------
 
-/// (data, args, the block passed to this block, `outer`: the block this one was made for, or null).
+/// (the data as `recv()` and the block's arguments as slots, the block passed to this block, `outer`: the block this one was made for, or null).
 /// A builtin reaches its caller's block only through `outer`: capturing the Cfunc block promotes it with it.
-pub type CBlockFn = for<'a> fn(&mut Ctx, Value, &[Value], Blk<'a>, Blk<'a>) -> RV;
+pub type CBlockFn = for<'a> fn(&mut Ctx, crate::args::Args<'a>, Blk<'a>, Blk<'a>) -> RV;
 
 /// The block a builtin was given (H4 as a type): valid for the call `'a` only, so the compiler rejects
 /// keeping it in anything that outlives the call, and it has no conversion to an integer. To keep a
@@ -3477,7 +3477,7 @@ pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *co
             c.set_sp(base, 0);
             r
         }
-        BlockKind::Cfunc(f) => { c.cblk_kw = kw; f(c, b.data.get(), args, vm_blk(blkarg), vm_blk(b.outer_blk)) }
+        BlockKind::Cfunc(f) => invoke_cblock(c, f, b, args, blkarg, kw),
         BlockKind::Proc => {
             let p = b.data.get();
             let (inner, p_lambda) = { let pd = c.proc_data(p); (pd.blk.clone(), pd.is_lambda) };
@@ -3485,6 +3485,18 @@ pub fn invoke_block_full_raw(c: &mut Ctx, b: &Block, args: &[Value], blkarg: *co
 
         }
     }
+}
+
+/// A Cfunc block's call: the data and the arguments staged as the slots it takes.  Out of line: the iseq arm stays as it was.
+#[inline(never)]
+fn invoke_cblock(c: &mut Ctx, f: CBlockFn, b: &Block, args: &[Value], blkarg: *const Block, kw: bool) -> RV {
+    c.cblk_kw = kw;
+    let base = stage(c, 2 + args.len())?;
+    base[0].set(b.data.get()); base[1].set(NIL);
+    put(base, 2, args);
+    let r = f(c, crate::args::Args::of_slots(&base[0], &base[2..2 + args.len()]), vm_blk(blkarg), vm_blk(b.outer_blk));
+    c.set_sp(base, 0);
+    r
 }
 
 pub fn run_block_iseq(c: &mut Ctx, b: &Block, is: &'static Iseq, base: Stk, argc: u32, blkarg: *const Block, lambda: bool, bme: *const MethodEntry, kw: bool) -> RV {
