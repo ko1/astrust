@@ -1067,6 +1067,8 @@ cfa!(io_readpartial, |c, a, _b| {
     if n < 0 { return arg_err(c, format!("negative length {} given", n)); }
     let io = readable_bytes(c, a.recv())?;
     if n == 0 { return into_outbuf(c, a.get(1).map(|x| x.v(c)), vec![], ENC_BINARY); }
+    check_read_len(c, n as usize)?;
+    let io = readable_bytes(c, a.recv())?;
     if let Some(r) = read_unbuffered(io, n as usize) {
         return match r { Ok(v) if v.is_empty() => { clear_outbuf(c, a.get(1).map(|x| x.v(c)))?; eof_err(c) } Ok(v) => into_outbuf(c, a.get(1).map(|x| x.v(c)), v, ENC_BINARY), Err(e) => Err(raise_errno(c, e, "")) };
     }
@@ -1106,6 +1108,7 @@ cfa!(io_read_nonblock, |c, a, b| {
     check_open(c, a.recv().v(c), false)?;
     if !io_mut(c, a.recv().v(c)).readable { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
     if n == 0 { return into_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)), vec![], ENC_BINARY); }
+    check_read_len(c, n as usize)?;
     let io = io_mut(c, a.recv().v(c));
     if cv::char_pending(io) { return Err(io_error(c, BYTE_READ_MSG)); }
     if !io.wbuf.is_empty() { io_flush_one(io); }
@@ -1154,6 +1157,13 @@ cfa!(io_write_nonblock, |c, a, _b| {
     }
     Ok(Value::fix(n as i64))
 });
+/// A zeroed read buffer; a huge length is a NoMemoryError (CRuby's rb_str_new), not an allocation abort.
+fn read_buf(c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> { check_read_len(c, n)?; Ok(vec![0u8; n]) }
+fn check_read_len(c: &mut Ctx, n: usize) -> Result<(), Esc> {
+    if n >= i64::MAX as usize { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); }
+    if n > 1 << 31 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
+    Ok(())
+}
 cfa!(io_sysread, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
     let n = num_to_long(c, a.arg(0).v(c))?;
@@ -1169,7 +1179,7 @@ cfa!(io_sysread, |c, a, _b| {
         if io.rpos < io.rbuf.len() { return err(c, c.vm().c_io_error.get(), "sysread for buffered IO"); }
         let fd = io.fd;
         if crate::builtins::thread::active(c) { let tv = io_timeout_value(c, a.recv().v(c)); wait_one(c, a.recv().v(c), fd, sys::POLLIN, None, tv)?; check_open(c, a.recv().v(c), false)?; }
-        let mut v = vec![0u8; n as usize];
+        let mut v = read_buf(c, n as usize)?;
         match sys::read_fd(fd, &mut v) {
             Ok(0) => { clear_outbuf(c, bufv())?; eof_err(c) }
             Ok(k) => { v.truncate(k); into_outbuf(c, bufv(), v, ENC_BINARY) }
@@ -1211,7 +1221,7 @@ cfa!(io_pread, |c, a, _b| {
     io_flush_one(io);
     let fd = io.fd;
     if n == 0 { if let Some(b) = a.get(2) { return Ok(b.v(c)); } }
-    let mut v = vec![0u8; n];
+    let mut v = read_buf(c, n)?;
     let k = sys::pread(fd, &mut v, off);
     if k < 0 { return Err(raise_errno(c, sys::errno(), "")); }
     if k == 0 && n > 0 { clear_outbuf(c, a.get(2).map(|x| x.v(c)))?; return eof_err(c); }
