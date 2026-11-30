@@ -77,7 +77,8 @@ fn sub(c: &mut Ctx, str: Value, a: usize, b: usize) -> Value { let n = c.str_len
 fn do_scan(c: &mut Ctx, slf: Value, pat: Value, advance: bool, want_str: bool, head: bool) -> RV { do_scan_e(c, slf, pat, advance, want_str, head, None) }
 /// `md`: how to read the string, once a warning about it has been issued (see regexp::prep_of).
 fn do_scan_e(c: &mut Ctx, slf: Value, pat: Value, advance: bool, want_str: bool, head: bool, md: Option<crate::regex_engine::Enc>) -> RV {
-    let pat = if crate::regexp::is_regexp(c, pat) { pat } else { expect_str(c, pat)? };
+    // to_str may allocate: the scanner is read again from a slot
+    let (pat, slf) = if crate::regexp::is_regexp(c, pat) { (pat, slf) } else { c.park(1, |c, p| { p.set(0, slf); let s = expect_str(c, pat)?; Ok((s, p.get(0))) })? };
     let mut s = sc(c, slf)?;
     if is_string(pat) { crate::builtins::encoding::check_compatible(c, s.str, pat)?; }
     let len = c.str_len(s.str);
