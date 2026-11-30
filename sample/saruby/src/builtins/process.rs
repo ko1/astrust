@@ -141,14 +141,24 @@ fn swap_func(sig: i32, f: u8, os_old: usize) -> u8 {
 }
 fn signal_trap(c: &mut Ctx, _s: Value, a: &[Value], blk: Blk) -> RV {
     if a.is_empty() || a.len() > 2 || (a.len() == 1 && blk.is_null()) { if a.len() == 1 { return arg_err(c, "tried to create Proc object without a block"); } return argc_err(c, a.len(), 1, 2); }
-    let sig = signo_arg(c, a[0])?;
+    // the signal and the command in slots: signo_arg, block_to_proc and the strings below allocate / run Ruby code
+    c.park(2, |c, p| {
+        p.set(0, a[0]);
+        if a.len() == 2 { p.set(1, a[1]); }
+        signal_trap_in(c, p, a.len(), blk)
+    })
+}
+fn signal_trap_in(c: &mut Ctx, p: crate::gc::Park<'_>, alen: usize, blk: Blk) -> RV {
+    let sig = signo_arg(c, p.get(0))?;
     if sig < 0 {
-        let nm = if a[0].is_sym() { crate::symbol::sym_str(a[0].as_sym()) } else { String::from_utf8_lossy(c.str_bytes(a[0])).into_owned() };
+        let a0 = p.get(0);
+        let nm = if a0.is_sym() { crate::symbol::sym_str(a0.as_sym()) } else { String::from_utf8_lossy(c.str_bytes(a0)).into_owned() };
         return arg_err(c, format!("negative signal name: {}", nm));
     }
     if matches!(sig, 4 | 7 | 8 | 11 | 26) { return arg_err(c, format!("can't trap reserved signal: SIG{}", signame(sig).unwrap())); }
     if matches!(sig, 9 | 19) { return Err(raise_errno_plain(c, 22, &format!("SIG{}", signame(sig).unwrap()))); }
-    let cmd = if a.len() == 2 { a[1] } else { block_to_proc(c, blk)? };
+    if alen != 2 { let pr = block_to_proc(c, blk)?; p.set(1, pr); }
+    let cmd = p.get(1);
     // normalize: nil / "IGNORE" / "DEFAULT" strings or a callable
     let (store, action, func): (Value, sys::SigAction, u8) = if cmd == NIL { (NIL, sys::SigAction::Ignore, F_IGN) } else if is_string(cmd) || cmd.is_sym() {
         let sname = if cmd.is_sym() { crate::symbol::sym_str(cmd.as_sym()) } else { String::from_utf8_lossy(c.str_bytes(cmd)).into_owned() };
@@ -212,10 +222,12 @@ pub fn run_exit_trap(c: &mut Ctx) -> Result<(), Esc> {
     r
 }
 fn signal_list(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
-    let h = c.hash_new();
-    // the names are fstrings (the same objects every call)
-    for (n, v) in SIGNALS { let s = c.str_new(n.as_bytes()); let k = funcall(c, s, intern(b"-@"), &[], std::ptr::null())?; crate::hash::hash_set(c, h, k, Value::fix(*v as i64))?; }
-    Ok(h)
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        // the names are fstrings (the same objects every call)
+        for (n, v) in SIGNALS { let s = c.str_new(n.as_bytes()); let k = funcall(c, s, intern(b"-@"), &[], std::ptr::null())?; crate::hash::hash_set(c, p.get(0), k, Value::fix(*v as i64))?; }
+        Ok(p.get(0))
+    })
 }
 fn signal_signame(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let n = num_to_long(c, a[0])? as i32;
@@ -589,10 +601,13 @@ fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 /// The words are `a[lo..hi]` (re-read from the args: to_hash may move them).
 pub fn split_args(c: &mut Ctx, a: &[Value]) -> Result<(Option<Value>, std::ops::Range<usize>, Option<Value>), Esc> {
     let mut hi = a.len();
-    let opts = match a.last() { Some(&l) => check_hash(c, l)?, None => None };
-    if opts.is_some() { hi -= 1; }
-    let env = if hi > 0 { check_hash(c, a[0])? } else { None };
-    Ok((env, env.is_some() as usize..hi, opts))
+    // the converted options in a slot while the env is converted (to_hash runs Ruby code)
+    c.park(1, |c, p| {
+        let opts = match a.last() { Some(&l) => check_hash(c, l)?, None => None };
+        if let Some(o) = opts { p.set(0, o); hi -= 1; }
+        let env = if hi > 0 { check_hash(c, a[0])? } else { None };
+        Ok((env, env.is_some() as usize..hi, opts.map(|_| p.get(0))))
+    })
 }
 const ECHILD: i64 = 10;
 fn waitpid_retry(c: &mut Ctx, pid: i32, flags: i32) -> Result<(i32, i32), Esc> { waitpid_q(c, pid, flags, false) }
@@ -660,7 +675,12 @@ fn k_spawn(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 fn k_system(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     let (env, cmd, opts) = split_args(c, a)?;
-    let exc = match opts { Some(h) => match crate::hash::hash_get_opt(c, h, sym_value("exception"))? { Some(v) => bool_opt(c, v, "exception")?, None => false }, None => false };
+    // env and options in slots: the option lookup and its conversion run Ruby code
+    let (env, opts, exc) = c.park(2, |c, p| {
+        p.set(0, env.unwrap_or(UNDEF)); p.set(1, opts.unwrap_or(UNDEF));
+        let exc = match opts { Some(h) => match crate::hash::hash_get_opt(c, h, sym_value("exception"))? { Some(v) => bool_opt(c, v, "exception")?, None => false }, None => false };
+        Ok((env.map(|_| p.get(0)), opts.map(|_| p.get(1)), exc))
+    })?;
     let mut sp = spawn_spec(c, env, &a[cmd], opts)?;
     let pid = match spawn_exec(c, &mut sp) {
         Ok(p) => p,
@@ -785,17 +805,20 @@ fn p_wait2(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
     Ok(match wait_impl(c, a)? { Some((p, st)) => { let s = new_status(c, p, st); c.ary_new_from(&[Value::fix(p as i64), s]) } None => NIL })
 }
 fn p_waitall(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
-    let out = c.ary_new();
-    loop {
-        // each wait goes through the Fiber scheduler's process_wait; no child left is pid -1
-        let (r, st) = waitpid_q(c, -1, 0, true)?;
-        if r < 0 { break; }
-        set_last_status(c, r, st);
-        let s = new_status(c, r, st);
-        let pair = c.ary_new_from(&[Value::fix(r as i64), s]);
-        c.ary_push(out, pair);
-    }
-    Ok(out)
+    // 0 the result, 1 the status (waits and allocations in between)
+    c.park(2, |c, p| {
+        p.set(0, c.ary_new());
+        loop {
+            // each wait goes through the Fiber scheduler's process_wait; no child left is pid -1
+            let (r, st) = waitpid_q(c, -1, 0, true)?;
+            if r < 0 { break; }
+            set_last_status(c, r, st);
+            p.set(1, new_status(c, r, st));
+            let pair = c.ary_new_from(&[Value::fix(r as i64), p.get(1)]);
+            c.ary_push(p.get(0), pair);
+        }
+        Ok(p.get(0))
+    })
 }
 /// A Process constant defined by lib saruby/process (loaded on first reference).
 fn lazy_class(c: &mut Ctx, name: &[u8]) -> RV {
