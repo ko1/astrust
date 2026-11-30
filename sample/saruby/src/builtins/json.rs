@@ -18,6 +18,7 @@ use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
+use crate::slots::Slot;
 use crate::{cfa, cfa_pairs};
 
 static M_JSON: Global = Global::new();
@@ -25,7 +26,10 @@ static C_STATE: Global = Global::new();
 fn jconst(c: &Ctx, name: &str) -> Value { const_get_at(c, M_JSON.get(c), intern(name.as_bytes())).unwrap() }
 fn jerr<T>(c: &mut Ctx, klass: &str, msg: impl AsRef<str>) -> Result<T, Esc> { let k = jconst(c, klass); err(c, k, msg) }
 /// dst[k] = v for each pair of src, slot by slot (hashing a key may run Ruby code).
-fn merge_into(c: &mut Ctx, dst: Value, src: Value) -> Result<(), Esc> { each_pair(c, src, |c, k, v| hash_set(c, dst, k, v)) }
+fn merge_into(c: &mut Ctx, dst: Value, src: Value) -> Result<(), Esc> {
+    // dst parked: each pair's hash_set allocates
+    c.park(1, |c, p| { p.set(0, dst); each_pair(c, src, |c, k, v| hash_set(c, p.get(0), k, v)) })
+}
 /// GeneratorError for a String that is not valid UTF-8.
 fn bad_utf8(c: &mut Ctx, src: Value) -> Esc {
     // src parked across make_exception (error path)
@@ -39,22 +43,29 @@ fn bad_utf8(c: &mut Ctx, src: Value) -> Esc {
 
 // ---- generator --------------------------------------------------------------------------------
 
-struct Gen { out: Vec<u8>, indent: Vec<u8>, space: Vec<u8>, space_before: Vec<u8>, object_nl: Vec<u8>, array_nl: Vec<u8>,
-             allow_nan: bool, ascii_only: bool, script_safe: bool, max_nesting: usize, depth: usize, state: Value, opts: Value, coder: Value, strict: bool }
+// state / opts / coder live in the caller's park slots (a Value here would go stale at the next collection)
+struct Gen<'a> { out: Vec<u8>, indent: Vec<u8>, space: Vec<u8>, space_before: Vec<u8>, object_nl: Vec<u8>, array_nl: Vec<u8>,
+             allow_nan: bool, ascii_only: bool, script_safe: bool, max_nesting: usize, depth: usize, state: &'a Slot, opts: &'a Slot, coder: &'a Slot, strict: bool }
 
 fn opt(c: &mut Ctx, h: Value, k: &str) -> Result<Option<Value>, Esc> { if h == NIL { return Ok(None); } hash_get_opt(c, h, sym_value(k)) }
 fn opt_bytes(c: &mut Ctx, h: Value, k: &str) -> Result<Vec<u8>, Esc> { Ok(match opt(c, h, k)? { Some(v) if is_string(v) => c.str_bytes(v).to_vec(), _ => vec![] }) }
 fn opt_bool(c: &mut Ctx, h: Value, k: &str) -> Result<bool, Esc> { Ok(opt(c, h, k)?.map(|v| v.truthy()).unwrap_or(false)) }
-/// Generator settings from nil / Hash / JSON::State.
-fn gen_from(c: &mut Ctx, v: Value) -> Result<Gen, Esc> {
-    let (h, state, depth) = if v == NIL { (NIL, NIL, 0) } else if is_hash(v) { (v, NIL, 0) } else if v.is_heap() && real_class_of(c, v) == C_STATE.get(c) {
-        let d = ivar_get(c, v, intern(b"@depth"));
-        (ivar_get(c, v, intern(b"@opts")), v, if d.is_fixnum() { d.as_fix() as usize } else { 0 })
-    } else if respond_to(c, v, intern(b"to_h"), true) { (funcall(c, v, intern(b"to_h"), &[], std::ptr::null())?, NIL, 0) } else { return type_err(c, "can't convert to Hash"); };
-    let max_nesting = match opt(c, h, "max_nesting")? { Some(m) if m.is_fixnum() => m.as_fix().max(0) as usize, Some(_) => 0, None => 100 };
-    Ok(Gen { out: vec![], indent: opt_bytes(c, h, "indent")?, space: opt_bytes(c, h, "space")?, space_before: opt_bytes(c, h, "space_before")?,
-             object_nl: opt_bytes(c, h, "object_nl")?, array_nl: opt_bytes(c, h, "array_nl")?, allow_nan: opt_bool(c, h, "allow_nan")?,
-             ascii_only: opt_bool(c, h, "ascii_only")?, script_safe: opt_bool(c, h, "script_safe")? || opt_bool(c, h, "escape_slash")?, max_nesting, depth, state, opts: h, coder: NIL, strict: opt_bool(c, h, "strict")? })
+/// Generator settings from nil / Hash / JSON::State in `v`; the State, its options and the coder live in the given slots.
+fn gen_from<'a>(c: &mut Ctx, v: &Slot, state: &'a Slot, opts: &'a Slot, coder: &'a Slot) -> Result<Gen<'a>, Esc> {
+    let mut depth = 0;
+    if v.get() == NIL {}
+    else if is_hash(v.get()) { opts.set(v.get()); }
+    else if v.get().is_heap() && real_class_of(c, v.get()) == C_STATE.get(c) {
+        let d = ivar_get(c, v.get(), intern(b"@depth"));
+        opts.set(ivar_get(c, v.get(), intern(b"@opts"))); state.set(v.get());
+        if d.is_fixnum() { depth = d.as_fix() as usize; }
+    } else if respond_to(c, v.get(), intern(b"to_h"), true) { let h = funcall(c, v.get(), intern(b"to_h"), &[], std::ptr::null())?; opts.set(h); }
+    else { return type_err(c, "can't convert to Hash"); }
+    let max_nesting = match opt(c, opts.get(), "max_nesting")? { Some(m) if m.is_fixnum() => m.as_fix().max(0) as usize, Some(_) => 0, None => 100 };
+    Ok(Gen { out: vec![], indent: opt_bytes(c, opts.get(), "indent")?, space: opt_bytes(c, opts.get(), "space")?, space_before: opt_bytes(c, opts.get(), "space_before")?,
+             object_nl: opt_bytes(c, opts.get(), "object_nl")?, array_nl: opt_bytes(c, opts.get(), "array_nl")?, allow_nan: opt_bool(c, opts.get(), "allow_nan")?,
+             ascii_only: opt_bool(c, opts.get(), "ascii_only")?, script_safe: opt_bool(c, opts.get(), "script_safe")? || opt_bool(c, opts.get(), "escape_slash")?,
+             max_nesting, depth, state, opts, coder, strict: opt_bool(c, opts.get(), "strict")? })
 }
 /// json 3's float text: shortest digits, plain within 7 trailing zeros, else scientific.
 fn float_json(f: f64) -> String {
@@ -73,7 +84,7 @@ fn float_json(f: f64) -> String {
     } else { format!("{}{}{}e{}{}", &digits[..1], if nd > 1 { "." } else { "" }, &digits[1..], if k + nd - 1 < 0 { "-" } else { "+" }, ex) };
     if neg { format!("-{}", body) } else { body }
 }
-impl Gen {
+impl Gen<'_> {
     /// Write b as a JSON string; false (nothing written) if it is not UTF-8 (the caller raises).
     #[must_use]
     fn string(&mut self, b: &[u8]) -> bool {
@@ -131,14 +142,20 @@ impl Gen {
         else if is_bignum(v) { self.out.extend_from_slice(c.big(v).to_string_radix(10).as_bytes()); }
         else if is_string(v) && real_class_of(c, v) == c.vm().c_string.get() {
             let enc = c.str_enc(v);
-            let ok = if enc == ENC_UTF8 || enc == ENC_ASCII || enc == ENC_BINARY { self.string(c.str_bytes(v)) } else {
-                let oh = c.hash_new();
-                let o = crate::builtins::encoding::parse_tc_opts(c, oh)?;
-                let src = c.str_bytes(v).to_vec();
-                let b = crate::builtins::encoding::transcode(c, &src, enc, ENC_UTF8, &o)?;
-                self.string(&b)
-            };
-            if !ok { return Err(bad_utf8(c, v)); }
+            if enc == ENC_UTF8 || enc == ENC_ASCII || enc == ENC_BINARY {
+                if !self.string(c.str_bytes(v)) { return Err(bad_utf8(c, v)); }
+            } else {
+                // v parked: the transcoding allocates, and the error path reads it
+                c.park(2, |c, p| {
+                    p.set(0, v);
+                    p.set(1, c.hash_new());
+                    let o = crate::builtins::encoding::parse_tc_opts(c, p.get(1))?;
+                    let src = c.str_bytes(p.get(0)).to_vec();
+                    let b = crate::builtins::encoding::transcode(c, &src, enc, ENC_UTF8, &o)?;
+                    if !self.string(&b) { return Err(bad_utf8(c, p.get(0))); }
+                    Ok(())
+                })?;
+            }
         }
         else if v.is_sym() { if !self.string(crate::symbol::sym_bytes(v.as_sym())) { return Err(bad_utf8(c, v)); } }
         else if is_array(v) && real_class_of(c, v) == c.vm().c_array.get() {
@@ -146,13 +163,18 @@ impl Gen {
             self.enter(c)?;
             self.out.push(b'[');
             self.out.extend_from_slice(&self.array_nl);
-            let mut i = 0;
-            while let Some(&x) = c.ary(v).get(i) {
-                if i > 0 { self.out.push(b','); self.out.extend_from_slice(&self.array_nl); }
-                self.nl_indent(true);
-                self.value(c, x)?;
-                i += 1;
-            }
+            // the Array parked once: each element's generation may allocate
+            c.park(1, |c, p| {
+                p.set(0, v);
+                let mut i = 0;
+                while let Some(&x) = c.ary(p.get(0)).get(i) {
+                    if i > 0 { self.out.push(b','); self.out.extend_from_slice(&self.array_nl); }
+                    self.nl_indent(true);
+                    self.value(c, x)?;
+                    i += 1;
+                }
+                Ok(())
+            })?;
             self.depth -= 1;
             self.out.extend_from_slice(&self.array_nl);
             self.nl_indent(true);
@@ -163,23 +185,22 @@ impl Gen {
             self.enter(c)?;
             self.out.push(b'{');
             self.out.extend_from_slice(&self.object_nl);
-            let mut first = true;
-            each_pair(c, v, |c, k, x| {
-                if !first { self.out.push(b','); self.out.extend_from_slice(&self.object_nl); }
-                first = false;
-                self.nl_indent(true);
-                let k = if self.coder != NIL && !is_string(k) && !k.is_sym() { call_proc(c, self.coder, &[k, TRUE], std::ptr::null())? } else { k };
-                if k.is_sym() {
-                    let b = crate::symbol::sym_bytes(k.as_sym());
-                    if !self.string(b) { let s = c.str_new(b); return Err(bad_utf8(c, s)); }
-                } else {
-                    let ks = if is_string(k) { k } else { crate::rt::srb_tostr(c, k)? };
-                    if !self.string(c.str_bytes(ks)) { return Err(bad_utf8(c, ks)); }
+            // slots: 0 the Hash, 1 the key, 2 the value (one park for all pairs, as each_pair does for the Hash)
+            c.park(3, |c, p| {
+                p.set(0, v);
+                c.hash_iter_enter(p.get(0));
+                let mut first = true;
+                let mut i = 0;
+                let mut r = Ok(());
+                while let Some((k, x)) = c.hash_entry_at(p.get(0), i) {
+                    i += 1;
+                    if k == UNDEF { continue; }
+                    p.set(1, k); p.set(2, x);
+                    r = self.pair(c, &p, &mut first);
+                    if r.is_err() { break; }
                 }
-                self.out.extend_from_slice(&self.space_before);
-                self.out.push(b':');
-                self.out.extend_from_slice(&self.space);
-                self.value(c, x)
+                c.hash_iter_leave(p.get(0));
+                r
             })?;
             self.depth -= 1;
             self.out.extend_from_slice(&self.object_nl);
@@ -187,42 +208,68 @@ impl Gen {
             self.out.push(b'}');
         }
         else {
-            if self.coder != NIL || self.strict {
-                // Coder / strict mode: the callback turns it into a JSON-native value, or it is an error
-                let r = if self.coder != NIL { call_proc(c, self.coder, &[v, FALSE], std::ptr::null())? } else { v };
-                let native = r.is_imm() || is_float(r) || is_bignum(r) || ((is_string(r) || is_array(r) || is_hash(r)) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, r)));
-                if !native || r == v {
-                    return Err(c.park_low(1, |c, p| {
-                        p.set(0, r);
+            // slots: 0 the object, 1 the callback's result / the options Hash (Ruby code and allocations below)
+            return c.park(2, |c, p| {
+                p.set(0, v);
+                if self.coder.get() != NIL || self.strict {
+                    // Coder / strict mode: the callback turns it into a JSON-native value, or it is an error
+                    let r = if self.coder.get() != NIL { call_proc(c, self.coder.get(), &[p.get(0), FALSE], std::ptr::null())? } else { p.get(0) };
+                    p.set(1, r);
+                    let r = p.get(1);
+                    let native = r.is_imm() || is_float(r) || is_bignum(r) || ((is_string(r) || is_array(r) || is_hash(r)) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, r)));
+                    if !native || r == p.get(0) {
                         let e = make_exception(c, jconst(c, "GeneratorError"), &format!("{} not allowed in JSON", class_path(c, real_class_of(c, r))));
-                        ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(0));
-                        raise_exc(c, e)
-                    }));
+                        ivar_set_raw(c, e, intern(b"@invalid_object"), p.get(1));
+                        return Err(raise_exc(c, e));
+                    }
+                    return self.value(c, p.get(1));
                 }
-                return self.value(c, r);
-            }
-            // anything else answers for itself: obj.to_json(state)
-            if self.state == NIL {
-                // the opts Hash is made first and parked: st is stored right after its allocation
-                let o = if self.opts == NIL { c.hash_new() } else { self.opts };
-                let st = c.park_low(1, |c, p| { p.set(0, o); let st = new_object(c, C_STATE.get(c)); ivar_set_raw(c, st, intern(b"@opts"), p.get(0)); st });
-                self.state = st;
-            }
-            ivar_set_raw(c, self.state, intern(b"@depth"), Value::fix(self.depth as i64));
-            let r = funcall(c, v, intern(b"to_json"), &[self.state], std::ptr::null())?;
-            let r = expect_str(c, r)?;
-            self.out.extend_from_slice(c.str_bytes(r));
+                // anything else answers for itself: obj.to_json(state)
+                if self.state.get() == NIL {
+                    // the opts Hash is parked first; the State goes to its slot as soon as it exists
+                    let o = if self.opts.get() == NIL { c.hash_new() } else { self.opts.get() };
+                    p.set(1, o);
+                    let st = new_object(c, C_STATE.get(c));
+                    self.state.set(st);
+                    ivar_set_raw(c, self.state.get(), intern(b"@opts"), p.get(1));
+                }
+                ivar_set_raw(c, self.state.get(), intern(b"@depth"), Value::fix(self.depth as i64));
+                let r = funcall(c, p.get(0), intern(b"to_json"), &[self.state.get()], std::ptr::null())?;
+                let r = expect_str(c, r)?;
+                self.out.extend_from_slice(c.str_bytes(r));
+                Ok(())
+            });
         }
         Ok(())
+    }
+    // One pair of the Hash held in the park `p` (slots 1 / 2): the key may be replaced, every step may allocate.
+    fn pair(&mut self, c: &mut Ctx, p: &crate::gc::Park<'_>, first: &mut bool) -> Result<(), Esc> {
+        if !*first { self.out.push(b','); self.out.extend_from_slice(&self.object_nl); }
+        *first = false;
+        self.nl_indent(true);
+        let k = p.get(1);
+        if self.coder.get() != NIL && !is_string(k) && !k.is_sym() { let nk = call_proc(c, self.coder.get(), &[k, TRUE], std::ptr::null())?; p.set(1, nk); }
+        let k = p.get(1);
+        if k.is_sym() {
+            let b = crate::symbol::sym_bytes(k.as_sym());
+            if !self.string(b) { let s = c.str_new(b); return Err(bad_utf8(c, s)); }
+        } else {
+            let ks = if is_string(k) { k } else { crate::rt::srb_tostr(c, k)? };
+            if !self.string(c.str_bytes(ks)) { return Err(bad_utf8(c, ks)); }
+        }
+        self.out.extend_from_slice(&self.space_before);
+        self.out.push(b':');
+        self.out.extend_from_slice(&self.space);
+        self.value(c, p.get(2))
     }
 }
 /// Argument `i`, or nil when absent.
 fn opt_arg(c: &Ctx, a: crate::args::Args<'_>, i: usize) -> Value { match a.get(i) { Some(x) => x.v(c), None => NIL } }
 fn generate_with(c: &mut Ctx, x: Value, opts: Value) -> RV {
-    // slot 0 the object, slot 1 the options (gen_from allocates)
-    c.park(2, |c, p| {
+    // slot 0 the object, 1 the options; 2 / 3 / 4 the Gen's State, options Hash and coder (gen_from allocates)
+    c.park(5, |c, p| {
         p.set(0, x); p.set(1, opts);
-        let mut g = gen_from(c, p.get(1))?;
+        let mut g = gen_from(c, p.slot(1), p.slot(2), p.slot(3), p.slot(4))?;
         g.value(c, p.get(0))?;
         Ok(c.str_from_vec(std::mem::take(&mut g.out)))
     })
@@ -261,16 +308,20 @@ cfa!(o_to_json, |c, a, _b| {
     let core = { let s = a.recv().read(c); s.v().is_imm() || is_float(s.v()) || is_bignum(s.v()) || ((is_string(s.v()) || is_array(s.v()) || is_hash(s.v())) && [c.vm().c_string.get(), c.vm().c_array.get(), c.vm().c_hash.get()].contains(&real_class_of(c, s.v()))) };
     if core { return generate_with(c, a.recv().v(c), opt_arg(c, a, 0)); }
     // generic objects (and subclasses of core classes) become their to_s
-    let mut g = gen_from(c, opt_arg(c, a, 0))?;
-    if is_array(a.recv().v(c)) || is_hash(a.recv().v(c)) {
-        let k = obj_klass(a.recv().v(c));
-        obj_set_klass(a.recv().v(c), if is_array(a.recv().v(c)) { c.vm().c_array.get() } else { c.vm().c_hash.get() });
-        let r = g.value(c, a.recv().v(c));
-        obj_set_klass(a.recv().v(c), k);
-        r?;
-    }
-    else { let t = crate::rt::srb_tostr(c, a.recv().v(c))?; if !g.string(c.str_bytes(t)) { return Err(bad_utf8(c, t)); } }
-    Ok(c.str_from_vec(std::mem::take(&mut g.out)))
+    // slot 1 the options argument; 2 / 3 / 4 the Gen's State, options Hash and coder
+    c.park(5, |c, p| {
+        p.set(1, opt_arg(c, a, 0));
+        let mut g = gen_from(c, p.slot(1), p.slot(2), p.slot(3), p.slot(4))?;
+        if is_array(a.recv().v(c)) || is_hash(a.recv().v(c)) {
+            let k = obj_klass(a.recv().v(c));
+            obj_set_klass(a.recv().v(c), if is_array(a.recv().v(c)) { c.vm().c_array.get() } else { c.vm().c_hash.get() });
+            let r = g.value(c, a.recv().v(c));
+            obj_set_klass(a.recv().v(c), k);
+            r?;
+        }
+        else { let t = crate::rt::srb_tostr(c, a.recv().v(c))?; if !g.string(c.str_bytes(t)) { return Err(bad_utf8(c, t)); } }
+        Ok(c.str_from_vec(std::mem::take(&mut g.out)))
+    })
 });
 cfa!(st_initialize, |c, a, _b| {
     // slot 0 the State, slot 1 its opts Hash (merge_into may run Ruby code)
@@ -310,8 +361,9 @@ cfa!(st_to_h, |c, _a, _b| { Ok(c.hash_dup(ivar_get(c, _a.recv().v(c), intern(b"@
 // ---- parser -----------------------------------------------------------------------------------
 
 // `src`: the input's bytes, copied once (object_class / array_class callbacks may change the String)
-struct Parser { src: Vec<u8>, pos: usize, symbolize: bool, allow_nan: bool, freeze: bool, max_nesting: usize, depth: usize, trailing_comma: bool, dup_key: bool, comments: bool, obj_class: Value, ary_class: Value, on_load: Value, decimal: Option<(Value, Sym)> }
-impl Parser {
+// obj_class / ary_class / on_load / the decimal receiver live in the caller's park slots (a Value here would go stale)
+struct Parser<'a> { src: Vec<u8>, pos: usize, symbolize: bool, allow_nan: bool, freeze: bool, max_nesting: usize, depth: usize, trailing_comma: bool, dup_key: bool, comments: bool, obj_class: &'a Slot, ary_class: &'a Slot, on_load: &'a Slot, decimal: Option<Sym>, decimal_recv: &'a Slot }
+impl Parser<'_> {
     fn fail<T>(&self, c: &mut Ctx, msg: &str, at: usize) -> Result<T, Esc> {
         let b = &self.src;
         let (mut line, mut col) = (1, 1);
@@ -341,8 +393,8 @@ impl Parser {
         self.loaded(c, v)
     }
     fn loaded(&mut self, c: &mut Ctx, v: Value) -> RV {
-        if self.on_load == NIL { return Ok(v); }
-        funcall(c, self.on_load, intern(b"call"), &[v], std::ptr::null())
+        if self.on_load.get() == NIL { return Ok(v); }
+        funcall(c, self.on_load.get(), intern(b"call"), &[v], std::ptr::null())
     }
     fn value_raw(&mut self, c: &mut Ctx) -> RV {
         self.ws();
@@ -384,9 +436,9 @@ impl Parser {
         }
         self.pos = i;
         if is_f {
-            if let Some((recv, mid)) = self.decimal {
+            if let Some(mid) = self.decimal {
                 let text = c.str_new_enc(&b[st..i], ENC_BINARY);
-                return funcall(c, recv, mid, &[text], std::ptr::null());
+                return funcall(c, self.decimal_recv.get(), mid, &[text], std::ptr::null());
             }
             return Ok(c.float_new(std::str::from_utf8(&b[st..i]).unwrap().parse::<f64>().unwrap_or(0.0)));
         }
@@ -432,12 +484,16 @@ impl Parser {
     fn array(&mut self, c: &mut Ctx) -> RV {
         self.enter(c)?;
         self.pos += 1;
-        let out = if self.ary_class == NIL { c.ary_new() } else { crate::builtins::object::c_new(c, self.ary_class, &[], Blk::NONE)? };
+        let out = if self.ary_class.get() == NIL { c.ary_new() } else { crate::builtins::object::c_new(c, self.ary_class.get(), &[], Blk::NONE)? };
+        // the result parked once per Array: each element's parse allocates
+        c.park(1, |c, p| { p.set(0, out); self.array_in(c, &p) })
+    }
+    fn array_in(&mut self, c: &mut Ctx, p: &crate::gc::Park<'_>) -> RV {
         self.ws();
-        if self.src.get(self.pos) == Some(&b']') { self.pos += 1; self.depth -= 1; return Ok(out); }
+        if self.src.get(self.pos) == Some(&b']') { self.pos += 1; self.depth -= 1; return Ok(p.get(0)); }
         loop {
             let v = self.value(c)?;
-            if is_array(out) { c.ary_push(out, v); } else { funcall(c, out, intern(b"<<"), &[v], std::ptr::null())?; }
+            if is_array(p.get(0)) { c.ary_push(p.get(0), v); } else { funcall(c, p.get(0), intern(b"<<"), &[v], std::ptr::null())?; }
             self.ws();
             match self.src.get(self.pos) {
                 Some(b',') => { self.pos += 1; if self.trailing_comma { self.ws(); if self.src.get(self.pos) == Some(&b']') { self.pos += 1; break; } } }
@@ -447,14 +503,14 @@ impl Parser {
             }
         }
         self.depth -= 1;
-        if self.freeze { obj_set_flags(out, FL_FROZEN); }
-        Ok(out)
+        if self.freeze { obj_set_flags(p.get(0), FL_FROZEN); }
+        Ok(p.get(0))
     }
     fn object(&mut self, c: &mut Ctx) -> RV {
         self.enter(c)?;
         let start = self.pos;
         self.pos += 1;
-        let out = if self.obj_class == NIL { c.hash_new() } else { crate::builtins::object::c_new(c, self.obj_class, &[], Blk::NONE)? };
+        let out = if self.obj_class.get() == NIL { c.hash_new() } else { crate::builtins::object::c_new(c, self.obj_class.get(), &[], Blk::NONE)? };
         // slots: 0 the result, 1 the key, 2 the value (read back from the slot after the last GC point)
         c.park(3, |c, p| { p.set(0, out); self.object_in(c, start, p) })
     }
@@ -498,35 +554,38 @@ impl Parser {
         Ok(p.get(0))
     }
 }
-/// decimal_class: receiver and method for a float literal (json 3.1 parser.c: try_convert, new, or Kernel#<Name>).
-fn decimal_class(c: &mut Ctx, k: Value) -> Result<Option<(Value, Sym)>, Esc> {
-    if !k.truthy() { return Ok(None); }
-    if respond_to(c, k, intern(b"try_convert"), false) { return Ok(Some((k, intern(b"try_convert")))); }
-    if respond_to(c, k, intern(b"new"), false) { return Ok(Some((k, intern(b"new")))); }
-    if !is_class_or_module(k) || c.class(k).is_module { return Ok(None); }
-    let name = class_path(c, k);
+/// decimal_class: the method for a float literal (json 3.1 parser.c: try_convert, new, or Kernel#<Name>); `k`
+/// holds the option's value and is left holding the receiver.
+fn decimal_class(c: &mut Ctx, k: &Slot) -> Result<Option<Sym>, Esc> {
+    if !k.get().truthy() { return Ok(None); }
+    if respond_to(c, k.get(), intern(b"try_convert"), false) { return Ok(Some(intern(b"try_convert"))); }
+    if respond_to(c, k.get(), intern(b"new"), false) { return Ok(Some(intern(b"new"))); }
+    if !is_class_or_module(k.get()) || c.class(k.get()).is_module { return Ok(None); }
+    let name = class_path(c, k.get());
     match name.rfind("::") {
         Some(i) => {
             let (o, path) = (c.vm().c_object.get(), c.str_new(name[..i].as_bytes()));
             let m = funcall(c, o, intern(b"const_get"), &[path], std::ptr::null())?;
-            Ok(Some((m, intern(name[i + 2..].as_bytes()))))
+            k.set(m);
+            Ok(Some(intern(name[i + 2..].as_bytes())))
         }
-        None => Ok(Some((c.vm().m_kernel.get(), intern(name.as_bytes())))),
+        None => { k.set(c.vm().m_kernel.get()); Ok(Some(intern(name.as_bytes()))) }
     }
 }
 fn parse_with(c: &mut Ctx, src: Value, opts: Value, bang: bool) -> RV {
-    // slot 0 the source String, slot 1 the options (each opt lookup may run Ruby code)
-    c.park(2, |c, sl| {
+    // slot 0 the source String, slot 1 the options (each opt lookup may run Ruby code);
+    // 2 on_load, 3 object_class, 4 array_class, 5 the decimal receiver: the Parser's roots
+    c.park(6, |c, sl| {
     sl.set(0, src); sl.set(1, opts);
     let s = expect_str(c, sl.get(0))?;
     sl.set(0, s);
     let mut p = Parser { src: c.str_bytes(sl.get(0)).to_vec(), pos: 0, symbolize: opt_bool(c, sl.get(1), "symbolize_names")?, allow_nan: bang || opt_bool(c, sl.get(1), "allow_nan")?, freeze: opt_bool(c, sl.get(1), "freeze")?,
         max_nesting: match opt(c, sl.get(1), "max_nesting")? { Some(m) if m.is_fixnum() => m.as_fix().max(0) as usize, _ => 0 }, depth: 0,
-        trailing_comma: opt_bool(c, sl.get(1), "allow_trailing_comma")?, comments: opt_bool(c, sl.get(1), "allow_comments")?, dup_key: opt(c, sl.get(1), "allow_duplicate_key")?.map(|v| v.truthy()).unwrap_or(false), obj_class: NIL, ary_class: NIL, on_load: NIL, decimal: None };
-    if let Some(pr) = opt(c, sl.get(1), "on_load")? { p.on_load = pr; }
-    if let Some(k) = opt(c, sl.get(1), "decimal_class")? { p.decimal = decimal_class(c, k)?; }
-    if let Some(k) = opt(c, sl.get(1), "object_class")? { if k != NIL && k != c.vm().c_hash.get() { p.obj_class = k; } }
-    if let Some(k) = opt(c, sl.get(1), "array_class")? { if k != NIL && k != c.vm().c_array.get() { p.ary_class = k; } }
+        trailing_comma: opt_bool(c, sl.get(1), "allow_trailing_comma")?, comments: opt_bool(c, sl.get(1), "allow_comments")?, dup_key: opt(c, sl.get(1), "allow_duplicate_key")?.map(|v| v.truthy()).unwrap_or(false), obj_class: sl.slot(3), ary_class: sl.slot(4), on_load: sl.slot(2), decimal: None, decimal_recv: sl.slot(5) };
+    if let Some(pr) = opt(c, sl.get(1), "on_load")? { p.on_load.set(pr); }
+    if let Some(k) = opt(c, sl.get(1), "decimal_class")? { p.decimal_recv.set(k); p.decimal = decimal_class(c, p.decimal_recv)?; }
+    if let Some(k) = opt(c, sl.get(1), "object_class")? { if k != NIL && k != c.vm().c_hash.get() { p.obj_class.set(k); } }
+    if let Some(k) = opt(c, sl.get(1), "array_class")? { if k != NIL && k != c.vm().c_array.get() { p.ary_class.set(k); } }
     let v = p.value(c)?;
     p.ws();
     if p.pos < p.src.len() { return p.fail(c, &format!("unexpected token at end of stream '{}'", p.frag(p.pos)), p.pos); }
@@ -575,12 +634,16 @@ cfa!(coder_initialize, |c, a, b| {
     })
 });
 cfa!(coder_dump, |c, a, _b| {
-    let mut g = gen_from(c, ivar_get(c, a.recv().v(c), intern(b"@opts")))?;
-    g.coder = ivar_get(c, a.recv().v(c), intern(b"@proc")); g.strict = true;
-    if g.opts == NIL || opt(c, g.opts, "max_nesting")?.is_none() { g.max_nesting = 100; }
-    g.value(c, a.arg(0).v(c))?;
-    let out = c.str_from_vec(std::mem::take(&mut g.out));
-    match a.get(1) { Some(io) if io.v(c) != NIL => { funcall(c, io.v(c), intern(b"write"), &[out], std::ptr::null())?; Ok(io.v(c)) } _ => Ok(out) }
+    // slot 1 the options, 2 / 3 / 4 the Gen's State, options Hash and coder
+    c.park(5, |c, p| {
+        p.set(1, ivar_get(c, a.recv().v(c), intern(b"@opts")));
+        let mut g = gen_from(c, p.slot(1), p.slot(2), p.slot(3), p.slot(4))?;
+        g.coder.set(ivar_get(c, a.recv().v(c), intern(b"@proc"))); g.strict = true;
+        if g.opts.get() == NIL || opt(c, g.opts.get(), "max_nesting")?.is_none() { g.max_nesting = 100; }
+        g.value(c, a.arg(0).v(c))?;
+        let out = c.str_from_vec(std::mem::take(&mut g.out));
+        match a.get(1) { Some(io) if io.v(c) != NIL => { funcall(c, io.v(c), intern(b"write"), &[out], std::ptr::null())?; Ok(io.v(c)) } _ => Ok(out) }
+    })
 });
 cfa!(coder_load, |c, a, _b| { parse_with(c, a.arg(0).v(c), ivar_get(c, a.recv().v(c), intern(b"@opts")), false) });
 cfa!(j_aref, |c, a, b| { if is_string(a.arg(0).v(c)) { j_parse(c, a.recv().v(c), &a.vals(c), b) } else { j_generate(c, a.recv().v(c), &a.vals(c), b) } });

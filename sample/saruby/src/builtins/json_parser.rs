@@ -90,7 +90,7 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
     let three = !v2(c);
     // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code;
     // slots 1 / 2 hold on_load / decimal_class once set (cfg is a Rust local)
-    c.park(3, |c, q| {
+    c.park(4, |c, q| {
     each_pair(c, opts, |c, k, v| {
         if sym_is(k, b"max_nesting") { cfg.max_nesting = if v.truthy() { if v.is_fixnum() { v.as_fix() as i32 as i64 } else { crate::builtins::numeric_methods::num_to_long(c, v)? as i32 as i64 } } else { 0 }; }
         else if sym_is(k, b"allow_nan") { cfg.allow_nan = v.truthy(); }
@@ -101,21 +101,25 @@ fn config_init(c: &mut Ctx, opts: Value) -> Result<Config, Esc> {
         else if sym_is(k, b"symbolize_names") { cfg.symbolize_names = v.truthy(); }
         else if sym_is(k, b"freeze") { cfg.freeze = v.truthy(); }
         else if sym_is(k, b"on_load") {
-            let mut p = v;
+            // v in slot 3: respond_to / to_proc run Ruby code
+            q.set(3, v);
             if three && v.truthy() && !is_proc(v) {
-                p = if respond_to(c, v, intern(b"to_proc"), true) { funcall(c, v, intern(b"to_proc"), &[], std::ptr::null())? } else { UNDEF };
+                let p = if respond_to(c, q.get(3), intern(b"to_proc"), true) { funcall(c, q.get(3), intern(b"to_proc"), &[], std::ptr::null())? } else { UNDEF };
                 if !is_proc(p) { return type_err(c, "on_load must be a Proc"); }
+                q.set(3, p);
             }
-            cfg.on_load = if p.truthy() { p } else { NIL };
+            cfg.on_load = if q.get(3).truthy() { q.get(3) } else { NIL };
             q.set(1, cfg.on_load);
         }
         else if sym_is(k, b"allow_duplicate_key") { cfg.dup = if v.truthy() { Dup::Ignore } else { Dup::Raise }; }
         else if sym_is(k, b"decimal_class") {
+            // v in slot 3: respond_to may run Ruby code
+            q.set(3, v);
             if v.truthy() {
-                if respond_to(c, v, intern(b"try_convert"), false) { cfg.decimal_class = v; q.set(2, v); cfg.decimal_mid = intern(b"try_convert"); }
-                else if respond_to(c, v, intern(b"new"), false) { cfg.decimal_class = v; q.set(2, v); cfg.decimal_mid = intern(b"new"); }
-                else if is_class_or_module(v) && !c.class(v).is_module {
-                    let name = class_path(c, v);
+                if respond_to(c, q.get(3), intern(b"try_convert"), false) { q.set(2, q.get(3)); cfg.decimal_mid = intern(b"try_convert"); }
+                else if respond_to(c, q.get(3), intern(b"new"), false) { q.set(2, q.get(3)); cfg.decimal_mid = intern(b"new"); }
+                else if is_class_or_module(q.get(3)) && !c.class(q.get(3)).is_module {
+                    let name = class_path(c, q.get(3));
                     match name.rfind(':') {
                         Some(i) => {
                             let path = c.str_new(name[..i - 1].as_bytes());

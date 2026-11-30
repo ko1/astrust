@@ -339,12 +339,16 @@ impl G<'_> {
         })
     }
     fn fallback(&mut self, c: &mut Ctx, ob: Value) -> Result<(), Esc> {
-        if respond_to(c, ob, intern(b"to_json"), false) {
-            let t = self.call_to_json(c, ob)?;
+        // ob in a slot: respond_to? may run Ruby code before it is read again
+        c.park(1, |c, p| { p.set(0, ob); self.fallback_in(c, p.slot(0)) })
+    }
+    fn fallback_in(&mut self, c: &mut Ctx, os: &crate::slots::Slot) -> Result<(), Esc> {
+        if respond_to(c, os.get(), intern(b"to_json"), false) {
+            let t = self.call_to_json(c, os.get())?;
             let t = check_string(c, t)?;
             return self.out.str(c, t);
         }
-        let t = funcall(c, ob, intern(b"to_s"), &[], std::ptr::null())?;
+        let t = funcall(c, os.get(), intern(b"to_s"), &[], std::ptr::null())?;
         let t = if self.v2 { check_string(c, t)? } else { expect_str(c, t)? };
         self.string(c, t)
     }
@@ -361,8 +365,12 @@ impl G<'_> {
             match coderange(c, u) {
                 CR_7BIT => return Ok(u),
                 CR_VALID => {
-                    rb_warn(c, "JSON.generate: UTF-8 string passed as BINARY, this will raise an encoding error in json 3.0")?;
-                    return Ok(u);
+                    // u in a slot: the warning may run Ruby code
+                    return c.park(1, |c, p| {
+                        p.set(0, u);
+                        rb_warn(c, "JSON.generate: UTF-8 string passed as BINARY, this will raise an encoding error in json 3.0")?;
+                        Ok(p.get(0))
+                    });
                 }
                 _ => {}
             }
@@ -371,11 +379,15 @@ impl G<'_> {
     }
     fn ensure_valid(&mut self, c: &mut Ctx, v: Value, as_json_called: bool, is_key: bool) -> RV {
         if valid_json_string(c, v) { return Ok(v); }
+        // v in a slot: as_json and the encoding run Ruby code, and v is read after them
+        c.park(1, |c, p| { p.set(0, v); self.ensure_invalid(c, p.slot(0), as_json_called, is_key) })
+    }
+    fn ensure_invalid(&mut self, c: &mut Ctx, vs: &crate::slots::Slot, as_json_called: bool, is_key: bool) -> RV {
         if !as_json_called && self.s.strict && self.cv(c).as_json.truthy() {
-            let r = self.call_as_json(c, v, false)?;
-            if r != v {
+            let r = self.call_as_json(c, vs.get(), false)?;
+            if r != vs.get() {
                 if is_string(r) {
-                    if !valid_json_string(c, r) { return Err(gen_error(c, v, b"source sequence is illegal/malformed utf-8")); }
+                    if !valid_json_string(c, r) { return Err(gen_error(c, vs.get(), b"source sequence is illegal/malformed utf-8")); }
                 } else if is_key {
                     let m = format!("{} not allowed as object key in JSON", class_path(c, class_of(r)));
                     return Err(gen_error(c, r, m.as_bytes()));
@@ -383,7 +395,7 @@ impl G<'_> {
                 return Ok(r);
             }
         }
-        let r = encode_utf8(c, v)?;
+        let r = encode_utf8(c, vs.get())?;
         let r = check_string(c, r)?;
         if !valid_json_string(c, r) { return Err(gen_error(c, r, b"source sequence is illegal/malformed utf-8")); }
         Ok(r)
@@ -414,18 +426,18 @@ impl G<'_> {
         let f = float_val(v);
         if !f.is_finite() {
             if !self.s.allow_nan {
-                if self.s.strict && self.cv(c).as_json.truthy() {
-                    let r = self.call_as_json(c, v, false)?;
-                    if r != v {
-                        self.increase_depth(c)?;
-                        self.value(c, r, true)?;
-                        self.depth -= 1;
-                        return Ok(());
-                    }
-                }
-                // v in a slot: to_s runs Ruby code / allocates and gen_error takes it as it is now
+                // v in a slot: as_json and to_s run Ruby code / allocate and gen_error takes it as it is now
                 return c.park(1, |c, p| {
                     p.set(0, v);
+                    if self.s.strict && self.cv(c).as_json.truthy() {
+                        let r = self.call_as_json(c, p.get(0), false)?;
+                        if r != p.get(0) {
+                            self.increase_depth(c)?;
+                            self.value(c, r, true)?;
+                            self.depth -= 1;
+                            return Ok(());
+                        }
+                    }
                     let t = to_s(c, p.get(0))?;
                     let mut m = c.str_bytes(t).to_vec();
                     m.extend_from_slice(b" not allowed in JSON");
@@ -758,15 +770,18 @@ fn buffer_initial_length_set(c: &mut Ctx, s: &mut Cfg, v: Value) -> Result<(), E
     Ok(())
 }
 fn as_json_config(c: &mut Ctx, v: Value) -> RV {
+    if is_proc(v) { return Ok(v); }
+    // v in a slot: respond_to? and to_proc run Ruby code, and v is read after them
+    c.park(1, |c, q| { q.set(0, v); as_json_convert(c, q.slot(0)) })
+}
+fn as_json_convert(c: &mut Ctx, vs: &crate::slots::Slot) -> RV {
     if v2(c) {
-        if is_proc(v) { return Ok(v); }
-        if !respond_to(c, v, intern(b"to_proc"), true) { return type_err(c, format!("no implicit conversion of {} into Proc", class_name_for_err(c, v))); }
-        let p = funcall(c, v, intern(b"to_proc"), &[], std::ptr::null())?;
-        if !is_proc(p) { let n = class_path(c, real_class_of(c, v)); return type_err(c, format!("can't convert {} into Proc ({}#to_proc gives {})", n, n, class_path(c, real_class_of(c, p)))); }
+        if !respond_to(c, vs.get(), intern(b"to_proc"), true) { return type_err(c, format!("no implicit conversion of {} into Proc", class_name_for_err(c, vs.get()))); }
+        let p = funcall(c, vs.get(), intern(b"to_proc"), &[], std::ptr::null())?;
+        if !is_proc(p) { let n = class_path(c, real_class_of(c, vs.get())); return type_err(c, format!("can't convert {} into Proc ({}#to_proc gives {})", n, n, class_path(c, real_class_of(c, p)))); }
         return Ok(p);
     }
-    if is_proc(v) { return Ok(v); }
-    let p = if respond_to(c, v, intern(b"to_proc"), true) { funcall(c, v, intern(b"to_proc"), &[], std::ptr::null())? } else { UNDEF };
+    let p = if respond_to(c, vs.get(), intern(b"to_proc"), true) { funcall(c, vs.get(), intern(b"to_proc"), &[], std::ptr::null())? } else { UNDEF };
     if !is_proc(p) { return type_err(c, "as_json must be a Proc"); }
     Ok(p)
 }
