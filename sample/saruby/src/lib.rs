@@ -3,6 +3,9 @@
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code, static_mut_refs)]
 #![allow(clippy::all)]
 
+#[cfg(all(feature = "no_stack_scan", not(feature = "gc-copy")))]
+compile_error!("no_stack_scan needs a moving collector: make GC=copy or GC=copy_gen");
+
 #[path = "../../../runtime/astrust.rs"]
 pub mod astrust;
 #[path = "../../../runtime/gc/mod.rs"]

@@ -373,8 +373,11 @@ fn rekey(from: usize, to: usize, flags: u32) {
 }
 
 // The ambiguous words of an RData payload only (GcLang::scan_ambiguous).
+#[cfg(not(feature = "no_stack_scan"))]
 struct AmbiguousOnly<'a, V>(&'a mut V);
+#[cfg(not(feature = "no_stack_scan"))]
 impl<V: RootVisitor<Saruby>> EdgeVisitor<Saruby> for AmbiguousOnly<'_, V> { #[inline(always)] fn visit(&mut self, _: &mut Value) {} }
+#[cfg(not(feature = "no_stack_scan"))]
 impl<V: RootVisitor<Saruby>> RootVisitor<Saruby> for AmbiguousOnly<'_, V> { fn visit_ambiguous(&mut self, w: &[usize]) { self.0.visit_ambiguous(w) } }
 
 // What a dead object leaves in side tables (generic ivars, the allocation tracer, object ids).
@@ -468,7 +471,7 @@ unsafe impl GcLang for Saruby {
     type Ref = Value;
     type Obj = RObj;
     const HEADER_OFFSET: usize = std::mem::offset_of!(RObj, gc);
-    const AMBIGUOUS_ROOTS: bool = true;
+    const AMBIGUOUS_ROOTS: bool = !cfg!(feature = "no_stack_scan");
 
     #[inline(always)]
     fn as_object(v: Value) -> Option<NonNull<RObj>> {
@@ -484,8 +487,11 @@ unsafe impl GcLang for Saruby {
         IN_GC.store(true, Relaxed);
         crate::slots::slots_epoch_bump();
         // SAFETY: current_stack_top() is the end of the stack this code runs on
-        let top = crate::fiber::current_stack_top();
-        unsafe { rt::stack::with_current_stack(top, |w| scan_running_stack(v, w, top)); }
+        #[cfg(not(feature = "no_stack_scan"))]
+        {
+            let top = crate::fiber::current_stack_top();
+            unsafe { rt::stack::with_current_stack(top, |w| scan_running_stack(v, w, top)); }
+        }
         crate::vm::visit_roots(v, self);
     }
 
@@ -534,7 +540,9 @@ unsafe impl GcLang for Saruby {
     fn wants_moved(o: &RObj) -> bool { o.flags & (FL_EXIVAR | FL_TRACED | FL_HAS_ID) != 0 }
     fn moved(&mut self, from: NonNull<RObj>, to: &mut RObj) { rekey(from.as_ptr() as usize, to as *mut RObj as usize, to.flags); }
     // suspended fibers' machine stacks (their value stacks are exact)
+    #[cfg(not(feature = "no_stack_scan"))]
     fn owns_ambiguous(&self) -> bool { crate::fiber::stacks() != 0 && !precise_all() }
+    #[cfg(not(feature = "no_stack_scan"))]
     fn scan_ambiguous<V: RootVisitor<Self>>(&mut self, o: &mut RObj, v: &mut V) {
         if let Body::Data(d) = &mut o.body { crate::fiber::visit_machine_stack(&mut **d, &mut AmbiguousOnly(v)); }
     }
@@ -565,7 +573,7 @@ unsafe impl GcLang for Saruby {
 
 /// gc_check or GC=copy, SARUBY_GC_PRECISE_ALL=1: no machine stack is scanned (running or suspended), as a moving collector
 /// would have it; with SARUBY_GC_STRESS what breaks is what still relies on that scan (docs/gc_moving.md 12.6).
-#[cfg(any(feature = "gc_check", feature = "gc-copy"))]
+#[cfg(all(any(feature = "gc_check", feature = "gc-copy"), not(feature = "no_stack_scan")))]
 pub fn precise_all() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *P.get_or_init(|| std::env::var_os("SARUBY_GC_PRECISE_ALL").is_some_and(|v| v == "1"))
@@ -573,6 +581,10 @@ pub fn precise_all() -> bool {
 #[cfg(not(any(feature = "gc_check", feature = "gc-copy")))]
 #[inline(always)]
 pub fn precise_all() -> bool { false }
+// no_stack_scan: no machine stack is scanned in any case (SARUBY_GC_PRECISE_ALL means nothing)
+#[cfg(feature = "no_stack_scan")]
+#[inline(always)]
+pub fn precise_all() -> bool { true }
 
 // ---- value stacks (docs/gc_moving.md 12.2) ----------------------------------------------------
 
@@ -727,7 +739,7 @@ pub fn check_rooting(c: &mut Ctx, _s: Value, a: &[Value], _b: crate::vm::Blk) ->
 // The running stack is scanned conservatively only outside precise zones: converted code keeps no
 // root in Rust locals, so its frames (and those it calls, until a `gc::eval` zone) are skipped.
 
-#[cfg(feature = "gc_check")]
+#[cfg(all(feature = "gc_check", not(feature = "no_stack_scan")))]
 thread_local! {
     // (stack top, fence, precise), in entry order: on one stack the fences descend
     static ZONES: std::cell::RefCell<Vec<(usize, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -737,19 +749,19 @@ thread_local! {
 /// Without `gc_check` this is `f(c)`.
 #[inline(always)]
 pub fn precise<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
-    #[cfg(feature = "gc_check")] { zone(c, true, f) }
-    #[cfg(not(feature = "gc_check"))] { f(c) }
+    #[cfg(all(feature = "gc_check", not(feature = "no_stack_scan")))] { zone(c, true, f) }
+    #[cfg(not(all(feature = "gc_check", not(feature = "no_stack_scan"))))] { f(c) }
 }
 
 /// Inside a precise zone, a call that may run Ruby code (a block, #<=>, #to_ary, #hash ...).  The evaluator keeps
 /// values in Rust locals unless built with `precise`, so under gc_check without it those frames are scanned.
 #[inline(always)]
 pub fn eval<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
-    #[cfg(all(feature = "gc_check", not(feature = "precise")))] { zone(c, false, f) }
-    #[cfg(not(all(feature = "gc_check", not(feature = "precise"))))] { f(c) }
+    #[cfg(all(feature = "gc_check", not(feature = "precise"), not(feature = "no_stack_scan")))] { zone(c, false, f) }
+    #[cfg(not(all(feature = "gc_check", not(feature = "precise"), not(feature = "no_stack_scan"))))] { f(c) }
 }
 
-#[cfg(feature = "gc_check")]
+#[cfg(all(feature = "gc_check", not(feature = "no_stack_scan")))]
 fn zone<R>(c: &mut Ctx, precise: bool, f: impl FnOnce(&mut Ctx) -> R) -> R {
     // removes its own entry: fibers interleave entries of different stacks
     struct Guard(usize, usize);
@@ -767,6 +779,7 @@ fn zone<R>(c: &mut Ctx, precise: bool, f: impl FnOnce(&mut Ctx) -> R) -> R {
 }
 
 // The ambiguous words of the running stack (`w` runs from the collector's frame up to `top`).
+#[cfg(not(feature = "no_stack_scan"))]
 #[inline(always)]
 fn scan_running_stack<V: RootVisitor<Saruby>>(v: &mut V, w: &[usize], top: usize) {
     #[cfg(not(feature = "gc_check"))] { let _ = top; if !precise_all() { v.visit_ambiguous(w); } }

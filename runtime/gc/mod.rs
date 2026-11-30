@@ -95,11 +95,13 @@ pub unsafe trait GcLang: Sized {
     /// With `AMBIGUOUS_ROOTS`: may some object's `scan_edges` call `visit_ambiguous` now?  `false` spares
     /// a moving backend its walk of the heap before it copies.
     #[inline(always)]
+    #[cfg(not(feature = "no_stack_scan"))]
     fn owns_ambiguous(&self) -> bool { Self::AMBIGUOUS_ROOTS }
     /// With `AMBIGUOUS_ROOTS`: pass the ambiguous words `obj` owns (what its `scan_edges` would) to
     /// `visit_ambiguous`.  A moving backend asks every object, dead ones not yet finalized included,
     /// before it moves anything; exact slots need not be visited.
     #[inline(always)]
+    #[cfg(not(feature = "no_stack_scan"))]
     fn scan_ambiguous<V: RootVisitor<Self>>(&mut self, _obj: &mut Self::Obj, _v: &mut V) {}
     /// For a VERIFY_WB report: which field of `obj` refers to `young`, and where the mutator is.  Must not allocate
     /// from the heap.

@@ -31,6 +31,9 @@ gc_check = []
 # no Value kept only in a Rust local by generated node code: an @child evaluated before another one is kept in a
 # value-stack slot (docs/gc_moving.md 12.7).  For collectors without a machine-stack scan.  make FEATURES=precise
 precise = []
+# the machine-stack scan is compiled out (no ambiguous roots, no pin pass): the end-state build, GC=copy / copy_gen only.
+# make GC=copy FEATURES="gc_check precise no_stack_scan"
+no_stack_scan = []
 
 [[bin]]
 name = "saruby"
