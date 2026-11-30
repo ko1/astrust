@@ -799,26 +799,29 @@ fn only_chomp_kw(c: &mut Ctx, h: Value) -> Result<(), Esc> {
     if bad.is_empty() { return Ok(()); }
     arg_err(c, format!("unknown keyword{}: {}", if bad.len() > 1 { "s" } else { "" }, bad.join(", ")))
 }
-fn lines_args(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<(Option<LineSep>, bool), Esc> {
+fn lines_args(c: &mut Ctx, a: Args) -> Result<(Option<LineSep>, bool), Esc> {
     use crate::builtins::encoding as en;
     let mut chomp = false;
-    let (pos, kw) = kw_split(c, a);
-    check_argc(c, pos, 0, 1)?;
-    if let Some(h) = kw { only_chomp_kw(c, h)?; if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("chomp"))? { chomp = v.truthy(); } }
-    let rsv = match pos.first() { Some(&x) => x, None => gvar_get(c, intern(b"$/"))? };
-    if rsv == NIL { return Ok((None, chomp)); }
-    let enc = c.str_enc(slf);
-    if c.str_bytes(slf).is_empty() { return Ok((Some(LineSep { rs: vec![], nl: false, cr: vec![] }), chomp)); }
-    let rs = expect_str(c, rsv)?;
+    let (pos, kw) = a.kw_split(c);
+    pos.check_argc(c, 0, 1)?;
+    if let Some(h) = kw { only_chomp_kw(c, h.v(c))?; if let Some(v) = crate::hash::hash_get_opt(c, h.v(c), sym_value("chomp"))? { chomp = v.truthy(); } }
+    // the separator is read again at each use (the argument slot or $/): allocations below may move it
+    let rs_arg = |c: &mut Ctx| -> Result<Value, Esc> { match pos.get(0) { Some(x) => Ok(x.v(c)), None => gvar_get(c, intern(b"$/")) } };
+    if rs_arg(c)? == NIL { return Ok((None, chomp)); }
+    let enc = c.str_enc(a.recv().v(c));
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok((Some(LineSep { rs: vec![], nl: false, cr: vec![] }), chomp)); }
+    let rs = { let rv = rs_arg(c)?; expect_str(c, rv)? };
     let default_rs = pos.is_empty() && c.str_bytes(rs) == b"\n";
     let rsb = if default_rs && !en::ascii_compat(enc) {
         // the default "\n" in the string's encoding (a dummy UTF-16 gets a BOM; no converter raises)
-        let nl = c.str_new(b"\n");
-        let ev = en::encoding_value(c, enc);
-        let x = funcall(c, nl, intern(b"encode"), &[ev], std::ptr::null())?;
-        c.str_bytes(x).to_vec()
+        c.park(1, |c, p| {
+            p.set(0, c.str_new(b"\n"));
+            let ev = en::encoding_value(c, enc);
+            let x = funcall(c, p.get(0), intern(b"encode"), &[ev], std::ptr::null())?;
+            Ok(c.str_bytes(x).to_vec())
+        })?
     } else {
-        if !default_rs { compat(c, slf, rs)?; }
+        if !default_rs { compat(c, a.recv().v(c), rs)?; }
         c.str_bytes(rs).to_vec()
     };
     let nlb = en::code_to_bytes(enc, 10).unwrap_or_else(|| b"\n".to_vec());
@@ -827,7 +830,7 @@ fn lines_args(c: &mut Ctx, slf: Value, a: &[Value]) -> Result<(Option<LineSep>, 
     Ok((Some(LineSep { rs: rsb, nl, cr }), chomp))
 }
 cfa!(s_lines, |c, a, blk| {
-    let (ls, chomp) = lines_args(c, a.recv().v(c), &a.vals(c))?;
+    let (ls, chomp) = lines_args(c, a)?;
     let enc = c.str_enc(a.recv().v(c));
     let ls = match ls { None => vec![c.str_bytes(a.recv().v(c)).to_vec()], Some(ls) => lines_of(c.str_bytes(a.recv().v(c)), enc, &ls, chomp) };
     if !blk.is_null() { for l in ls { let s2 = c.str_new_like(a.recv().v(c), l); yield1(c, blk, s2)?; } return Ok(a.recv().v(c)); }
