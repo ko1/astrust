@@ -520,15 +520,28 @@ cfa!(cpx_eql, |c, a, blk| {
     cpx_eq(c, slf.v(c), &a.vals(c), Blk::NONE)
 });
 
+/// x.to_s as a String (rb_String): another class is a TypeError, not a crash on a non-String
+fn part_to_s(c: &mut Ctx, x: Value) -> Result<String, Esc> {
+    // x parked: the error message names its class after the to_s call
+    c.park(1, |c, p| {
+        p.set(0, x);
+        let v = funcall(c, x, s::to_s, &[], nul())?;
+        if !is_string(v) {
+            let (k, r) = (class_name_for_err(c, p.get(0)), class_name_for_err(c, v));
+            return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", k, k, r));
+        }
+        Ok(String::from_utf8_lossy(c.str_bytes(v)).into_owned())
+    })
+}
 fn format(c: &mut Ctx, s: impl Rooted, insp: bool) -> Result<String, Esc> {
     let re = cpx_parts(c, s.v(c)).0;
-    let mut out = if insp { inspect_str(c, re)? } else { let v = funcall(c, re, s::to_s, &[], nul())?; String::from_utf8_lossy(c.str_bytes(v)).into_owned() };
+    let mut out = if insp { inspect_str(c, re)? } else { part_to_s(c, re)? };
     let im = cpx_parts(c, s.v(c)).1;
     let neg = f_signbit(c, im)?;
     out.push(if neg { '-' } else { '+' });
     let im = cpx_parts(c, s.v(c)).1;
     let ai = f_abs(c, im)?;
-    let t = if insp { inspect_str(c, ai)? } else { let v = funcall(c, ai, s::to_s, &[], nul())?; String::from_utf8_lossy(c.str_bytes(v)).into_owned() };
+    let t = if insp { inspect_str(c, ai)? } else { part_to_s(c, ai)? };
     out.push_str(&t);
     if !t.as_bytes().last().map(|b| b.is_ascii_digit()).unwrap_or(false) { out.push('*'); }
     out.push('i');
