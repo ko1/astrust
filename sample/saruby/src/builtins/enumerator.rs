@@ -572,12 +572,18 @@ cfa!(e_initialize, |c, a, blk| {
         Ok(slf.v(c))
     })
 });
-fn y_s_new(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
+cfa!(y_s_new, |c, a, blk| {
     if blk.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
-    let p = block_to_proc(c, blk)?;
-    Ok(c.alloc(slf, Body::Data(Box::new(RYielder { blk: p }))))
-}
-fn y_yield(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let kw = kw_given(c); y_yield_kw(c, slf, a, kw) }
+    // the Proc is parked across the allocation and stored after it
+    c.park(1, |c, q| {
+        q.set(0, block_to_proc(c, blk)?);
+        let y = c.alloc(a.recv().v(c), Body::Data(Box::new(RYielder { blk: NIL })));
+        let p = q.get(0);
+        if let Some(d) = c.data_mut::<RYielder>(y) { d.blk = p; }
+        Ok(y)
+    })
+});
+cfa!(y_yield, |c, a, _b| { let kw = kw_given(c); y_yield_kw(c, a.recv().v(c), &a.vals(c), kw) });
 fn y_yield_kw(c: &mut Ctx, slf: Value, a: &[Value], kw: bool) -> RV {
     // Yielder.allocate has no data: yielder_ptr's "uninitialized yielder"
     let Some(p) = c.data::<RYielder>(slf).map(|y| y.blk) else { return arg_err(c, "uninitialized yielder") };
@@ -585,13 +591,13 @@ fn y_yield_kw(c: &mut Ctx, slf: Value, a: &[Value], kw: bool) -> RV {
     invoke_block_full(c, &bb, a, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), kw)
 }
 cfa!(y_ltlt, |c, a, blk| { y_yield_kw(c, a.recv().v(c), &a.vals(c), false)?; Ok(a.recv().v(c)) });
-fn y_to_proc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| y_yield_kw(c, d, args, false)), slf);
+cfa!(y_to_proc, |c, a, _b| {
+    let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| y_yield_kw(c, d, args, false)), a.recv().v(c));
     let k = c.vm().c_proc.get();
     let p = c.alloc(k, Body::Proc(Box::new(ProcData { blk: b, is_lambda: true, from_method: NIL })));
     c.proc_data_mut(p).blk.proc_val.set(p);
     Ok(p)
-}
+});
 cfa!(e_take, |c, a, blk| {
     let n = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "attempt to take negative size"); }
@@ -651,10 +657,10 @@ fn first_keep(c: &mut Ctx, d: Value, v: Value) -> RV {
     if crate::fiber::current(c) != f { return Err(crate::rt::raise_local_jump(c, "break from proc-closure", "break", NIL)); }
     c.esc = EscKind::Throw; c.esc_tag_v = d; c.esc_val = NIL; Err(Esc)
 }
-fn arith_begin(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(renum(c, slf).arith.unwrap().0) }
-fn arith_end(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(renum(c, slf).arith.unwrap().1) }
-fn arith_step(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(renum(c, slf).arith.unwrap().2) }
-fn arith_excl(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(renum(c, slf).arith.unwrap().3)) }
+cfa!(arith_begin, |c, a, _b| { Ok(renum(c, a.recv().v(c)).arith.unwrap().0) });
+cfa!(arith_end, |c, a, _b| { Ok(renum(c, a.recv().v(c)).arith.unwrap().1) });
+cfa!(arith_step, |c, a, _b| { Ok(renum(c, a.recv().v(c)).arith.unwrap().2) });
+cfa!(arith_excl, |c, a, _b| { Ok(Value::bool(renum(c, a.recv().v(c)).arith.unwrap().3)) });
 cfa!(arith_eq, |c, a, blk| {
     let (slf, o) = (a.recv(), a.arg(0));
     if !is_arith_seq(c, o.v(c)) { return Ok(FALSE); }
@@ -665,11 +671,16 @@ cfa!(arith_eq, |c, a, blk| {
     if !rb_eq(c, arith_of(c, slf).1, arith_of(c, o).1)? { return Ok(FALSE); }
     Ok(Value::bool(rb_eq(c, arith_of(c, slf).2, arith_of(c, o).2)?))
 });
-fn arith_hash(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (b, e, st, x) = renum(c, slf).arith.unwrap();
-    let a = c.ary_new_from(&[Value::bool(x), b, e, st]);
-    funcall(c, a, intern(b"hash"), &[], std::ptr::null())
-}
+cfa!(arith_hash, |c, a, _b| {
+    // the Array is made first and filled from a fresh read of the enumerator
+    c.park(1, |c, q| {
+        q.set(0, c.ary_new_from(&[NIL, NIL, NIL, NIL]));
+        let (b, e, st, x) = renum(c, a.recv().v(c)).arith.unwrap();
+        let m = c.ary_mut(q.get(0));
+        m[0] = Value::bool(x); m[1] = b; m[2] = e; m[3] = st;
+        funcall(c, q.get(0), intern(b"hash"), &[], std::ptr::null())
+    })
+});
 cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     let slf = a.recv();
     if arith_of(c, slf).1 == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the last element of endless arithmetic sequence"); }
@@ -707,7 +718,7 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     let all = collect_all(c, slf)?;
     funcall(c, all, intern(b"last"), &a.vals(c), blk)
 });
-fn arith_first(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { check_argc(c, a, 0, 1)?; e_first(c, slf, a, b) }
+cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first(c, a.recv().v(c), &a.vals(c), b) });
 
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if let Some(&e) = c.data::<REnum>(v) {
@@ -741,8 +752,7 @@ pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
 pub struct Classes { pub enumerator: Value, pub yielder: Value, pub generator: Value, pub lazy: Value, pub chain: Value, pub arith_seq: Value }
 /// `e` is Enumerator, already marked as having no allocator (its subclasses inherit that).
 pub fn init(c: &mut Ctx, e: Value, object: Value, enumerable: Value) -> Classes {
-    cfa_pairs!(e_each, e_with_index, e_each_with_index, e_with_object, e_next_values, e_next, e_peek_values, e_peek, e_feed, e_rewind,
-               e_size, e_inspect, e_initialize, y_ltlt, e_take, e_first, arith_eq, arith_last);
+    cfa_pairs!(e_each, e_with_index, e_each_with_index, e_with_object, e_next_values, e_next, e_peek_values, e_peek, e_feed, e_rewind, e_size, e_inspect, e_initialize, y_ltlt, e_take, e_first, arith_eq, arith_last, y_s_new, y_yield, y_to_proc, arith_begin, arith_end, arith_step, arith_excl, arith_hash, arith_first);
     include_module(c, e, enumerable);
     let k = Classes { enumerator: e, yielder: define_class_under(c, e, "Yielder", object), generator: define_class_under(c, e, "Generator", object),
                       lazy: define_class_under(c, e, "Lazy", e), chain: define_class_under(c, e, "Chain", e), arith_seq: define_class_under(c, e, "ArithmeticSequence", e) };
