@@ -75,6 +75,19 @@ files.each do |f|
   end
 end
 
+# non-moving space holds only classes / modules / immutable literals / Encodings, and nothing is pinned
+# (docs/gc_moving.md "Fixed space: what may live there"): each fixed-space allocation site is listed here
+FIXED_SITES = { 'src/rt.rs' => 6, 'src/builtins/symbol_methods.rs' => 1, 'src/builtins/marshal.rs' => 1,
+                'src/builtins/string_methods.rs' => 1, 'src/builtins/encoding.rs' => 1, 'src/gc.rs' => nil }.freeze
+Dir.glob(File.join(ROOT, 'src/**/*.rs')).sort.each do |f|
+  rel = f.sub("#{ROOT}/", '')
+  code = File.readlines(f).map { _1.sub(%r{//.*}, '') }
+  bad << "#{rel}: gc::pin / Heap::pin is gone (no pinning, docs/gc_moving.md)" if code.any? { _1 =~ /\bgc::pin\(|\.pin\(/ }
+  n = code.count { _1 =~ /\bgc::fixed\(|\balloc_fixed\(/ }
+  next if n == 0 || FIXED_SITES.key?(rel) && FIXED_SITES[rel].nil?
+  bad << "#{rel}: #{n} fixed-space allocation(s), allowed #{FIXED_SITES[rel] || 0} (add the site to the doc's list and FIXED_SITES)" if n != (FIXED_SITES[rel] || 0)
+end
+
 # the `*_loop` functions baked code calls through inline_iter.rs iter_loop run inside the block's frame, which
 # resets sp at every step: a park / park_low / rooted in their own body overlaps the block's slots (Hash#each and
 # Array#inject broke that way, 2026-11-28).  The list is read from the match in iter_loop.

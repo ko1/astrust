@@ -170,8 +170,6 @@ pub trait GcBackend<L: GcLang>: Sized {
     /// The barrier's test alone, without the heap: does a store into `holder` need `barrier_holder`?
     #[inline(always)]
     fn barrier_wanted(_holder: NonNull<L::Obj>) -> bool { false }
-    /// `obj` keeps its address from now on.
-    fn pin(&mut self, _obj: NonNull<L::Obj>) {}
     /// Objects grew by `bytes` of memory outside the heap (a collection trigger).
     #[inline(always)]
     fn account_external(&mut self, _bytes: usize) {}
@@ -347,8 +345,6 @@ impl<L: GcLang, B: GcBackend<L>> Gc<L, B> {
     /// The barrier's test without a borrow of the heap: true when a store into `holder` must call `barrier_holder`.
     #[inline(always)]
     pub fn barrier_wanted(holder: NonNull<L::Obj>) -> bool { B::barrier_wanted(holder) }
-
-    pub fn pin(&mut self, obj: NonNull<L::Obj>) { self.backend.pin(obj) }
     #[inline(always)]
     pub fn account_external(&mut self, bytes: usize) { self.backend.account_external(bytes) }
     /// `f` must not allocate from this heap or collect.

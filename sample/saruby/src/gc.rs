@@ -172,14 +172,13 @@ fn husk_klass() -> Value {
     #[cfg(not(feature = "gc_check"))] { NIL }
 }
 
-/// `v` keeps its address from now on (a node, a cache or a table holds it by address).
-/// Nothing to do unless the backend moves objects.
+/// `v` is in the non-moving space (always true unless the backend moves objects).
 #[inline(always)]
-pub fn pin(v: Value) {
+pub fn is_fixed(v: Value) -> bool {
     #[cfg(feature = "gc-copy")]
-    if let Some(p) = <Saruby as GcLang>::as_object(v) { heap(&mut Scope).pin(p); }
+    { <Saruby as GcLang>::as_object(v).is_none_or(|p| heap(&mut Scope).backend().is_fixed(p)) }
     #[cfg(not(feature = "gc-copy"))]
-    let _ = v;
+    { let _ = v; true }
 }
 
 #[inline]

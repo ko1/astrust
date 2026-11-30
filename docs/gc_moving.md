@@ -594,7 +594,7 @@ pinned by step 2, so a Value in a Rust local stays valid, as under marksweep.  T
 section 10 without its second trace, and it is temporary: `SARUBY_GC_PRECISE_ALL=1` (now also read by `GC=copy`
 builds) scans no machine stack, which is the end state, and what breaks under it with `SARUBY_GC_STRESS=1` +
 `ASTRO_GC_PURGE=1` is the work list of phases 1c / 1d.  When that list is empty `Saruby::AMBIGUOUS_ROOTS` becomes
-false and the pin pass is compiled out; `pin` and the non-moving space stay.
+false and the pin pass is compiled out; the non-moving space stays.
 
 Cost of the temporary step: a second `visit_roots` per collection, the walk over the heap's objects when a fiber
 holds a stack, and every page a stack word points into (typically the youngest) stays non-moving until its objects
@@ -613,8 +613,8 @@ die; its holes serve only fixed allocations.
   use faults; `scan_edges` and `each_object` skip it).  The sites: `rt.rs` `srb_fstr`, `srb_regex_lit`,
   `srb_dregex` (`//o`), `srb_biglit`, `srb_range_lit`, `defined_str`; `String#-@`, marshal `interned_str` (their
   fresh copies), `Symbol#name`, Encoding init.  Each makes the object in the same function and stores it nowhere
-  first.  A pool entry `String#-@` registered from a frozen receiver (the receiver itself, held by others) is
-  `gc::pin`ned where a literal site takes it.  The tables are exact roots (`vm::visit_roots`).  `symproc_cache`'s
+  first.  A pool entry `String#-@` registered from a frozen receiver (the receiver itself, held by others) stays movable in
+  `frozen_lits` (a visited root); `srb_fstr` gives its node a fixed copy instead (no pinning).  The tables are exact roots (`vm::visit_roots`).  `symproc_cache`'s
   Procs move: only that cache holds them, and a Proc's block holds its own address (`proc_val`), which a copy
   outside a collection would leave stale.  (Until LF, `gc::visit_held_by_address` passed all five tables as
   ambiguous words at each collection, pinning their pages.)
@@ -660,7 +660,7 @@ The state byte of a page says: free, young, old (moving), non-moving, and during
   the survivors of a minor that are below the promotion age.  Its size (`young_bytes`) is a number of pages, not a
   reserved region: there is no second semispace kept around, to-space pages come from the pool.
 * **Old space**: pages filled by promotion and by majors (a second bump range).  Moving, but only in a major.
-* **Non-moving space**: as in `copy` (`alloc_fixed`, `pin`, pages designated by ambiguous roots).  It is **old**: an
+* **Non-moving space**: as in `copy` (`alloc_fixed`, pages designated by ambiguous roots).  It is **old**: an
   object allocated there is old at birth and starts in the remembered set (its initializing stores may refer to young
   objects); a minor neither marks nor sweeps it.
 * **Header** (the one `GcHeader` word, 32 bits; nothing was added to the object): `copy`'s five bits (forwarded, two
@@ -863,3 +863,35 @@ called (it would be a virtual call through the `RData` visitor).
 Open points for later units: an old fiber's machine stack still forces the heap walk of 14.2 step 2 until roots are
 precise; classes are old at birth and written often during boot (each write re-remembers them — cheap, but they are
 scanned at the next minor); `koruby`'s young pinned space (ageing non-moving objects) was not copied.
+
+## Fixed space: what may live there (2026-11-30)
+
+Policy (user 2026-11-30): the non-moving space holds only classes / modules, immutable literals (values that never
+change after creation) and Encodings.  Pinning is not allowed: `gc::pin`, `Heap::pin` and `GcBackend::pin` are removed
+(the pin pass for ambiguous roots, `Pinner`, is unrelated and stays until roots are precise).  `srb_fstr` used to pin a
+pool entry that `String#-@` had registered from a frozen receiver; the entry now stays movable in `frozen_lits` (a visited
+root) and the literal node gets its own fixed copy.  One observable edge: `s = "ab".dup.freeze; -s` then a later literal
+`-"ab"` no longer returns the same object as `s`.  `tools/heap_audit.rb` rejects any `gc::pin` / `.pin(` and any
+fixed allocation outside the sites below (`FIXED_SITES`).
+
+Every fixed-space allocation (`gc::fixed` copies a just-made object once; `alloc_fixed` is the direct form):
+
+| site | object | kind | ok? |
+|---|---|---|---|
+| `gc.rs alloc_by` (`Body::Class`) | every Class / Module | class / module | yes |
+| `rt.rs srb_fstr` | frozen String literal (`-"x"`, `"x".freeze`) | immutable literal | yes |
+| `rt.rs srb_regex_lit` | frozen Regexp literal (body holds source bytes and a compiled regex, no Values) | immutable literal | yes |
+| `rt.rs srb_dregex` (`//o`) | Regexp built once from an interpolation, frozen | literal evaluated once (content decided at run time) | yes, flag: not known at compile time |
+| `rt.rs srb_biglit` | Bignum literal | immutable literal | yes |
+| `rt.rs srb_range_lit` | frozen Range whose ends are Fixnum / nil (`compile.rs` `lit`), so it holds no heap Value | immutable literal | yes |
+| `rt.rs defined_str` | pooled frozen US-ASCII String for `defined?` | immutable | yes |
+| `symbol_methods.rs sym_name_str` | `Symbol#name` frozen String (`vm.sym_names`) | Symbol name string | yes |
+| `string_methods.rs s_uminus` | `String#-@` pool entry made from an unfrozen receiver (a copy) | immutable pooled String, made at run time | yes, flag: created by a method call, not a literal; unbounded count of distinct strings |
+| `marshal.rs interned_str` | same, for `Marshal.load` interned keys | same | yes, same flag |
+| `encoding.rs init` | Encoding objects (`enc_objs`) | Encoding | yes |
+| `gc.rs` GC test hook (case 4) | a husk probe in a gc_check build | test only | yes, test code |
+
+Flagged (not class / module / literal / Encoding in the strict sense): the `//o` Regexp, and the two run-time `-@`
+pools (String#-@, Marshal interned keys).  They are immutable and shared, so nothing breaks, but the pool grows with the
+program's data; moving them would need nodes not to hold them by address.  No mutable object lives in fixed space.
+Pooled `-@` strings made from a frozen receiver are movable.

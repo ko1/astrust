@@ -132,7 +132,7 @@ pub struct CopyGen<L: GcLang, const CHECK: bool = false> {
     pub minors: u64,
     pub majors: u64,
     pub promoted: u64,         // objects made old by minors, since start
-    pub pinned_pages: u64,     // pages made non-moving by ambiguous roots or pin(), since start
+    pub pinned_pages: u64,     // pages made non-moving by ambiguous roots, since start
     _l: PhantomData<fn(L)>,
 }
 
@@ -836,28 +836,6 @@ impl<L: GcLang, const CHECK: bool> GcBackend<L> for CopyGen<L, CHECK> {
     fn barrier_wanted(holder: NonNull<L::Obj>) -> bool {
         // SAFETY: an object of this heap (the caller's): its header is initialized
         unsafe { header::<L>(holder.as_ptr()) }.get() & (OLD | DIRTY) == OLD
-    }
-
-    fn pin(&mut self, obj: NonNull<L::Obj>) {
-        let Some(pg) = self.a.page_of(obj.as_ptr() as usize) else { return };
-        let st = self.a.state[pg];
-        if st != P_YOUNG && st != P_OLD { return; }
-        if pg == self.page { self.count(); self.close(); }
-        if pg == self.opage { self.oclose(); }
-        let used = self.a.used[pg] as usize;
-        self.f.add(&mut self.a, pg, used);
-        self.f.pages.push(pg as u32);
-        self.pinned_pages += 1;
-        if st == P_OLD { self.old.retain(|&p| p as usize != pg); return; }
-        // a young page: its objects are old from now on, and may refer to young ones
-        self.young.retain(|&p| p as usize != pg);
-        for i in 0..used {
-            let p = self.slot(pg, i);
-            // SAFETY: below the extent of a page that was young: an object
-            unsafe { header::<L>(p).set(OLD | DIRTY); }
-            self.push_rem(p);
-        }
-        self.old_since_major += used * Self::SLOT;
     }
 
     #[inline(always)]
