@@ -1112,6 +1112,7 @@ pub struct node_undef_struct {
 pub struct node_masgn_struct {
     pub rhs: NodePtr,
     pub tmp: u32,
+    pub keep: u32,
     pub targets: NodeList,
     pub splat_rhs: bool,
 }
@@ -1664,8 +1665,8 @@ pub fn ALLOC_node_undef(names: NodeList) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_masgn(rhs: NodePtr, tmp: u32, targets: NodeList, splat_rhs: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_masgn, node_masgn_struct { rhs, tmp, targets, splat_rhs }, |_| { })
+pub fn ALLOC_node_masgn(rhs: NodePtr, tmp: u32, keep: u32, targets: NodeList, splat_rhs: bool) -> NodePtr {
+    node_allocate_with(&KIND_node_masgn, node_masgn_struct { rhs, tmp, keep, targets, splat_rhs }, |_| { })
 }
 
 #[allow(non_snake_case)]

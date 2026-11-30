@@ -1883,6 +1883,7 @@ fn HASH_node_masgn(n: NodePtr) -> u64 {
     let mut h = hash_str("node_masgn");
     h = hash_merge(h, hash_node(u.rhs));
     h = hash_merge(h, hash_u64(u.tmp as u64));
+    h = hash_merge(h, hash_u64(u.keep as u64));
     h = hash_merge(h, hash_node_list(u.targets));
     h = hash_merge(h, hash_u64(u.splat_rhs as u64));
     h

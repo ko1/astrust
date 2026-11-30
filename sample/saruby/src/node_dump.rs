@@ -1096,6 +1096,7 @@ fn DUMP_node_masgn(out: &mut String, n: NodePtr) {
     out.push_str("(node_masgn");
     out.push(' '); dump_node(out, u.rhs);
     out.push(' '); out.push_str(&format!("{:?}", u.tmp));
+    out.push(' '); out.push_str(&format!("{:?}", u.keep));
     out.push(' '); out.push('['); for (i, x) in u.targets.iter().enumerate() { if i > 0 { out.push(' '); } dump_node(out, *x); } out.push(']');
     out.push(' '); out.push_str(&format!("{:?}", u.splat_rhs));
     out.push(')');

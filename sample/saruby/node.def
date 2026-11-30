@@ -945,19 +945,22 @@ NODE_DEF
 node_attrasgn(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym, flags: u32, line@hole: u32, cc@ref: CallCache, kind@bake: u32)
 {
     let k = EVAL_LEN!(args);
-    let base = stage(c, 2 + k)?;
+    // precise: the value of `x.y = v` waits in the slot under the call's frame (the callee's parameter slot may be reassigned)
+    let (b0, base) = if crate::gc::PRECISE { let b0 = stage(c, 3 + k)?; (b0, skip(b0, 1)) } else { let b = stage(c, 2 + k)?; (b, b) };
     base[0].set(EVAL_ARG!(c, recv)?);
     EVAL_EACH!(c, args, |c, i, v| { base[2 + i].set(v); Ok(()) })?;
     line.store(c.frame_mut());
     let val = base[1 + k].get();
-    if kind == SITE_INTERP { call_cached(c, cc, mid, base, k as u32, std::ptr::null(), flags)?; return Ok(val); }
+    if crate::gc::PRECISE { b0[0].set(val); }
+    macro_rules! done { () => { if crate::gc::PRECISE { c.set_sp(b0, 0); return Ok(b0[0].get()); } else { return Ok(val); } } }
+    if kind == SITE_INTERP { call_cached(c, cc, mid, base, k as u32, std::ptr::null(), flags)?; done!() }
     // baked code: only the site's one fast path inline, as node_call
     let r0 = base[0].get();
     if site_hit(cc, r0, kind) {
-        if let Some(r) = site_fast(c, cc, r0, base, k as u32, std::ptr::null(), kind) { r?; return Ok(val); }
+        if let Some(r) = site_fast(c, cc, r0, base, k as u32, std::ptr::null(), kind) { r?; done!() }
     }
     call_cached_out(c, cc, mid, base, k as u32, std::ptr::null(), flags)?;
-    Ok(val)
+    done!()
 }
 
 NODE_DEF
@@ -1448,12 +1451,14 @@ node_undef(c: &mut Ctx, n: NodePtr, fp: Fp, names: NODES)
 
 // rhs → Array stored in tmp slot; targets read it through node_masgn_elem
 NODE_DEF
-node_masgn(c: &mut Ctx, n: NodePtr, fp: Fp, rhs@child: Value, tmp: u32, targets: NODES, splat_rhs: bool)
+node_masgn(c: &mut Ctx, n: NodePtr, fp: Fp, rhs@child: Value, tmp: u32, keep: u32, targets: NODES, splat_rhs: bool)
 {
-    let a = srb_masgn_array(c, rhs, splat_rhs)?;
+    // precise: rhs (the value of the whole assignment) waits in its own slot across the targets
+    if crate::gc::PRECISE { slot(fp, keep).set(rhs); }
+    let a = srb_masgn_array(c, crate::gc::kept(slot(fp, keep), rhs), splat_rhs)?;
     slot(fp, tmp).set(a);
     for i in 0..EVAL_LEN!(targets) { EVAL_NTH!(c, targets, i)?; }
-    Ok(rhs)
+    Ok(crate::gc::kept(slot(fp, keep), rhs))
 }
 
 // kind: 0 = element idx (from front), 1 = splat [idx, len - post), 2 + k = post element idx after k front ones

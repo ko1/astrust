@@ -1719,6 +1719,8 @@ impl<'a> Compiler<'a> {
     fn masgn_h(&mut self, lefts: &[PNode], rest: Option<&PNode>, rights: &[PNode], rhs: NodePtr, splat_rhs: bool,
                mut pre: Option<&mut Vec<NodePtr>>) -> NodePtr {
         let tmp = self.hidden_slot();
+        // precise only: the slot that keeps the rhs (default builds read it from the Rust local)
+        let keep = if crate::gc::PRECISE { self.hidden_slot() } else { tmp };
         let mut targets = vec![];
         let post = rights.len() as u32;
         for (i, t) in lefts.iter().enumerate() {
@@ -1736,7 +1738,7 @@ impl<'a> Compiler<'a> {
             targets.push(self.target_h(t, e, pre.as_deref_mut()));
         }
         let _ = splat_rhs;
-        ALLOC_node_masgn(rhs, tmp, leak(targets), false)
+        ALLOC_node_masgn(rhs, tmp, keep, leak(targets), false)
     }
 
     /// x as is when re-reading it is the same; else evaluated into `pre` and read from a hidden slot.

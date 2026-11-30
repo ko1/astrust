@@ -867,7 +867,7 @@ pub fn DISPATCH_node_masgn(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_masgn");
     let u = node_u::<node_masgn_struct>(n);
     let v_rhs = crate::child_keep!(c, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(c, kept_, v_rhs);
-    crate::child_done!(c, kept_, EVAL_node_masgn::<DynList>(c, n, fp, v_rhs, u.tmp, u.targets, u.splat_rhs))
+    crate::child_done!(c, kept_, EVAL_node_masgn::<DynList>(c, n, fp, v_rhs, u.tmp, u.keep, u.targets, u.splat_rhs))
 }
 
 #[allow(non_snake_case, unused_variables)]

@@ -1148,19 +1148,22 @@ pub fn EVAL_node_send_sym<D_call: Disp, D_general: Disp>(c: &mut Ctx, n: NodePtr
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_attrasgn<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NodePtr, args: NodeList, mid: Sym, flags: u32, line: H_line, cc: &CallCache, kind: u32) -> RV {
     let k = <D_args as DispList>::len(args);
-    let base = stage(c, 2 + k)?;
+    // precise: the value of `x.y = v` waits in the slot under the call's frame (the callee's parameter slot may be reassigned)
+    let (b0, base) = if crate::gc::PRECISE { let b0 = stage(c, 3 + k)?; (b0, skip(b0, 1)) } else { let b = stage(c, 2 + k)?; (b, b) };
     base[0].set(<D_recv as Disp>::call(c, recv, fp)?);
     <D_args as DispList>::each(c, args, fp,  |c, i, v| { base[2 + i].set(v); Ok(()) })?;
     line.store(c.frame_mut());
     let val = base[1 + k].get();
-    if kind == SITE_INTERP { call_cached(c, cc, mid, base, k as u32, std::ptr::null(), flags)?; return Ok(val); }
+    if crate::gc::PRECISE { b0[0].set(val); }
+    macro_rules! done { () => { if crate::gc::PRECISE { c.set_sp(b0, 0); return Ok(b0[0].get()); } else { return Ok(val); } } }
+    if kind == SITE_INTERP { call_cached(c, cc, mid, base, k as u32, std::ptr::null(), flags)?; done!() }
     // baked code: only the site's one fast path inline, as node_call
     let r0 = base[0].get();
     if site_hit(cc, r0, kind) {
-        if let Some(r) = site_fast(c, cc, r0, base, k as u32, std::ptr::null(), kind) { r?; return Ok(val); }
+        if let Some(r) = site_fast(c, cc, r0, base, k as u32, std::ptr::null(), kind) { r?; done!() }
     }
     call_cached_out(c, cc, mid, base, k as u32, std::ptr::null(), flags)?;
-    Ok(val)
+    done!()
 }
 
 
@@ -1677,11 +1680,13 @@ pub fn EVAL_node_undef<D_names: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, names
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_masgn<D_targets: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, rhs: Value, tmp: u32, targets: NodeList, splat_rhs: bool) -> RV {
-    let a = srb_masgn_array(c, rhs, splat_rhs)?;
+pub fn EVAL_node_masgn<D_targets: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, rhs: Value, tmp: u32, keep: u32, targets: NodeList, splat_rhs: bool) -> RV {
+    // precise: rhs (the value of the whole assignment) waits in its own slot across the targets
+    if crate::gc::PRECISE { slot(fp, keep).set(rhs); }
+    let a = srb_masgn_array(c, crate::gc::kept(slot(fp, keep), rhs), splat_rhs)?;
     slot(fp, tmp).set(a);
     for i in 0..<D_targets as DispList>::len(targets) { <D_targets as DispList>::nth(c, targets, i, fp)?; }
-    Ok(rhs)
+    Ok(crate::gc::kept(slot(fp, keep), rhs))
 }
 
 

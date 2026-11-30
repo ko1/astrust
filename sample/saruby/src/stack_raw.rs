@@ -51,6 +51,10 @@ pub fn stack_new(n: usize) -> Stack { Stack(slots_new(n)) }
 pub fn stack_new_at(n: usize, at: usize) -> Stack { Stack(slots_at(slots_new(n), at)) }
 pub fn stack_release(s: Stack) { slots_release(s.0) }
 
+/// The position n slots above `st` (the slots below it stay the caller's: a value kept under a call's frame).
+#[inline(always)]
+pub fn skip(st: Stk, n: usize) -> Stk { Stk(st.0.wrapping_add(n)) }
+
 #[inline(always)]
 pub fn head(st: Stk) -> FpHead { st }
 
