@@ -494,7 +494,7 @@ impl BigInt {
         }
         let dx = x.to_f64();
         if y.fixable() {
-            if dx.is_infinite() { return BigInt::big_fdiv_int(&x, &y); }
+            if dx.is_infinite() && !y.is_zero() { return BigInt::big_fdiv_int(&x, &y); }
             return BigInt::ddiv(dx, y.to_i64().unwrap() as f64);
         }
         BigInt::big_fdiv_int(&x, &y)

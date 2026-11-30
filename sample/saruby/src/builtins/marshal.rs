@@ -894,8 +894,13 @@ impl Loader<'_> {
                 v
             }
             b'U' => {
-                let name = self.unique(c)?;
-                let k = self.path2class(c, &name)?;
+                // the extmod list (the caller's slot holds it, not this parameter) in a slot while the name is read
+                let (name, k, extmod) = c.park(1, |c, p| {
+                    p.set(0, extmod);
+                    let name = self.unique(c)?;
+                    let k = self.path2class(c, &name)?;
+                    Ok((name, k, p.get(0)))
+                })?;
                 let (kr, kc) = (c.vm().c_rational.get(), c.vm().c_complex.get());
                 if k == kr || k == kc {
                     let idx = self.prepare(c);
@@ -909,9 +914,14 @@ impl Loader<'_> {
                     let v = self.entry0(c, v, idx);
                     self.post_proc(c, v)?
                 } else {
-                    let v = crate::builtins::object::alloc_instance(c, k)?;
-                    // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
-                    let v = self.entry(c, v);
+                    // the extmod list (the caller's slot holds it, not this parameter) in a slot across the allocation
+                    let (v, extmod) = c.park(1, |c, p| {
+                        p.set(0, extmod);
+                        let v = crate::builtins::object::alloc_instance(c, k)?;
+                        // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
+                        let v = self.entry(c, v);
+                        Ok((v, p.get(0)))
+                    })?;
                     // slots: the extmod list, the loaded argument, the object
                     c.park(3, |c, p| {
                         p.set(0, extmod); p.set(2, v);
