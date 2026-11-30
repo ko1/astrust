@@ -579,6 +579,15 @@ pub fn srb_const_path(c: &mut Ctx, parent: Value, name: Sym) -> RV {
         return type_err(c, format!("{} is not a class/module", s));
     }
     if let Some(v) = const_get_scoped(c, parent, name)? {
+        // a private / deprecated constant: the check runs Ruby code (const_missing, Warning.warn), so v and parent are parked
+        if crate::vm::CONST_VIS.load(std::sync::atomic::Ordering::Relaxed) {
+            return c.park(2, |c, p| {
+                p.set(0, v); p.set(1, parent);
+                if let Some(m) = const_access_check(c, parent, name, true)? { return Ok(m); }
+                if crate::builtins::ractor::multi() { crate::builtins::ractor::const_check(c, p.get(1), false, name, p.get(0))?; }
+                Ok(p.get(0))
+            });
+        }
         if let Some(m) = const_access_check(c, parent, name, true)? { return Ok(m); }
         if crate::builtins::ractor::multi() { crate::builtins::ractor::const_check(c, parent, false, name, v)?; }
         return Ok(v);

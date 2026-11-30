@@ -856,9 +856,10 @@ cfa!(m_define_method, |c, a, b| {
     crate::rt::note_redefinition(c, a.recv().v(c), mid);
     define_user_method(c, a.recv().v(c), mid, me);
     if modfunc {
-        let Some(o) = me_copy(c, me) else { return Ok(Value::sym(mid)) };
+        // the singleton class is made first: me_copy's body (the proc) is a Value in a Rust local
         let sk = singleton_class(c, a.recv().v(c));
-        let n = Box::into_raw(Box::new(o.derive(sk, VISI_PUBLIC, sk)));
+        let Some(o) = me_copy(c, me) else { return Ok(Value::sym(mid)) };
+        let n =Box::into_raw(Box::new(o.derive(sk, VISI_PUBLIC, sk)));
         keep_alias_name(c, me, n);
         crate::rt::note_redefinition(c, sk, mid);
         define_user_method(c, sk, mid, n);
@@ -1100,10 +1101,15 @@ fn const_path(c: &mut Ctx, slf: Value, a: &[Value], defined: bool) -> RV {
         return match const_part(c, slf, sym, inherit, true, defined)? {
             Some(v) => {
                 if !defined {
-                    const_access_check(c, slf, sym, false)?;
-                    if crate::builtins::ractor::multi() { crate::builtins::ractor::const_check(c, slf, false, sym, v)?; }
+                    // the check may warn (Ruby code): v and slf parked
+                    return c.park(2, |c, p| {
+                        p.set(0, v); p.set(1, slf);
+                        const_access_check(c, slf, sym, false)?;
+                        if crate::builtins::ractor::multi() { crate::builtins::ractor::const_check(c, p.get(1), false, sym, p.get(0))?; }
+                        Ok(p.get(0))
+                    });
                 }
-                Ok(if defined { TRUE } else { v })
+                Ok(TRUE)
             }
             None if defined => Ok(FALSE),
             None => const_missing(c, slf, sym),
