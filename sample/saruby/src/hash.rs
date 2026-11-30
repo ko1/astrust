@@ -106,6 +106,7 @@ impl RHash {
     }
     /// Append a key known to be absent; the new number of slots.
     fn insert_new(&mut self, k: Value, v: Value, hc: u64) -> usize {
+        crate::gc::live(k, "RHash::insert_new: the key"); crate::gc::live(v, "RHash::insert_new: the value");
         self.entries.push(HEntry { key: k, val: v, hash: hc });
         self.live += 1;
         if self.entries.len() > SMALL {
@@ -420,7 +421,7 @@ fn hash_aset_rest(c: &mut Ctx, h: Value, k: Value, v: Value) -> RV {
         // a String's hash and eql? call nothing: only the frozen copy of a new key allocates
         let hc = c.str_hash(k);
         match lookup_quick(c, h, k, hc) {
-            Some(Some(i)) => { c.hash_mut(h).entries[i].val = v; return Ok(v); }
+            Some(Some(i)) => { crate::gc::live(v, "hash aset: the value"); c.hash_mut(h).entries[i].val = v; return Ok(v); }
             Some(None) => return root2(c, h, v, |c, h, v| {
                 let d = str_key_copy(c, k);
                 hash_insert_new(c, h.get(), d, v.get(), hc)?;
@@ -453,7 +454,7 @@ fn hash_set_v(c: &mut Ctx, h: Value, k: Value, v: Value) -> RV {
     }
     if let Some(hc) = table_hash_quick(c, h, k) {
         match lookup_quick(c, h, k, hc) {
-            Some(Some(i)) => { c.hash_mut(h).entries[i].val = v; return Ok(v); }
+            Some(Some(i)) => { crate::gc::live(v, "hash aset: the value"); c.hash_mut(h).entries[i].val = v; return Ok(v); }
             Some(None) => { hash_insert_new(c, h, k, v, hc)?; return Ok(v); }
             None => {}
         }
@@ -472,7 +473,7 @@ pub fn hash_set_r(c: &mut Ctx, h: impl Rooted, k: impl Rooted, v: impl Rooted) -
     Ok(v.v(c))
 }
 #[inline(always)]
-fn set_val(c: &mut Ctx, h: Value, i: usize, v: Value) { c.hash_mut(h).entries[i].val = v; }
+fn set_val(c: &mut Ctx, h: Value, i: usize, v: Value) { crate::gc::live(v, "hash set_val: the value"); c.hash_mut(h).entries[i].val = v; }
 #[inline(always)]
 fn hash_insert_new(c: &mut Ctx, h: Value, k: Value, v: Value, hc: u64) -> Result<(), Esc> {
     let r = c.hash_mut(h);
@@ -485,7 +486,7 @@ fn hash_insert_new(c: &mut Ctx, h: Value, k: Value, v: Value, hc: u64) -> Result
 #[inline(always)]
 fn set_imm(c: &mut Ctx, h: Value, k: Value, v: Value) -> bool {
     let r = c.hash_mut(h);
-    if let Some(i) = r.find_imm(k) { r.entries[i].val = v; return true; }
+    if let Some(i) = r.find_imm(k) { crate::gc::live(v, "hash set_imm: the value"); r.entries[i].val = v; return true; }
     if r.iter_lev != 0 { return false; }
     if r.insert_new(k, v, mix(k.raw())) % 64 == 0 { c.malloc_increase(64 * 24); }
     true

@@ -8,6 +8,15 @@ use std::ops::{Deref, DerefMut, RangeBounds};
 
 pub const INLINE: usize = 3;
 
+// gc_check: an element stored is live (gc::live; nothing in other builds)
+#[inline(always)]
+fn chk(x: Value) { crate::gc::live(x, "AVec: an element stored"); }
+#[cfg(feature = "gc_check")]
+fn chk_all(s: &[Value]) { for &x in s { chk(x); } }
+#[cfg(not(feature = "gc_check"))]
+#[inline(always)]
+fn chk_all(_: &[Value]) {}
+
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum Len { L0, L1, L2, L3 }
@@ -73,6 +82,7 @@ impl AVec {
     pub fn capacity(&self) -> usize { match self { AVec::Inline(..) => INLINE, AVec::Heap(v) => v.capacity() } }
     #[inline]
     pub fn push(&mut self, x: Value) {
+        chk(x);
         match self {
             AVec::Heap(v) => v.push(x),
             AVec::Inline(n, w) if (*n as usize) < INLINE => { w[*n as usize] = x; *n = Len::of(*n as usize + 1); }
@@ -82,6 +92,7 @@ impl AVec {
     /// push when there is room without allocating; false otherwise (nothing done).
     #[inline(always)]
     pub fn try_push(&mut self, x: Value) -> bool {
+        chk(x);
         match self {
             AVec::Heap(v) if v.len() < v.capacity() => { v.push(x); true }
             AVec::Inline(n, w) if (*n as usize) < INLINE => { w[*n as usize] = x; *n = Len::of(*n as usize + 1); true }
@@ -110,17 +121,24 @@ impl AVec {
     pub fn clear(&mut self) { self.truncate(0); }
     #[inline]
     pub fn extend_from_slice(&mut self, s: &[Value]) {
+        chk_all(s);
         if self.len() + s.len() <= INLINE { for &x in s { self.push(x); } } else { self.vec().extend_from_slice(s); }
     }
     /// Append a copy of elements `r` of self.
     pub fn extend_from_within<R: RangeBounds<usize>>(&mut self, r: R) { self.vec().extend_from_within(r); }
-    pub fn extend<I: IntoIterator<Item = Value>>(&mut self, it: I) { self.vec().extend(it); }
-    pub fn insert(&mut self, i: usize, x: Value) { self.vec().insert(i, x); }
+    pub fn extend<I: IntoIterator<Item = Value>>(&mut self, it: I) {
+        #[cfg(feature = "gc_check")] let it = it.into_iter().inspect(|&x| chk(x));
+        self.vec().extend(it);
+    }
+    pub fn insert(&mut self, i: usize, x: Value) { chk(x); self.vec().insert(i, x); }
     pub fn remove(&mut self, i: usize) -> Value { self.vec().remove(i) }
     pub fn retain<F: FnMut(&Value) -> bool>(&mut self, f: F) { self.vec().retain(f); }
     pub fn drain<R: RangeBounds<usize>>(&mut self, r: R) -> std::vec::Drain<'_, Value> { self.vec().drain(r) }
-    pub fn resize(&mut self, n: usize, x: Value) { if n <= self.len() { self.truncate(n); } else { self.vec().resize(n, x); } }
-    pub fn splice<R: RangeBounds<usize>, I: IntoIterator<Item = Value>>(&mut self, r: R, with: I) { self.vec().splice(r, with); }
+    pub fn resize(&mut self, n: usize, x: Value) { chk(x); if n <= self.len() { self.truncate(n); } else { self.vec().resize(n, x); } }
+    pub fn splice<R: RangeBounds<usize>, I: IntoIterator<Item = Value>>(&mut self, r: R, with: I) {
+        #[cfg(feature = "gc_check")] let with = with.into_iter().inspect(|&x| chk(x));
+        self.vec().splice(r, with);
+    }
     pub fn split_off(&mut self, at: usize) -> Vec<Value> { self.vec().split_off(at) }
     pub fn reserve(&mut self, n: usize) { if self.len() + n > self.capacity() { self.vec().reserve(n); } }
 }

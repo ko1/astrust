@@ -33,7 +33,7 @@ fn robj(v: Value) -> *mut RObj { if v.is_heap() { crate::gc::live(v, "(used) an 
 #[inline(always)]
 pub fn obj_klass(v: Value) -> Value { unsafe { (*robj(v)).klass } }   // SAFETY: H1, H3
 #[inline(always)]
-pub fn obj_set_klass(v: Value, k: Value) { unsafe { (*robj(v)).klass = k; } }   // SAFETY: H1, H3
+pub fn obj_set_klass(v: Value, k: Value) { crate::gc::live_store(v, k, "obj_set_klass: the object or the class"); unsafe { (*robj(v)).klass = k; } }   // SAFETY: H1, H3
 #[inline(always)]
 pub fn obj_flags(v: Value) -> u32 { unsafe { (*robj(v)).flags } }   // SAFETY: H1, H3
 #[inline(always)]
@@ -47,7 +47,7 @@ macro_rules! kind_test {
     ($($f:ident $variant:pat),*) => { $(
         // SAFETY: H1; a place match that binds nothing reads the tag byte only (Body is repr(u8))
         #[inline(always)]
-        pub fn $f(v: Value) -> bool { v.is_heap() && unsafe { matches!((*v.ptr()).body, $variant) } }
+        pub fn $f(v: Value) -> bool { v.is_heap() && { crate::gc::live(v, "(used) an object's kind is tested"); unsafe { matches!((*v.ptr()).body, $variant) } } }
     )* };
 }
 kind_test!(is_string Body::String(_), is_array Body::Array(_), is_hash Body::Hash(_), is_class_or_module Body::Class(_),
@@ -206,20 +206,25 @@ impl Ctx {
 /// Through `&mut` it is free (an owned value, or a payload heap.rs handed out after the barrier); through `&`
 /// only with a `Wb`.  Only the generational build has the type: elsewhere it is the `Cell` it was (a wrapper moved
 /// branch layout in the yield paths of the default build), and `MemberOps` gives the Cell the same methods.
-#[cfg(feature = "gc-copy-gen")]
+// gc_check builds have the type too, so that every store of a Member checks the new value is live (gc::live).
+#[cfg(any(feature = "gc-copy-gen", feature = "gc_check"))]
 #[repr(transparent)]
 #[derive(PartialEq)]
 pub struct Member(std::cell::Cell<Value>);
-#[cfg(feature = "gc-copy-gen")]
+#[cfg(any(feature = "gc-copy-gen", feature = "gc_check"))]
 impl Member {
     #[inline(always)]
     pub const fn new(v: Value) -> Member { Member(std::cell::Cell::new(v)) }
     #[inline(always)]
     pub fn get(&self) -> Value { self.0.get() }
+    #[cfg(feature = "gc-copy-gen")]
     #[inline(always)]
-    pub fn set(&mut self, v: Value) { self.0.set(v) }
+    pub fn set(&mut self, v: Value) { crate::gc::live(v, "Member::set: the new value"); self.0.set(v) }
+    #[cfg(not(feature = "gc-copy-gen"))]
+    #[inline(always)]
+    pub fn set(&self, v: Value) { crate::gc::live(v, "Member::set: the new value"); self.0.set(v) }
 }
-#[cfg(not(feature = "gc-copy-gen"))]
+#[cfg(not(any(feature = "gc-copy-gen", feature = "gc_check")))]
 pub type Member = std::cell::Cell<Value>;
 
 /// The stores of a `Member` that need no `&mut`.
@@ -231,7 +236,7 @@ pub trait MemberOps {
 }
 impl MemberOps for Member {
     #[inline(always)]
-    fn set_wb(&self, _: Wb<'_>, v: Value) { self.cell().set(v) }
+    fn set_wb(&self, _: Wb<'_>, v: Value) { crate::gc::live(v, "Member::set_wb: the new value"); self.cell().set(v) }
     #[inline(always)]
     fn visit<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(&self, m: &mut V) { let c = self.cell(); let mut v = c.get(); m.visit(&mut v); c.set(v); }
     #[inline(always)]
@@ -242,9 +247,9 @@ impl MemberOps for Member {
     }
 }
 trait AsCell { fn cell(&self) -> &std::cell::Cell<Value>; }
-#[cfg(feature = "gc-copy-gen")]
+#[cfg(any(feature = "gc-copy-gen", feature = "gc_check"))]
 impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { &self.0 } }
-#[cfg(not(feature = "gc-copy-gen"))]
+#[cfg(not(any(feature = "gc-copy-gen", feature = "gc_check")))]
 impl AsCell for Member { #[inline(always)] fn cell(&self) -> &std::cell::Cell<Value> { self } }
 
 // ---- hash / range / numeric / data ---------------------------------------------------------
@@ -267,6 +272,7 @@ impl Ctx {
     }
     /// Overwrite the fields of Range `v` (Range#initialize); the kind stays.
     pub fn range_set(&mut self, v: Value, b: Value, e: Value, excl: bool) {
+        crate::gc::live_store(v, b, "range_set: the Range or begin"); crate::gc::live(e, "range_set: the end");
         match body_mut_wb(self, v) { r @ Body::Range(..) => *r = Body::Range(b, e, excl), _ => wrong_kind(v, "a Range") }
     }
 
@@ -457,12 +463,12 @@ impl Ctx {
     }
     #[inline(always)]
     pub fn env_set(&mut self, env: Value, i: u32, x: Value) {
+        crate::gc::live_store(env, x, "env_set: the env or the value");
         // an immediate needs no barrier: captured counters are the common store
         #[cfg(feature = "gc-copy-gen")]
         let b = if x.is_heap() { body_mut_wb(self, env) } else { body_mut(self, env) };
         #[cfg(not(feature = "gc-copy-gen"))]
         let b = body_mut(self, env);
-        crate::gc::live(x, "env_set: the value");
         match b { Body::Env(v, _) => v.set(i as usize, x), _ => wrong_kind(env, "an env") }
     }
 }
@@ -478,7 +484,7 @@ impl Ctx {
     #[inline(always)]
     pub unsafe fn env_up_unchecked(&self, mut env: Value, hops: u32) -> Value {
         // SAFETY: H1, H2 (a shared borrow of the context), H6
-        for _ in 0..hops { env = match unsafe { &(*env.ptr()).body } { Body::Env(_, p) => *p, _ => unsafe { std::hint::unreachable_unchecked() } }; }
+        for _ in 0..hops { crate::gc::live(env, "env_up_unchecked: an env"); env = match unsafe { &(*env.ptr()).body } { Body::Env(_, p) => *p, _ => unsafe { std::hint::unreachable_unchecked() } }; }
         env
     }
     /// # Safety
@@ -486,12 +492,14 @@ impl Ctx {
     #[inline(always)]
     pub unsafe fn env_get_unchecked(&self, env: Value, i: u32) -> Value {
         // SAFETY: as env_up_unchecked
+        crate::gc::live(env, "env_get_unchecked: the env");
         match unsafe { &(*env.ptr()).body } { Body::Env(v, _) => v.get(i as usize), _ => unsafe { std::hint::unreachable_unchecked() } }
     }
     /// # Safety
     /// H6: `env` is an Env.
     #[inline(always)]
     pub unsafe fn env_set_unchecked(&mut self, env: Value, i: u32, x: Value) {
+        crate::gc::live_store(env, x, "env_set_unchecked: the env or the value");
         // SAFETY: H1, H2 (an exclusive borrow of the context), H6
         let o = unsafe { &mut *env.ptr() };
         // an Env is a heap object (H6); an immediate needs no barrier

@@ -40,6 +40,7 @@ impl IvBuf {
     /// Store into an existing slot; false beyond len().
     #[inline(always)]
     pub fn set(&mut self, i: usize, v: Value) -> bool {
+        crate::gc::live(v, "IvBuf::set: the new ivar value");
         if i < INLINE { self.w[i] = v; return true; }
         let Some(e) = self.ext.as_mut() else { return false };
         let j = i - INLINE;

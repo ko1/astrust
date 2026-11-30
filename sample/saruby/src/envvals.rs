@@ -25,6 +25,7 @@ impl EnvVals {
     }
     #[inline(always)]
     pub fn set(&mut self, i: usize, v: Value) {
+        crate::gc::live(v, "EnvVals::set: the new value");
         if i < INLINE { self.head[i] = v } else { self.rest_set(i, v) }
     }
     fn rest_get(&self, i: usize) -> Value { self.rest.as_ref().map_or(NIL, |r| r[i - INLINE]) }

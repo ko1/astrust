@@ -244,6 +244,7 @@ pub fn collect_minor(c: &mut Ctx) { heap(&mut Scope).collect_minor(c); }
 #[inline(always)]
 pub fn store(holder: Value, slot: &mut Value, v: Value) {
     debug_assert!(holder.is_heap());
+    live_store(holder, v, "gc::store: the holder or the new value");
     // SAFETY: a heap Value is a non-null object pointer
     heap(&mut Scope).store(unsafe { NonNull::new_unchecked(holder.ptr()) }, slot, v);
 }
@@ -252,6 +253,7 @@ pub fn store(holder: Value, slot: &mut Value, v: Value) {
 /// generational.
 #[inline(always)]
 pub fn wb(holder: Value) {
+    live(holder, "write barrier: the holder");
     #[cfg(feature = "gc-copy-gen")]
     if let Some(p) = <Saruby as GcLang>::as_object(holder) { if Heap::barrier_wanted(p) { wb_slow(p) } }
     #[cfg(not(feature = "gc-copy-gen"))]
@@ -612,16 +614,29 @@ pub fn live(v: Value, what: &'static str) {
     if !v.is_heap() || v == poison_klass() || COLLECTING.get() || FORGETTING.get() { return; }
     if heap(&mut Scope).backend().is_stale(v.ptr()) { not_live(v, what); }
 }
-#[cfg(all(feature = "gc-copy", feature = "gc_check"))]
+/// Mark-sweep gc_check (quarantine + poison): a dead slot's class word is the poison page.  Same contract as above.
+#[cfg(all(feature = "gc_check", not(feature = "gc-copy"), not(feature = "gc-bitmap")))]
+#[inline]
+pub fn live(v: Value, what: &'static str) {
+    if !v.is_heap() || v == poison_klass() || COLLECTING.get() { return; }
+    // SAFETY: a heap Value points at a slot that stays mapped (quarantine keeps dead slots off the free list)
+    if unsafe { (*v.ptr()).klass } == poison_klass() { not_live(v, what); }
+}
+#[cfg(all(feature = "gc_check", not(feature = "gc-bitmap")))]
 #[cold]
 #[inline(never)]
 fn not_live(v: Value, what: &'static str) -> ! {
-    eprintln!("saruby gc_check: a stale Value {:#x} is written: {what}\n{}", v.raw(), std::backtrace::Backtrace::force_capture());
+    eprintln!("saruby gc_check: a stale Value {:#x} is used or written: {what}\n{}", v.raw(), std::backtrace::Backtrace::force_capture());
     std::process::abort()
 }
-#[cfg(not(all(feature = "gc-copy", feature = "gc_check")))]
+#[cfg(not(all(feature = "gc_check", not(feature = "gc-bitmap"))))]
 #[inline(always)]
 pub fn live(_v: Value, _what: &'static str) {}
+
+/// gc_check: a store of `v` into the heap object `holder` (or into memory it owns): both are live, checked before the
+/// write and before its barrier.  Nothing in other builds.
+#[inline(always)]
+pub fn live_store(holder: Value, v: Value, what: &'static str) { live(holder, what); live(v, what); }
 
 /// gc_check: what the collector is visiting, for its stale-reference abort (docs/gc_moving_1c.md: finding the writer
 /// of a stale copy).  `at` is a store per visited slot / object; the frame table is built per visited context.
@@ -683,10 +698,9 @@ pub mod who {
 fn poison_klass() -> Value {
     static P: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     extern "C" { fn mmap(a: *mut u8, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8; }
-    // SAFETY: an anonymous PROT_NONE mapping, never unmapped; its address is only compared or faulted on
-    let p = *P.get_or_init(|| unsafe { mmap(std::ptr::null_mut(), 65536, 0, 0x22, -1, 0) } as usize);
-    // SAFETY: page-aligned, so it has a heap Value's tag; dereferencing it faults, which is the point
-    unsafe { Value::from_ptr(p as *mut RObj) }
+    // SAFETY: an anonymous PROT_NONE mapping, never unmapped; its address is only compared or faulted on.  Page-aligned,
+    // so it has a heap Value's tag; dereferencing it faults, which is the point
+    unsafe { Value::from_ptr(*P.get_or_init(|| mmap(std::ptr::null_mut(), 65536, 0, 0x22, -1, 0) as usize) as *mut RObj) }
 }
 
 /// GC.__check_rooting(mode), gc_check builds: the harness self-test (docs/gc_moving.md 2.5).
