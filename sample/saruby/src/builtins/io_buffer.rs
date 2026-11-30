@@ -566,8 +566,8 @@ fn s_string(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
     if v.try_reserve_exact(n as usize).is_err() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     v.resize(n as usize, 0);
     let s = c.str_from_vec_enc(v, ENC_BINARY);
-    for_yield(c, slf, s, blk)?;
-    Ok(s)
+    // the block may collect: s is returned from a slot
+    crate::gc::result_slot(c, |c, q| { q.set(s); for_yield(c, slf, s, blk)?; Ok(crate::gc::kept(q, s)) })
 }
 
 /// rb_file_size of the IO and its descriptor.
