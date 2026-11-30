@@ -92,7 +92,7 @@ pub fn init(stack_base: usize) {
 
 /// The VM has booted: SARUBY_GC_STRESS=n (collect at every n-th allocation) takes effect.
 pub fn booted() {
-    #[cfg(feature = "gc_check")] { let _ = rt::arena::DIE_NOTE.set(who::note); } heap(&mut Scope).set_stress(STRESS.load(Relaxed)); }
+    #[cfg(feature = "gc_check")] { let _ = rt::arena::DIE_NOTE.set(who::note); rt::sched::init_from_env(); } heap(&mut Scope).set_stress(STRESS.load(Relaxed)); }
 
 #[inline]
 pub fn malloc_increase(n: usize) { heap(&mut Scope).account_external(n); }
@@ -638,6 +638,7 @@ pub fn live(v: Value, what: &'static str) {
 #[inline(never)]
 fn not_live(v: Value, what: &'static str) -> ! {
     eprintln!("saruby gc_check: a stale Value {:#x} is used or written: {what}\n{}", v.raw(), std::backtrace::Backtrace::force_capture());
+    rt::sched::bundle("stale");
     std::process::abort()
 }
 #[cfg(not(all(feature = "gc_check", not(feature = "gc-bitmap"))))]
