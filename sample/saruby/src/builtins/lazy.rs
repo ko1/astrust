@@ -84,14 +84,14 @@ pub fn each_with(c: &mut Ctx, e: impl Rooted, en: REnum, blk: Blk) -> RV {
     funcall_flags(c, en.recv, s::each, &args, &b, CF_FCALL)?;
     Ok(NIL)
 }
-fn lz_new_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
+fn lz_new_i(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, args| {
     let (g, y) = (c.ary_get(d, 0), c.ary_get(d, 1));
     let mut v = Vec::with_capacity(args.len() + 1);
     v.push(y);
     v.extend_from_slice(args);
     call_proc(c, g, &v, Blk::NONE)?;
     Ok(NIL)
-}
+}) }
 
 /// lazy_precheck: a take(0) anywhere in the chain means nothing is iterated.
 fn precheck(c: &Ctx, procs: Value) -> bool {
@@ -122,14 +122,14 @@ fn run_chain(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
 
 /// lazy_init_yielder: one element of root.each.  Parked: the run state and the element, read from their slots
 /// after each call (a stage's block may move them).
-fn lz_yielder(c: &mut Ctx, st: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
+fn lz_yielder(c: &mut Ctx, a: crate::args::Args, _b: Blk, out: Blk) -> RV { a.with_vals(c, |c, st, args| {
     c.park(2, |c, q| {
         q.set(0, st);
         q.set(1, pack(c, args));
         let mut m = Memo { v: q.slot(1), packed: args.len() > 1, brk: false };
         yielder_result(c, q.slot(0), q.slot(0), 0, &mut m, out)
     })
-}
+}) }
 /// lazy_yielder_result: stages `from`.. on `m`, the survivor to the block (`yielder << v`); a stage's break
 /// ends the innermost iteration: `tag` is root.each's run state or a flat_map's inner each.
 fn yielder_result(c: &mut Ctx, st: &Slot, tag: &Slot, from: usize, m: &mut Memo, out: Blk) -> RV {
@@ -332,7 +332,7 @@ fn flat_map(c: &mut Ctx, st: &Slot, tag: &Slot, i: usize, m: &mut Memo, out: Blk
 }
 /// lazy_flat_map_i: an element of the inner each, through the stages after the flat_map ([st, from, broke]).
 /// Parked: the tag, the run state, the element.
-fn flat_map_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
+fn flat_map_i(c: &mut Ctx, a: crate::args::Args, _b: Blk, out: Blk) -> RV { a.with_vals(c, |c, d, args| {
     c.park(3, |c, q| {
         q.set(0, d);
         q.set(2, pack(c, args));
@@ -341,7 +341,7 @@ fn flat_map_i(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, out: Blk) -> RV {
         let mut m = Memo { v: q.slot(2), packed: args.len() > 1, brk: false };
         yielder_result(c, q.slot(1), q.slot(0), from, &mut m, out)
     })
-}
+}) }
 
 // ---- size, inspect, dup ---------------------------------------------------------------------------
 

@@ -167,7 +167,7 @@ fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
             p.set(1, bp);
             let (b, en_, _, _) = arith_of(c, e); p.set(0, c.range_new(b, en_, excl));
             let bp = p.get(1);
-            let fwd = Block::cfunc(c, |c, d, args, _b, _o| { let bb = c.proc_data(d).blk.clone(); invoke_block_full(c, &bb, args, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), false) }, bp);
+            let fwd = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| { let bb = c.proc_data(d).blk.clone(); invoke_block_full(c, &bb, args, std::ptr::null(), bb.self_.get(), false, std::ptr::null(), false) }), bp);
             let en = renum(c, e.v(c));
             let (b, en_, st, _) = en.arith.unwrap();
             if en.mid == s::step && !en.recv.is_heap() || (en.mid == s::step && crate::numeric::is_numeric(en.recv)) {
@@ -257,7 +257,7 @@ cfa!(e_with_index, |c, a, blk| {
         q.set(0, offv);
         q.set(1, block_to_proc(c, blk)?);
         let data = c.ary_new_from(&[q.get(0), q.get(1)]);
-        let b = Block::cfunc(c, |c, d, args, _b, _o| c.park(3, |c, r| {
+        let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| c.park(3, |c, r| {
             // r0 the data [offset, proc], r1 this index, r2 the value: #+ of a Bignum collects
             r.set(0, d); r.set(1, c.ary_get(d, 0));
             r.set(2, match args.len() { 0 => NIL, 1 => args[0], _ => c.ary_new_from(args) });
@@ -266,7 +266,7 @@ cfa!(e_with_index, |c, a, blk| {
             c.ary_mut(r.get(0))[0] = next;
             let p = c.ary_get(r.get(0), 1);
             call_proc(c, p, &[r.get(2), r.get(1)], std::ptr::null())
-        }), data);
+        })), data);
         enum_each_with_r(c, a.recv(), Blk::of(&b))
     })
 });
@@ -278,7 +278,7 @@ cfa!(e_with_object, |c, a, blk| {
     if blk.is_null() { let mid = this_mid(c, intern(b"with_object")); return enum_for_sized(c, a.recv().v(c), mid, &a.vals(c)); }
     let bp = block_to_proc(c, blk)?;
     let data = c.ary_new_from(&[a.arg(0).v(c), bp]);
-    let b = Block::cfunc(c, |c, d, args, _b, _o| call_with_object(c, d, args), data);
+    let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| call_with_object(c, d, args)), data);
     enum_each_with_r(c, a.recv(), Blk::of(&b))?;
     Ok(a.arg(0).v(c))
 });
@@ -294,10 +294,10 @@ fn call_with_object(c: &mut Ctx, d: Value, args: &[Value]) -> RV {
 fn collect_all(c: &mut Ctx, slf: impl Rooted) -> RV {
     c.park(1, |c, q| {
         q.set(0, c.ary_new());
-        let b = Block::cfunc(c, |c, d, args, _b, _o| {
+        let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| {
             if args.len() <= 1 { let v = args.first().copied().unwrap_or(NIL); c.ary_push(d, v); return Ok(NIL); }
             crate::args::rooted(c, d, |c, d| { let v = c.ary_new_from(args); c.ary_push(d.get(), v); Ok(NIL) })
-        }, q.get(0));
+        }), q.get(0));
         enum_each_with_r(c, slf, Blk::of(&b))?;
         Ok(q.get(0))
     })
@@ -586,7 +586,7 @@ fn y_yield_kw(c: &mut Ctx, slf: Value, a: &[Value], kw: bool) -> RV {
 }
 cfa!(y_ltlt, |c, a, blk| { y_yield_kw(c, a.recv().v(c), &a.vals(c), false)?; Ok(a.recv().v(c)) });
 fn y_to_proc(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let b = Block::cfunc(c, |c, d, args, _b, _o| y_yield_kw(c, d, args, false), slf);
+    let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| y_yield_kw(c, d, args, false)), slf);
     let k = c.vm().c_proc.get();
     let p = c.alloc(k, Body::Proc(Box::new(ProcData { blk: b, is_lambda: true, from_method: NIL })));
     c.proc_data_mut(p).blk.proc_val.set(p);
@@ -602,10 +602,10 @@ cfa!(e_take, |c, a, blk| {
         let out = c.ary_new();
         let fib = crate::fiber::current(c);
         q.set(0, c.ary_new_from(&[out, Value::fix(n), fib]));
-        let b = Block::cfunc(c, |c, d, args, _b, _o| {
+        let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| {
             if args.len() > 1 { return crate::args::rooted(c, d, |c, d| { let v = c.ary_new_from(args); take_push(c, d.get(), v) }); }
             take_push(c, d, args.first().copied().unwrap_or(NIL))
-        }, q.get(0));
+        }), q.get(0));
         match enum_each_with_r(c, a.recv(), Blk::of(&b)) {
             Err(e) => { if c.esc == EscKind::Throw && c.esc_tag_v == q.get(0) { c.esc = EscKind::None; return Ok(c.ary_get(q.get(0), 0)); } Err(e) }
             Ok(_) => Ok(c.ary_get(q.get(0), 0)),
@@ -631,10 +631,10 @@ cfa!(e_first, |c, a, blk| {
     c.park(1, |c, q| {
         let fib = crate::fiber::current(c);
         q.set(0, c.ary_new_from(&[NIL, fib]));
-        let b = Block::cfunc(c, |c, d, args, _b, _o| {
+        let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| {
             if args.len() > 1 { return crate::args::rooted(c, d, |c, d| { let v = c.ary_new_from(args); first_keep(c, d.get(), v) }); }
             first_keep(c, d, args.first().copied().unwrap_or(NIL))
-        }, q.get(0));
+        }), q.get(0));
         let r = enum_each_with_r(c, a.recv(), Blk::of(&b));
         c.ary_mut(q.get(0))[1] = NIL;
         match r {

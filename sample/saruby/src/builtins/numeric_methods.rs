@@ -592,8 +592,8 @@ pub fn interval_step_size(c: &mut Ctx, from: Value, to: Value, step: Value, excl
         Ok(p.get(3))
     })
 }
-fn upto_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV { interval_step_size(c, d, a[0], Value::fix(1), false) }
-fn downto_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV { interval_step_size(c, d, a[0], Value::fix(-1), false) }
+fn upto_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, a| { interval_step_size(c, d, a[0], Value::fix(1), false) }) }
+fn downto_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, a| { interval_step_size(c, d, a[0], Value::fix(-1), false) }) }
 cfa!(int_upto, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, upto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::upto, &a.vals(c), sz); }
@@ -1146,7 +1146,7 @@ cfa!(num_step, |c, a, blk| {
     })
 });
 /// num_step_size: num_step_negative_p (`step > 0`) first
-fn step_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV {
+fn step_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, a| {
     // 0 d, 1 lim, 2 st
     c.park(3, |c, p| {
         p.set(0, d); p.set(1, a[0]); p.set(2, a[1]);
@@ -1156,7 +1156,7 @@ fn step_size(c: &mut Ctx, d: Value, a: &[Value], _b: Blk, _o: Blk) -> RV {
         let lim = if p.get(1) == NIL { c.float_new(if neg { f64::NEG_INFINITY } else { f64::INFINITY }) } else { p.get(1) };
         interval_step_size(c, p.get(0), lim, p.get(2), false)
     })
-}
+}) }
 fn num_step_generic(c: &mut Ctx, s: impl Rooted, from: Value, lim: impl Rooted, st: impl Rooted, b: Blk) -> RV {
     // the counter parked first: `from` is a fresh value
     c.park(1, |c, q| {

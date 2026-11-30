@@ -711,10 +711,10 @@ cfa!(h_ge, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; h_lt_le(c, o, &[a.r
 cfa!(h_gt, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; if c.hash_len(a.recv().v(c)) <= c.hash_len(o) { return Ok(FALSE); } h_lt_le(c, o, &[a.recv().v(c)], blk) });
 cfa!(h_freeze, |c, a, blk| { obj_set_flags(a.recv().v(c), FL_FROZEN); Ok(a.recv().v(c)) });
 /// The body of Hash#to_proc's lambda (proc.rs gives it arity 1).
-pub fn hash_proc_call(c: &mut Ctx, d: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
+pub fn hash_proc_call(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, args| {
     if args.len() != 1 { return argc_err(c, args.len(), 1, 1); }
     hash_aref(c, d, args[0])
-}
+}) }
 cfa!(h_to_proc, |c, a, blk| {
     let b = Block::cfunc(c, hash_proc_call, a.recv().v(c));
     let k = c.vm().c_proc.get();

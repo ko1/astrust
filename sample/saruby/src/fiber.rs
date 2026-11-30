@@ -513,16 +513,16 @@ fn f_kill(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
 // ---- Enumerator#next / #peek ----------------------------------------------------------------
 
 /// next_ii: hand the packed values to #next, then give yield the value #feed left.
-fn enum_feed(c: &mut Ctx, e: Value, args: &[Value], _b: Blk, _o: Blk) -> RV {
+fn enum_feed(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, e, args| {
     let v = c.ary_new_from(args);
     fiber_yield(c, v)?;
     let e = if crate::gc::PRECISE { cur_enum(c, e) } else { e };
     let en = c.data_mut::<REnum>(e).expect("an Enumerator");
     let f = std::mem::replace(&mut en.feed, UNDEF);
     Ok(if f == UNDEF { NIL } else { f })
-}
+}) }
 /// next_i: the iteration's result goes into the StopIteration kept for #next.
-fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
+fn enum_body(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, e, _args| {
     let blk = Block::cfunc(c, enum_feed, e);
     let r = crate::builtins::enumerator::enum_each_with(c, e, Blk::of(&blk))?;
     // the iteration's result parked while the StopIteration is made
@@ -535,7 +535,7 @@ fn enum_body(c: &mut Ctx, e: Value, _args: &[Value], _b: Blk, _o: Blk) -> RV {
         c.data_mut::<REnum>(e).expect("an Enumerator").stop = ex;
         Ok(UNDEF)
     })
-}
+}) }
 /// Feature precise: the Enumerator `e` of the running #next fiber read again from that fiber's Proc (a root): a
 /// Rust local holding it is not updated by a moving collection while the fiber is switched out (the default build's
 /// machine-stack scan pins it; three downcasts per #next cost enum_next 5.6 %).  `e` itself when the block was
