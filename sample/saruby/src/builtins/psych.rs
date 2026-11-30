@@ -337,9 +337,13 @@ fn e_set_line_width(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { let n
 // ---- to_ruby / class_loader ---------------------------------------------------------------------
 
 fn tr_build_exception(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    let e = funcall(c, a[0], intern(b"allocate"), &[], std::ptr::null())?;
-    ivar_set_raw(c, e, intern(b"mesg"), a[1]);
-    Ok(e)
+    // the message in a slot: allocate runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, a[1]);
+        let e = funcall(c, a[0], intern(b"allocate"), &[], std::ptr::null())?;
+        ivar_set_raw(c, e, intern(b"mesg"), p.get(0));
+        Ok(e)
+    })
 }
 /// rb_path_to_class.
 fn cl_path2class(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {

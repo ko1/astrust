@@ -100,27 +100,33 @@ fn check_string(c: &mut Ctx, v: Value) -> RV {
 }
 /// str.encode(UTF-8); a StandardError becomes a GeneratorError with its message.
 fn encode_utf8(c: &mut Ctx, v: Value) -> RV {
-    let u = crate::builtins::misc::encoding_value(c, ENC_UTF8)?;
-    match funcall(c, v, intern(b"encode"), &[u], std::ptr::null()) {
-        Ok(r) => Ok(r),
-        Err(e) => {
-            if c.esc != EscKind::Raise || !is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) { return Err(e); }
-            let x = c.esc_val;
-            c.esc = EscKind::None; c.esc_val = NIL;
-            let m = funcall(c, x, intern(b"message"), &[], std::ptr::null())?;
-            let mb = c.str_bytes(m).to_vec();
-            Err(gen_error(c, v, &mb))
+    // 0 the string, 1 the exception: both are used after Ruby code ran
+    c.park(2, |c, p| {
+        p.set(0, v);
+        let u = crate::builtins::misc::encoding_value(c, ENC_UTF8)?;
+        match funcall(c, p.get(0), intern(b"encode"), &[u], std::ptr::null()) {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                if c.esc != EscKind::Raise || !is_kind_of(c, c.esc_val, c.vm().c_standard_error.get()) { return Err(e); }
+                p.set(1, c.esc_val);
+                c.esc = EscKind::None; c.esc_val = NIL;
+                let m = funcall(c, p.get(1), intern(b"message"), &[], std::ptr::null())?;
+                let mb = c.str_bytes(m).to_vec();
+                Err(gen_error(c, p.get(0), &mb))
+            }
         }
-    }
+    })
 }
 
 // ---- the output buffer --------------------------------------------------------------------------
 
-struct Out { b: Vec<u8>, io: Value, capa: usize, init: usize, v2: bool }
-impl Out {
-    fn new(io: Value, init: i64, v2: bool) -> Out {
+// `io` is only NIL or not (the target itself lives in the slot `ios`: a Value kept here would go stale)
+struct Out<'a> { b: Vec<u8>, io: Value, ios: &'a crate::slots::Slot, capa: usize, init: usize, v2: bool }
+impl<'a> Out<'a> {
+    fn new(ios: &'a crate::slots::Slot, init: i64, v2: bool) -> Out<'a> {
+        let io = ios.get();
         let init = if init > 0 { init as usize } else if io != NIL { 16383 } else { 1024 };
-        Out { b: Vec::with_capacity(if io != NIL { 0 } else { init.min(1 << 20) }), io, capa: if io != NIL && v2 { 512 } else { 0 }, init, v2 }
+        Out { b: Vec::with_capacity(if io != NIL { 0 } else { init.min(1 << 20) }), io, ios, capa: if io != NIL && v2 { 512 } else { 0 }, init, v2 }
     }
     /// fbuffer_inc_capa for an IO target: write out what is buffered when `n` more do not fit.
     fn reserve(&mut self, c: &mut Ctx, n: usize) -> Result<(), Esc> {
@@ -139,7 +145,7 @@ impl Out {
     }
     fn flush(&mut self, c: &mut Ctx) -> Result<(), Esc> {
         let s = c.str_from_vec(std::mem::take(&mut self.b));
-        funcall(c, self.io, intern(b"write"), &[s], std::ptr::null())?;
+        funcall(c, self.ios.get(), intern(b"write"), &[s], std::ptr::null())?;
         Ok(())
     }
     #[inline]
@@ -290,11 +296,16 @@ fn escape_ops(b: &[u8], ascii_only: bool, script_safe: bool, v2: bool) -> Vec<Op
 
 // ---- generation -------------------------------------------------------------------------------
 
-struct G { out: Out, s: Cfg, vstate: Value, depth: i64, v2: bool }
+// `cs` holds the configuration object: its Values are the ones the collector keeps current (the Values in `s` are never read,
+// only its scalar fields); `vs` the State handed to to_json (NIL until the first call; in 2.x it is the caller's State).
+struct G<'a> { out: Out<'a>, s: Cfg, cs: &'a crate::slots::Slot, vs: &'a crate::slots::Slot, depth: i64, v2: bool }
 
-impl G {
+impl G<'_> {
+    /// The configuration as it is now: its Values are good until the next collection point.
+    fn cv(&self, c: &Ctx) -> Cfg { if crate::gc::PRECISE { cfg_of(c, self.cs.get()) } else { self.s } }
     fn call_as_json(&self, c: &mut Ctx, ob: Value, is_key: bool) -> RV {
-        if self.v2 { call_proc(c, self.s.as_json, &[ob], std::ptr::null()) } else { call_proc(c, self.s.as_json, &[ob, Value::bool(is_key)], std::ptr::null()) }
+        let aj = self.cv(c).as_json;
+        if self.v2 { call_proc(c, aj, &[ob], std::ptr::null()) } else { call_proc(c, aj, &[ob, Value::bool(is_key)], std::ptr::null()) }
     }
     fn increase_depth(&mut self, c: &mut Ctx) -> Result<(), Esc> {
         // the C generator recurses on the machine stack too; deep input is a SystemStackError
@@ -312,15 +323,20 @@ impl G {
     }
     /// ob.to_json(state) with a State that carries the current depth.
     fn call_to_json(&mut self, c: &mut Ctx, ob: Value) -> RV {
-        if self.vstate == NIL { let s = self.s; self.vstate = new_state(c, s); }
-        let vs = self.vstate;
-        cfg_mut(c, vs).depth = self.depth;
-        let r = funcall(c, ob, intern(b"to_json"), &[vs], std::ptr::null());
-        // the callee may reconfigure the State; generation goes on with it
-        let d = self.depth;
-        self.s = cfg_of(c, vs);
-        if self.v2 { self.depth = self.s.depth; } else { self.depth = d; }
-        r
+        // the object in a slot: the State is allocated and to_json runs Ruby code
+        crate::gc::result_slot(c, |c, p| {
+            p.set(ob);
+            if self.vs.get() == NIL { let s = self.cv(c); let st = new_state(c, s); self.vs.set(st); }
+            cfg_mut(c, self.vs.get()).depth = self.depth;
+            let r = funcall(c, crate::gc::kept(p, ob), intern(b"to_json"), &[self.vs.get()], std::ptr::null());
+            // the callee may reconfigure the State; generation goes on with it
+            let d = self.depth;
+            let n = cfg_of(c, self.vs.get());
+            self.s = n;
+            if self.cs.get() != NIL { *cfg_mut(c, self.cs.get()) = n; }
+            if self.v2 { self.depth = self.s.depth; } else { self.depth = d; }
+            r
+        })
     }
     fn fallback(&mut self, c: &mut Ctx, ob: Value) -> Result<(), Esc> {
         if respond_to(c, ob, intern(b"to_json"), false) {
@@ -355,7 +371,7 @@ impl G {
     }
     fn ensure_valid(&mut self, c: &mut Ctx, v: Value, as_json_called: bool, is_key: bool) -> RV {
         if valid_json_string(c, v) { return Ok(v); }
-        if !as_json_called && self.s.strict && self.s.as_json.truthy() {
+        if !as_json_called && self.s.strict && self.cv(c).as_json.truthy() {
             let r = self.call_as_json(c, v, false)?;
             if r != v {
                 if is_string(r) {
@@ -398,7 +414,7 @@ impl G {
         let f = float_val(v);
         if !f.is_finite() {
             if !self.s.allow_nan {
-                if self.s.strict && self.s.as_json.truthy() {
+                if self.s.strict && self.cv(c).as_json.truthy() {
                     let r = self.call_as_json(c, v, false)?;
                     if r != v {
                         self.increase_depth(c)?;
@@ -407,10 +423,14 @@ impl G {
                         return Ok(());
                     }
                 }
-                let t = to_s(c, v)?;
-                let mut m = c.str_bytes(t).to_vec();
-                m.extend_from_slice(b" not allowed in JSON");
-                return Err(gen_error(c, v, &m));
+                // v in a slot: to_s runs Ruby code / allocates and gen_error takes it as it is now
+                return c.park(1, |c, p| {
+                    p.set(0, v);
+                    let t = to_s(c, p.get(0))?;
+                    let mut m = c.str_bytes(t).to_vec();
+                    m.extend_from_slice(b" not allowed in JSON");
+                    Err(gen_error(c, p.get(0), &m))
+                });
             }
             let t = to_s(c, v)?;
             return self.out.str(c, t);
@@ -429,24 +449,28 @@ impl G {
         self.out.str(c, t)
     }
     fn array(&mut self, c: &mut Ctx, v: Value) -> Result<(), Esc> {
+        // the Array in a slot: every element's generation (and an IO flush) runs Ruby code / collects
+        crate::gc::result_slot(c, |c, q| { q.set(v); self.array_in(c, q) })
+    }
+    fn array_in(&mut self, c: &mut Ctx, q: &crate::slots::Slot) -> Result<(), Esc> {
         self.increase_depth(c)?;
-        if c.ary_len(v) == 0 { self.out.put(c, b"[]")?; self.depth -= 1; return Ok(()); }
+        if c.ary_len(q.get()) == 0 { self.out.put(c, b"[]")?; self.depth -= 1; return Ok(()); }
         self.out.ch(c, b'[')?;
-        let s = self.s;
-        if s.array_nl != NIL { self.out.str(c, s.array_nl)?; }
+        let n = self.cv(c).array_nl;
+        if n != NIL { self.out.str(c, n)?; }
         let mut i = 0;
-        while i < c.ary_len(v) {
-            if i > 0 { self.out.ch(c, b',')?; if self.s.array_nl != NIL { let n = self.s.array_nl; self.out.str(c, n)?; } }
-            if self.s.indent != NIL { let (ind, d) = (self.s.indent, self.depth); self.out.repeat(c, ind, d)?; }
-            let x = c.ary_get(v, i);
+        while i < c.ary_len(q.get()) {
+            if i > 0 { self.out.ch(c, b',')?; if self.cv(c).array_nl != NIL { let n = self.cv(c).array_nl; self.out.str(c, n)?; } }
+            if self.cv(c).indent != NIL { let (ind, d) = (self.cv(c).indent, self.depth); self.out.repeat(c, ind, d)?; }
+            let x = c.ary_get(q.get(), i);
             self.value(c, x, true)?;
             i += 1;
         }
         self.depth -= 1;
-        if self.s.array_nl != NIL {
-            let n = self.s.array_nl;
+        if self.cv(c).array_nl != NIL {
+            let n = self.cv(c).array_nl;
             self.out.str(c, n)?;
-            if self.s.indent != NIL { let (ind, d) = (self.s.indent, self.depth); self.out.repeat(c, ind, d)?; }
+            if self.cv(c).indent != NIL { let (ind, d) = (self.cv(c).indent, self.depth); self.out.repeat(c, ind, d)?; }
         }
         self.out.ch(c, b']')
     }
@@ -455,27 +479,34 @@ impl G {
         if !self.v2 {
             if self.s.rfc8785 {
                 let p = P_RFC_SORT.get(c);
-                let aj = if self.s.strict { self.s.as_json } else { NIL };
+                let aj = if self.s.strict { self.cv(c).as_json } else { NIL };
                 h = call_proc(c, p, &[h, aj], std::ptr::null())?;
                 if !is_hash(h) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, h))); }
-            } else if self.s.sort_keys.truthy() {
-                let p = self.s.sort_keys;
+            } else if self.cv(c).sort_keys.truthy() {
+                let p = self.cv(c).sort_keys;
                 h = call_proc(c, p, &[h], std::ptr::null())?;
                 if !is_hash(h) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, h))); }
             }
         }
-        self.increase_depth(c)?;
-        if c.hash_len(h) == 0 { self.out.put(c, b"{}")?; self.depth -= 1; return Ok(()); }
-        self.out.ch(c, b'{')?;
-        let mut first = true;
-        let mut first_type = 0u8;
-        let mut mixed = false;
-        c.park(1, |c, q| { q.set(0, h); each_pair(c, q.get(0), |c, k, x| { let h = q.get(0); self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed) }) })?;
+        // the Hash in a slot from here: the depth check and the output may run Ruby code (an IO flush)
+        crate::gc::result_slot(c, |c, q| {
+            q.set(h);
+            self.increase_depth(c)?;
+            if c.hash_len(q.get()) == 0 { self.out.put(c, b"{}")?; self.depth -= 1; return Ok(true); }
+            self.out.ch(c, b'{')?;
+            let mut first = true;
+            let mut first_type = 0u8;
+            let mut mixed = false;
+            each_pair(c, q.get(), |c, k, x| { let h = q.get(); self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed) })?;
+            Ok(false)
+        }).and_then(|empty| if empty { Ok(()) } else { self.object_end(c) })
+    }
+    fn object_end(&mut self, c: &mut Ctx) -> Result<(), Esc> {
         self.depth -= 1;
-        if self.s.object_nl != NIL {
-            let n = self.s.object_nl;
+        if self.cv(c).object_nl != NIL {
+            let n = self.cv(c).object_nl;
             self.out.str(c, n)?;
-            if self.s.indent != NIL { let (ind, d) = (self.s.indent, self.depth); self.out.repeat(c, ind, d)?; }
+            if self.cv(c).indent != NIL { let (ind, d) = (self.cv(c).indent, self.depth); self.out.repeat(c, ind, d)?; }
         }
         self.out.ch(c, b'}')
     }
@@ -489,8 +520,8 @@ impl G {
         let kind = |k: Value| if is_string(k) { 1u8 } else if k.is_sym() { 2 } else { 3 };
         let mut kt = kind(q.get(1));
         if *first { *first = false; *first_type = kt; } else { self.out.ch(c, b',')?; }
-        if self.s.object_nl != NIL { let n = self.s.object_nl; self.out.str(c, n)?; }
-        if self.s.indent != NIL { let (ind, d) = (self.s.indent, self.depth); self.out.repeat(c, ind, d)?; }
+        if self.cv(c).object_nl != NIL { let n = self.cv(c).object_nl; self.out.str(c, n)?; }
+        if self.cv(c).indent != NIL { let (ind, d) = (self.cv(c).indent, self.depth); self.out.repeat(c, ind, d)?; }
         let mut as_json_called = false;
         let key_s = loop {
             match kt {
@@ -504,7 +535,7 @@ impl G {
                 }
                 _ => {
                     if !self.v2 && self.s.strict {
-                        if self.s.as_json.truthy() && !as_json_called {
+                        if self.cv(c).as_json.truthy() && !as_json_called {
                             let nk = self.call_as_json(c, q.get(1), true)?; q.set(1, nk);
                             kt = kind(q.get(1));
                             as_json_called = true;
@@ -525,9 +556,9 @@ impl G {
             let ks = self.ensure_valid(c, key_s, as_json_called, true)?;
             if is_string(ks) && real_class_of(c, ks) == c.vm().c_string.get() { self.raw_string(c, ks)?; } else { self.value(c, ks, true)?; }
         }
-        if self.s.space_before != NIL { let n = self.s.space_before; self.out.str(c, n)?; }
+        if self.cv(c).space_before != NIL { let n = self.cv(c).space_before; self.out.str(c, n)?; }
         self.out.ch(c, b':')?;
-        if self.s.space != NIL { let n = self.s.space; self.out.str(c, n)?; }
+        if self.cv(c).space != NIL { let n = self.cv(c).space; self.out.str(c, n)?; }
         self.value(c, q.get(2), true)
     }
     fn string_subclass_key(&mut self, c: &mut Ctx, key: Value) -> RV {
@@ -606,7 +637,7 @@ impl G {
     /// The `general:` label: strict mode's as_json (true: generate the result), else to_json / to_s.
     fn general(&mut self, c: &mut Ctx, ob: &mut Value, as_json_called: &mut bool) -> Result<bool, Esc> {
         if self.s.strict {
-            if self.s.as_json.truthy() && !*as_json_called {
+            if self.cv(c).as_json.truthy() && !*as_json_called {
                 *ob = self.call_as_json(c, *ob, false)?;
                 *as_json_called = true;
                 return Ok(true);
@@ -632,7 +663,7 @@ fn validate_rfc8785(c: &mut Ctx, s: &Cfg) -> Result<(), Esc> {
 #[derive(Clone, Copy, PartialEq)]
 enum Top { Value, NoFallback, Object, Array, Integer, Float, String }
 
-fn run(c: &mut Ctx, g: &mut G, ob: Value, top: Top) -> Result<(), Esc> {
+fn run(c: &mut Ctx, g: &mut G<'_>, ob: Value, top: Top) -> Result<(), Esc> {
     if !g.v2 { let s = g.s; validate_rfc8785(c, &s)?; }
     match top {
         Top::Value => g.value(c, ob, true),
@@ -644,34 +675,55 @@ fn run(c: &mut Ctx, g: &mut G, ob: Value, top: Top) -> Result<(), Esc> {
         Top::String => g.string(c, ob),
     }
 }
-fn finish(c: &mut Ctx, g: &mut G) -> RV {
+fn finish(c: &mut Ctx, g: &mut G<'_>) -> RV {
     if g.out.io != NIL {
         g.out.flush(c)?;
-        let io = g.out.io;
-        funcall(c, io, intern(b"flush"), &[], std::ptr::null())?;
-        return Ok(io);
+        funcall(c, g.out.ios.get(), intern(b"flush"), &[], std::ptr::null())?;
+        return Ok(g.out.ios.get());
     }
     Ok(c.str_from_vec(std::mem::take(&mut g.out.b)))
 }
 
 /// cState_partial_generate: generate with State `st`.
 fn partial_generate(c: &mut Ctx, st: Value, ob: Value, top: Top, io: Value) -> RV {
-    let s = cfg_of(c, st);
-    let two = v2(c);
-    let mut g = G { out: Out::new(io, s.buffer_initial_length, two), s, vstate: if two { st } else { NIL }, depth: s.depth, v2: two };
-    let r = run(c, &mut g, ob, top);
-    if two { cfg_mut(c, g.vstate).depth = g.depth; }
-    r?;
-    finish(c, &mut g)
+    // parked: 0 the object, 1 the output target, 2 the configuration object, 3 the State for to_json (nil: made on demand), 4 `st`
+    with5(c, |c, p| {
+        p[0].set(ob); p[1].set(io); p[3].set(NIL); p[4].set(st);
+        let s = cfg_of(c, st);
+        let two = v2(c);
+        // 2.x reads the State itself; 1.x a private copy that to_json cannot change under us (only a moving collector needs the copy: G::cv)
+        if two { p[2].set(st); p[3].set(st); } else if crate::gc::PRECISE { let cs = new_state(c, s); p[2].set(cs); }
+        let mut g = G { out: Out::new(&p[1], s.buffer_initial_length, two), s, cs: &p[2], vs: &p[3], depth: s.depth, v2: two };
+        let r = run(c, &mut g, crate::gc::kept(&p[0], ob), top);
+        if two { cfg_mut(c, p[3].get()).depth = g.depth; }
+        r?;
+        finish(c, &mut g)
+    })
+}
+/// Five slots: parked under feature `precise`, plain locals elsewhere (the machine stack is scanned there).
+#[inline(always)]
+fn with5<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &[crate::slots::Slot]) -> Result<R, Esc>) -> Result<R, Esc> {
+    if crate::gc::PRECISE { c.park(5, |c, p| f(c, p.slots(5))) }
+    else { let s: [crate::slots::Slot; 5] = std::array::from_fn(|_| crate::slots::Slot::new(NIL)); f(c, &s) }
 }
 /// cState_m_generate: State.generate(ob, opts, io) with a configuration that is never a Ruby object.
 fn m_generate(c: &mut Ctx, ob: Value, opts: Value, io: Value, top: Top) -> RV {
-    let two = v2(c);
-    let mut s = Cfg::new();
-    configure(c, &mut s, opts)?;
-    let mut g = G { out: Out::new(io, s.buffer_initial_length, two), s, vstate: NIL, depth: s.depth, v2: two };
-    run(c, &mut g, ob, top)?;
-    finish(c, &mut g)
+    // parked: 0 the object, 1 the output target, 2 the configuration object, 3 the State for to_json (nil: made on demand), 4 the options
+    with5(c, |c, p| {
+        p[0].set(ob); p[1].set(io); p[3].set(NIL); p[4].set(opts);
+        let two = v2(c);
+        // the configuration object holds the Values for a moving collector, and is where configure writes: without options
+        // (and under a non-moving collector) a plain Cfg does
+        let s = if crate::gc::PRECISE || opts.truthy() {
+            let cs = new_state(c, Cfg::new());
+            p[2].set(cs);
+            configure(c, &p[2], p[4].get())?;
+            cfg_of(c, p[2].get())
+        } else { Cfg::new() };
+        let mut g = G { out: Out::new(&p[1], s.buffer_initial_length, two), s, cs: &p[2], vs: &p[3], depth: s.depth, v2: two };
+        run(c, &mut g, crate::gc::kept(&p[0], ob), top)?;
+        finish(c, &mut g)
+    })
 }
 
 // ---- configuration ----------------------------------------------------------------------------
@@ -725,35 +777,38 @@ fn normalize_sort_keys(c: &mut Ctx, v: Value) -> RV {
     Ok(FALSE)
 }
 /// configure_state: Hash keys over the fields.
-fn configure(c: &mut Ctx, s: &mut Cfg, opts: Value) -> Result<(), Esc> {
+fn configure(c: &mut Ctx, st: &crate::slots::Slot, opts: Value) -> Result<(), Esc> {
     if !opts.truthy() { return Ok(()); }
     if !is_hash(opts) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, opts))); }
     if c.hash_len(opts) == 0 { return Ok(()); }
     let two = v2(c);
-    // unknown keys go to a parked Array (slot 0): each_pair's callbacks and their to_s run Ruby code
-    c.park(1, |c, q| {
-    each_pair(c, opts, |c, k, v| {
-        if sym_is(k, b"indent") { s.indent = string_config(c, v)?; }
-        else if sym_is(k, b"space") { s.space = string_config(c, v)?; }
-        else if sym_is(k, b"space_before") { s.space_before = string_config(c, v)?; }
-        else if sym_is(k, b"object_nl") { s.object_nl = string_config(c, v)?; }
-        else if sym_is(k, b"array_nl") { s.array_nl = string_config(c, v)?; }
-        else if sym_is(k, b"max_nesting") { s.max_nesting = long_config(c, v)?; }
-        else if sym_is(k, b"allow_nan") { s.allow_nan = v.truthy(); }
-        else if sym_is(k, b"ascii_only") { s.ascii_only = v.truthy(); }
-        else if sym_is(k, b"depth") { s.depth = depth_config(c, v)?; }
-        else if sym_is(k, b"buffer_initial_length") { buffer_initial_length_set(c, s, v)?; }
-        else if sym_is(k, b"script_safe") { s.script_safe = v.truthy(); }
-        else if two && sym_is(k, b"escape_slash") { s.script_safe = v.truthy(); }
-        else if sym_is(k, b"strict") { s.strict = v.truthy(); }
-        else if !two && sym_is(k, b"allow_duplicate_key") { s.allow_duplicate_key = Some(v.truthy()); }
-        else if !two && sym_is(k, b"rfc8785") { s.rfc8785 = v.truthy(); }
-        else if sym_is(k, b"as_json") { s.as_json = if v.truthy() { as_json_config(c, v)? } else { FALSE }; }
-        else if !two && sym_is(k, b"sort_keys") { s.sort_keys = normalize_sort_keys(c, v)?; }
+    // the configuration is the State object in `st` (its Values are kept current; a local Cfg would go stale at the next
+    // allocation).  Parked: 0 the unknown keys (an Array), 1 the options: each_pair's callbacks and their to_s run Ruby code
+    macro_rules! put { ($c:ident, $f:ident, $e:expr) => {{ let x = $e; cfg_mut($c, st.get()).$f = x; }}; }
+    c.park(2, |c, q| {
+    q.set(1, opts);
+    each_pair(c, q.get(1), |c, k, v| {
+        if sym_is(k, b"indent") { put!(c, indent, string_config(c, v)?); }
+        else if sym_is(k, b"space") { put!(c, space, string_config(c, v)?); }
+        else if sym_is(k, b"space_before") { put!(c, space_before, string_config(c, v)?); }
+        else if sym_is(k, b"object_nl") { put!(c, object_nl, string_config(c, v)?); }
+        else if sym_is(k, b"array_nl") { put!(c, array_nl, string_config(c, v)?); }
+        else if sym_is(k, b"max_nesting") { put!(c, max_nesting, long_config(c, v)?); }
+        else if sym_is(k, b"allow_nan") { put!(c, allow_nan, v.truthy()); }
+        else if sym_is(k, b"ascii_only") { put!(c, ascii_only, v.truthy()); }
+        else if sym_is(k, b"depth") { put!(c, depth, depth_config(c, v)?); }
+        else if sym_is(k, b"buffer_initial_length") { let mut t = cfg_of(c, st.get()); buffer_initial_length_set(c, &mut t, v)?; put!(c, buffer_initial_length, t.buffer_initial_length); }
+        else if sym_is(k, b"script_safe") { put!(c, script_safe, v.truthy()); }
+        else if two && sym_is(k, b"escape_slash") { put!(c, script_safe, v.truthy()); }
+        else if sym_is(k, b"strict") { put!(c, strict, v.truthy()); }
+        else if !two && sym_is(k, b"allow_duplicate_key") { put!(c, allow_duplicate_key, Some(v.truthy())); }
+        else if !two && sym_is(k, b"rfc8785") { put!(c, rfc8785, v.truthy()); }
+        else if sym_is(k, b"as_json") { put!(c, as_json, if v.truthy() { as_json_config(c, v)? } else { FALSE }); }
+        else if !two && sym_is(k, b"sort_keys") { put!(c, sort_keys, normalize_sort_keys(c, v)?); }
         else if !two { unknown_push(c, q.slot(0), k); }
         Ok(())
     })?;
-    if !two { unknown_keywords(c, q.get(0))?; validate_rfc8785(c, s)?; }
+    if !two { unknown_keywords(c, q.get(0))?; let t = cfg_of(c, st.get()); validate_rfc8785(c, &t)?; }
     Ok(())
     })
 }
@@ -810,10 +865,15 @@ cfa!(st_initialize, |c, _a, _b| {
 });
 cfa!(st_configure, |c, a, _b| {
     frozen_check(c, a.recv().v(c))?;
-    let mut s = cfg_of(c, a.recv().v(c));
-    configure(c, &mut s, a.arg(0).v(c))?;
-    *cfg_mut(c, a.recv().v(c)) = s;
-    Ok(a.recv().v(c))
+    // configured on a copy (an error leaves the State as it was); the copy's Values are kept current by its slot
+    let s = cfg_of(c, a.recv().v(c));
+    c.park(1, |c, p| {
+        p.set(0, new_state(c, s));
+        configure(c, p.slot(0), a.arg(0).v(c))?;
+        let n = cfg_of(c, p.get(0));
+        *cfg_mut(c, a.recv().v(c)) = n;
+        Ok(a.recv().v(c))
+    })
 });
 cfa!(st_init_copy, |c, a, _b| {
     if a.recv().v(c) == a.arg(0).v(c) { return Ok(a.recv().v(c)); }

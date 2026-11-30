@@ -168,9 +168,11 @@ fn gc_set_stress(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
 }
 /// GC.compact's answer: nothing moves in saruby's heap.
 fn compact_info(c: &mut Ctx) -> RV {
-    let h = c.hash_new();
-    for k in ["considered", "moved", "moved_up", "moved_down"] { let e = c.hash_new(); hash_set(c, h, sym_value(k), e)?; }
-    Ok(h)
+    c.park(1, |c, p| {
+        p.set(0, c.hash_new());
+        for k in ["considered", "moved", "moved_up", "moved_down"] { let e = c.hash_new(); hash_set(c, p.get(0), sym_value(k), e)?; }
+        Ok(p.get(0))
+    })
 }
 // ---- GC::Profiler (gc.c): records kept by the runtime while enabled ----
 fn prof_raw_data(c: &mut Ctx, _s: Value, _a: &[Value], _b: Blk) -> RV {
@@ -276,9 +278,12 @@ fn os_each_object(c: &mut Ctx, s2: Value, a: &[Value], blk: Blk) -> RV {
         match k { Some(k) => is_class_or_module(obj_klass(v)) && is_kind_of(c, v, k), None => true }
     });
     let n = vs.len();
-    let list = c.ary_from_vec(vs);
-    for i in 0..n { let x = c.ary_get(list, i); yield1(c, blk, x)?; }
-    Ok(Value::fix(n as i64))
+    // the list in a slot: the block runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, c.ary_from_vec(vs));
+        for i in 0..n { let x = c.ary_get(p.get(0), i); yield1(c, blk, x)?; }
+        Ok(Value::fix(n as i64))
+    })
 }
 // ObjectSpace.garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true), as gc.rb
 fn os_garbage_collect(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {

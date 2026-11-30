@@ -179,25 +179,30 @@ fn norm_index(i: i64, n: usize) -> Option<usize> {
 
 pub fn ary_aref(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     check_argc(c, a, 1, 2)?;
-    let n = c.ary_len(slf);
-    if a.len() == 2 {
-        let st = num_to_long(c, a[0])?; let l = num_to_long(c, a[1])?; let n = c.ary_len(slf);
+    if a.len() == 1 && a[0].is_fixnum() { return Ok(ary_entry(c, slf, a[0].as_fix())); }
+    // off the hot path: the conversions below run Ruby code, so the Array and the arguments are read from slots
+    c.park(3, |c, p| { p.set(0, slf); p.set(1, a[0]); if a.len() == 2 { p.set(2, a[1]); } ary_aref_slow(c, p, a.len()) })
+}
+fn ary_aref_slow(c: &mut Ctx, p: crate::gc::Park<'_>, argc: usize) -> RV {
+    let n = c.ary_len(p.get(0));
+    if argc == 2 {
+        let st = num_to_long(c, p.get(1))?; let l = num_to_long(c, p.get(2))?; let n = c.ary_len(p.get(0));
         let st = if st < 0 { st + n as i64 } else { st };
         if st < 0 || st as usize > n || l < 0 { return Ok(NIL); }
         let e = (st as usize + l as usize).min(n);
-        return Ok(c.ary_from_vec(c.ary(slf)[st as usize..e].to_vec()));
+        return Ok(c.ary_from_vec(c.ary(p.get(0))[st as usize..e].to_vec()));
     }
-    let x = a[0];
-    if x.is_fixnum() { return Ok(ary_entry(c, slf, x.as_fix())); }
+    let x = p.get(1);
+    if x.is_fixnum() { return Ok(ary_entry(c, p.get(0), x.as_fix())); }
     if is_range(x) {
         return match crate::range::range_beg_len(c, x, n as i64, 0)? {
-            Some((st, l)) => { let n = c.ary_len(slf) as i64; if st > n { return Ok(NIL); } Ok(c.ary_from_vec(c.ary(slf)[st as usize..(st + l).min(n) as usize].to_vec())) }
+            Some((st, l)) => { let n = c.ary_len(p.get(0)) as i64; if st > n { return Ok(NIL); } Ok(c.ary_from_vec(c.ary(p.get(0))[st as usize..(st + l).min(n) as usize].to_vec())) }
             None => Ok(NIL),
         };
     }
-    if crate::builtins::enumerator::is_arith_seq(c, x) { return crate::builtins::enumerator::arith_seq_slice(c, x, slf); }
-    let i = num_to_long(c, x)?;
-    Ok(ary_entry(c, slf, i))
+    if crate::builtins::enumerator::is_arith_seq(c, x) { return crate::builtins::enumerator::arith_seq_slice(c, x, p.get(0)); }
+    let i = num_to_long(c, p.get(1))?;
+    Ok(ary_entry(c, p.get(0), i))
 }
 
 /// Array#[] of an Integer index (also the operator node's).
@@ -285,7 +290,8 @@ cfa!(a_aset, |c, a, blk| {
         return Ok(val);
     }
     // rb_ary_to_ary: #to_ary (rb_check_array_type), else the value itself
-    let repl: Vec<Value> = match crate::array::check_array(c, val)? { Some(x) => c.ary(x).to_vec(), None => vec![val] };
+    // (the value is the last argument: read again from its slot, #to_ary / respond_to? ran Ruby code)
+    let repl: Vec<Value> = match crate::array::check_array(c, val)? { Some(x) => c.ary(x).to_vec(), None => vec![a.arg(a.len() - 1).v(c)] };
     let v = c.ary_mut(a.recv().v(c));
     if st > v.len() { v.resize(st, NIL); }
     let e = (st + l).min(v.len());
@@ -829,22 +835,26 @@ cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix((h
 cfa!(a_cmp, |c, a, blk| {
     let o = if is_array(a.arg(0).v(c)) { a.arg(0).v(c) } else if a.arg(0).v(c).is_heap() { match check_array(c, a.arg(0).v(c))? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
     if a.recv().v(c) == o { return Ok(Value::fix(0)); }
-    // recursive_cmp under rb_exec_recursive_paired: a recursive pair compares by length
-    if rec_enter(c, a.recv().v(c), s::cmp)? {
-        let r = (|| -> RV {
-            let mut i = 0;
-            while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(o) {
-                let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(o, i)], std::ptr::null())?;
-                if r != Value::fix(0) { return Ok(r); }
-                i += 1;
-            }
-            Ok(UNDEF)
-        })();
-        rec_leave(c, a.recv().v(c), s::cmp);
-        let r = r?;
-        if r != UNDEF { return Ok(r); }
-    }
-    Ok(Value::fix((c.ary_len(a.recv().v(c)) as i64 - c.ary_len(o) as i64).signum()))
+    // the other Array in a slot: the element comparisons run Ruby code
+    crate::gc::result_slot(c, |c, p| {
+        p.set(o);
+        // recursive_cmp under rb_exec_recursive_paired: a recursive pair compares by length
+        if rec_enter(c, a.recv().v(c), s::cmp)? {
+            let r = (|| -> RV {
+                let mut i = 0;
+                while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(crate::gc::kept(p, o)) {
+                    let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(crate::gc::kept(p, o), i)], std::ptr::null())?;
+                    if r != Value::fix(0) { return Ok(r); }
+                    i += 1;
+                }
+                Ok(UNDEF)
+            })();
+            rec_leave(c, a.recv().v(c), s::cmp);
+            let r = r?;
+            if r != UNDEF { return Ok(r); }
+        }
+        Ok(Value::fix((c.ary_len(a.recv().v(c)) as i64 - c.ary_len(crate::gc::kept(p, o)) as i64).signum()))
+    })
 });
 cfa!(a_plus, |c, a, blk| { let o = expect_array(c, a.arg(0).v(c))?; let mut v = c.ary(a.recv().v(c)).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
 /// rb_eql: identity, opt_equality_specialized (unless == is redefined), then #eql?.
@@ -1296,7 +1306,14 @@ cfa!(a_count, |c, a, blk| {
 });
 cfa!(a_take, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to take negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().take(n as usize).copied().collect())) });
 cfa!(a_drop, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().skip(n as usize).copied().collect())) });
-cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| { let out = c.ary_new(); let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(out, x); i += 1; } Ok(out) }));
+cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, po| crate::gc::result_slot(c, |c, px| {
+    // po the result, px the element the block has just seen (slots under feature precise only)
+    let out = c.ary_new();
+    po.set(out);
+    let mut i = 0;
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(crate::gc::kept(po, out), crate::gc::kept(px, x)); i += 1; }
+    Ok(crate::gc::kept(po, out))
+}))));
 cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
 // Precise: p = self and the arguments, each replaced by its converted Array (a fresh #to_ary or
 // take_items result is referenced by nothing else); q0 = the result.
@@ -1391,13 +1408,19 @@ fn gen_next(g: Gen, n: usize, idx: &mut [usize], used: &mut [bool]) -> bool {
 fn int_op(c: &mut Ctx, x: Value, op: &[u8], y: Value) -> RV { funcall(c, x, intern(op), &[y], std::ptr::null()) }
 /// C(top, r) as an Integer, `top` an Integer Value (the loop runs r times).
 fn binom(c: &mut Ctx, top: Value, r: i64) -> RV {
-    let mut acc = Value::fix(1);
-    for i in 1..=r {
-        let off = c.int_from_i64(r - i); let t = int_op(c, top, b"-", off)?;
-        acc = int_op(c, acc, b"*", t)?;
-        acc = int_op(c, acc, b"/", Value::fix(i))?;
-    }
-    Ok(acc)
+    // 0 top, 1 the accumulator, 2 the factor: every operation may build a bignum
+    c.park(3, |c, p| {
+        p.set(0, top); p.set(1, Value::fix(1));
+        for i in 1..=r {
+            let off = c.int_from_i64(r - i); let t = int_op(c, p.get(0), b"-", off)?;
+            p.set(2, t);
+            let m = int_op(c, p.get(1), b"*", p.get(2))?;
+            p.set(1, m);
+            let q = int_op(c, p.get(1), b"/", Value::fix(i))?;
+            p.set(1, q);
+        }
+        Ok(p.get(1))
+    })
 }
 /// Enumerator#size of combination / permutation / repeated_* (k < 0: 0).
 fn gen_size(c: &mut Ctx, g: Gen, n: i64, k: i64) -> RV {
@@ -1406,9 +1429,11 @@ fn gen_size(c: &mut Ctx, g: Gen, n: i64, k: i64) -> RV {
         Gen::Comb => if k > n { Ok(Value::fix(0)) } else { binom(c, Value::fix(n), k.min(n - k)) },
         Gen::Perm => {
             if k > n { return Ok(Value::fix(0)); }
-            let mut acc = Value::fix(1);
-            for i in 0..k { acc = int_op(c, acc, b"*", Value::fix(n - i))?; }
-            Ok(acc)
+            c.park(1, |c, p| {
+                p.set(0, Value::fix(1));
+                for i in 0..k { let m = int_op(c, p.get(0), b"*", Value::fix(n - i))?; p.set(0, m); }
+                Ok(p.get(0))
+            })
         }
         Gen::RPerm => { let kv = c.int_from_i64(k); int_op(c, Value::fix(n), b"**", kv) }
         Gen::RComb => if k == 0 { Ok(Value::fix(1)) } else if n == 0 { Ok(Value::fix(0)) } else { let kv = c.int_from_i64(k); let top = int_op(c, kv, b"+", Value::fix(n - 1))?; binom(c, top, n - 1) },
