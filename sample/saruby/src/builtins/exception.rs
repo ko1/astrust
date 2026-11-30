@@ -289,16 +289,24 @@ fn decorate_message(c: &mut Ctx, e: Value, emesg: Value, highlight: bool) -> Vec
 }
 pub fn exc_detailed_message(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { { let n = a.len() - kw_arg(c, a).is_some() as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
     let highlight = highlight_kw(c, kw_arg(c, a))?.truthy();
-    let m = funcall(c, slf, s::message, &[], std::ptr::null())?;
-    let m = check_str(c, m)?;
-    let o = decorate_message(c, slf, m, highlight);
-    Ok(c.str_new(&o))
+    // `message` runs Ruby code: slf is read again from its park slot afterwards
+    c.park(1, |c, pk| {
+        pk.set(0, slf);
+        let m = funcall(c, pk.get(0), s::message, &[], std::ptr::null())?;
+        let m = check_str(c, m)?;
+        let o = decorate_message(c, pk.get(0), m, highlight);
+        Ok(c.str_new(&o))
+    })
 }
 fn syntax_err_init(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     check_argc(c, a, 0, 1)?;
-    let m = match a.first() { Some(&m) => m, None => c.str_new(b"compile error") };
-    ivar_set_raw(c, slf, s::mesg, m);
-    Ok(NIL)
+    // the default message is allocated: slf is read again from its park slot
+    c.park(1, |c, p| {
+        p.set(0, slf);
+        let m = match a.first() { Some(&m) => m, None => c.str_new(b"compile error") };
+        ivar_set_raw(c, p.get(0), s::mesg, m);
+        Ok(NIL)
+    })
 }
 /// syntax_suggest's SyntaxError#detailed_message(highlight: true, syntax_suggest: true, **kwargs), in a module
 /// prepended to SyntaxError at boot as the default gem's core_ext; the search itself is loaded on the first use.

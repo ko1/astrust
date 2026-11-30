@@ -1832,29 +1832,31 @@ pub fn minmax_pairs(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     let cmp = |c: &mut Ctx, x: Value, y: Value| -> Result<i64, Esc> {
         if blk.is_null() { Ok(rb_cmp(c, x, y)? as i64) } else { yield_cmp(c, blk, x, y) }
     };
-    let (mut mn, mut mx) = (UNDEF, UNDEF);
-    let mut last = UNDEF;
-    let mut i = 0;
-    while let Some(&x) = c.ary(slf).get(i) {
-        i += 1;
-        if last == UNDEF { last = x; continue; }
-        let (mut lo, mut hi) = (x, last);
-        last = UNDEF;
-        let n = cmp(c, hi, lo)?;
-        if n == 0 { lo = hi; } else if n < 0 { std::mem::swap(&mut lo, &mut hi); }
-        if mn == UNDEF { mn = lo; mx = hi; } else {
-            if cmp(c, lo, mn)? < 0 { mn = lo; }
-            if cmp(c, hi, mx)? > 0 { mx = hi; }
+    // park: 0 slf, 1 min, 2 max, 3 the odd one out, 4 lo, 5 hi (the comparison runs Ruby code: nothing is kept in a local)
+    c.park(6, |c, p| {
+        p.set(0, slf);
+        for i in 1..4 { p.set(i, UNDEF); }
+        let mut i = 0;
+        while let Some(x) = c.ary(p.get(0)).get(i).copied() {
+            i += 1;
+            if p.get(3) == UNDEF { p.set(3, x); continue; }
+            p.set(4, x); p.set(5, p.get(3)); p.set(3, UNDEF);
+            let n = cmp(c, p.get(5), p.get(4))?;
+            if n == 0 { p.set(4, p.get(5)); } else if n < 0 { let t = p.get(4); p.set(4, p.get(5)); p.set(5, t); }
+            if p.get(1) == UNDEF { p.set(1, p.get(4)); p.set(2, p.get(5)); } else {
+                if cmp(c, p.get(4), p.get(1))? < 0 { p.set(1, p.get(4)); }
+                if cmp(c, p.get(5), p.get(2))? > 0 { p.set(2, p.get(5)); }
+            }
         }
-    }
-    if last != UNDEF {
-        if mn == UNDEF { mn = last; mx = last; } else {
-            if cmp(c, last, mn)? < 0 { mn = last; }
-            if cmp(c, last, mx)? > 0 { mx = last; }
+        if p.get(3) != UNDEF {
+            if p.get(1) == UNDEF { p.set(1, p.get(3)); p.set(2, p.get(3)); } else {
+                if cmp(c, p.get(3), p.get(1))? < 0 { p.set(1, p.get(3)); }
+                if cmp(c, p.get(3), p.get(2))? > 0 { p.set(2, p.get(3)); }
+            }
         }
-    }
-    if mn == UNDEF { return Ok(c.ary_new_from(&[NIL, NIL])); }
-    Ok(c.ary_new_from(&[mn, mx]))
+        if p.get(1) == UNDEF { return Ok(c.ary_new_from(&[NIL, NIL])); }
+        Ok(c.ary_new_from(&[p.get(1), p.get(2)]))
+    })
 }
 cfa!(a_fetch_values, |c, a, blk| c.park(1, |c, p| {
     p.set(0, c.ary_new_capa(a.len()));

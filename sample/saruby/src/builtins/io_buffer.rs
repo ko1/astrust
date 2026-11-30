@@ -1143,13 +1143,18 @@ fn transfer_loop(c: &mut Ctx, slf: Value, fd: i32, dir: Dir, mut from: Option<i6
 fn io_op(c: &mut Ctx, slf: Value, a: &[Value], dir: Dir, positional: bool) -> RV {
     let (min, max) = if positional { (2, 4) } else { (1, 3) };
     check_argc(c, a, min, max)?;
-    let from = if positional { Some(num2long(c, a[1])?) } else { None };
-    let (len, off) = length_offset(c, slf, &a[min..])?;
-    let io = to_io(c, a[0])?;
-    validate_range(c, slf, off, len)?;
-    let fd = descriptor(c, io, matches!(dir, Dir::Write))?;
-    match dir { Dir::Read => { for_writing(c, slf)?; } Dir::Write => { for_reading(c, slf)?; } }
-    transfer_io(c, slf, fd, dir, from, len, off)
+    // the conversions run Ruby code: the Buffer and the IO argument are read again from park slots
+    c.park(2, |c, p| {
+        p.set(0, slf); p.set(1, a[0]);
+        let from = if positional { Some(num2long(c, a[1])?) } else { None };
+        let (len, off) = length_offset(c, p.get(0), &a[min..])?;
+        let io = to_io(c, p.get(1))?;
+        p.set(1, io);
+        validate_range(c, p.get(0), off, len)?;
+        let fd = descriptor(c, p.get(1), matches!(dir, Dir::Write))?;
+        match dir { Dir::Read => { for_writing(c, p.get(0))?; } Dir::Write => { for_reading(c, p.get(0))?; } }
+        transfer_io(c, p.get(0), fd, dir, from, len, off)
+    })
 }
 fn b_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, false) }
 fn b_pread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, true) }
