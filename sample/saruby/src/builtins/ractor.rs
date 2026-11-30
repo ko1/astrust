@@ -709,17 +709,16 @@ cfa!(r_monitor, |c, a, _b| {
 });
 cfa!(r_unmonitor, |c, a, _b| {
     if !is_port(c, a.arg(0).v(c)) { return type_err(c, "wrong argument type (expected Ractor::Port)"); }
-    let x = a.arg(0).raw();   // no GC point inside the retain
-    rr_mut(c, a.recv().v(c)).monitors.retain(|&m| m != x);
+    rr_mut(c, a.recv().v(c)).monitors.retain(|&m| m != a.arg(0).raw());   // no GC point inside the retain
     Ok(a.recv().v(c))
 });
 // Ractor.select(*ports_or_ractors): [port, message] or [ractor, its value], the first ready in order.
 cfa!(r_s_select, |c, a, _b| {
     if a.len() == 0 { return arg_err(c, "specify at least one Ractor::Port or Ractor"); }
-    for i in 0..a.len() { let x = a.arg(i).v(c); if !is_ractor(c, x) && !is_port(c, x) { return arg_err(c, "should be Ractor::Port or Ractor"); } }
+    for i in 0..a.len() { let x = a.arg(i).read(c); if !is_ractor(c, x.v()) && !is_port(c, x.v()) { return arg_err(c, "should be Ractor::Port or Ractor"); } }
     let me = current(c);
     for i in 0..a.len() { if is_ractor(c, a.arg(i).v(c)) { burn_port_id(c); } }
-    for i in 0..a.len() { let x = a.arg(i).v(c); if is_port(c, x) { let (o, _) = port(c, x); if o != me { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); } } }
+    for i in 0..a.len() { let x = a.arg(i).read(c); if is_port(c, x.v()) { let (o, _) = port(c, x.v()); if o != me { return error(c, &E_ERROR, "only allowed from the creator Ractor of this port"); } } }
     // the arguments parked (slot i): other ractors run during the wait
     c.park(a.len(), |c, q| {
         for i in 0..a.len() { q.set(i, a.arg(i).v(c)); }
