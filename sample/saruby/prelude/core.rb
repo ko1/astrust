@@ -543,7 +543,7 @@ class Set
     return false unless Hash === @__h && Hash === h   # an allocated / half-loaded Set has no table
     __saruby__.__set_eq(@__h, h)
   end
-  def hash = to_a.map(&:hash).sort.hash
+  def hash = @__h.hash   # the Hash's own #hash carries the recursion guard
   alias eql? ==
   def clear = (__saruby__.set_frozen!(self); @__h.clear; self)
   def reset = (__saruby__.set_frozen!(self); @__h.rehash; self)
