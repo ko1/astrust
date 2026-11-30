@@ -1500,8 +1500,8 @@ cfa!(a_transpose, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| c.park(
     for j in 0..w { let col: Vec<Value> = (0..n).map(|i| c.ary_get(row(c, i), j)).collect(); let col = c.ary_from_vec(col); c.ary_push(q.get(1), col); }
     Ok(q.get(1))
 })));
-cfa!(a_assoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 0 && rb_eq(c, c.ary_get(x, 0), a.arg(0).v(c))? { return Ok(x); } } i += 1; } Ok(NIL) });
-cfa!(a_rassoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { if c.ary_len(x) > 1 && rb_eq(c, c.ary_get(x, 1), a.arg(0).v(c))? { return Ok(x); } } i += 1; } Ok(NIL) });
+cfa!(a_assoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { let r = c.park(1, |c, p| { p.set(0, x); Ok(if c.ary_len(x) > 0 && rb_eq(c, c.ary_get(x, 0), a.arg(0).v(c))? { p.get(0) } else { NIL }) })?; if r != NIL { return Ok(r); } } i += 1; } Ok(NIL) }); // the hit parked: rb_eq may collect (stale-Value writer: the returned `x`)
+cfa!(a_rassoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { let r = c.park(1, |c, p| { p.set(0, x); Ok(if c.ary_len(x) > 1 && rb_eq(c, c.ary_get(x, 1), a.arg(0).v(c))? { p.get(0) } else { NIL }) })?; if r != NIL { return Ok(r); } } i += 1; } Ok(NIL) }); // the hit parked: rb_eq may collect (stale-Value writer: the returned `x`)
 cfa!(a_values_at, |c, a, blk| c.park(1, |c, q| {
     q.set(0, c.ary_new());
     for k in 0..a.len() {
