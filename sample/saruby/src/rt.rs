@@ -654,6 +654,19 @@ pub fn srb_has_custom_not(c: &Ctx, v: Value) -> bool {
 #[inline(never)]
 pub fn srb_newarray_minmax(c: &mut Ctx, a: Value, mx: bool, cc: &OpCc) -> RV {
     if redef(if mx { R_ARY_MAX } else { R_ARY_MIN }) { return srb_call0(c, a, if mx { s::max } else { s::min }, cc); }
+    // a and best are held in park slots: rb_cmp is a GC point (the default build has no park here)
+    if crate::gc::PRECISE {
+        let Some(&b0) = c.ary(a).first() else { return Ok(NIL) };
+        return c.park(2, |c, p| {
+            p.set(0, a); p.set(1, b0);
+            for i in 1..c.ary_len(p.get(0)) {
+                let v = c.ary_get(p.get(0), i);
+                let o = crate::builtins::array_methods::rb_cmp(c, v, p.get(1))?;
+                if if mx { o.is_gt() } else { o.is_lt() } { let v = c.ary_get(p.get(0), i); p.set(1, v); }
+            }
+            Ok(p.get(1))
+        });
+    }
     let mut best = match c.ary(a).first() { Some(&v) => v, None => return Ok(NIL) };
     for i in 1..c.ary_len(a) {
         let v = c.ary_get(a, i);
