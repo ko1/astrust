@@ -671,7 +671,8 @@ node_resbody(c: &mut Ctx, n: NodePtr, fp: Fp, classes: NODES, kinds: Str, assign
     let mut i = 0;
     while !ok && i < EVAL_LEN!(classes) {
         let k = EVAL_NTH!(c, classes, i)?;
-        ok = srb_rescue_match(c, k, exc, kinds[i] == 1)?;
+        // exc is $! (restored by any clause that ran code): read again, a class expression may collect
+        ok = srb_rescue_match(c, k, if crate::gc::PRECISE { c.errinfo } else { exc }, kinds[i] == 1)?;
         i += 1;
     }
     if !ok { return Ok(UNDEF); }

@@ -871,7 +871,8 @@ pub fn EVAL_node_resbody<D_classes: DispList, D_assign: Disp, D_body: Disp>(c: &
     let mut i = 0;
     while !ok && i < <D_classes as DispList>::len(classes) {
         let k = <D_classes as DispList>::nth(c, classes, i, fp)?;
-        ok = srb_rescue_match(c, k, exc, kinds[i] == 1)?;
+        // exc is $! (restored by any clause that ran code): read again, a class expression may collect
+        ok = srb_rescue_match(c, k, if crate::gc::PRECISE { c.errinfo } else { exc }, kinds[i] == 1)?;
         i += 1;
     }
     if !ok { return Ok(UNDEF); }

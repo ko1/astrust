@@ -344,11 +344,12 @@ fn clone_singleton(c: &mut Ctx, k: Value, n: Value) {
 #[cold]
 #[inline(never)]
 fn call_init_clone_kw(c: &mut Ctx, n: Value, slf: Value, mid: Sym, f: bool) -> Result<(), Esc> {
-    c.park(1, |c, p| {
-        p.set(0, n);
+    c.park(3, |c, p| {
+        p.set(0, n); p.set(1, slf);
         let h = c.hash_new();
-        hash_aset(c, h, crate::vm::sym_value("freeze"), Value::bool(f))?;
-        funcall_kw(c, p.get(0), mid, &[slf, h], std::ptr::null(), true)?;
+        p.set(2, h);
+        hash_aset(c, p.get(2), crate::vm::sym_value("freeze"), Value::bool(f))?;
+        funcall_kw(c, p.get(0), mid, &[p.get(1), p.get(2)], std::ptr::null(), true)?;
         Ok(())
     })
 }
@@ -1208,15 +1209,21 @@ cfa!(m_s_constants, |c, a, b| {
     let mut scopes = vec![];
     let mut cr = c.caller_frame().map_or(std::ptr::null(), |f| f.cref());
     while let Some(r) = c.cref_ref(cr) { if !r.prev.is_null() { scopes.push(r.klass.get()); } cr = r.prev; }
-    let out = c.ary_new();
-    let o = c.vm().c_object.get();
-    for k in scopes {
-        let l = m_constants(c, k, &[FALSE], Blk::NONE)?;
-        for v in c.ary(l).to_vec() { if !c.ary(out).contains(&v) { c.ary_push(out, v); } }
-    }
-    let l = m_constants(c, o, &[], Blk::NONE)?;
-    for v in c.ary(l).to_vec() { if !c.ary(out).contains(&v) { c.ary_push(out, v); } }
-    Ok(out)
+    // the result (slot 0) and the list being merged (slot 1) parked: m_constants and ary_push are GC points
+    c.park(2, |c, p| {
+        let out = c.ary_new();
+        p.set(0, out);
+        let o = c.vm().c_object.get();
+        for k in scopes {
+            let l = m_constants(c, k, &[FALSE], Blk::NONE)?;
+            p.set(1, l);
+            for i in 0..c.ary_len(p.get(1)) { let v = c.ary_get(p.get(1), i); if !c.ary(p.get(0)).contains(&v) { c.ary_push(p.get(0), v); } }
+        }
+        let l = m_constants(c, o, &[], Blk::NONE)?;
+        p.set(1, l);
+        for i in 0..c.ary_len(p.get(1)) { let v = c.ary_get(p.get(1), i); if !c.ary(p.get(0)).contains(&v) { c.ary_push(p.get(0), v); } }
+        Ok(p.get(0))
+    })
 });
 cfa!(m_remove_const, |c, a, _b| {
     let n = to_sym_arg(c, a.arg(0).v(c))?;

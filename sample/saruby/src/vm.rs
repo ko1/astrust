@@ -2829,7 +2829,8 @@ thread_local! {
 #[cold]
 pub fn visibility_raise(c: &mut Ctx, visi: u8, name: Sym, recv: Value) -> RV {
     let kind = if visi == VISI_PROTECTED { "protected" } else { "private" };
-    let desc = crate::builtins::kernel::nomethod_desc(c, recv)?;
+    // recv parked across nomethod_desc (it may run #inspect) and read again after it
+    let (desc, recv) = crate::args::rooted(c, recv, |c, r| Ok((crate::builtins::kernel::nomethod_desc(c, r.get())?, r.get())))?;
     let msg = format!("{} method '{}' called for {}", kind, sym_str(name), desc);
     let e = make_name_error(c, vm().c_no_method_error.get(), &msg, Value::sym(name), recv)?;
     Err(raise_exc(c, e))
