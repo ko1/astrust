@@ -1158,10 +1158,17 @@ cfa!(io_write_nonblock, |c, a, _b| {
     Ok(Value::fix(n as i64))
 });
 /// A zeroed read buffer; a huge length is a NoMemoryError (CRuby's rb_str_new), not an allocation abort.
-fn read_buf(c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> { check_read_len(c, n)?; Ok(vec![0u8; n]) }
+fn read_buf(c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> {
+    let mut v = Vec::new();
+    if n >= i64::MAX as usize { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); }
+    if v.try_reserve_exact(n).is_err() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
+    v.resize(n, 0);
+    Ok(v)
+}
+/// For the readers that read at most a chunk: the length is only tried (rb_str_new(len) fails as the allocation does).
 fn check_read_len(c: &mut Ctx, n: usize) -> Result<(), Esc> {
     if n >= i64::MAX as usize { return err(c, c.vm().c_no_memory_error.get(), "too large allocation size"); }
-    if n > 1 << 31 { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
+    if Vec::<u8>::new().try_reserve_exact(n).is_err() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     Ok(())
 }
 cfa!(io_sysread, |c, a, _b| {
