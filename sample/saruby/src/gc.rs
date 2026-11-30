@@ -314,7 +314,7 @@ pub fn reachable_from(c: &mut Ctx, v: Value) -> Vec<Value> {
 pub fn each_object(mut f: impl FnMut(Value)) {
     // SAFETY: the backend enumerates allocated objects
     #[cfg(not(all(feature = "gc-copy", feature = "gc_check")))]
-    heap(&mut Scope).each_object(|p| f(unsafe { Value::from_ptr(p.as_ptr()) }));
+    heap(&mut Scope).each_object(|p| f(<Saruby as GcLang>::from_object(p)));
     // gc::fixed's husks (their class is the poison) are left out
     #[cfg(all(feature = "gc-copy", feature = "gc_check"))]
     heap(&mut Scope).each_object(|p| { let v = <Saruby as GcLang>::from_object(p); if obj_klass(v) != poison_klass() { f(v) } });
@@ -655,14 +655,14 @@ pub fn live_store(holder: Value, v: Value, what: &'static str) { live(holder, wh
 #[cfg(feature = "gc_check")]
 pub mod who {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     pub const OTHER: u8 = 0;
     pub const SLOT: u8 = 1;
     pub const OBJECT: u8 = 2;
     thread_local! {
         static AT: Cell<(u8, usize, usize)> = const { Cell::new((0, 0, 0)) };
-        // the context whose slots are visited: (slot index of the frame's base, what the frame is), innermost first
-        static FRAMES: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+        // the context whose slots are visited
+        static CTX: Cell<*const Ctx> = const { Cell::new(std::ptr::null()) };
         static PHASE: Cell<&'static str> = const { Cell::new("") };
     }
     #[inline(always)] pub fn at(kind: u8, a: usize, b: usize) { AT.set((kind, a, b)); }
@@ -672,8 +672,17 @@ pub mod who {
                   Body::Method(_) => 7, Body::Class(_) => 8, Body::Data(_) => 9, Body::String(_) => 10, _ => 0 }
     }
     const KINDS: [&str; 11] = ["?", "Object", "Array", "Hash", "Range", "Proc", "Env", "Method", "Class", "Data", "String"];
-    /// The frames of `c`, with the slot index of each frame's base.
+    /// The context whose slots are visited next.  O(1): the frame text is built in `note`, on the abort path.
     pub fn frames(c: &Ctx) {
+        CTX.set(c as *const Ctx);
+        PHASE.set("a context's value stack and frames");
+    }
+    /// The frames of the visited context, innermost first, with the slot index of each frame's base.
+    fn frame_list() -> Vec<(usize, String)> {
+        let p = CTX.get();
+        if p.is_null() { return Vec::new(); }
+        // SAFETY: set by `frames` in this collection, whose context is alive (and its frames with it) until the abort
+        let c = unsafe { &*p };
         let base = c.stack_id();
         let mut v = Vec::new();
         let mut f = c.cur_frame();
@@ -684,19 +693,18 @@ pub mod who {
             v.push((idx, format!("{kind} {name} at {}:{}", crate::vm::frame_file(fr), fr.line())));
             f = c.prev_frame(fr);
         }
-        FRAMES.set(v);
-        PHASE.set("a context's value stack and frames");
+        v
     }
     pub fn note() -> String {
         let (k, a, b) = AT.get();
         match k {
             SLOT => {
-                let fr = FRAMES.with_borrow(|f| {
+                let fr = { let f = frame_list();
                     // the innermost frame whose base is at or below the slot, and the frame above it (whose staged call the slot may be)
                     let own = f.iter().filter(|(i, _)| *i <= a && *i < 1 << 40).max_by_key(|(i, _)| *i).map(|(i, d)| format!("slot {} of frame [{d}] (base {i})", a - i));
                     let above = f.iter().filter(|(i, _)| *i > a && *i < 1 << 40).min_by_key(|(i, _)| *i).map(|(i, d)| format!("; the next frame up is [{d}] (base {i})"));
                     format!("{}{}", own.unwrap_or_else(|| "no frame below it".into()), above.unwrap_or_default())
-                });
+                };
                 format!("value-stack slot {a} of {b} live: {fr}")
             }
             OBJECT => format!("an edge of the {} object at {a:#x}", KINDS.get(b).copied().unwrap_or("?")),
