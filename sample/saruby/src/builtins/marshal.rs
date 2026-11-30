@@ -682,15 +682,20 @@ impl Loader<'_> {
         for _ in 0..n {
             let k = self.symbol(c)?;
             let x = self.object(c)?;
-            let v = vs.get();
-            if self.ivar_encoding(c, v, k, x)? { *has_enc = true; }
-            else if sym_bytes(k) == b"K" {
-                if !is_hash(v) { let sv = crate::builtins::kernel::inspect_str(c, v)?; return arg_err(c, format!("ruby2_keywords flag is given but {} is not a Hash", sv)); }
-                obj_set_flags(v, crate::object::FL_KWHASH);
-            }
-            else if exc && sym_bytes(k) == b"bt_locations" {}
-            else if v.is_heap() { ivar_set_raw(c, v, k, x); }
-            else { return Err(raise_frozen(c, v)); }
+            // x parked: ivar_encoding may allocate or run Ruby code before it is stored
+            c.park(1, |c, xp| -> Result<(), Esc> {
+                xp.set(0, x);
+                let v = vs.get();
+                if self.ivar_encoding(c, v, k, xp.get(0))? { *has_enc = true; }
+                else if sym_bytes(k) == b"K" {
+                    if !is_hash(v) { let sv = crate::builtins::kernel::inspect_str(c, v)?; return arg_err(c, format!("ruby2_keywords flag is given but {} is not a Hash", sv)); }
+                    obj_set_flags(v, crate::object::FL_KWHASH);
+                }
+                else if exc && sym_bytes(k) == b"bt_locations" {}
+                else if v.is_heap() { ivar_set_raw(c, v, k, xp.get(0)); }
+                else { return Err(raise_frozen(c, v)); }
+                Ok(())
+            })?;
         }
         Ok(())
     }
