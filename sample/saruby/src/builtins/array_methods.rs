@@ -1111,15 +1111,25 @@ pub fn minmax_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, want_max: boo
             i += 1;
         }
     }
-    while let Some(&x) = c.ary(slf).get(i) {
-        if first { best = x; first = false; }
-        else if blk.is_null() {
-            // ary_max_generic / ary_min_generic: the current best is the receiver of <=>
-            let o = rb_cmp(c, best, x)?; if (want_max && o.is_lt()) || (!want_max && o.is_gt()) { best = x; }
-        } else { let o = cmpf(c, x, best)?; if (want_max && o.is_gt()) || (!want_max && o.is_lt()) { best = x; } }
-        i += 1;
-    }
-    Ok(best)
+    // slots (parks under feature precise): best, the receiver, the element; <=> and the block may collect
+    use crate::gc::{kept, result_slot};
+    result_slot(c, |c, sb| result_slot(c, |c, ss| result_slot(c, |c, sx| {
+        ss.set(slf); sb.set(best);
+        while let Some(&x) = c.ary(kept(ss, slf)).get(i) {
+            sx.set(x);
+            if first { best = x; first = false; sb.set(best); }
+            else if blk.is_null() {
+                // ary_max_generic / ary_min_generic: the current best is the receiver of <=>
+                let o = rb_cmp(c, kept(sb, best), x)?;
+                if (want_max && o.is_lt()) || (!want_max && o.is_gt()) { best = kept(sx, x); sb.set(best); } else { best = kept(sb, best); }
+            } else {
+                let o = cmpf(c, x, kept(sb, best))?;
+                if (want_max && o.is_gt()) || (!want_max && o.is_lt()) { best = kept(sx, x); sb.set(best); } else { best = kept(sb, best); }
+            }
+            i += 1;
+        }
+        Ok(kept(sb, best))
+    })))
 }
 /// rb_nmin_run (enum.c): the n smallest (rev: largest) of the values given to `add`, compared in
 /// CRuby's order (a quickselect over a buffer of 4n, then a sort).  by: the values come with keys.

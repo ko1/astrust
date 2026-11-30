@@ -417,8 +417,10 @@ fn args_value(c: &mut Ctx, a: &[Value]) -> Value { match a.len() { 0 => NIL, 1 =
 fn pass_args(c: &mut Ctx, f: Value, a: &[Value]) -> Value { if fd(c, f).started { args_value(c, a) } else { start_args(c, a) } }
 /// The block arguments of a fiber's (or thread's) start; FL_KWHASH on the Array: the last is keywords.
 pub fn start_args(c: &mut Ctx, a: &[Value]) -> Value {
+    // asked before the allocation: a's Values may be stale after it
+    let kw = kw_arg(c, a).is_some();
     let r = c.ary_new_from(a);
-    if kw_arg(c, a).is_some() { crate::heap::obj_set_flags(r, crate::object::FL_KWHASH); }
+    if kw { crate::heap::obj_set_flags(r, crate::object::FL_KWHASH); }
     r
 }
 

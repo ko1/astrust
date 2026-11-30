@@ -640,7 +640,8 @@ pub fn writev_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
 /// rb_io_puts with a dispatched #write.
 #[inline(never)]
 pub fn puts_dyn(c: &mut Ctx, io: Value, a: &[Value]) -> Result<(), Esc> {
-    if a.is_empty() { let rs = c.str_new_enc(b"\n", ENC_ASCII); return writev_dyn(c, io, &[rs]); }
+    // io parked while the newline is allocated
+    if a.is_empty() { return c.park(1, |c, q| { q.set(0, io); let rs = c.str_new_enc(b"\n", ENC_ASCII); writev_dyn(c, q.get(0), &[rs]) }); }
     // the stream, the objects (the caller's Rust array) and the current Array parked: each step may collect
     let n = a.len();
     c.park(n + 2, |c, q| {

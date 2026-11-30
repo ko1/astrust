@@ -85,7 +85,11 @@ fn do_scan_e(c: &mut Ctx, slf: Value, pat: Value, advance: bool, want_str: bool,
     let (found, base): (Option<Vec<Option<(usize, usize)>>>, usize) = if let Some(r) = crate::regexp::rregexp(c, pat) {
         let md = match md { Some(e) => e, None => match crate::regexp::prep_r(r, src.enc(), bytes) {
             Ok(e) => e,
-            Err(p) => { let e = crate::regexp::prep_fail(c, p)?; return do_scan_e(c, slf, pat, advance, want_str, head, Some(e)); }
+            Err(p) => {
+                // the warning runs Ruby code: the scanner and the pattern are parked and read again
+                let (e, slf, pat) = c.park(2, |c, q| { q.set(0, slf); q.set(1, pat); let e = crate::regexp::prep_fail(c, p)?; Ok((e, q.get(0), q.get(1))) })?;
+                return do_scan_e(c, slf, pat, advance, want_str, head, Some(e));
+            }
         } };
         let re = r.re.as_ref().unwrap();
         let (hay, off) = if s.fixed { (bytes, 0) } else { (&bytes[s.pos..], s.pos) };
