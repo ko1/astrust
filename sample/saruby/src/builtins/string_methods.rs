@@ -1895,47 +1895,60 @@ cfa!(s_byterindex, |c, a, b_| {
     Ok(match rfind_bytes(c.str_bytes(a.recv().v(c)), c.str_bytes(o), st as usize) { Some(p) => Value::fix(p as i64), None => NIL })
 });
 /// (start, len) in bytes from either a Range or an (index, length) pair.
-fn byte_range(c: &mut Ctx, slf: Value, a: &[Value], n: i64) -> Result<(usize, usize), Esc> {
-    let (st, ln) = if a.len() == 1 {
-        if !is_range(a[0]) { return type_err(c, format!("wrong argument type {} (expected Range)", class_name_for_err(c, a[0]))); }
-        crate::range::range_beg_len(c, a[0], n, 2)?.unwrap()
+/// `get(c, i)` re-reads the i-th of `cnt` arguments, `slf` the String: a to_int may run code that moves them.
+fn byte_range(c: &mut Ctx, slf: &dyn Fn(&Ctx) -> Value, get: &dyn Fn(&Ctx, usize) -> Value, cnt: usize, n: i64) -> Result<(usize, usize), Esc> {
+    let (st, ln) = if cnt == 1 {
+        let r = get(c, 0);
+        if !is_range(r) { let k = class_name_for_err(c, r); return type_err(c, format!("wrong argument type {} (expected Range)", k)); }
+        crate::range::range_beg_len(c, r, n, 2)?.unwrap()
     } else {
-        let (mut st, ln) = (num_to_long(c, a[0])?, num_to_long(c, a[1])?);
+        let a0 = get(c, 0);
+        let mut st = num_to_long(c, a0)?;
+        let a1 = get(c, 1);
+        let ln = num_to_long(c, a1)?;
         if ln < 0 { return err(c, c.vm().c_index_error.get(), format!("negative length {}", ln)); }
         if st < 0 { st += n; }
-        if st < 0 || st > n { let o = num_to_long(c, a[0])?; return err(c, c.vm().c_index_error.get(), format!("index {} out of string", o)); }
+        if st < 0 || st > n { let a0 = get(c, 0); let o = num_to_long(c, a0)?; return err(c, c.vm().c_index_error.get(), format!("index {} out of string", o)); }
         (st, ln)
     };
     let e = st.saturating_add(ln).min(n);
-    check_char_boundary(c, slf, st as usize, "offset")?;
-    check_char_boundary(c, slf, e as usize, "offset")?;
+    let s = slf(c);
+    check_char_boundary(c, s, st as usize, "offset")?;
+    let s = slf(c);
+    check_char_boundary(c, s, e as usize, "offset")?;
     Ok((st as usize, e as usize - st as usize))
 }
 cfa!(s_bytesplice, |c, a, b_| {
     let n = c.str_bytes(a.recv().v(c)).len() as i64;
-    let (dst, src, srange): (&[Value], Value, &[Value]) = match a.len() {
-        2 => (&a.first_n(1).vals(c), a.arg(1).v(c), &[]),
-        3 if is_range(a.arg(0).v(c)) => (&a.first_n(1).vals(c), a.arg(1).v(c), &a.from(2).vals(c)),
-        3 => (&a.first_n(2).vals(c), a.arg(2).v(c), &[]),
-        5 => (&a.first_n(2).vals(c), a.arg(2).v(c), &a.from(3).vals(c)),
+    // (destination count, source index, first source-range argument, its count); the destination starts at argument 0
+    let (dn, si, r0, rn) = match a.len() {
+        2 => (1, 1, 0, 0),
+        3 if is_range(a.arg(0).v(c)) => (1, 1, 2, 1),
+        3 => (2, 2, 0, 0),
+        5 => (2, 2, 3, 2),
         4 => return arg_err(c, "wrong number of arguments (given 4, expected 2, 3, or 5)"),
         _ => return argc_err(c, a.len(), 2, 5),
     };
-    if !srange.is_empty() && (srange.len() == 1) != (dst.len() == 1) {
-        return type_err(c, format!("wrong argument type {} (expected Range)", class_name_for_err(c, if dst.len() == 1 { srange[0] } else { dst[0] })));
+    if rn != 0 && (rn == 1) != (dn == 1) {
+        let k = class_name_for_err(c, a.arg(if dn == 1 { r0 } else { 0 }).v(c));
+        return type_err(c, format!("wrong argument type {} (expected Range)", k));
     }
-    let s2 = expect_str(c, src)?;
-    let (ds, dl) = byte_range(c, a.recv().v(c), dst, n)?;
-    let (ss, sl) = if srange.is_empty() { (0, c.str_bytes(s2).len()) } else { let m = c.str_bytes(s2).len() as i64; byte_range(c, s2, srange, m)? };
-    let enc = compat(c, a.recv().v(c), s2)?;
-    check_frozen(c, a.recv().v(c))?;
-    // the index conversions above may have shrunk either string
-    let Some(piece) = c.str_bytes(s2).get(ss..ss + sl).map(|x| x.to_vec()) else { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ss)) };
-    if ds + dl > c.str_len(a.recv().v(c)) { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ds)); }
-    let r = c.rstring_mut(a.recv().v(c));
-    r.b.splice(ds..ds + dl, piece);
-    r.set_enc(enc);
-    Ok(a.recv().v(c))
+    let s2 = expect_str(c, a.arg(si).v(c))?;
+    // s2 may be a fresh to_str result: parked while the conversions below run code
+    c.park(1, |c, p| {
+        p.set(0, s2);
+        let (ds, dl) = byte_range(c, &|c| a.recv().v(c), &|c, i| a.arg(i).v(c), dn, n)?;
+        let (ss, sl) = if rn == 0 { (0, c.str_bytes(p.get(0)).len()) } else { let m = c.str_bytes(p.get(0)).len() as i64; byte_range(c, &|_| p.get(0), &|c, i| a.arg(r0 + i).v(c), rn, m)? };
+        let enc = compat(c, a.recv().v(c), p.get(0))?;
+        check_frozen(c, a.recv().v(c))?;
+        // the index conversions above may have shrunk either string
+        let Some(piece) = c.str_bytes(p.get(0)).get(ss..ss + sl).map(|x| x.to_vec()) else { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ss)) };
+        if ds + dl > c.str_len(a.recv().v(c)) { return err(c, c.vm().c_index_error.get(), format!("index {} out of string", ds)); }
+        let r = c.rstring_mut(a.recv().v(c));
+        r.b.splice(ds..ds + dl, piece);
+        r.set_enc(enc);
+        Ok(a.recv().v(c))
+    })
 });
 cfa!(s_between, |c, a, b_| Ok(Value::bool(c.str_bytes(a.recv().v(c)) >= c.str_bytes(a.arg(0).v(c)) && c.str_bytes(a.recv().v(c)) <= c.str_bytes(a.arg(1).v(c)))));
 cfa!(s_intern_frozen_p, |c, a, b_| Ok(Value::bool(is_frozen(a.recv().v(c)))));
