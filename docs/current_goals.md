@@ -27,7 +27,7 @@ user から直接頼まれたことは、todo に「user 依頼（日付・原�
 ## いまの最優先: moving GC
 
 - user 2026-11-25〜26:「full moving 頑張ってほしい」「moving GC はなるべくはやめに終わらせたいね（基本となるところだから）」
-- 目標: copy / copy_gen を、正確な root だけで動かす。クラスなどを動かない領域に置くのは可。mostly-copying は最終形にしない。
+- 目標: copy / copy_gen を、正確な root だけで動かす。動かない領域（fixed space）に置いてよいのは、クラス・モジュールと、作ったあと変わらないリテラル（AST のリテラル・共有の凍結文字列・Symbol の文字列など）と Encoding（user 2026-11-30、Codex review の指摘を受けて lead が出した B 案「変更しないリテラルと Encoding も可」に「これで。」）。pin（`gc::pin`）は使わない。mostly-copying は最終形にしない。
 - 方針（閾値・倍率・昇格年齢・環境変数）は koruby_precise に揃え、比べられるようにする。
 - todo では §1.5。設計は `docs/gc_moving.md`、記録は `~/ruby/src/trials/2026-11-25-astrust-moving-gc/`。
 

@@ -289,9 +289,9 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
   - 統合（2026-11-30 todo 整理）: 次の項目（旧「heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`」、2026-11-28）は同じ lint の話なので統合した。原文は以下のまま。
     - [ ] [P1][S] heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`（2 回破られた: Hash#each、Array#inject。2026-11-28）
 - [ ] [P2][M] 動的検査の追加（review2 §3）: 割り当ての N 回目だけで GC する mode・乱数の schedule・full / minor の交互、失敗の記録と再生と自動の最小化（moving_worklist.rb は schedule を残さない）、GC 後に全部の根と edge が今の空間を指すかの検査（遅い mode）
-- [ ] [P2][M] gc::pin（srb_fstr）が残り、fixed 領域に置くものが目標文書の範囲より広い。範囲は user に確認中
+- [ ] [P1][S] gc::pin（srb_fstr、rt.rs）を消す。fixed 領域の範囲は user 2026-11-30 に決定（クラス・モジュール・変わらないリテラル・Encoding。docs/current_goals.md）。範囲外を fixed に置いている所が無いかも確かめる
   動かない領域と pin の方針（review §4-2・4-3）: `gc::pin` が srb_fstr（rt.rs）で使われている（目標の「pin なし」と矛盾）。AST リテラル・Encoding・共有の凍結文字列なども fixed に置いている（目標文書は「クラスなど」）。範囲は user に確認中（2026-11-30）。pin の 1 か所は範囲に依らず消す
-- [ ] [P2][S] alloc_with の closure が捕まえた heap の Value（time.rs の w / off など）が GC で古くなる疑い。Codex と別 agent で見解が割れている
+- [x] [P2][S] （2026-11-30 決着: 安全。builder は GC より前に走り、新しい object は pending として辿られる。runtime/gc/mod.rs ~262-306、copy.rs ~144・368。heap visit の agent が行を示して確認し、自分の逆の主張を撤回）alloc_with の closure が捕まえた heap の Value（time.rs の w / off など）が GC で古くなる疑い
   割り当ての closure が捕まえた heap の Value（2026-11-30 lead が time.rs の監査で疑った。Codex review は「builder は stress の GC より前に走り、新しい object は pending として辿られるので、それ自体は安全。危ないのは closure に入る前にもう古い値」と否定。heap の visit を調べた agent は逆を主張していて、行を示して決着させている途中）: `new_time(c, k, w, mode, off)` は `c.alloc_with(klass, move || Body::Data(RTime { w, off, .. }))` で、w / off（Bignum・Rational のことがある）は割り当てで GC が走ったあとに body に入る（gc.rs の alloc_with の注記どおり、そこで生きている Value は根から届かないといけない）。t_getutc / dup_data / zone_abbr / copy_time などが割り当ての直前に RTime から読んだ w を渡している。直し方の候補: 割り当ての前に park して closure の中で読み直す。同じ形を crate 全体で探す（CodeQL の query にできるか）
 - [ ] [P2][S] CodeQL が拾わない危うい箇所（pty / transcode / env / fiber_methods / cgi_escape）。lead 未確認
   CodeQL が拾わない危うい箇所（2026-11-30 Sonnet の報告、lead 未確認）: pty.rs pty_spawn の shell 配列の String、transcode.rs ec_putback / ec_insert_output の by-value の a[0]、env.rs の waitpid をまたぐ Esc、fiber_methods f_s_new の keyword Hash から取った storage、cgi_escape e_unescape の s。by-value の `&[Value]` を呼び出し後に読む形は ENV.update で実際に落ちた（cfa! 化で直った）
