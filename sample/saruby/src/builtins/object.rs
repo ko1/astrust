@@ -90,11 +90,13 @@ cfa!(bo_singleton_method_added, |_c, _a, _b| { Ok(NIL) });
 // ---- Kernel instance methods ---------------------------------------------------------------
 
 cfa!(k_class, |c, _a, _b| { Ok(real_class_of(c, _a.recv().v(c))) });
-fn k_singleton_class(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if slf.is_fixnum() || slf.is_sym() || slf.is_flonum() || is_bignum(slf) || is_heap_float(slf) || crate::rt::is_fstring(c, slf) { return type_err(c, "can't define singleton"); }
-    if slf.is_heap() && obj_flags(slf) & FL_CHILLED_ANY != 0 { crate::vm::unchill(c, slf)?; }
-    Ok(singleton_class_exposed(c, slf))
-}
+// slots entry: unchill may warn (a GC point), so the receiver is re-read from its root (stale-Value writer: the by-value `slf`)
+cfa!(k_singleton_class, |c, a, _b| {
+    let slf = a.recv().read(c);
+    if slf.v().is_fixnum() || slf.v().is_sym() || slf.v().is_flonum() || is_bignum(slf.v()) || is_heap_float(slf.v()) || crate::rt::is_fstring(c, slf.v()) { return type_err(c, "can't define singleton"); }
+    if slf.v().is_heap() && obj_flags(slf.v()) & FL_CHILLED_ANY != 0 { crate::vm::unchill(c, slf.v())?; }
+    Ok(singleton_class_exposed(c, a.recv().v(c)))
+});
 fn k_frozen(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(is_frozen(slf))) }
 cfa!(k_freeze, |c, _a, _b| {
     if _a.recv().v(c).is_heap() {
@@ -1758,7 +1760,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
-    cfa_pairs!(k_enum_for, c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine, bo_initialize, bo_neq, bo_id, bo_send, k_public_send, bo_method_missing, bo_singleton_method_added, k_class, k_freeze, k_eqq, k_match, k_nmatch, k_cmp, k_to_s, k_inspect, k_is_a, k_instance_of, k_respond_to, k_respond_to_missing, k_ivar_get, k_ivar_set, k_ivar_defined, k_ivars, k_remove_ivar, k_tap, k_then, k_dup, k_init_copy, k_init_dup, m_extend_object, k_hash, k_method, k_public_method, m_alias_method, m_attr, m_private, m_public, m_protected, m_module_function, top_private, top_public, m_private_class_method, m_public_class_method, m_define_method, m_instance_method, m_public_instance_method, m_method_defined, m_public_method_defined, m_private_method_defined, m_protected_method_defined, m_name, m_set_temporary_name, m_to_s, m_eqq, m_le, m_gt, m_ge, m_cmp, m_ancestors, m_append_features, m_prepend_features, m_hook_noop, m_included_modules, m_const_get, m_const_defined, m_const_source_location, m_const_set, m_s_constants, m_remove_const, m_private_constant, m_public_constant, m_const_missing, m_cvar_get, m_cvar_set, m_cvar_defined, m_freeze, m_initialize, m_singleton_class_p, top_using, m_using, m_s_used_refinements, m_refinements, refinement_target, m_attached_object, c_allocate, c_superclass, c_subclasses, c_inherited, c_initialize);
+    cfa_pairs!(k_singleton_class, k_enum_for, c_new, bo_instance_exec, k_singleton_method, k_define_singleton_method, m_attr_reader, m_attr_writer, m_attr_accessor, m_class_exec, bo_instance_eval, k_extend, m_refine, bo_initialize, bo_neq, bo_id, bo_send, k_public_send, bo_method_missing, bo_singleton_method_added, k_class, k_freeze, k_eqq, k_match, k_nmatch, k_cmp, k_to_s, k_inspect, k_is_a, k_instance_of, k_respond_to, k_respond_to_missing, k_ivar_get, k_ivar_set, k_ivar_defined, k_ivars, k_remove_ivar, k_tap, k_then, k_dup, k_init_copy, k_init_dup, m_extend_object, k_hash, k_method, k_public_method, m_alias_method, m_attr, m_private, m_public, m_protected, m_module_function, top_private, top_public, m_private_class_method, m_public_class_method, m_define_method, m_instance_method, m_public_instance_method, m_method_defined, m_public_method_defined, m_private_method_defined, m_protected_method_defined, m_name, m_set_temporary_name, m_to_s, m_eqq, m_le, m_gt, m_ge, m_cmp, m_ancestors, m_append_features, m_prepend_features, m_hook_noop, m_included_modules, m_const_get, m_const_defined, m_const_source_location, m_const_set, m_s_constants, m_remove_const, m_private_constant, m_public_constant, m_const_missing, m_cvar_get, m_cvar_set, m_cvar_defined, m_freeze, m_initialize, m_singleton_class_p, top_using, m_using, m_s_used_refinements, m_refinements, refinement_target, m_attached_object, c_allocate, c_superclass, c_subclasses, c_inherited, c_initialize);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);
