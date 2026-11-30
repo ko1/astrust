@@ -22,6 +22,8 @@ use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes};
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 pub const EXTERNAL: u32 = 1;
 pub const INTERNAL: u32 = 2;
@@ -258,6 +260,7 @@ fn extract_flags(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
     if is_neg(c, v) { return arg_err(c, "Flags can't be negative!"); }
     Ok(num2uint(c, v)? & FLAGS_MASK)
 }
+// opt / offset_length / length_offset take Values read just before the call: extract only checks, nothing collects
 /// io_buffer_extract_offset_length / _length_offset: Some(i) is argument i (nil counts as absent).
 fn opt(a: &[Value], i: usize) -> Option<Value> { a.get(i).copied().filter(|&v| v != NIL) }
 fn default_length(c: &mut Ctx, v: Value, off: usize) -> Result<usize, Esc> {
@@ -285,10 +288,15 @@ fn g10(f: f64) -> String {
 fn to_int(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
     if v.is_heap() && respond_to(c, v, s::to_int, true) {
-        let r = funcall(c, v, s::to_int, &[], nb())?;
-        if is_integer(r) { return Ok(r); }
-        let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_name_for_err(c, r)));
+        // slots: the receiver, the result (named in the error after the call)
+        return c.park(2, |c, p| {
+            p.set(0, v);
+            let r = funcall(c, p.get(0), s::to_int, &[], nb())?;
+            if is_integer(r) { return Ok(r); }
+            p.set(1, r);
+            let k = class_name_for_err(c, p.get(0));
+            type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_name_for_err(c, p.get(1))))
+        });
     }
     type_err(c, format!("no implicit conversion of {} into Integer", class_name_for_err(c, v)))
 }
@@ -505,15 +513,15 @@ fn set_one(c: &mut Ctx, slf: Value, tv: Value, off: &mut usize, v: Value) -> Res
 
 // ---- class methods --------------------------------------------------------------------------
 
-fn s_size_of(c: &mut Ctx, _s: Value, a: &[Value], _b: Blk) -> RV {
-    if is_array(a[0]) {
+cfa!(s_size_of, |c, a, _b| {
+    if is_array(a.arg(0).v(c)) {
         let mut total = 0usize;
         let mut i = 0;
-        while let Some(&x) = c.ary(a[0]).get(i) { total += ty_of(c, x)?.size(); i += 1; }
+        while let Some(&x) = c.ary(a.arg(0).v(c)).get(i) { total += ty_of(c, x)?.size(); i += 1; }
         return Ok(Value::fix(total as i64));
     }
-    Ok(Value::fix(ty_of(c, a[0])?.size() as i64))
-}
+    Ok(Value::fix(ty_of(c, a.arg(0).v(c))?.size() as i64))
+});
 
 /// io_buffer_for_make_instance: a buffer on the String's own bytes.
 fn for_instance(c: &mut Ctx, klass: Value, s: Value, mut flags: u32) -> RV {
@@ -556,28 +564,28 @@ fn for_yield(c: &mut Ctx, klass: Value, s: Value, blk: Blk) -> RV {
         r
     }))
 }
-fn s_for(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let s = expect_str(c, a[0])?;
-    if !blk.is_null() { return for_yield(c, slf, s, blk); }
+cfa!(s_for, |c, a, blk| {
+    let s = expect_str(c, a.arg(0).v(c))?;
+    if !blk.is_null() { return for_yield(c, a.recv().v(c), s, blk); }
     // rb_str_tmp_frozen_acquire: a frozen String as is, else a frozen copy
     let s = if is_frozen(s) { s } else { let t = c.str_copy(s); obj_set_flags(t, FL_FROZEN); t };
-    for_instance(c, slf, s, READONLY)
-}
-fn s_string(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    let n = num2long(c, a[0])?;
+    for_instance(c, a.recv().v(c), s, READONLY)
+});
+cfa!(s_string, |c, a, blk| {
+    let n = num2long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative string size (or size too big)"); }
     let mut v = Vec::new();
     if v.try_reserve_exact(n as usize).is_err() { return err(c, c.vm().c_no_memory_error.get(), "failed to allocate memory"); }
     v.resize(n as usize, 0);
     let s = c.str_from_vec_enc(v, ENC_BINARY);
     // the block may collect: s is returned from a slot
-    crate::gc::result_slot(c, |c, q| { q.set(s); for_yield(c, slf, s, blk)?; Ok(crate::gc::kept(q, s)) })
-}
+    crate::gc::result_slot(c, |c, q| { q.set(s); for_yield(c, a.recv().v(c), s, blk)?; Ok(crate::gc::kept(q, s)) })
+});
 
 /// rb_file_size of the IO and its descriptor.
-fn map_target(c: &mut Ctx, io: Value) -> Result<(i64, i32), Esc> {
-    if crate::builtins::io::is_io(c, io) {
-        let r = crate::builtins::io::get_io(c, io)?;
+fn map_target(c: &mut Ctx, io: impl Rooted) -> Result<(i64, i32), Esc> {
+    if crate::builtins::io::is_io(c, io.v(c)) {
+        let r = crate::builtins::io::get_io(c, io.v(c))?;
         if r.writable && !r.wbuf.is_empty() { crate::builtins::io::flush_one(r); }
         let fd = r.fd;
         return match sys::fd_metadata(fd) {
@@ -585,19 +593,19 @@ fn map_target(c: &mut Ctx, io: Value) -> Result<(i64, i32), Esc> {
             Err(e) => Err(crate::builtins::exception::raise_errno_plain(c, crate::builtins::exception::io_err_to_errno(&e), "fstat")),
         };
     }
-    let sz = funcall(c, io, intern(b"size"), &[], nb())?;
+    let sz = funcall(c, io.v(c), intern(b"size"), &[], nb())?;
     let sz = num2long(c, sz)?;
     // rb_io_descriptor of a non-IO: #fileno
     let fileno = intern(b"fileno");
-    if !respond_to(c, io, fileno, true) { return type_err(c, format!("expected IO or #fileno, {} given", class_name_for_err(c, io))); }
-    let fd = funcall(c, io, fileno, &[], nb())?;
+    if !respond_to(c, io.v(c), fileno, true) { return type_err(c, format!("expected IO or #fileno, {} given", class_name_for_err(c, io.v(c)))); }
+    let fd = funcall(c, io.v(c), fileno, &[], nb())?;
     Ok((sz, num2int(c, fd)?))
 }
-fn s_map(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 4)?;
-    let (file_size, fd) = map_target(c, a[0])?;
+cfa!(s_map, |c, a, _b| {
+    a.check_argc(c, 1, 4)?;
+    let (file_size, fd) = map_target(c, a.arg(0))?;
     if file_size <= 0 { return arg_err(c, "Invalid negative or zero file size!"); }
-    let mut size = match opt(a, 1) {
+    let mut size = match opt(&a.vals(c), 1) {
         Some(x) => {
             let n = extract(c, x, "Size")?;
             if n == 0 { return arg_err(c, "Size can't be zero!"); }
@@ -608,13 +616,13 @@ fn s_map(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     };
     let mut offset = 0i64;
     if a.len() >= 3 {
-        offset = num2long(c, a[2])?;
+        offset = num2long(c, a.arg(2).v(c))?;
         if offset < 0 { return arg_err(c, "Offset can't be negative!"); }
         if offset >= file_size { return arg_err(c, "Offset too large!"); }
-        if a[1] == NIL { size = (file_size - offset) as usize; }
+        if a.arg(1).v(c) == NIL { size = (file_size - offset) as usize; }
         else if ((file_size - offset) as usize) < size { return arg_err(c, "Offset too large!"); }
     }
-    let req = if a.len() >= 4 { extract_flags(c, a[3])? } else { 0 };
+    let req = if a.len() >= 4 { extract_flags(c, a.arg(3).v(c))? } else { 0 };
     let mut flags = MAPPED | FILE;
     if req & READONLY != 0 { flags |= READONLY; }
     if req & PRIVATE != 0 { flags |= PRIVATE; } else { flags |= EXTERNAL | SHARED; }
@@ -627,24 +635,24 @@ fn s_map(c: &mut Ctx, _slf: Value, a: &[Value], _b: Blk) -> RV {
     let b = buf_mut(c, inst);
     b.base = m.addr(); b.mem = Mem::Map(m, size); b.size = size; b.flags = flags;
     Ok(inst)
-}
+});
 
 // ---- instance methods -----------------------------------------------------------------------
 
-fn b_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
-    let size = match a.first() { Some(&x) => extract(c, x, "Size")?, None => DEFAULT_SIZE.load(std::sync::atomic::Ordering::Relaxed) };
-    let flags = if a.len() >= 2 { extract_flags(c, a[1])? } else { flags_for_size(size) };
-    initialize_with(c, slf, size, flags)?;
-    Ok(slf)
-}
-fn b_init_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check(c, a[0])?;
-    let (sa, ssize) = for_reading(c, a[0])?;
+cfa!(b_initialize, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
+    let size = match a.get(0) { Some(x) => extract(c, x.v(c), "Size")?, None => DEFAULT_SIZE.load(std::sync::atomic::Ordering::Relaxed) };
+    let flags = if a.len() >= 2 { extract_flags(c, a.arg(1).v(c))? } else { flags_for_size(size) };
+    initialize_with(c, a.recv().v(c), size, flags)?;
+    Ok(a.recv().v(c))
+});
+cfa!(b_init_copy, |c, a, _b| {
+    check(c, a.arg(0).v(c))?;
+    let (sa, ssize) = for_reading(c, a.arg(0).v(c))?;
     let src = rd(c, sa, ssize).to_vec();
-    initialize_with(c, slf, ssize, flags_for_size(ssize))?;
-    copy_in(c, slf, &src, &[])
-}
+    initialize_with(c, a.recv().v(c), ssize, flags_for_size(ssize))?;
+    copy_in(c, a.recv().v(c), &src, &[])
+});
 
 fn hexdump_into(out: &mut String, width: usize, b: &[u8], mut off: usize, end: usize, mut first: bool) {
     use std::fmt::Write;
@@ -677,80 +685,80 @@ fn to_s_string(c: &Ctx, slf: Value) -> String {
     s.push('>');
     s
 }
-fn b_to_s(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = to_s_string(c, slf);
+cfa!(b_to_s, |c, a, _b| {
+    let s = to_s_string(c, a.recv().v(c));
     Ok(c.str_new_enc(s.as_bytes(), ENC_BINARY))
-}
-fn b_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let mut s = to_s_string(c, slf);
-    let a = at(c, slf);
-    let size = buf(c, slf).size;
-    if let Some(b) = bytes_at(c, a, size) {
+});
+cfa!(b_inspect, |c, a, _b| {
+    let mut s = to_s_string(c, a.recv().v(c));
+    let loc = at(c, a.recv().v(c));
+    let size = buf(c, a.recv().v(c)).size;
+    if let Some(b) = bytes_at(c, loc, size) {
         let n = b.len().min(256);
         hexdump_into(&mut s, 16, b, 0, n, false);
         if size > 256 { s.push_str(&format!("\n(and {} more bytes not printed)", size - 256)); }
     }
     Ok(c.str_new_enc(s.as_bytes(), ENC_BINARY))
-}
-fn b_hexdump(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 3)?;
-    let (off, len) = offset_length(c, slf, a)?;
+});
+cfa!(b_hexdump, |c, a, _b| {
+    a.check_argc(c, 0, 3)?;
+    let (off, len) = offset_length(c, a.recv().v(c), &a.vals(c))?;
     let width = if a.len() >= 3 {
-        let w = extract(c, a[2], "Width")?;
+        let w = extract(c, a.arg(2).v(c), "Width")?;
         if w < 1 { return arg_err(c, "Width must be at least 1!"); }
         if w > 1024 { return arg_err(c, "Width must be at most 1024!"); }
         w
     } else { 16 };
-    validate_range(c, slf, off, len)?;
-    let size = buf(c, slf).size;
-    let at = at(c, slf);
-    if buf(c, slf).base == 0 { return Ok(NIL); }
+    validate_range(c, a.recv().v(c), off, len)?;
+    let size = buf(c, a.recv().v(c)).size;
+    let at = at(c, a.recv().v(c));
+    if buf(c, a.recv().v(c)).base == 0 { return Ok(NIL); }
     let Some(b) = bytes_at(c, at, size) else { return Ok(NIL) };
     let mut s = String::new();
     hexdump_into(&mut s, width, b, off, off + len, true);
     Ok(c.str_new_enc(s.as_bytes(), ENC_BINARY))
-}
-fn b_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let n = buf(c, slf).size; Ok(u64_value(c, n as u64)) }
-fn b_valid_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(valid(c, slf))) }
-fn b_null_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(buf(c, slf).base == 0)) }
-fn b_empty_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(buf(c, slf).size == 0)) }
+});
+cfa!(b_size, |c, a, _b| { let n = buf(c, a.recv().v(c)).size; Ok(u64_value(c, n as u64)) });
+cfa!(b_valid_p, |c, a, _b| { Ok(Value::bool(valid(c, a.recv().v(c)))) });
+cfa!(b_null_p, |c, a, _b| { Ok(Value::bool(buf(c, a.recv().v(c)).base == 0)) });
+cfa!(b_empty_p, |c, a, _b| { Ok(Value::bool(buf(c, a.recv().v(c)).size == 0)) });
 fn flag_p(c: &Ctx, slf: Value, f: u32) -> RV { Ok(Value::bool(buf(c, slf).flags & f != 0)) }
-fn b_external_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, EXTERNAL) }
-fn b_internal_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, INTERNAL) }
-fn b_mapped_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, MAPPED) }
-fn b_shared_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, SHARED) }
-fn b_locked_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, LOCKED) }
-fn b_private_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, PRIVATE) }
-fn b_readonly_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { flag_p(c, slf, READONLY) }
+cfa!(b_external_p, |c, a, _b| { flag_p(c, a.recv().v(c), EXTERNAL) });
+cfa!(b_internal_p, |c, a, _b| { flag_p(c, a.recv().v(c), INTERNAL) });
+cfa!(b_mapped_p, |c, a, _b| { flag_p(c, a.recv().v(c), MAPPED) });
+cfa!(b_shared_p, |c, a, _b| { flag_p(c, a.recv().v(c), SHARED) });
+cfa!(b_locked_p, |c, a, _b| { flag_p(c, a.recv().v(c), LOCKED) });
+cfa!(b_private_p, |c, a, _b| { flag_p(c, a.recv().v(c), PRIVATE) });
+cfa!(b_readonly_p, |c, a, _b| { flag_p(c, a.recv().v(c), READONLY) });
 
-fn b_locked(c: &mut Ctx, slf: Value, _a: &[Value], blk: Blk) -> RV {
-    if buf(c, slf).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Buffer already locked!"); }
-    buf_mut(c, slf).flags |= LOCKED;
+cfa!(b_locked, |c, a, blk| {
+    if buf(c, a.recv().v(c)).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Buffer already locked!"); }
+    buf_mut(c, a.recv().v(c)).flags |= LOCKED;
     // the buffer in a slot: the block runs Ruby code
     c.park(1, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, p.get(0)) };
         // 4.0.10: rb_ensure, unlocked after a raise / break / throw too
         buf_mut(c, p.get(0)).flags &= !LOCKED;
         r
     })
-}
+});
 /// rb_io_buffer_free.
 fn free_checked(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     if buf(c, v).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Buffer is locked!"); }
     free_mem(buf_mut(c, v));
     Ok(())
 }
-fn b_free(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { free_checked(c, slf)?; Ok(slf) }
+cfa!(b_free, |c, a, _b| { free_checked(c, a.recv().v(c))?; Ok(a.recv().v(c)) });
 
-fn b_slice(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 2)?;
-    let (off, len) = offset_length(c, slf, a)?;
-    validate_range(c, slf, off, len)?;
-    let k = real_class_of(c, slf);
+cfa!(b_slice, |c, a, _b| {
+    a.check_argc(c, 0, 2)?;
+    let (off, len) = offset_length(c, a.recv().v(c), &a.vals(c))?;
+    validate_range(c, a.recv().v(c), off, len)?;
+    let k = real_class_of(c, a.recv().v(c));
     // the receiver is read from its slot after the allocation
     c.park(2, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         let inst = new_instance(c, k)?;
         p.set(1, inst);
         let (flags, base, src) = { let b = buf(c, p.get(0)); (b.flags & READONLY, b.base, b.source) };
@@ -759,13 +767,13 @@ fn b_slice(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         s.flags = flags; s.base = base.wrapping_add(off); s.size = len; s.source = if src != NIL { src } else { recv };
         Ok(p.get(1))
     })
-}
-fn b_transfer(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    if buf(c, slf).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Cannot transfer ownership of locked buffer!"); }
-    let k = real_class_of(c, slf);
+});
+cfa!(b_transfer, |c, a, _b| {
+    if buf(c, a.recv().v(c)).flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Cannot transfer ownership of locked buffer!"); }
+    let k = real_class_of(c, a.recv().v(c));
     // the receiver and the new instance in slots: the allocation moves objects
     c.park(2, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         p.set(1, new_instance(c, k)?);
         // io_buffer_zero: the flags stay behind
         let b = buf_mut(c, p.get(0));
@@ -774,18 +782,18 @@ fn b_transfer(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         *buf_mut(c, p.get(1)) = moved;
         Ok(p.get(1))
     })
-}
+});
 fn sys_fail<T>(c: &mut Ctx, e: i64, what: &str) -> Result<T, Esc> { Err(crate::builtins::exception::raise_errno_plain(c, e, what)) }
-/// rb_io_buffer_resize.
-fn b_resize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let size = extract(c, a[0], "Size")?;
-    for_reading(c, slf)?;
-    let (flags, base) = { let b = buf(c, slf); (b.flags, b.base) };
+// rb_io_buffer_resize.
+cfa!(b_resize, |c, a, _b| {
+    let size = extract(c, a.arg(0).v(c), "Size")?;
+    for_reading(c, a.recv().v(c))?;
+    let (flags, base) = { let b = buf(c, a.recv().v(c)); (b.flags, b.base) };
     if flags & LOCKED != 0 { return raise(c, &E_LOCKED, "Cannot resize locked buffer!"); }
-    if base == 0 { initialize_with(c, slf, size, flags_for_size(size))?; return Ok(slf); }
+    if base == 0 { initialize_with(c, a.recv().v(c), size, flags_for_size(size))?; return Ok(a.recv().v(c)); }
     if flags & EXTERNAL != 0 { return raise(c, &E_ACCESS, "Cannot resize external buffer!"); }
     if flags & MAPPED != 0 {
-        let b = buf_mut(c, slf);
+        let b = buf_mut(c, a.recv().v(c));
         let old = b.size;
         let r: Result<Option<sys::Mapping>, i64> = match &mut b.mem {
             Mem::Map(m, file_len) if size <= *file_len => m.remap(size).map(|_| None),
@@ -800,11 +808,11 @@ fn b_resize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         match r { Err(e) => return sys_fail(c, e, "rb_io_buffer_resize:mremap"), Ok(Some(n)) => b.mem = Mem::Map(n, usize::MAX), Ok(None) => {} }
         if let Some(d) = b.mem.bytes_mut() { if size > old { d[old..size].fill(0); } }
         b.base = b.mem.addr(); b.size = size;
-        return Ok(slf);
+        return Ok(a.recv().v(c));
     }
     if flags & INTERNAL != 0 {
-        if size == 0 { free_mem(buf_mut(c, slf)); return Ok(slf); }
-        let b = buf_mut(c, slf);
+        if size == 0 { free_mem(buf_mut(c, a.recv().v(c))); return Ok(a.recv().v(c)); }
+        let b = buf_mut(c, a.recv().v(c));
         let ok = match &mut b.mem {
             Mem::Heap(v) => {
                 if size < v.len() { v.truncate(size); v.shrink_to_fit(); true }
@@ -815,42 +823,42 @@ fn b_resize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         };
         if !ok { return sys_fail(c, 12, "rb_io_buffer_resize:realloc"); }
         b.base = b.mem.addr(); b.size = size;
-        return Ok(slf);
+        return Ok(a.recv().v(c));
     }
     // io_buffer_resize_copy (a slice): new memory of its own, the bytes copied
-    let (sa, ssize) = for_reading(c, slf)?;
+    let (sa, ssize) = for_reading(c, a.recv().v(c))?;
     let keep: Vec<u8> = rd(c, sa, ssize)[..ssize.min(size)].to_vec();
-    if size == 0 { *buf_mut(c, slf) = empty(); return Ok(slf); }
+    if size == 0 { *buf_mut(c, a.recv().v(c)) = empty(); return Ok(a.recv().v(c)); }
     let fl = flags_for_size(size);
     let mut mem = allocate(c, size, fl)?;
     if let Some(d) = mem.bytes_mut() { d[..keep.len()].copy_from_slice(&keep); }
-    let b = buf_mut(c, slf);
+    let b = buf_mut(c, a.recv().v(c));
     b.base = mem.addr(); b.mem = mem; b.size = size; b.flags = fl; b.source = NIL;
-    Ok(slf)
-}
-fn b_cmp(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (xa, xs) = for_reading(c, slf)?;
-    check(c, a[0])?;
-    let (ya, ys) = for_reading(c, a[0])?;
+    Ok(a.recv().v(c))
+});
+cfa!(b_cmp, |c, a, _b| {
+    let (xa, xs) = for_reading(c, a.recv().v(c))?;
+    check(c, a.arg(0).v(c))?;
+    let (ya, ys) = for_reading(c, a.arg(0).v(c))?;
     if xs != ys { return Ok(Value::fix(if xs < ys { -1 } else { 1 })); }
     let (x, y) = (rd(c, xa, xs), rd(c, ya, ys));
     // memcmp's result: the difference of the first differing bytes (glibc)
     Ok(Value::fix(x.iter().zip(y).find(|(p, q)| p != q).map_or(0, |(&p, &q)| p as i64 - q as i64)))
-}
+});
 
-fn b_get_value(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let off = extract(c, a[1], "Offset")?;
-    for_reading(c, slf)?;
-    let t = ty_of(c, a[0])?;
-    value_at(c, slf, t, off)
-}
-fn b_get_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let mut off = extract(c, a[1], "Offset")?;
-    for_reading(c, slf)?;
-    if !is_array(a[0]) { return arg_err(c, "Argument buffer_types should be an array!"); }
+cfa!(b_get_value, |c, a, _b| {
+    let off = extract(c, a.arg(1).v(c), "Offset")?;
+    for_reading(c, a.recv().v(c))?;
+    let t = ty_of(c, a.arg(0).v(c))?;
+    value_at(c, a.recv().v(c), t, off)
+});
+cfa!(b_get_values, |c, a, _b| {
+    let mut off = extract(c, a.arg(1).v(c), "Offset")?;
+    for_reading(c, a.recv().v(c))?;
+    if !is_array(a.arg(0).v(c)) { return arg_err(c, "Argument buffer_types should be an array!"); }
     // slots: the buffer, the result, the types Array (each is read again after a step that allocates)
     c.park(3, |c, p| {
-        p.set(0, slf); p.set(2, a[0]);
+        p.set(0, a.recv().v(c)); p.set(2, a.arg(0).v(c));
         p.set(1, c.ary_new());
         let mut i = 0;
         while let Some(&tv) = c.ary(p.get(2)).get(i) {
@@ -862,7 +870,7 @@ fn b_get_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         }
         Ok(p.get(1))
     })
-}
+});
 /// One value at `off`, from the buffer's current bytes.
 fn value_at(c: &mut Ctx, slf: Value, t: Ty, off: usize) -> RV {
     let (at, size) = for_reading(c, slf)?;
@@ -891,14 +899,14 @@ fn type_arg(c: &mut Ctx, a: &[Value]) -> Result<(Sym, Option<Ty>), Esc> {
     let n = sym_bytes(id);
     Ok((id, ty_named(n)))
 }
-fn b_each(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each"), a, NIL); }
-    let (_, size) = for_reading(c, slf)?;
-    let (id, t) = type_arg(c, a)?;
-    let (mut off, count) = offset_count(c, t, size, a.get(1..).unwrap_or(&[]))?;
+cfa!(b_each, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each"), &a.vals(c), NIL); }
+    let (_, size) = for_reading(c, a.recv().v(c))?;
+    let (id, t) = type_arg(c, &a.vals(c))?;
+    let (mut off, count) = offset_count(c, t, size, &a.from(1).vals(c))?;
     // slots: the buffer, the value (u64_value allocates)
     c.park(2, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         for _ in 0..count {
             let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
             let v = value_at(c, p.get(0), t, off)?;
@@ -909,14 +917,14 @@ fn b_each(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
         }
         Ok(p.get(0))
     })
-}
-fn b_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let (_, size) = for_reading(c, slf)?;
-    let (id, t) = type_arg(c, a)?;
-    let (mut off, count) = offset_count(c, t, size, a.get(1..).unwrap_or(&[]))?;
+});
+cfa!(b_values, |c, a, _b| {
+    let (_, size) = for_reading(c, a.recv().v(c))?;
+    let (id, t) = type_arg(c, &a.vals(c))?;
+    let (mut off, count) = offset_count(c, t, size, &a.from(1).vals(c))?;
     // slots: the buffer, the result
     c.park(2, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         p.set(1, c.ary_new());
         for _ in 0..count {
             let t = match t { Some(t) => t, None => ty_of_sym(c, id)? };
@@ -926,24 +934,24 @@ fn b_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
         }
         Ok(p.get(1))
     })
-}
-fn b_each_byte(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, intern(b"each_byte"), a, NIL); }
-    let (_, size) = for_reading(c, slf)?;
+});
+cfa!(b_each_byte, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &a.vals(c), NIL); }
+    let (_, size) = for_reading(c, a.recv().v(c))?;
     let u8t = Ty { k: Kind::U8, be: true };
-    let (off, count) = offset_count(c, Some(u8t), size, a)?;
+    let (off, count) = offset_count(c, Some(u8t), size, &a.vals(c))?;
     // CRuby reads past the end here; refuse instead
     if off.checked_add(count).is_none_or(|e| e > size) { return arg_err(c, "Specified offset+length is bigger than the buffer size!"); }
     // the buffer is read from its slot after each block call
     c.park(1, |c, p| {
-        p.set(0, slf);
+        p.set(0, a.recv().v(c));
         for i in 0..count {
             let v = value_at(c, p.get(0), u8t, off + i)?;
             yield1(c, blk, v)?;
         }
         Ok(p.get(0))
     })
-}
+});
 /// io_buffer_try_lock + rb_ensure (4.0.10): the conversions in `f` cannot free or resize the buffer.
 fn with_lock(c: &mut Ctx, slf: Value, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
     if buf(c, slf).flags & LOCKED != 0 { return f(c); }
@@ -956,22 +964,22 @@ fn with_lock(c: &mut Ctx, slf: Value, f: impl FnOnce(&mut Ctx) -> RV) -> RV {
         r
     })
 }
-fn b_set_value(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    for_writing(c, slf)?;
+cfa!(b_set_value, |c, a, _b| {
+    for_writing(c, a.recv().v(c))?;
     // 0 the buffer, 1 the type, 2 the value: the conversions run Ruby code
     c.park(3, |c, p| {
-        p.set(0, slf); p.set(1, a[0]); p.set(2, a[2]);
-        let mut off = extract(c, a[1], "Offset")?;
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c)); p.set(2, a.arg(2).v(c));
+        let mut off = extract(c, a.arg(1).v(c), "Offset")?;
         with_lock(c, p.get(0), |c| { set_one(c, p.get(0), p.get(1), &mut off, p.get(2))?; Ok(u64_value(c, off as u64)) })
     })
-}
-fn b_set_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    for_writing(c, slf)?;
-    if !is_array(a[0]) { return arg_err(c, "Argument buffer_types should be an array!"); }
+});
+cfa!(b_set_values, |c, a, _b| {
+    for_writing(c, a.recv().v(c))?;
+    if !is_array(a.arg(0).v(c)) { return arg_err(c, "Argument buffer_types should be an array!"); }
     // 0 the buffer, 1 the types, 2 the values: the conversions run Ruby code
     c.park(3, |c, p| {
-        p.set(0, slf); p.set(1, a[0]); p.set(2, a[2]);
-        let mut off = extract(c, a[1], "Offset")?;
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c)); p.set(2, a.arg(2).v(c));
+        let mut off = extract(c, a.arg(1).v(c), "Offset")?;
         if !is_array(p.get(2)) { return arg_err(c, "Argument values should be an array!"); }
         if c.ary_len(p.get(1)) != c.ary_len(p.get(2)) { return arg_err(c, "Argument buffer_types and values should have the same length!"); }
         with_lock(c, p.get(0), |c| {
@@ -984,8 +992,10 @@ fn b_set_values(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
             Ok(u64_value(c, off as u64))
         })
     })
-}
+});
 
+// by-value helpers below (offset_length, length_offset, copy_in, binop, ...): their Values are read just before the
+// call and nothing before their last use can collect (extract only checks)
 /// io_buffer_copy_from: `src` (a copy of the source bytes) into the buffer; (offset, length, source_offset).
 fn copy_in(c: &mut Ctx, slf: Value, src: &[u8], a: &[Value]) -> RV {
     let off = match a.first() { Some(&x) => extract(c, x, "Offset")?, None => 0 };
@@ -1004,38 +1014,38 @@ fn copy_in(c: &mut Ctx, slf: Value, src: &[u8], a: &[Value]) -> RV {
     if len != 0 { wr(c, at, size)?[off..off + len].copy_from_slice(&src[soff..soff + len]); }
     Ok(u64_value(c, len as u64))
 }
-fn b_copy(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 4)?;
-    check(c, a[0])?;
-    let (sa, ss) = for_reading(c, a[0])?;
+cfa!(b_copy, |c, a, _b| {
+    a.check_argc(c, 1, 4)?;
+    check(c, a.arg(0).v(c))?;
+    let (sa, ss) = for_reading(c, a.arg(0).v(c))?;
     let src = rd(c, sa, ss).to_vec();
-    copy_in(c, slf, &src, &a[1..])
-}
-fn b_get_string(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 3)?;
-    let (off, len) = offset_length(c, slf, a)?;
-    for_reading(c, slf)?;
-    let enc = if a.len() >= 3 { crate::builtins::encoding::to_enc_opt(c, a[2])?.unwrap_or(ENC_BINARY) } else { ENC_BINARY };
-    validate_range(c, slf, off, len)?;
-    let (at, size) = for_reading(c, slf)?;
+    copy_in(c, a.recv().v(c), &src, &a.from(1).vals(c))
+});
+cfa!(b_get_string, |c, a, _b| {
+    a.check_argc(c, 0, 3)?;
+    let (off, len) = offset_length(c, a.recv().v(c), &a.vals(c))?;
+    for_reading(c, a.recv().v(c))?;
+    let enc = if a.len() >= 3 { crate::builtins::encoding::to_enc_opt(c, a.arg(2).v(c))?.unwrap_or(ENC_BINARY) } else { ENC_BINARY };
+    validate_range(c, a.recv().v(c), off, len)?;
+    let (at, size) = for_reading(c, a.recv().v(c))?;
     let b = rd(c, at, size)[off..off + len].to_vec();
     Ok(c.str_from_vec_enc(b, enc))
-}
-fn b_set_string(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 1, 4)?;
-    let s = expect_str(c, a[0])?;
+});
+cfa!(b_set_string, |c, a, _b| {
+    a.check_argc(c, 1, 4)?;
+    let s = expect_str(c, a.arg(0).v(c))?;
     let src = c.str_bytes(s).to_vec();
-    copy_in(c, slf, &src, &a[1..])
-}
-fn b_clear(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 3)?;
-    let val = match a.first() { Some(&v) => num2uint(c, v)? as u8, None => 0 };
-    let (off, len) = offset_length(c, slf, a.get(1..).unwrap_or(&[]))?;
-    let (at, size) = for_writing(c, slf)?;
-    validate_range(c, slf, off, len)?;
+    copy_in(c, a.recv().v(c), &src, &a.from(1).vals(c))
+});
+cfa!(b_clear, |c, a, _b| {
+    a.check_argc(c, 0, 3)?;
+    let val = match a.get(0) { Some(v) => num2uint(c, v.v(c))? as u8, None => 0 };
+    let (off, len) = offset_length(c, a.recv().v(c), &a.from(1).vals(c))?;
+    let (at, size) = for_writing(c, a.recv().v(c))?;
+    validate_range(c, a.recv().v(c), off, len)?;
     wr(c, at, size)?[off..off + len].fill(val);
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 
 // ---- bitwise --------------------------------------------------------------------------------
 
@@ -1058,14 +1068,14 @@ fn new_with(c: &mut Ctx, bytes: &[u8]) -> RV {
     wr(c, at, size)?.copy_from_slice(bytes);
     Ok(inst)
 }
-fn b_and(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop(c, slf, a[0], |x, m| x & m) }
-fn b_or(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop(c, slf, a[0], |x, m| x | m) }
-fn b_xor(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop(c, slf, a[0], |x, m| x ^ m) }
-fn b_not(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (xa, xs) = for_reading(c, slf)?;
+cfa!(b_and, |c, a, _b| { binop(c, a.recv().v(c), a.arg(0).v(c), |x, m| x & m) });
+cfa!(b_or, |c, a, _b| { binop(c, a.recv().v(c), a.arg(0).v(c), |x, m| x | m) });
+cfa!(b_xor, |c, a, _b| { binop(c, a.recv().v(c), a.arg(0).v(c), |x, m| x ^ m) });
+cfa!(b_not, |c, a, _b| {
+    let (xa, xs) = for_reading(c, a.recv().v(c))?;
     let out: Vec<u8> = rd(c, xa, xs).iter().map(|&b| !b).collect();
     new_with(c, &out)
-}
+});
 /// In place: mask size, overlap (by address, as CRuby), then the write.
 fn binop_bang(c: &mut Ctx, slf: Value, mask: Value, op: fn(u8, u8) -> u8) -> RV {
     check(c, mask)?;
@@ -1081,14 +1091,14 @@ fn binop_bang(c: &mut Ctx, slf: Value, mask: Value, op: fn(u8, u8) -> u8) -> RV 
     for (i, b) in wr(c, xa, xs)?.iter_mut().enumerate() { *b = op(*b, m[i % m.len()]); }
     Ok(slf)
 }
-fn b_and_bang(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop_bang(c, slf, a[0], |x, m| x & m) }
-fn b_or_bang(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop_bang(c, slf, a[0], |x, m| x | m) }
-fn b_xor_bang(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { binop_bang(c, slf, a[0], |x, m| x ^ m) }
-fn b_not_bang(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let (xa, xs) = for_writing(c, slf)?;
+cfa!(b_and_bang, |c, a, _b| { binop_bang(c, a.recv().v(c), a.arg(0).v(c), |x, m| x & m) });
+cfa!(b_or_bang, |c, a, _b| { binop_bang(c, a.recv().v(c), a.arg(0).v(c), |x, m| x | m) });
+cfa!(b_xor_bang, |c, a, _b| { binop_bang(c, a.recv().v(c), a.arg(0).v(c), |x, m| x ^ m) });
+cfa!(b_not_bang, |c, a, _b| {
+    let (xa, xs) = for_writing(c, a.recv().v(c))?;
     for b in wr(c, xa, xs)?.iter_mut() { *b = !*b; }
-    Ok(slf)
-}
+    Ok(a.recv().v(c))
+});
 
 // ---- IO -------------------------------------------------------------------------------------
 
@@ -1097,10 +1107,15 @@ fn to_io(c: &mut Ctx, v: Value) -> RV {
     if crate::builtins::io::is_io(c, v) { return Ok(v); }
     let to_io = intern(b"to_io");
     if v.is_heap() && respond_to(c, v, to_io, true) {
-        let r = funcall(c, v, to_io, &[], nb())?;
-        if crate::builtins::io::is_io(c, r) { return Ok(r); }
-        let k = class_name_for_err(c, v);
-        return type_err(c, format!("can't convert {} into IO ({}#to_io gives {})", k, k, class_name_for_err(c, r)));
+        // slots: the receiver, the result (named in the error after the call)
+        return c.park(2, |c, p| {
+            p.set(0, v);
+            let r = funcall(c, p.get(0), to_io, &[], nb())?;
+            if crate::builtins::io::is_io(c, r) { return Ok(r); }
+            p.set(1, r);
+            let k = class_name_for_err(c, p.get(0));
+            type_err(c, format!("can't convert {} into IO ({}#to_io gives {})", k, k, class_name_for_err(c, p.get(1))))
+        });
     }
     type_err(c, format!("no implicit conversion of {} into IO", class_name_for_err(c, v)))
 }
@@ -1164,14 +1179,14 @@ fn transfer_loop_in(c: &mut Ctx, sl: &crate::slots::Slot, fd: i32, dir: Dir, mut
     }
     Ok(u64_value(c, total as u64))
 }
-fn io_op(c: &mut Ctx, slf: Value, a: &[Value], dir: Dir, positional: bool) -> RV {
+fn io_op(c: &mut Ctx, a: crate::args::Args, dir: Dir, positional: bool) -> RV {
     let (min, max) = if positional { (2, 4) } else { (1, 3) };
-    check_argc(c, a, min, max)?;
-    // the conversions run Ruby code: the Buffer and the IO argument are read again from park slots
+    a.check_argc(c, min, max)?;
+    // the conversions run Ruby code: the Buffer and the IO argument are read again from slots
     c.park(2, |c, p| {
-        p.set(0, slf); p.set(1, a[0]);
-        let from = if positional { Some(num2long(c, a[1])?) } else { None };
-        let (len, off) = length_offset(c, p.get(0), &a[min..])?;
+        p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c));
+        let from = if positional { Some(num2long(c, a.arg(1).v(c))?) } else { None };
+        let (len, off) = length_offset(c, p.get(0), &a.from(min).vals(c))?;
         let io = to_io(c, p.get(1))?;
         p.set(1, io);
         validate_range(c, p.get(0), off, len)?;
@@ -1180,10 +1195,10 @@ fn io_op(c: &mut Ctx, slf: Value, a: &[Value], dir: Dir, positional: bool) -> RV
         transfer_io(c, p.get(0), fd, dir, from, len, off)
     })
 }
-fn b_read(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, false) }
-fn b_pread(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Read, true) }
-fn b_write(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Write, false) }
-fn b_pwrite(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { io_op(c, slf, a, Dir::Write, true) }
+cfa!(b_read, |c, a, _b| { io_op(c, a, Dir::Read, false) });
+cfa!(b_pread, |c, a, _b| { io_op(c, a, Dir::Read, true) });
+cfa!(b_write, |c, a, _b| { io_op(c, a, Dir::Write, false) });
+cfa!(b_pwrite, |c, a, _b| { io_op(c, a, Dir::Write, true) });
 
 // ---- Init_IO_Buffer -------------------------------------------------------------------------
 
@@ -1219,6 +1234,7 @@ pub fn init(c: &mut Ctx) {
     cs(c, "LITTLE_ENDIAN", 4); cs(c, "BIG_ENDIAN", 8); cs(c, "HOST_ENDIAN", if cfg!(target_endian = "big") { 8 } else { 4 }); cs(c, "NETWORK_ENDIAN", 8);
     define_private_cfunc(c, k, "initialize", b_initialize, -1);
     define_private_cfunc(c, k, "initialize_copy", b_init_copy, 1);
+    cfa_pairs!(s_size_of, s_for, s_string, s_map, b_initialize, b_init_copy, b_to_s, b_inspect, b_hexdump, b_size, b_valid_p, b_null_p, b_empty_p, b_external_p, b_internal_p, b_mapped_p, b_shared_p, b_locked_p, b_private_p, b_readonly_p, b_locked, b_free, b_slice, b_transfer, b_resize, b_cmp, b_get_value, b_get_values, b_each, b_values, b_each_byte, b_set_value, b_set_values, b_copy, b_get_string, b_set_string, b_clear, b_and, b_or, b_xor, b_not, b_and_bang, b_or_bang, b_xor_bang, b_not_bang, b_read, b_pread, b_write, b_pwrite);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     d(c, "inspect", b_inspect, 0); d(c, "hexdump", b_hexdump, -1); d(c, "to_s", b_to_s, 0); d(c, "size", b_size, 0);
     d(c, "valid?", b_valid_p, 0); d(c, "transfer", b_transfer, 0);

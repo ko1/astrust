@@ -12,6 +12,8 @@ use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
+use crate::args::Rooted;
+use crate::{cfa, cfa_pairs};
 
 pub struct RScan { str: Value, pos: usize, prev: usize, groups: Option<Vec<Option<(usize, usize)>>>, re: Value, fixed: bool, base: usize }
 impl RData for RScan {
@@ -49,27 +51,28 @@ pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if k != NIL && crate::builtins::inherits(c, klass, k) { return Ok(Some(c.alloc(klass, Body::Data(Box::new(RScan { str: UNDEF, pos: 0, prev: 0, groups: None, re: NIL, fixed: false, base: 0 }))))); }
     Ok(None)
 }
-fn ss_initialize(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    let (pos, opts) = kw_split(c, a);
-    check_argc(c, pos, 1, 2)?;
-    let sv = expect_str(c, pos[0])?;
+cfa!(ss_initialize, |c, a, _b| {
+    let (pos, opts) = a.kw_split(c);
+    pos.check_argc(c, 1, 2)?;
+    let sv = expect_str(c, pos.arg(0).v(c))?;
     // sv parked across hash_get_opt (may run Ruby code)
     c.park(1, |c, p| {
         p.set(0, sv);
-        let fixed = match opts { Some(h) => crate::hash::hash_get_opt(c, h, sym_value("fixed_anchor"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
-        *sc_mut(c, s) = RScan { str: p.get(0), pos: 0, prev: 0, groups: None, re: NIL, fixed, base: 0 };
+        let fixed = match opts { Some(h) => crate::hash::hash_get_opt(c, h.v(c), sym_value("fixed_anchor"))?.map(|v| v.truthy()).unwrap_or(false), None => false };
+        *sc_mut(c, a.recv().v(c)) = RScan { str: p.get(0), pos: 0, prev: 0, groups: None, re: NIL, fixed, base: 0 };
         Ok(NIL)
     })
-}
-fn ss_init_copy(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV {
-    sc(c, a[0])?;
-    let o = c.data::<RScan>(a[0]).expect("a StringScanner");
+});
+cfa!(ss_init_copy, |c, a, _b| {
+    sc(c, a.arg(0).v(c))?;
+    let o = c.data::<RScan>(a.arg(0).v(c)).expect("a StringScanner");
     // strscan_init_copy copies the registers but not the regexp (so names are not copied)
     let n = RScan { str: o.str, pos: o.pos, prev: o.prev, groups: o.groups.clone(), re: NIL, fixed: o.fixed, base: o.base };
-    let old_re = sc_mut(c, s).re;
-    *sc_mut(c, s) = RScan { re: old_re, ..n };
-    Ok(s)
-}
+    let old_re = sc_mut(c, a.recv().v(c)).re;
+    *sc_mut(c, a.recv().v(c)) = RScan { re: old_re, ..n };
+    Ok(a.recv().v(c))
+});
+// by-value helper: `str` is read before the String is allocated, and callers pass it just read
 /// Bytes a..b of `str` (clamped to its length) as a String of its encoding.
 fn sub(c: &mut Ctx, str: Value, a: usize, b: usize) -> Value { let n = c.str_len(str); let (a, b) = (a.min(n), b.min(n)); c.str_sub(str, a..b.max(a)) }
 
@@ -120,7 +123,7 @@ fn do_scan_e(c: &mut Ctx, slf: Value, pat: Value, advance: bool, want_str: bool,
     if advance { st.pos = e; }
     if want_str { Ok(sub(c, s.str, start, e)) } else { Ok(Value::fix((e - start) as i64)) }
 }
-macro_rules! scan_fn { ($name:ident, $adv:expr, $str:expr, $head:expr) => { fn $name(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { do_scan(c, s, a[0], $adv, $str, $head) } }; }
+macro_rules! scan_fn { ($name:ident, $adv:expr, $str:expr, $head:expr) => { cfa!($name, |c, a, _b| { do_scan(c, a.recv().v(c), a.arg(0).v(c), $adv, $str, $head) }); }; }
 scan_fn!(ss_scan, true, true, true);
 scan_fn!(ss_match_p, false, false, true);
 scan_fn!(ss_skip, true, false, true);
@@ -129,86 +132,86 @@ scan_fn!(ss_scan_until, true, true, false);
 scan_fn!(ss_skip_until, true, false, false);
 scan_fn!(ss_exist_p, false, false, false);
 scan_fn!(ss_check_until, false, true, false);
-fn ss_scan_full(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { do_scan(c, s, a[0], a[1].truthy(), a[2].truthy(), true) }
-fn ss_search_full(c: &mut Ctx, s: Value, a: &[Value], _b: Blk) -> RV { do_scan(c, s, a[0], a[1].truthy(), a[2].truthy(), false) }
-fn ss_getch(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+cfa!(ss_scan_full, |c, a, _b| { do_scan(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c).truthy(), a.arg(2).v(c).truthy(), true) });
+cfa!(ss_search_full, |c, a, _b| { do_scan(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c).truthy(), a.arg(2).v(c).truthy(), false) });
+cfa!(ss_getch, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     let src = c.rstring(s.str);
-    if s.pos >= src.b.len() { sc_mut(c, slf).groups = None; return Ok(NIL); }
+    if s.pos >= src.b.len() { sc_mut(c, a.recv().v(c)).groups = None; return Ok(NIL); }
     let l = enc_char_len(&src.b, s.pos, src.enc()).clamp(1, src.b.len() - s.pos);
-    set_match1(c, slf, s.pos, s.pos + l);
+    set_match1(c, a.recv().v(c), s.pos, s.pos + l);
     Ok(sub(c, s.str, s.pos, s.pos + l))
-}
-fn ss_get_byte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
-    if s.pos >= c.str_len(s.str) { sc_mut(c, slf).groups = None; return Ok(NIL); }
-    set_match1(c, slf, s.pos, s.pos + 1);
+});
+cfa!(ss_get_byte, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
+    if s.pos >= c.str_len(s.str) { sc_mut(c, a.recv().v(c)).groups = None; return Ok(NIL); }
+    set_match1(c, a.recv().v(c), s.pos, s.pos + 1);
     Ok(sub(c, s.str, s.pos, s.pos + 1))
-}
-fn ss_scan_byte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
-    let Some(&x) = c.str_bytes(s.str).get(s.pos) else { sc_mut(c, slf).groups = None; return Ok(NIL) };
-    set_match1(c, slf, s.pos, s.pos + 1);
+});
+cfa!(ss_scan_byte, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
+    let Some(&x) = c.str_bytes(s.str).get(s.pos) else { sc_mut(c, a.recv().v(c)).groups = None; return Ok(NIL) };
+    set_match1(c, a.recv().v(c), s.pos, s.pos + 1);
     Ok(Value::fix(x as i64))
-}
-fn ss_peek_byte(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+});
+cfa!(ss_peek_byte, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     Ok(c.str_bytes(s.str).get(s.pos).map(|&b| Value::fix(b as i64)).unwrap_or(NIL))
-}
-fn ss_peek(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
+});
+cfa!(ss_peek, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative string size (or size too big)"); }
-    let s = sc(c, slf)?;
+    let s = sc(c, a.recv().v(c))?;
     Ok(sub(c, s.str, s.pos, s.pos.saturating_add(n as usize)))
-}
-fn ss_eos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; Ok(Value::bool(s.pos >= c.str_len(s.str))) }
-fn ss_rest_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; Ok(Value::bool(s.pos < c.str_len(s.str))) }
-fn ss_rest(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; Ok(sub(c, s.str, s.pos, usize::MAX)) }
-fn ss_rest_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; Ok(Value::fix(c.str_len(s.str).saturating_sub(s.pos) as i64)) }
-fn ss_string(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(sc(c, slf)?.str) }
-fn ss_set_string(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let sv = expect_str(c, a[0])?;
-    sc(c, slf)?;
-    let s = sc_mut(c, slf);
+});
+cfa!(ss_eos, |c, a, _b| { let s = sc(c, a.recv().v(c))?; Ok(Value::bool(s.pos >= c.str_len(s.str))) });
+cfa!(ss_rest_p, |c, a, _b| { let s = sc(c, a.recv().v(c))?; Ok(Value::bool(s.pos < c.str_len(s.str))) });
+cfa!(ss_rest, |c, a, _b| { let s = sc(c, a.recv().v(c))?; Ok(sub(c, s.str, s.pos, usize::MAX)) });
+cfa!(ss_rest_size, |c, a, _b| { let s = sc(c, a.recv().v(c))?; Ok(Value::fix(c.str_len(s.str).saturating_sub(s.pos) as i64)) });
+cfa!(ss_string, |c, a, _b| { Ok(sc(c, a.recv().v(c))?.str) });
+cfa!(ss_set_string, |c, a, _b| {
+    let sv = expect_str(c, a.arg(0).v(c))?;
+    sc(c, a.recv().v(c))?;
+    let s = sc_mut(c, a.recv().v(c));
     s.str = sv; s.pos = 0; s.groups = None;
-    Ok(a[0])
-}
-fn ss_concat(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let sv = expect_str(c, a[0])?;
-    let s = sc(c, slf)?;
+    Ok(a.arg(0).v(c))
+});
+cfa!(ss_concat, |c, a, _b| {
+    let sv = expect_str(c, a.arg(0).v(c))?;
+    let s = sc(c, a.recv().v(c))?;
     str_append_str(c, s.str, sv)?;
-    Ok(slf)
-}
-fn ss_pos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::fix(sc(c, slf)?.pos as i64)) }
-fn ss_charpos(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+    Ok(a.recv().v(c))
+});
+cfa!(ss_pos, |c, a, _b| { Ok(Value::fix(sc(c, a.recv().v(c))?.pos as i64)) });
+cfa!(ss_charpos, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     let src = c.rstring(s.str);
     Ok(Value::fix(enc_strlen(&src.b[..s.pos.min(src.b.len())], src.enc()) as i64))
-}
-fn ss_set_pos(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let n = num_to_long(c, a[0])?;
-    let s = sc(c, slf)?;
+});
+cfa!(ss_set_pos, |c, a, _b| {
+    let n = num_to_long(c, a.arg(0).v(c))?;
+    let s = sc(c, a.recv().v(c))?;
     let len = c.str_len(s.str) as i64;
     let p = if n < 0 { n + len } else { n };
     if p < 0 || p > len { return err(c, c.vm().c_range_error.get(), "index out of range"); }
-    sc_mut(c, slf).pos = p as usize;
-    Ok(a[0])
-}
-fn ss_reset(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { sc(c, slf)?; let s = sc_mut(c, slf); s.pos = 0; s.groups = None; Ok(slf) }
-fn ss_terminate(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; let n = c.str_len(s.str); let s = sc_mut(c, slf); s.pos = n; s.groups = None; Ok(slf) }
-fn ss_unscan(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+    sc_mut(c, a.recv().v(c)).pos = p as usize;
+    Ok(a.arg(0).v(c))
+});
+cfa!(ss_reset, |c, a, _b| { sc(c, a.recv().v(c))?; let s = sc_mut(c, a.recv().v(c)); s.pos = 0; s.groups = None; Ok(a.recv().v(c)) });
+cfa!(ss_terminate, |c, a, _b| { let s = sc(c, a.recv().v(c))?; let n = c.str_len(s.str); let s = sc_mut(c, a.recv().v(c)); s.pos = n; s.groups = None; Ok(a.recv().v(c)) });
+cfa!(ss_unscan, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     if s.ngroups.is_none() { return err(c, c.vm().c_string_scanner_error.get(), "unscan failed: previous match record not exist"); }
-    let st = sc_mut(c, slf);
+    let st = sc_mut(c, a.recv().v(c));
     st.pos = s.prev; st.groups = None;
-    Ok(slf)
-}
-fn ss_bol(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+    Ok(a.recv().v(c))
+});
+cfa!(ss_bol, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     let b = c.str_bytes(s.str);
     if s.pos > b.len() { return Ok(NIL); }
     Ok(Value::bool(s.pos == 0 || b[s.pos - 1] == b'\n'))
-}
+});
 /// Group i of the last match of scanner `slf` (which has passed `sc`).
 fn group(c: &mut Ctx, slf: Value, i: i64) -> Value {
     let s = c.data::<RScan>(slf).expect("a StringScanner");
@@ -217,89 +220,86 @@ fn group(c: &mut Ctx, slf: Value, i: i64) -> Value {
     if i < 0 || i as usize >= g.len() { return NIL; }
     match g[i as usize] { Some((a, b)) => { let str = s.str; sub(c, str, a, b) } None => NIL }
 }
-fn ss_matched(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { sc(c, slf)?; Ok(group(c, slf, 0)) }
-fn ss_matched_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(sc(c, slf)?.ngroups.is_some())) }
-fn ss_matched_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+cfa!(ss_matched, |c, a, _b| { sc(c, a.recv().v(c))?; Ok(group(c, a.recv().v(c), 0)) });
+cfa!(ss_matched_p, |c, a, _b| { Ok(Value::bool(sc(c, a.recv().v(c))?.ngroups.is_some())) });
+cfa!(ss_matched_size, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     Ok(if s.ngroups.is_some() { Value::fix((s.m0.1 - s.m0.0) as i64) } else { NIL })
-}
-fn ss_pre_match(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+});
+cfa!(ss_pre_match, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     Ok(if s.ngroups.is_some() { sub(c, s.str, 0, s.m0.0) } else { NIL })
-}
-fn ss_post_match(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+});
+cfa!(ss_post_match, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     Ok(if s.ngroups.is_some() { sub(c, s.str, s.m0.1, usize::MAX) } else { NIL })
-}
+});
 fn name_index(c: &mut Ctx, re: Value, name: &str) -> Result<i64, Esc> {
     if let Some(r) = crate::regexp::rregexp(c, re) { if let Some(&i) = r.re.as_ref().unwrap().group_index(name).last() { return Ok(i as i64); } }
     err(c, c.vm().c_index_error.get(), format!("undefined group name reference: {}", name))
 }
-fn ss_aref(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+cfa!(ss_aref, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     if s.ngroups.is_none() { return Ok(NIL); }
-    let i = if a[0].is_sym() || is_string(a[0]) {
-        let n = if a[0].is_sym() { crate::symbol::sym_str(a[0].as_sym()) } else { String::from_utf8_lossy(c.str_bytes(a[0])).into_owned() };
+    let i = if a.arg(0).v(c).is_sym() || is_string(a.arg(0).v(c)) {
+        let n = if a.arg(0).v(c).is_sym() { crate::symbol::sym_str(a.arg(0).v(c).as_sym()) } else { String::from_utf8_lossy(c.str_bytes(a.arg(0).v(c))).into_owned() };
         name_index(c, s.re, &n)?
-    } else { num_to_long(c, a[0])? };
-    Ok(group(c, slf, i))
-}
-fn ss_size(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let s = sc(c, slf)?; Ok(match s.ngroups { Some(n) => Value::fix(n as i64), None => NIL }) }
-fn ss_captures(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
+    } else { num_to_long(c, a.arg(0).v(c))? };
+    Ok(group(c, a.recv().v(c), i))
+});
+cfa!(ss_size, |c, a, _b| { let s = sc(c, a.recv().v(c))?; Ok(match s.ngroups { Some(n) => Value::fix(n as i64), None => NIL }) });
+cfa!(ss_captures, |c, a, _b| {
+    let s = sc(c, a.recv().v(c))?;
     let Some(n) = s.ngroups else { return Ok(NIL) };
-    // slots: the scanner, the result (re-read after each group is made)
-    c.park(2, |c, p| {
-        p.set(0, slf);
-        p.set(1, c.ary_new());
-        for i in 1..n { let v = group(c, p.get(0), i as i64); c.ary_push(p.get(1), v); }
-        Ok(p.get(1))
+    // slot: the result (re-read after each group is made)
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        for i in 1..n { let v = group(c, a.recv().v(c), i as i64); c.ary_push(p.get(0), v); }
+        Ok(p.get(0))
     })
-}
-fn ss_values_at(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV {
-    let s = sc(c, slf)?;
+});
+cfa!(ss_values_at, |c, a, b| {
+    let s = sc(c, a.recv().v(c))?;
     if s.ngroups.is_none() { return Ok(NIL); }
-    // slots: the scanner, the result, then the arguments (copies)
-    c.park(2 + a.len(), |c, p| {
-        // the arguments first: the Array allocation would move the copies
-        p.set(0, slf);
-        for (i, &x) in a.iter().enumerate() { p.set(2 + i, x); }
-        p.set(1, c.ary_new());
-        for i in 0..a.len() { let v = ss_aref(c, p.get(0), &[p.get(2 + i)], b)?; c.ary_push(p.get(1), v); }
-        Ok(p.get(1))
+    // slot: the result
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        for i in 0..a.len() { let v = ss_aref(c, a.recv().v(c), &[a.arg(i).v(c)], b)?; c.ary_push(p.get(0), v); }
+        Ok(p.get(0))
     })
-}
-fn ss_named_captures(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let s = sc(c, slf)?;
-    // slots: the scanner, the Hash, the value, the key
-    c.park(4, |c, p| {
-        p.set(0, slf);
-        p.set(1, c.hash_new());
-        let names = match crate::regexp::rregexp(c, s.re) { Some(r) => r.re.as_ref().unwrap().names(), None => return Ok(p.get(1)) };
+});
+cfa!(ss_named_captures, |c, a, _b| {
+    sc(c, a.recv().v(c))?;
+    // slots: the Hash, the value, the key
+    c.park(3, |c, p| {
+        p.set(0, c.hash_new());
+        // the regexp is read after the Hash is made: it may have moved
+        let re = sc(c, a.recv().v(c))?.re;
+        let names = match crate::regexp::rregexp(c, re) { Some(r) => r.re.as_ref().unwrap().names(), None => return Ok(p.get(0)) };
         for (name, idx) in names {
-            p.set(2, NIL);
-            for &i in &idx { let g = group(c, p.get(0), i as i64); if g != NIL { p.set(2, g); } }
-            p.set(3, c.str_new(name.as_bytes()));
-            crate::hash::hash_aset(c, p.get(1), p.get(3), p.get(2))?;
+            p.set(1, NIL);
+            for &i in &idx { let g = group(c, a.recv().v(c), i as i64); if g != NIL { p.set(1, g); } }
+            p.set(2, c.str_new(name.as_bytes()));
+            crate::hash::hash_aset(c, p.get(0), p.get(2), p.get(1))?;
         }
-        Ok(p.get(1))
+        Ok(p.get(0))
     })
-}
-fn ss_scan_integer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
+});
+cfa!(ss_scan_integer, |c, a, _b| {
     // def scan_integer(base: 10) (strscan.rb)
-    let kw = kw_arg(c, a);
+    let kw = a.kw(c);
     let npos = a.len() - kw.is_some() as usize;
     if npos > 0 { return argc_err(c, npos, 0, 0); }
     let base = match kw { Some(h) => {
-        crate::hash::hash_each(c, h, |c, k, _| { if k != sym_value("base") { let ks = crate::builtins::kernel::inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
-        crate::hash::hash_get_opt(c, h, sym_value("base"))?.unwrap_or(Value::fix(10))
+        crate::hash::hash_each(c, h.v(c), |c, k, _| { if k != sym_value("base") { let ks = crate::builtins::kernel::inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+        crate::hash::hash_get_opt(c, h.v(c), sym_value("base"))?.unwrap_or(Value::fix(10))
     } None => Value::fix(10) };
     let base = if base == Value::fix(10) { 10 } else if base == Value::fix(16) { 16 } else {
         let bs = crate::builtins::kernel::inspect_str(c, base)?;
         return arg_err(c, format!("Unsupported integer base: {}, expected 10 or 16", bs));
     };
-    let s = sc(c, slf)?;
-    sc_mut(c, slf).groups = None;
+    let s = sc(c, a.recv().v(c))?;
+    sc_mut(c, a.recv().v(c)).groups = None;
     let enc = c.str_enc(s.str);
     if !crate::builtins::encoding::ascii_compat(enc) {
         return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(enc)));
@@ -317,11 +317,11 @@ fn ss_scan_integer(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
     while len < n && dig(rest[len]) { len += 1; }
     let text: Vec<u8> = rest[..len].to_vec();
     let (st, en) = (s.pos, s.pos + len);
-    set_match1(c, slf, st, en);
+    set_match1(c, a.recv().v(c), st, en);
     Ok(str_to_inum(c, &text, base as u32, false).unwrap_or(Value::fix(0)))
-}
-fn ss_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
-    let Some(s) = c.data::<RScan>(slf) else { return Ok(NIL) };
+});
+cfa!(ss_inspect, |c, a, _b| {
+    let Some(s) = c.data::<RScan>(a.recv().v(c)) else { return Ok(NIL) };
     if s.str == UNDEF { return Ok(c.str_new(b"#<StringScanner (uninitialized)>")); }
     let (pos, b) = (s.pos, c.str_bytes(s.str));
     if pos >= b.len() { return Ok(c.str_new(b"#<StringScanner fin>")); }
@@ -331,8 +331,8 @@ fn ss_inspect(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV {
         format!("#<StringScanner {}/{} {} @ {}>", pos, b.len(), before, after)
     };
     Ok(c.str_new(text.as_bytes()))
-}
-fn ss_fixed_anchor_p(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(sc(c, slf)?.fixed)) }
+});
+cfa!(ss_fixed_anchor_p, |c, a, _b| { Ok(Value::bool(sc(c, a.recv().v(c))?.fixed)) });
 
 /// Run by the first `require "strscan"`.
 pub fn init(c: &mut Ctx) {
@@ -348,6 +348,7 @@ pub fn init(c: &mut Ctx) {
     define_private_cfunc(c, k, "initialize", ss_initialize, -1);
     define_private_cfunc(c, k, "initialize_copy", ss_init_copy, 1);
     define_singleton_cfunc(c, k, "must_C_version", |_c, s, _a, _b| Ok(s), 0);
+    cfa_pairs!(ss_initialize, ss_init_copy, ss_scan, ss_match_p, ss_skip, ss_check, ss_scan_until, ss_skip_until, ss_exist_p, ss_check_until, ss_scan_full, ss_search_full, ss_getch, ss_get_byte, ss_scan_byte, ss_peek_byte, ss_peek, ss_eos, ss_rest_p, ss_rest, ss_rest_size, ss_string, ss_set_string, ss_concat, ss_pos, ss_charpos, ss_set_pos, ss_reset, ss_terminate, ss_unscan, ss_bol, ss_matched, ss_matched_p, ss_matched_size, ss_pre_match, ss_post_match, ss_aref, ss_size, ss_captures, ss_values_at, ss_named_captures, ss_scan_integer, ss_inspect, ss_fixed_anchor_p);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     d(c, "scan", ss_scan, 1); d(c, "match?", ss_match_p, 1); d(c, "skip", ss_skip, 1); d(c, "check", ss_check, 1); d(c, "scan_until", ss_scan_until, 1);
     d(c, "skip_until", ss_skip_until, 1); d(c, "exist?", ss_exist_p, 1); d(c, "check_until", ss_check_until, 1); d(c, "scan_full", ss_scan_full, 3);
