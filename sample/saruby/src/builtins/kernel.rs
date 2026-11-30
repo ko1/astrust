@@ -70,7 +70,7 @@ pub fn stdout_write(c: &mut Ctx, b: &[u8]) -> Result<(), Esc> {
     if so == c.vm().stderr.get() && !crate::builtins::io::out_redef() { err_write(b); return Ok(()); }
     let st = c.str_new(b);
     // $stdout again from its root: the String was allocated
-    let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
+    let so = if crate::gc::PRECISE { *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get()) } else { so };
     funcall(c, so, intern(b"write"), &[st], std::ptr::null())?;
     Ok(())
 }
@@ -682,6 +682,20 @@ thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = con
 
 fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
     let tag = if args.is_empty() { new_object(c, c.vm().c_object.get()) } else { args[0] };
+    if !crate::gc::PRECISE {
+        // the machine stack is scanned: the locals are enough
+        let th = crate::builtins::thread::current_thread(c);
+        CATCH_TAGS.with(|t| t.borrow_mut().push((th, tag)));
+        let r = yield_block(c, blk, &[tag]);
+        CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); if let Some(i) = t.iter().rposition(|&x| x == (th, tag)) { t.remove(i); } });
+        return match r {
+            Err(e) => {
+                if c.esc == EscKind::Throw && c.esc_tag_v == tag { c.esc = EscKind::None; return Ok(c.esc_val); }
+                Err(e)
+            }
+            ok => ok,
+        };
+    }
     // 0 the thread, 1 the tag: re-read after the block (CATCH_TAGS is a root, these locals are not)
     c.park(2, |c, p| {
         p.set(1, tag);

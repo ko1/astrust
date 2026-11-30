@@ -836,14 +836,14 @@ cfa!(a_cmp, |c, a, blk| {
     let o = if is_array(a.arg(0).v(c)) { a.arg(0).v(c) } else if a.arg(0).v(c).is_heap() { match check_array(c, a.arg(0).v(c))? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
     if a.recv().v(c) == o { return Ok(Value::fix(0)); }
     // the other Array in a slot: the element comparisons run Ruby code
-    c.park(1, |c, p| {
-        p.set(0, o);
+    crate::gc::result_slot(c, |c, p| {
+        p.set(o);
         // recursive_cmp under rb_exec_recursive_paired: a recursive pair compares by length
         if rec_enter(c, a.recv().v(c), s::cmp)? {
             let r = (|| -> RV {
                 let mut i = 0;
-                while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(p.get(0)) {
-                    let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(p.get(0), i)], std::ptr::null())?;
+                while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(crate::gc::kept(p, o)) {
+                    let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(crate::gc::kept(p, o), i)], std::ptr::null())?;
                     if r != Value::fix(0) { return Ok(r); }
                     i += 1;
                 }
@@ -853,7 +853,7 @@ cfa!(a_cmp, |c, a, blk| {
             let r = r?;
             if r != UNDEF { return Ok(r); }
         }
-        Ok(Value::fix((c.ary_len(a.recv().v(c)) as i64 - c.ary_len(p.get(0)) as i64).signum()))
+        Ok(Value::fix((c.ary_len(a.recv().v(c)) as i64 - c.ary_len(crate::gc::kept(p, o)) as i64).signum()))
     })
 });
 cfa!(a_plus, |c, a, blk| { let o = expect_array(c, a.arg(0).v(c))?; let mut v = c.ary(a.recv().v(c)).to_vec(); v.extend_from_slice(c.ary(o)); Ok(c.ary_from_vec(v)) });
@@ -1306,13 +1306,14 @@ cfa!(a_count, |c, a, blk| {
 });
 cfa!(a_take, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to take negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().take(n as usize).copied().collect())) });
 cfa!(a_drop, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().skip(n as usize).copied().collect())) });
-cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| c.park(2, |c, p| {
-    // 0 the result, 1 the element the block has just seen
-    p.set(0, c.ary_new());
+cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, po| crate::gc::result_slot(c, |c, px| {
+    // po the result, px the element the block has just seen (slots under feature precise only)
+    let out = c.ary_new();
+    po.set(out);
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { p.set(1, x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(p.get(0), p.get(1)); i += 1; }
-    Ok(p.get(0))
-})));
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(crate::gc::kept(po, out), crate::gc::kept(px, x)); i += 1; }
+    Ok(crate::gc::kept(po, out))
+}))));
 cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
 // Precise: p = self and the arguments, each replaced by its converted Array (a fresh #to_ary or
 // take_items result is referenced by nothing else); q0 = the result.

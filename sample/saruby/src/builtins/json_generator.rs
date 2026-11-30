@@ -302,7 +302,7 @@ struct G<'a> { out: Out<'a>, s: Cfg, cs: &'a crate::slots::Slot, vs: &'a crate::
 
 impl G<'_> {
     /// The configuration as it is now: its Values are good until the next collection point.
-    fn cv(&self, c: &Ctx) -> Cfg { cfg_of(c, self.cs.get()) }
+    fn cv(&self, c: &Ctx) -> Cfg { if crate::gc::PRECISE { cfg_of(c, self.cs.get()) } else { self.s } }
     fn call_as_json(&self, c: &mut Ctx, ob: Value, is_key: bool) -> RV {
         let aj = self.cv(c).as_json;
         if self.v2 { call_proc(c, aj, &[ob], std::ptr::null()) } else { call_proc(c, aj, &[ob, Value::bool(is_key)], std::ptr::null()) }
@@ -324,16 +324,16 @@ impl G<'_> {
     /// ob.to_json(state) with a State that carries the current depth.
     fn call_to_json(&mut self, c: &mut Ctx, ob: Value) -> RV {
         // the object in a slot: the State is allocated and to_json runs Ruby code
-        c.park(1, |c, p| {
-            p.set(0, ob);
+        crate::gc::result_slot(c, |c, p| {
+            p.set(ob);
             if self.vs.get() == NIL { let s = self.cv(c); let st = new_state(c, s); self.vs.set(st); }
             cfg_mut(c, self.vs.get()).depth = self.depth;
-            let r = funcall(c, p.get(0), intern(b"to_json"), &[self.vs.get()], std::ptr::null());
+            let r = funcall(c, crate::gc::kept(p, ob), intern(b"to_json"), &[self.vs.get()], std::ptr::null());
             // the callee may reconfigure the State; generation goes on with it
             let d = self.depth;
             let n = cfg_of(c, self.vs.get());
             self.s = n;
-            *cfg_mut(c, self.cs.get()) = n;
+            if self.cs.get() != NIL { *cfg_mut(c, self.cs.get()) = n; }
             if self.v2 { self.depth = self.s.depth; } else { self.depth = d; }
             r
         })
@@ -450,19 +450,19 @@ impl G<'_> {
     }
     fn array(&mut self, c: &mut Ctx, v: Value) -> Result<(), Esc> {
         // the Array in a slot: every element's generation (and an IO flush) runs Ruby code / collects
-        c.park(1, |c, q| { q.set(0, v); self.array_in(c, q) })
+        crate::gc::result_slot(c, |c, q| { q.set(v); self.array_in(c, q) })
     }
-    fn array_in(&mut self, c: &mut Ctx, q: crate::gc::Park<'_>) -> Result<(), Esc> {
+    fn array_in(&mut self, c: &mut Ctx, q: &crate::slots::Slot) -> Result<(), Esc> {
         self.increase_depth(c)?;
-        if c.ary_len(q.get(0)) == 0 { self.out.put(c, b"[]")?; self.depth -= 1; return Ok(()); }
+        if c.ary_len(q.get()) == 0 { self.out.put(c, b"[]")?; self.depth -= 1; return Ok(()); }
         self.out.ch(c, b'[')?;
         let n = self.cv(c).array_nl;
         if n != NIL { self.out.str(c, n)?; }
         let mut i = 0;
-        while i < c.ary_len(q.get(0)) {
+        while i < c.ary_len(q.get()) {
             if i > 0 { self.out.ch(c, b',')?; if self.cv(c).array_nl != NIL { let n = self.cv(c).array_nl; self.out.str(c, n)?; } }
             if self.cv(c).indent != NIL { let (ind, d) = (self.cv(c).indent, self.depth); self.out.repeat(c, ind, d)?; }
-            let x = c.ary_get(q.get(0), i);
+            let x = c.ary_get(q.get(), i);
             self.value(c, x, true)?;
             i += 1;
         }
@@ -489,15 +489,15 @@ impl G<'_> {
             }
         }
         // the Hash in a slot from here: the depth check and the output may run Ruby code (an IO flush)
-        c.park(1, |c, q| {
-            q.set(0, h);
+        crate::gc::result_slot(c, |c, q| {
+            q.set(h);
             self.increase_depth(c)?;
-            if c.hash_len(q.get(0)) == 0 { self.out.put(c, b"{}")?; self.depth -= 1; return Ok(true); }
+            if c.hash_len(q.get()) == 0 { self.out.put(c, b"{}")?; self.depth -= 1; return Ok(true); }
             self.out.ch(c, b'{')?;
             let mut first = true;
             let mut first_type = 0u8;
             let mut mixed = false;
-            each_pair(c, q.get(0), |c, k, x| { let h = q.get(0); self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed) })?;
+            each_pair(c, q.get(), |c, k, x| { let h = q.get(); self.pair(c, h, k, x, &mut first, &mut first_type, &mut mixed) })?;
             Ok(false)
         }).and_then(|empty| if empty { Ok(()) } else { self.object_end(c) })
     }
@@ -687,31 +687,41 @@ fn finish(c: &mut Ctx, g: &mut G<'_>) -> RV {
 /// cState_partial_generate: generate with State `st`.
 fn partial_generate(c: &mut Ctx, st: Value, ob: Value, top: Top, io: Value) -> RV {
     // parked: 0 the object, 1 the output target, 2 the configuration object, 3 the State for to_json (nil: made on demand), 4 `st`
-    c.park(5, |c, p| {
-        p.set(0, ob); p.set(1, io); p.set(3, NIL); p.set(4, st);
+    with5(c, |c, p| {
+        p[0].set(ob); p[1].set(io); p[3].set(NIL); p[4].set(st);
         let s = cfg_of(c, st);
         let two = v2(c);
-        // 2.x reads the State itself; 1.x a private copy that to_json cannot change under us
-        if two { p.set(2, st); p.set(3, st); } else { let cs = new_state(c, s); p.set(2, cs); }
-        let mut g = G { out: Out::new(p.slot(1), s.buffer_initial_length, two), s, cs: p.slot(2), vs: p.slot(3), depth: s.depth, v2: two };
-        let r = run(c, &mut g, p.get(0), top);
-        if two { cfg_mut(c, p.get(3)).depth = g.depth; }
+        // 2.x reads the State itself; 1.x a private copy that to_json cannot change under us (only a moving collector needs the copy: G::cv)
+        if two { p[2].set(st); p[3].set(st); } else if crate::gc::PRECISE { let cs = new_state(c, s); p[2].set(cs); }
+        let mut g = G { out: Out::new(&p[1], s.buffer_initial_length, two), s, cs: &p[2], vs: &p[3], depth: s.depth, v2: two };
+        let r = run(c, &mut g, crate::gc::kept(&p[0], ob), top);
+        if two { cfg_mut(c, p[3].get()).depth = g.depth; }
         r?;
         finish(c, &mut g)
     })
 }
+/// Five slots: parked under feature `precise`, plain locals elsewhere (the machine stack is scanned there).
+#[inline(always)]
+fn with5<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &[crate::slots::Slot]) -> Result<R, Esc>) -> Result<R, Esc> {
+    if crate::gc::PRECISE { c.park(5, |c, p| f(c, p.slots(5))) }
+    else { let s: [crate::slots::Slot; 5] = std::array::from_fn(|_| crate::slots::Slot::new(NIL)); f(c, &s) }
+}
 /// cState_m_generate: State.generate(ob, opts, io) with a configuration that is never a Ruby object.
 fn m_generate(c: &mut Ctx, ob: Value, opts: Value, io: Value, top: Top) -> RV {
     // parked: 0 the object, 1 the output target, 2 the configuration object, 3 the State for to_json (nil: made on demand), 4 the options
-    c.park(5, |c, p| {
-        p.set(0, ob); p.set(1, io); p.set(3, NIL); p.set(4, opts);
+    with5(c, |c, p| {
+        p[0].set(ob); p[1].set(io); p[3].set(NIL); p[4].set(opts);
         let two = v2(c);
-        let cs = new_state(c, Cfg::new());
-        p.set(2, cs);
-        configure(c, p.slot(2), p.get(4))?;
-        let s = cfg_of(c, p.get(2));
-        let mut g = G { out: Out::new(p.slot(1), s.buffer_initial_length, two), s, cs: p.slot(2), vs: p.slot(3), depth: s.depth, v2: two };
-        run(c, &mut g, p.get(0), top)?;
+        // the configuration object holds the Values for a moving collector, and is where configure writes: without options
+        // (and under a non-moving collector) a plain Cfg does
+        let s = if crate::gc::PRECISE || opts.truthy() {
+            let cs = new_state(c, Cfg::new());
+            p[2].set(cs);
+            configure(c, &p[2], p[4].get())?;
+            cfg_of(c, p[2].get())
+        } else { Cfg::new() };
+        let mut g = G { out: Out::new(&p[1], s.buffer_initial_length, two), s, cs: &p[2], vs: &p[3], depth: s.depth, v2: two };
+        run(c, &mut g, crate::gc::kept(&p[0], ob), top)?;
         finish(c, &mut g)
     })
 }
