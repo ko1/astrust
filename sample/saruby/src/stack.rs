@@ -33,6 +33,10 @@ pub fn stack_release(s: Stack) { slots_release(s) }
 #[inline(never)]
 fn no_head() -> ! { panic!("frame without self/env slots") }
 
+/// The position n slots above `st` (the slots below it stay the caller's: a value kept under a call's frame).
+#[inline(always)]
+pub fn skip(st: Stk, n: usize) -> Stk { &st[n..] }
+
 #[inline(always)]
 pub fn head(st: Stk) -> FpHead {
     match st.first_chunk::<2>() { Some(h) => h, None => no_head() }

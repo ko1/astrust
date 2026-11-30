@@ -3461,6 +3461,7 @@ fn SPECIALIZE_node_masgn(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("v_rhs".to_string());
     a.push(format!("{}u32", u.tmp));
+    a.push(format!("{}u32", u.keep));
     a.push("list_base(n)".to_string());
     a.push(format!("{}", u.splat_rhs));
     if !was_open { sc.open.remove(&own_hash); }
