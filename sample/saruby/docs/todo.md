@@ -324,6 +324,11 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] [P2][S] super の残り: モジュールのメソッドを無関係な self で呼んだ super が CRuby は TypeError、saruby は NoMethodError。トップレベルの instance_eval { super() } の例外の種類が違う（2026-11-30 super-ieval agent）
 - [ ] [P2][S] IO#read(huge) / readpartial(huge): 2026-11-30 worklist d（246cb29）で abort しなくなったが、CRuby が ArgumentError「string size too big」/ NoMemoryError を出す所で saruby は成功する（io_read_huge_length_1125 の 1〜5 行目）。CRuby の判定に合わせる
 - [ ] [P3][S] Set の Marshal: 余分な ivar を持つ Set は CRuby が `I` で包むが saruby は包まない（marshal_partial_cycles の 2 行、2026-11-30 ractor-set agent）
+- [x] [P1][M] 終わりの形が stress なしで遅い 2 本（gc-slow agent、master d130658、手元、各 3 回の中央値と幅、load 1）。**GC の不具合ではなく、コードは直していない**
+  - gc_remset_overflow_1030: 既定（marksweep）0.10 s（0.098〜0.114）、`GC=copy` 0.11 s、`GC=copy precise no_stack_scan` 0.12 s、終わりの形 0.19 s（0.188〜0.193）。stress なしでは遅くない。todo 316 行の「51 s」は stress（`SARUBY_GC_STRESS=1` が N=150000 のまま効く、下の P2 の項目）の数字で、同じ stress で 150 s でも終わらない（user 74 s + sys 77 s）。原因は stress の 1 回あたりの費用 × N で、下の P2（テスト側の N）で解決する
+  - cov_coerce300_1201: 既定 53 s（52.9〜53.8）、`GC=copy` 70 s（69.1〜70.3）、`copy precise no_stack_scan` 60 s（60.0〜60.4）、終わりの形 109 s（106.7〜110.6）。以前の「120 s 超」は 8 並列・load 14 の数字
+  - 内訳: (a) 既定 → copy の 53 → 70 s は世代なしの copy が毎回ヒープ全部を写す方針の差（threshold は koruby_precise と同じ 4 MiB 下限・live の 2 倍なので方針は変えない）。precise + no_stack_scan にすると 60 s に戻る（スタック走査と pin の分が消える）。(b) 60 → 109 s は gc_check。perf（499 Hz、終わりの形 40 s）で kernel の割合 11% → 25%（CHECK 版は purge = 解放ページを PROT_NONE にして mmap / mprotect を繰り返す）、`__tls_get_addr` 5.7% と `check_park` 3.4%（`PARKS.with_borrow` の thread_local、関数呼び出しのたびに引く）。GC 自体（Forwarder::visit + collect）は copypn で約 15%、終わりの形で約 8%（全体が伸びた分）。単体で突出する関数は無く、平らな分布。gc_check は検査用で、この費用は意図したもの
+  - 結論: 終わりの形のビルドの「遅さ」は検査器（gc_check）の費用で、timeout の上限の見直し（gc_check のビルドは約 1.8 倍）か、gc_check なし（precise no_stack_scan）の構成を速度確認用に使う
 - [ ] [P2][S] 終わりの形の見出しで timeout になる gc_remset_overflow_1030 は N を BARUBY_GC_STRESS でしか減らさない（SARUBY_GC_STRESS を見ない）。テスト側を直すか、見出しの環境変数を揃える
 - [ ] [P2][S] CodeQL の関門（codeql/gate.sh）が、reuse_test / aot_fork_test の残す sample/saruby/preload_store で抽出の下限に落ちる（2026-11-30 agent が 2 回踏んだ）。gate.sh の最初で消すか、テストが後始末する
 - [ ] [P2][S] Integer#fdiv 系: 2026-11-30 733d7db で infinite bignum ÷ 0 の panic を直した。ほかの big_fdiv_int の空の magnitude の入口が無いか確かめる
