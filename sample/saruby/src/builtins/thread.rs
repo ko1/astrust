@@ -1023,7 +1023,7 @@ cfa!(th_pass, |c, _a, _b| {
     Ok(NIL)
 });
 /// Thread.pass
-pub fn pass(c: &mut Ctx) -> Result<(), Esc> { th_pass(c, NIL, &[], Blk::NONE).map(|_| ()) }
+pub fn pass(c: &mut Ctx) -> Result<(), Esc> { th_pass::call(c, NIL, &[], Blk::NONE).map(|_| ()) }
 cfa!(th_stop, |c, _a, _b| {
     let me = cur(c);
     // rb_thread_alone
@@ -1091,7 +1091,7 @@ cfa!(th_wakeup, |c, _a, _b| {
     kick(c, _a.recv().v(c));
     Ok(_a.recv().v(c))
 });
-cfa!(th_run, |c, a, b| { th_wakeup(c, a.recv().v(c), &a.vals(c), b)?; th_pass(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c)) });
+cfa!(th_run, |c, a, b| { th_wakeup::call(c, a.recv().v(c), &a.vals(c), b)?; th_pass::call(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c)) });
 cfa!(th_alive, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(Value::bool(!th(c, _a.recv().v(c)).dead && !terminating_main(c, _a.recv().v(c)))) });
 cfa!(th_stop_p, |c, _a, _b| { thr(c, _a.recv().v(c))?; let r = th(c, _a.recv().v(c)); Ok(Value::bool(r.dead || (r.waiting && _a.recv().v(c) != cur(c)))) });
 cfa!(th_status, |c, _a, _b| {
@@ -1215,7 +1215,7 @@ fn group_of(c: &mut Ctx, t: Value) -> Value {
 }
 fn tg_enclosed(c: &mut Ctx, g: Value) -> bool { ivar_get(c, g, intern(b"__enclosed")).truthy() }
 cfa!(tg_list, |c, a, b| {
-    let all = th_list(c, NIL, &a.vals(c), b)?;
+    let all = th_list::call(c, NIL, &a.vals(c), b)?;
     // p: [group, all, out]; each thread re-read after group_of (init_sync allocates)
     c.precise_cfunc(a.recv().v(c), &[all, NIL], |c, p| {
         let out = c.ary_new();
@@ -1664,15 +1664,14 @@ pub fn init(c: &mut Ctx) {
     ds(c, "new", th_s_new, -1); ds(c, "start", th_s_start, -1); ds(c, "fork", th_s_start, -1); ds(c, "current", th_current, 0); ds(c, "main", th_main, 0); ds(c, "list", th_list, 0);
     ds(c, "pass", th_pass, 0); ds(c, "stop", th_stop, 0); ds(c, "kill", th_s_kill, 1); ds(c, "exit", th_s_exit, 0);
     ds(c, "abort_on_exception", |_c, _s, _a, _b| Ok(Value::bool(ABORT_ALL.load(Relaxed))), 0);
-    ds(c, "abort_on_exception=", |_c, _s, a, _b| { ABORT_ALL.store(a[0].truthy(), Relaxed); Ok(a[0]) }, 1);
+    ds(c, "abort_on_exception=", |_c, _s, a, _b| { ABORT_ALL.store(a[0].get().truthy(), Relaxed); Ok(a[0].get()) }, 1);
     ds(c, "report_on_exception", |_c, _s, _a, _b| Ok(Value::bool(REPORT_ALL.load(Relaxed))), 0);
-    ds(c, "report_on_exception=", |_c, _s, a, _b| { REPORT_ALL.store(a[0].truthy(), Relaxed); Ok(a[0]) }, 1);
+    ds(c, "report_on_exception=", |_c, _s, a, _b| { REPORT_ALL.store(a[0].get().truthy(), Relaxed); Ok(a[0].get()) }, 1);
     ds(c, "handle_interrupt", th_s_handle_interrupt, -1);
-    ds(c, "pending_interrupt?", |c, _s, a, _b| { let t = cur(c); pending_interrupt_p(c, t, a) }, -1);
+    ds(c, "pending_interrupt?", |c, s0, a, _b| { let t = cur(c); pending_interrupt_p(c, t, &crate::args::Args::of_slots(s0, a).vals(c)) }, -1);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, th, n, f, a);
     define_private_cfunc(c, th, "initialize", th_initialize, -1);
     TH_INIT.store(lookup_method(c, th, crate::symbol::s::initialize) as usize, Relaxed);
-    crate::cfa_pairs!(th_fetch, mon_new_cond, mx_sleep, cv_wait, q_init, q_push, th_join, th_value, th_s_handle_interrupt, th_priority, th_set_priority, th_s_new, th_s_start, th_initialize, th_current, th_main, th_list, th_pass, th_stop, th_kill, th_s_kill, th_s_exit, th_raise, th_wakeup, th_run, th_alive, th_stop_p, th_status, th_inspect, th_aref, th_aset, th_key_p, th_keys, th_tv_get, th_tv_set, th_tv_p, th_tvs, th_name, th_set_name, th_report, th_set_report, th_abort, th_set_abort, th_group, tg_list, tg_add, mx_lock, mx_unlock, mx_try_lock, mx_locked, mx_owned, mx_sync, mon_sync, mon_check_owner, mon_wait_for_cond, cv_signal, cv_broadcast, sq_init, q_pop, q_size, q_empty, q_clear, q_close, q_closed, q_num_waiting, q_freeze, sq_max, sq_set_max, cant_dump);
     d(c, "join", th_join, -1); d(c, "value", th_value, 0); d(c, "[]", th_aref, 1); d(c, "[]=", th_aset, 2); d(c, "key?", th_key_p, 1); d(c, "keys", th_keys, 0);
     d(c, "thread_variable_get", th_tv_get, 1); d(c, "thread_variable_set", th_tv_set, 2); d(c, "thread_variable?", th_tv_p, 1); d(c, "thread_variables", th_tvs, 0);
     d(c, "alive?", th_alive, 0); d(c, "stop?", th_stop_p, 0); d(c, "status", th_status, 0); d(c, "to_s", th_inspect, 0); crate::builtins::object::alias_builtin(c, th, "inspect", "to_s");
@@ -1680,10 +1679,10 @@ pub fn init(c: &mut Ctx) {
     d(c, "wakeup", th_wakeup, 0); d(c, "run", th_run, 0); d(c, "report_on_exception", th_report, 0); d(c, "report_on_exception=", th_set_report, 1);
     d(c, "abort_on_exception", th_abort, 0); d(c, "abort_on_exception=", th_set_abort, 1); d(c, "group", th_group, 0);
     d(c, "priority", th_priority, 0); d(c, "priority=", th_set_priority, 1);
-    d(c, "backtrace", |c, s, a, _b| th_backtrace(c, s, a, false), -1); d(c, "backtrace_locations", |c, s, a, _b| th_backtrace(c, s, a, true), -1);
+    d(c, "backtrace", |c, s, a, _b| th_backtrace(c, s.get(), &crate::args::Args::of_slots(s, a).vals(c), false), -1); d(c, "backtrace_locations", |c, s, a, _b| th_backtrace(c, s.get(), &crate::args::Args::of_slots(s, a).vals(c), true), -1);
     // as under CRuby's M:N scheduler: only the running thread is on a native thread
-    d(c, "native_thread_id", |c, s, _a, _b| { thr(c, s)?; Ok(if s == cur(c) { Value::fix(crate::builtins::sys::getpid() as i64) } else { NIL }) }, 0);
-    d(c, "pending_interrupt?", |c, s, a, _b| { thr(c, s)?; pending_interrupt_p(c, s, a) }, -1);
+    d(c, "native_thread_id", |c, s, _a, _b| { thr(c, s.get())?; Ok(if s.get() == cur(c) { Value::fix(crate::builtins::sys::getpid() as i64) } else { NIL }) }, 0);
+    d(c, "pending_interrupt?", |c, s, a, _b| { thr(c, s.get())?; pending_interrupt_p(c, s.get(), &crate::args::Args::of_slots(s, a).vals(c)) }, -1);
     d(c, "fetch", th_fetch, -1);
     for n in ["Mutex", "Queue", "SizedQueue", "ConditionVariable"] { crate::builtins::prelude::lazy_const(c, th, n, "saruby/sync"); crate::builtins::prelude::lazy_const(c, ob, n, "saruby/sync"); }
     crate::builtins::prelude::lazy_const(c, ob, "Monitor", "saruby/sync");
@@ -1728,8 +1727,8 @@ pub fn init_sync(c: &mut Ctx) {
     TG_DEFAULT.set(c, dg);
     define_cfunc(c, tg, "list", tg_list, 0);
     define_cfunc(c, tg, "add", tg_add, 1);
-    define_cfunc(c, tg, "enclose", |c, s, _a, _b| { ivar_set_raw(c, s, intern(b"__enclosed"), TRUE); Ok(s) }, 0);
-    define_cfunc(c, tg, "enclosed?", |c, s, _a, _b| Ok(Value::bool(tg_enclosed(c, s))), 0);
+    define_cfunc(c, tg, "enclose", |c, s, _a, _b| { ivar_set_raw(c, s.get(), intern(b"__enclosed"), TRUE); Ok(s.get()) }, 0);
+    define_cfunc(c, tg, "enclosed?", |c, s, _a, _b| Ok(Value::bool(tg_enclosed(c, s.get()))), 0);
     // Mutex / Monitor
     let mx = define_class_under(c, th, "Mutex", ob);
     class_set_alloc(c, mx, AllocKind::None);

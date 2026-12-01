@@ -18,7 +18,7 @@ use crate::builtins::io_conv::{self as cv, CErr};
 use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::Rooted;
 use crate::vm::*;
 use crate::gc::{kept, result_slot};
@@ -757,11 +757,11 @@ cfa!(io_print, |c, a, _b| {
     })
 });
 cfa!(io_ltlt, |c, a, b| {
-    if out_redef() { return ltlt_slow(c, a.recv().v(c), &a.vals(c), b); }
-    io_write(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c))
+    if out_redef() { return ltlt_slow::call(c, a.recv().v(c), &a.vals(c), b); }
+    io_write::call(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.recv().v(c))
 });
 cfa!(#[cold] #[inline(never)] ltlt_slow, |c, a, b| {
-    if dyn_write_slow(c, a.recv().v(c)) { write_dyn(c, a.recv().v(c), a.arg(0).v(c))?; } else { io_write(c, a.recv().v(c), &a.vals(c), b)?; }
+    if dyn_write_slow(c, a.recv().v(c)) { write_dyn(c, a.recv().v(c), a.arg(0).v(c))?; } else { io_write::call(c, a.recv().v(c), &a.vals(c), b)?; }
     Ok(a.recv().v(c))
 });
 /// rb_io_write: `io.write(x)`.
@@ -794,7 +794,7 @@ cfa!(io_flush, |c, _a, _b| {
     if out_fd(io) == 1 { out_flush(); } else if let Some(e) = flush_keep(io) { return Err(raise_errno(c, e, "")); }
     Ok(_a.recv().v(c))
 });
-cfa!(io_fsync, |c, a, b| { io_flush(c, a.recv().v(c), &a.vals(c), b)?; let io = get_io(c, a.recv().v(c))?; sys::fsync(out_fd(io)); Ok(Value::fix(0)) });
+cfa!(io_fsync, |c, a, b| { io_flush::call(c, a.recv().v(c), &a.vals(c), b)?; let io = get_io(c, a.recv().v(c))?; sys::fsync(out_fd(io)); Ok(Value::fix(0)) });
 cfa!(io_sync, |c, _a, _b| { let io = get_io(c, _a.recv().v(c))?; Ok(Value::bool(io.sync || out_fd(io) == 2)) });
 cfa!(io_set_sync, |c, a, _b| {
     let io = get_io(c, a.recv().v(c))?;
@@ -942,7 +942,7 @@ cfa!(io_gets, |c, a, _b| {
 });
 fn eof_err<T>(c: &mut Ctx) -> Result<T, Esc> { err(c, c.vm().c_eof_error.get(), "end of file reached") }
 cfa!(io_readline, |c, a, b| {
-    let v = io_gets(c, a.recv().v(c), &a.vals(c), b)?;
+    let v = io_gets::call(c, a.recv().v(c), &a.vals(c), b)?;
     if v == NIL { return eof_err(c); }
     Ok(v)
 });
@@ -1130,7 +1130,7 @@ cfa!(io_read_nonblock, |c, a, b| {
         }
     }
     if !fill(io_mut(c, a.recv().v(c))) { if !exc { clear_outbuf(c, a.get(1).filter(|_| np > 1).map(|x| x.v(c)))?; return Ok(NIL); } return eof_err(c); }
-    io_readpartial(c, a.recv().v(c), &a.first_n(np).vals(c), b)
+    io_readpartial::call(c, a.recv().v(c), &a.first_n(np).vals(c), b)
 });
 cfa!(io_write_nonblock, |c, a, _b| {
     let (np, has_kw) = kw_info(c, a);
@@ -1266,22 +1266,22 @@ cfa!(io_getc, |c, _a, _b| {
     let enc = enc_of(io_mut(c, _a.recv().v(c)));
     Ok(match ch { Some(v) => c.str_from_vec_enc(v, enc), None => NIL })
 });
-cfa!(io_readchar, |c, a, b| { let v = io_getc(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
+cfa!(io_readchar, |c, a, b| { let v = io_getc::call(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
 cfa!(io_getbyte, |c, _a, _b| {
     let io = readable_bytes(c, _a.recv())?;
     if !fill(io) { return Ok(NIL); }
     io.rpos += 1;
     Ok(Value::fix(io.rbuf[io.rpos - 1] as i64))
 });
-cfa!(io_readbyte, |c, a, b| { let v = io_getbyte(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
+cfa!(io_readbyte, |c, a, b| { let v = io_getbyte::call(c, a.recv().v(c), &a.vals(c), b)?; if v == NIL { return eof_err(c); } Ok(v) });
 cfa!(io_each_byte, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &a.vals(c), NIL); }
-    loop { let v = io_getbyte(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
+    loop { let v = io_getbyte::call(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
     Ok(a.recv().v(c))
 });
 cfa!(io_each_char, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &a.vals(c), NIL); }
-    loop { let v = io_getc(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
+    loop { let v = io_getc::call(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
     Ok(a.recv().v(c))
 });
 /// io_ungetbyte's capacity check (the buffer CRuby would have allocated).
@@ -2031,7 +2031,7 @@ fn open_fifo_coop(c: &mut Ctx, path: &PathArg, om: &OpenMode) -> Result<i32, Esc
 // File#initialize(path_or_fd, mode, perm, **opts)
 cfa!(file_initialize, |c, a, _b| {
     if a.is_empty() { return argc_err(c, 0, 1, 3); }
-    if a.arg(0).v(c).is_fixnum() { return io_initialize(c, a.recv().v(c), &a.vals(c), _b); }
+    if a.arg(0).v(c).is_fixnum() { return io_initialize::call(c, a.recv().v(c), &a.vals(c), _b); }
     let (np, has_kw) = kw_info(c, a);
     if np > 3 { return argc_err(c, np, 1, 3); }
     let p = path_arg(c, a.arg(0).v(c))?;
@@ -2080,7 +2080,7 @@ cfa!(io_init_copy, |c, a, _b| {
 /// Class.open-style: new + yield + close.
 // klass and the arguments are read once, at entry, and handed on to c_new (which stages them)
 pub fn open_with_block(c: &mut Ctx, klass: impl Rooted, a: crate::args::Args<'_>, blk: Blk) -> RV {
-    let f = crate::builtins::object::c_new(c, klass.v(c), &a.vals(c), Blk::NONE)?;
+    let f = crate::builtins::object::c_new::call(c, klass.v(c), &a.vals(c), Blk::NONE)?;
     if blk.is_null() { return Ok(f); }
     // the file (0), the block's result (1) and the pending exception (2) are parked: the close runs Ruby
     c.park(3, |c, q| {
@@ -2107,7 +2107,7 @@ cfa!(io_s_new, |c, a, blk| {
         let n = crate::builtins::kernel::inspect_str(c, a.recv().v(c))?;
         crate::builtins::kernel::gvar_warn(c, &format!("{}::new() does not take block; use {}::open() instead", n, n), false)?;
     }
-    crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), Blk::NONE)
+    crate::builtins::object::c_new::call(c, a.recv().v(c), &a.vals(c), Blk::NONE)
 });
 // Kernel#open: a file, "|command", or anything with #to_open.
 cfa!(k_open, |c, a, blk| {
@@ -2367,7 +2367,7 @@ fn io_s_read_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
         if np == 4 { return argc_err(c, 3, 0, 2); }
         if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; if o < 0 { if bin { let p = spath_of(c, ior.v(c)); return Err(raise_errno_at(c, 22, "rb_io_seek - ", &p)); } return arg_err(c, format!("negative offset {} given", o)); } do_seek(c, ior.v(c), o, 0)?; }
         let lv: Vec<Value> = if len_nil { vec![] } else { vec![a.arg(1).v(c)] };
-        io_read(c, ior.v(c), &lv, Blk::NONE)
+        io_read::call(c, ior.v(c), &lv, Blk::NONE)
     }))
 }
 cfa!(io_s_read, |c, a, _b| io_s_read_impl(c, a, false));
@@ -2400,7 +2400,7 @@ cfa!(io_s_readlines, |c, a, _b| {
     // the line options stay in their Array while the file is opened
     crate::args::rooted(c, la, |c, lar| with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
         let la = c.ary(lar.v(c)).to_vec();
-        io_readlines(c, ior.v(c), &la, Blk::NONE)
+        io_readlines::call(c, ior.v(c), &la, Blk::NONE)
     })))
 });
 cfa!(io_s_foreach, |c, a, blk| {
@@ -2430,9 +2430,9 @@ fn io_s_write_impl(c: &mut Ctx, a: crate::args::Args<'_>, bin: bool) -> RV {
     let mut om = match (open_args(c, opts(c))?, has_kw) { (Some(oa), _) => { let (p, o) = last_hash_opts(&oa); parse_mode(c, p, o)? } (_, true) if has_mode => parse_mode(c, &[], opts(c))?, _ => parse_mode(c, &[wmode], opts(c))? };
     om.bin |= bin;
     with_file(c, a.recv().v(c), a.arg(0).v(c), om, |c, io| crate::args::rooted(c, io, |c, ior| {
-        if bin { io_binmode(c, ior.v(c), &[], Blk::NONE)?; }
+        if bin { io_binmode::call(c, ior.v(c), &[], Blk::NONE)?; }
         if !off_nil { let o = num_to_long(c, a.arg(2).v(c))?; do_seek(c, ior.v(c), o, 0)?; }
-        io_write(c, ior.v(c), &[a.arg(1).v(c)], Blk::NONE)
+        io_write::call(c, ior.v(c), &[a.arg(1).v(c)], Blk::NONE)
     }))
 }
 cfa!(io_s_write, |c, a, _b| io_s_write_impl(c, a, false));
@@ -2479,7 +2479,7 @@ fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off:
     };
     side(c, false)?;
     side(c, true)?;
-    if q.get(3) != NIL { io_binmode(c, q.get(3), &[], Blk::NONE)?; }
+    if q.get(3) != NIL { io_binmode::call(c, q.get(3), &[], Blk::NONE)?; }
     let mut total = 0i64;
     if q.get(2) != NIL && off < 0 {
         let io = io_mut(c, q.get(2));
@@ -2488,7 +2488,7 @@ fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off:
             if len >= 0 && (len as usize) < n { n = len as usize; }
             let b = io.rbuf[io.rpos..io.rpos + n].to_vec(); io.rpos += n;
             let sv = c.str_new_enc(&b, ENC_BINARY);
-            if q.get(3) != NIL { io_write(c, q.get(3), &[sv], Blk::NONE)?; } else { funcall(c, q.get(1), intern(b"write"), &[sv], std::ptr::null())?; }
+            if q.get(3) != NIL { io_write::call(c, q.get(3), &[sv], Blk::NONE)?; } else { funcall(c, q.get(1), intern(b"write"), &[sv], std::ptr::null())?; }
             total += n as i64;
             if len >= 0 { len -= n as i64; }
         }
@@ -2515,7 +2515,7 @@ fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off:
             v.truncate(k as usize); off += k as i64;
             c.rstring_mut(q.get(4)).set_bytes(v.into());
             Ok(q.get(4))
-        } else if q.get(2) != NIL { io_readpartial(c, q.get(2), &[Value::fix(l), q.get(4)], Blk::NONE) }
+        } else if q.get(2) != NIL { io_readpartial::call(c, q.get(2), &[Value::fix(l), q.get(4)], Blk::NONE) }
         else { funcall(c, q.get(0), meth, &[Value::fix(l), q.get(4)], std::ptr::null()) };
         match r {
             Ok(v) => { if !partial && v == NIL { break; } }
@@ -2525,7 +2525,7 @@ fn copy_stream_body(c: &mut Ctx, q: &crate::gc::Park<'_>, mut len: i64, mut off:
             }
         }
         // both streams: written directly (CRuby's nogvl copy does not call #write)
-        let w = if q.get(2) != NIL && q.get(3) != NIL { io_write(c, q.get(3), &[q.get(4)], Blk::NONE)? }
+        let w = if q.get(2) != NIL && q.get(3) != NIL { io_write::call(c, q.get(3), &[q.get(4)], Blk::NONE)? }
             else { let d = if q.get(3) != NIL { q.get(3) } else { q.get(1) }; funcall(c, d, intern(b"write"), &[q.get(4)], std::ptr::null())? };
         let w = num_to_long(c, w)?;
         total += w; rest -= w;
@@ -2652,7 +2652,6 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(io_to_io, k_open, io_s_sysopen, io_s_select, io_s_copy_stream, io_s_try_convert, io_get_timeout, io_set_timeout, io_ltlt, ltlt_slow, io_printf, io_putc, io_flush, io_fsync, io_sync, io_set_sync, io_gets, io_readline, io_each_line, io_readlines, io_read_nonblock, io_write_nonblock, io_pwrite, io_getc, io_readchar, io_getbyte, io_readbyte, io_each_byte, io_each_char, io_ungetc, io_ungetbyte, io_eof, io_close, io_close_write, io_close_read, io_closed, io_fileno, io_tty, io_path, io_binmode, io_binmode_p, io_inspect, io_lineno, io_set_lineno, io_rewind, io_set_pos, io_pos, io_pid, io_ext_enc, io_int_enc, io_set_encoding, io_set_encoding_by_bom, io_autoclose_p, io_set_autoclose, io_cloexec_p, io_set_cloexec, io_nonblock_p, io_set_nonblock, file_initialize, io_initialize, io_init_copy, io_s_open, io_s_new, io_s_read, io_s_binread, io_s_write, io_s_binwrite, io_reopen, io_write, io_puts, io_print, io_read, io_readpartial, io_sysread, io_syswrite, io_pread, io_advise, io_seek, io_sysseek, io_fcntl, io_ioctl, io_nonblock, io_wait_readable, io_wait_priority, io_wait_writable, io_s_pipe, io_s_readlines, io_s_foreach, io_s_popen);
     let vmr = c.vm();
     // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
     // gives a program the same fd numbers (IO.pipe is [5, 6] in both)

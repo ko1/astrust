@@ -17,7 +17,7 @@ use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 fn name_arg(c: &mut Ctx, v: Value, what: &str) -> Result<Vec<u8>, Esc> {
@@ -297,7 +297,6 @@ pub fn init(c: &mut Ctx) {
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p.get(0), n, f, a);
-cfa_pairs!(env_aref, env_fetch, env_aset, env_delete, env_key_p, env_value_p, env_key, env_keys, env_values, env_to_h, env_size, env_empty, env_inspect, env_to_s, env_each_pair, env_each_key, env_each_value, env_select, env_reject, env_select_bang, env_keep_if, env_reject_bang, env_delete_if, env_assoc, env_rassoc, env_invert, env_to_a, env_shift, env_replace, env_update, env_freeze, env_dup, env_clone, env_clear, env_rehash, env_slice, env_except, env_values_at);
     d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
     for n in ["key?", "has_key?", "include?", "member?"] { d(c, n, env_key_p, 1); }
     for n in ["value?", "has_value?"] { d(c, n, env_value_p, 1); }

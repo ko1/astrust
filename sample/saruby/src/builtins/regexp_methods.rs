@@ -17,7 +17,7 @@ use crate::value::*;
 use crate::vm::*;
 use crate::gc::result_slot;
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 fn byte_to_char(c: &Ctx, sv: Value, off: usize) -> i64 {
     use crate::builtins::encoding as en;
@@ -68,7 +68,7 @@ fn reg_init_args(c: &mut Ctx, a: Args) -> Result<(Vec<u8>, u8, u32, Option<f64>)
     Ok((c.str_bytes(src).to_vec(), c.str_enc(src), opts, timeout))
 }
 
-cfa!(re_s_compile, |c, a, b| crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), b));
+cfa!(re_s_compile, |c, a, b| crate::builtins::object::c_new::call(c, a.recv().v(c), &a.vals(c), b));
 cfa!(re_initialize, |c, a, _b| {
     let slf = a.recv();
     check_frozen(c, slf.v(c))?;
@@ -110,7 +110,7 @@ fn check_regexp_type(c: &mut Ctx, v: impl Rooted) -> RV {
 cfa!(re_s_try_convert, |c, a, _b| check_regexp_type(c, a.arg(0)));
 /// k.new(s): the source s (new) parked while the Regexp is allocated and initialized
 fn new_regexp(c: &mut Ctx, k: Value, s: Value) -> RV {
-    c.park(1, |c, p| { p.set(0, s); crate::builtins::object::c_new(c, k, &[p.get(0)], Blk::NONE) })
+    c.park(1, |c, p| { p.set(0, s); crate::builtins::object::c_new::call(c, k, &[p.get(0)], Blk::NONE) })
 }
 cfa!(re_s_union, |c, a, _b| {
     use crate::builtins::encoding as en;
@@ -127,7 +127,7 @@ cfa!(re_s_union, |c, a, _b| {
             let r = crate::args::rooted(c, x, |c, xr| check_regexp_type(c, xr))?;
             if r != NIL { return Ok(r); }
             let x = c.ary_get(q.get(0), 0);
-            let e = re_s_escape(c, NIL, &[x], Blk::NONE)?;
+            let e = re_s_escape::call(c, NIL, &[x], Blk::NONE)?;
             new_regexp(c, k, e)
         });
     }
@@ -149,7 +149,7 @@ cfa!(re_s_union, |c, a, _b| {
                 let sv = expect_str(c, x)?;
                 let e = c.str_enc(sv);
                 let kind = if !en::ascii_compat(e) { 2 } else if is_ascii(c.str_bytes(sv)) { 0 } else { 1 };
-                let q = re_s_escape(c, NIL, &[sv], Blk::NONE)?;
+                let q = re_s_escape::call(c, NIL, &[sv], Blk::NONE)?;
                 (c.str_bytes(q).to_vec(), e, kind)
             };
             match kind {
@@ -217,7 +217,7 @@ cfa!(re_match_op, |c, a, _b| {
 cfa!(re_tilde, |c, a, _b| {
     let line = gvar_get(c, intern(b"$_"))?;
     if !is_string(line) { crate::builtins::svar::set_last_match(c, NIL); return Ok(NIL); }
-    re_match_op(c, a.recv().v(c), &[line], Blk::NONE)
+    re_match_op::call(c, a.recv().v(c), &[line], Blk::NONE)
 });
 cfa!(re_eqq, |c, a, _b| {
     let slf = a.recv();
@@ -281,7 +281,7 @@ cfa!(re_s_last_match, |c, a, _b| {
     if let Some(i) = a.get(0) {
         let lm = crate::builtins::svar::last_match(c);
         if lm == NIL { return Ok(NIL); }
-        if i.v(c).is_sym() || is_string(i.v(c)) { return md_aref(c, lm, &[i.v(c)], Blk::NONE); }
+        if i.v(c).is_sym() || is_string(i.v(c)) { return md_aref::call(c, lm, &[i.v(c)], Blk::NONE); }
         let n = crate::builtins::numeric_methods::num_to_long(c, i.v(c))?;
         let lm = crate::builtins::svar::last_match(c);
         return Ok(nth_match(c, lm, n));
@@ -312,7 +312,7 @@ cfa!(re_s_linear_time, |c, a, _b| {
         a.arg(0).v(c)
     } else {
         let k = c.vm().c_regexp.get();
-        crate::builtins::object::c_new(c, k, &a.vals(c), Blk::NONE)?
+        crate::builtins::object::c_new::call(c, k, &a.vals(c), Blk::NONE)?
     };
     Ok(Value::bool(rxc(c, r)?.re.as_ref().map_or(false, |re| re.linear_time())))
 });
@@ -353,7 +353,7 @@ fn group_index_strict(c: &mut Ctx, m: impl Rooted, k: impl Rooted) -> Result<usi
 }
 cfa!(md_aref, |c, a, _b| { a.check_argc(c, 1, 2)?;
     let slf = a.recv();
-    if a.len() == 2 || is_range(a.arg(0).v(c)) { return result_slot(c, |c, s| { let all = md_to_a(c, slf.v(c), &[], Blk::NONE)?; s.set(all); crate::builtins::array_methods::ary_aref(c, all, &a.vals(c)) }); }
+    if a.len() == 2 || is_range(a.arg(0).v(c)) { return result_slot(c, |c, s| { let all = md_to_a::call(c, slf.v(c), &[], Blk::NONE)?; s.set(all); crate::builtins::array_methods::ary_aref(c, all, &a.vals(c)) }); }
     match group_index_r(c, slf, a.arg(0))? { Some(i) => Ok(nth_match(c, slf.v(c), i as i64)), None => Ok(NIL) }
 });
 cfa!(md_match, |c, a, _b| { let i = group_index_strict(c, a.recv(), a.arg(0))?; Ok(nth_match(c, a.recv().v(c), i as i64)) });
@@ -388,7 +388,7 @@ cfa!(md_named_captures, |c, a, _b| { { let n = a.len() - kw_arg(c, &a.vals(c)).i
         Ok(p.get(0))
     })
 });
-cfa!(md_names, |c, a, b| { let r = md(c, a.recv().v(c)).regexp; if r == NIL { return Ok(c.ary_new()); } re_names(c, r, &a.vals(c), b) });
+cfa!(md_names, |c, a, b| { let r = md(c, a.recv().v(c)).regexp; if r == NIL { return Ok(c.ary_new()); } re_names::call(c, r, &a.vals(c), b) });
 /// Character offset of an end (0: begin, 1: end) of group k.
 fn md_edge_i(c: &mut Ctx, slf: impl Rooted, k: impl Rooted, end: bool) -> Result<Option<i64>, Esc> {
     let i = group_index_strict(c, slf, k)?;
@@ -418,7 +418,7 @@ cfa!(md_values_at, |c, a, b| {
     let slf = a.recv();
     // slots: every group, the result, a range's part
     c.park(3, |c, p| {
-        p.set(0, md_to_a(c, slf.v(c), &[], b)?);
+        p.set(0, md_to_a::call(c, slf.v(c), &[], b)?);
         p.set(1, c.ary_new());
         for j in 0..a.len() {
             let k = a.arg(j);
@@ -427,7 +427,7 @@ cfa!(md_values_at, |c, a, b| {
                 let v = nth_match(c, slf.v(c), i as i64);
                 c.ary_push(p.get(1), v);
             } else if is_range(k.v(c)) {
-                p.set(2, crate::builtins::array_methods::a_values_at(c, p.get(0), &[k.v(c)], b)?);
+                p.set(2, crate::builtins::array_methods::a_values_at::call(c, p.get(0), &[k.v(c)], b)?);
                 for i in 0..c.ary_len(p.get(2)) { let v = c.ary_get(p.get(2), i); c.ary_push(p.get(1), v); }
             } else {
                 let v = match group_index_r(c, slf, k)? { Some(i) => nth_match(c, slf.v(c), i as i64), None => NIL };
@@ -465,7 +465,7 @@ cfa!(md_eq, |c, a, _b| {
 // match_hash: the regexp's, the string's and the offsets
 cfa!(md_hash, |c, a, _b| {
     let (r, st, g) = { let m = md(c, a.recv().v(c)); (m.regexp, m.str, m.groups.clone()) };
-    let mut h = crate::astrust::hash_merge(re_hash(c, r, &[], Blk::NONE)?.as_fix() as u64, c.str_hash(st));
+    let mut h = crate::astrust::hash_merge(re_hash::call(c, r, &[], Blk::NONE)?.as_fix() as u64, c.str_hash(st));
     for x in g { h = crate::astrust::hash_merge(h, x.map_or(u64::MAX, |(b, e)| (b as u64) << 32 ^ e as u64)); }
     Ok(Value::fix((h >> 2) as i64))
 });
@@ -474,7 +474,7 @@ cfa!(md_deconstruct_keys, |c, a, b| {
     if keys.v(c) == NIL {
         // slots: the named captures, the result
         return c.park(2, |c, p| {
-            p.set(0, md_named_captures(c, slf.v(c), &[], b)?);
+            p.set(0, md_named_captures::call(c, slf.v(c), &[], b)?);
             p.set(1, c.hash_new());
             crate::hash::hash_each(c, p.get(0), |c, k, v| { let ks = c.str_to_sym(k); crate::hash::hash_set(c, p.get(1), ks, v) })?;
             Ok(p.get(1))
@@ -519,8 +519,6 @@ pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
 
 /// Boot: Regexp and MatchData; returns (Regexp, MatchData).
 pub fn init(c: &mut Ctx) -> (Value, Value) {
-    cfa_pairs!(re_s_compile, re_initialize, re_s_escape, re_s_try_convert, re_s_union, re_match, re_match_p, re_match_op, re_tilde, re_eqq, re_source, re_fixed_encoding, re_encoding, re_inspect, re_to_s, re_options, re_casefold, re_eq, re_hash, re_names, re_named_captures, re_s_last_match, re_timeout, re_s_timeout, re_s_set_timeout, re_s_linear_time,
-        md_aref, md_match, md_match_length, md_to_a, md_captures, md_named_captures, md_names, md_begin, md_end, md_offset, md_byteoffset, md_bytebegin, md_byteend, md_pre, md_post, md_to_s, md_size, md_string, md_regexp, md_values_at, md_inspect, md_eq, md_hash, md_deconstruct_keys);
     let vmr = c.vm();
     let r = define_class(c, "Regexp", vmr.c_object.get());
     define_private_cfunc(c, r, "initialize_copy", crate::builtins::object::k_init_copy, 1);

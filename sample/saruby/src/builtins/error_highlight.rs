@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::prism_generic::{Field, GNode};
 use crate::symbol::intern;
 use crate::value::*;
@@ -75,7 +75,6 @@ pub fn boot(c: &mut Ctx) {
     define_cfunc(c, ce, "detailed_message", stub_detailed_message, -1);
     let v = c.vm();
     for k in [v.c_name_error.get(), v.c_type_error.get(), v.c_argument_error.get()] { prepend_module(c, k, ce); }
-    cfa_pairs!(stub_detailed_message, stub_spot, stub_formatter, stub_formatter_set);
     define_singleton_cfunc(c, m, "spot", stub_spot, -1);
     define_singleton_cfunc(c, m, "formatter", stub_formatter, -1);
     define_singleton_cfunc(c, m, "formatter=", stub_formatter_set, -1);
@@ -99,7 +98,7 @@ cfa!(stub_detailed_message, |c, a, b| {
     c.park(3, |c, q| {
         q.set(0, a.recv().v(c));
         q.set(1, c.ary_new_from(&a.vals(c)));
-        if !load(c)? { let av = c.ary(q.get(1)).to_vec(); return crate::builtins::exception::exc_detailed_message(c, q.get(0), &av, b); }
+        if !load(c)? { let av = c.ary(q.get(1)).to_vec(); return crate::builtins::exception::exc_detailed_message::call(c, q.get(0), &av, b); }
         let m = c.vm().m_internal.get();
         q.set(2, if has_kw { let n = c.ary_len(q.get(1)); c.ary_get(q.get(1), n - 1) } else { c.hash_new() });
         funcall(c, m, intern(b"eh_detailed_message"), &[q.get(0), q.get(2)], std::ptr::null())
@@ -123,7 +122,6 @@ cfa!(stub_formatter_set, |c, a, b| stub_call(c, a, b, b"formatter="));
 
 /// The library's native part (required by error_highlight/saruby.rb).
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(eh_find, eh_node_id);
     STATE.store(1, Relaxed);
     let m = c.vm().m_internal.get();
     define_singleton_cfunc(c, m, "eh_find", eh_find, 2);

@@ -18,7 +18,7 @@ use crate::symbol::{intern, s};
 use crate::object::*;
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::cmp::Ordering;
 
 pub struct RRational { pub num: Value, pub den: Value }
@@ -806,10 +806,6 @@ cfa!(nil_rationalize, |c, a, blk| { a.check_argc(c, 0, 1)?; Ok(rat_raw(c, Value:
 
 /// Boot: defines Rational (returned) and the conversions on the other classes.
 pub fn init(c: &mut Ctx) -> Value {
-    cfa_pairs!(rat_plus, rat_minus, rat_mul, rat_div, rat_fdiv, rat_uminus, rat_abs, rat_pow, rat_cmp, rat_eq, rat_coerce, rat_floor, rat_ceil,
-        rat_truncate, rat_round, rat_to_s, rat_inspect, rat_to_f_m, rat_to_i, rat_num, rat_den, rat_pos_p, rat_neg_p, rat_hash, rat_rationalize,
-        flo_to_r, flo_rationalize, flo_numerator, flo_denominator, str_to_r, k_rational, int_to_r, int_rationalize, nil_to_r, nil_rationalize,
-        rat_to_r);
     let vmr = c.vm();
     let k = define_class(c, "Rational", vmr.c_numeric.get());
     class_set_alloc(c, k, AllocKind::None);
@@ -824,7 +820,7 @@ pub fn init(c: &mut Ctx) -> Value {
     d(c, "to_s", rat_to_s, 0); d(c, "inspect", rat_inspect, 0); d(c, "to_f", rat_to_f_m, 0); d(c, "to_i", rat_to_i, 0); d(c, "to_r", rat_to_r, 0);
     d(c, "numerator", rat_num, 0); d(c, "denominator", rat_den, 0); d(c, "positive?", rat_pos_p, 0);
     d(c, "negative?", rat_neg_p, 0); d(c, "hash", rat_hash, 0); d(c, "rationalize", rat_rationalize, -1);
-    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let (n, d) = rat_parts(c, s); Ok(c.ary_new_from(&[n, d])) }, 0);
+    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let (n, d) = rat_parts(c, s.get()); Ok(c.ary_new_from(&[n, d])) }, 0);
     define_cfunc(c, vmr.c_float.get(), "to_r", flo_to_r, 0);
     define_cfunc(c, vmr.c_float.get(), "rationalize", flo_rationalize, -1);
     define_cfunc(c, vmr.c_float.get(), "numerator", flo_numerator, 0);

@@ -13,7 +13,7 @@ use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 fn members_of(c: &mut Ctx, k: Value) -> Value {
     let key = intern(b"__members__");
@@ -86,15 +86,15 @@ cfa!(st_s_new, |c, a, blk| {
     let sk = singleton_class(c, k);
     define_cfunc(c, sk, "new", crate::builtins::object::c_new, -1);
     define_cfunc(c, sk, "[]", crate::builtins::object::c_new, -1);
-    define_cfunc(c, sk, "members", |c, s2, _a, _b| { let m = members_of(c, s2); Ok(c.ary_from_vec(c.ary(m).to_vec())) }, 0);
+    define_cfunc(c, sk, "members", |c, s2, _a, _b| { let m = members_of(c, s2.get()); Ok(c.ary_from_vec(c.ary(m).to_vec())) }, 0);
     if p.get(0).truthy() {
         define_cfunc(c, sk, "inspect", |c, s2, _a, _b| {
-            let base = if c.class(s2).name.is_some() { class_path(c, s2) } else { let r = funcall(c, s2, intern(b"to_s"), &[], std::ptr::null())?; String::from_utf8_lossy(c.str_bytes(r)).into_owned() };
-            let v = kw_init(c, s2);
+            let base = if c.class(s2.get()).name.is_some() { class_path(c, s2.get()) } else { let r = funcall(c, s2.get(), intern(b"to_s"), &[], std::ptr::null())?; String::from_utf8_lossy(c.str_bytes(r)).into_owned() };
+            let v = kw_init(c, s2.get());
             Ok(c.str_new(format!("{}(keyword_init: {})", base, if v.truthy() { "true" } else { "false" }).as_bytes()))
         }, 0);
     }
-    define_cfunc(c, sk, "keyword_init?", |c, s2, _a, _b| { let v = kw_init(c, s2); Ok(if v == NIL { NIL } else { Value::bool(v.truthy()) }) }, 0);
+    define_cfunc(c, sk, "keyword_init?", |c, s2, _a, _b| { let v = kw_init(c, s2.get()); Ok(if v == NIL { NIL } else { Value::bool(v.truthy()) }) }, 0);
     if p.get(1) != NIL {
         let n = intern(c.str_bytes(p.get(1)));
         // new_struct: rb_warn and remove_const before the new one
@@ -214,7 +214,7 @@ cfa!(st_hash, |c, a, _b| {
     // a recursive struct hashes by its class alone (rb_exec_recursive_outer)
     let h = crate::hash::hash_outer(c, slf.v(c), seed, |c| {
         c.park(1, |c, p| {
-        p.set(0, st_to_a(c, slf.v(c), &[], Blk::NONE)?);
+        p.set(0, st_to_a::call(c, slf.v(c), &[], Blk::NONE)?);
         let mut h = seed;
         let mut i = 0;
         while i < c.ary_len(p.get(0)) { let x = c.ary_get(p.get(0), i); h = crate::astrust::hash_merge(h, crate::hash::ruby_hash(c, x)?); i += 1; }
@@ -230,7 +230,7 @@ cfa!(st_select, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), intern(b"select"), &[]); }
     // slot 0: the member values, slot 1: the result
     c.park(2, |c, p| {
-    p.set(0, st_to_a(c, a.recv().v(c), &[], Blk::NONE)?);
+    p.set(0, st_to_a::call(c, a.recv().v(c), &[], Blk::NONE)?);
     p.set(1, c.ary_new());
     let mut i = 0;
     while let Some(&x) = c.ary(p.get(0)).get(i) {
@@ -243,7 +243,7 @@ cfa!(st_select, |c, a, blk| {
 cfa!(st_each, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), s::each, &[]); }
     c.park(1, |c, p| {
-    p.set(0, st_to_a(c, a.recv().v(c), &[], Blk::NONE)?);
+    p.set(0, st_to_a::call(c, a.recv().v(c), &[], Blk::NONE)?);
     let mut i = 0;
     while let Some(&x) = c.ary(p.get(0)).get(i) { yield1(c, blk, x)?; i += 1; }
     Ok(a.recv().v(c))
@@ -312,7 +312,7 @@ cfa!(st_dig, |c, a, _b| {
 });
 cfa!(st_values_at, |c, a, b| {
     c.park(1, |c, p| {
-    p.set(0, st_to_a(c, a.recv().v(c), &[], b)?);
+    p.set(0, st_to_a::call(c, a.recv().v(c), &[], b)?);
     let len = c.ary_len(p.get(0)) as i64;
     for i in 0..a.len() {
         let x = a.arg(i);
@@ -320,7 +320,7 @@ cfa!(st_values_at, |c, a, b| {
         let n = crate::builtins::numeric_methods::num_to_long(c, x.v(c))?;
         if n < -len || n >= len { return bad_offset(c, n, len).map(|_| NIL); }
     }
-    crate::builtins::array_methods::a_values_at(c, p.get(0), &a.vals(c), b)
+    crate::builtins::array_methods::a_values_at::call(c, p.get(0), &a.vals(c), b)
     })
 });
 cfa!(st_deconstruct_keys, |c, a, _b| {
@@ -366,7 +366,6 @@ cfa!(st_init_copy, |c, a, _b| {
 
 /// Defines Struct (under `object`, including `enumerable`) and returns it.
 pub fn init(c: &mut Ctx, object: Value, _enumerable: Value) -> Value {
-    cfa_pairs!(st_s_new, st_initialize, st_to_a, st_to_h, st_aref, st_aset, st_eq, st_eql, st_hash, st_members, st_select, st_each, st_each_pair, st_inspect, st_size, st_dig, st_values_at, st_deconstruct_keys, st_init_copy);
     let st = define_class(c, "Struct", object);
     let vmr = c.vm();
     include_module(c, st, vmr.m_enumerable.get());   // the module again: define_class may have moved the argument

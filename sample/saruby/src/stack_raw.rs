@@ -7,8 +7,7 @@
 //       count given to stage(), or covered by has_room();
 //   R2  a Stk / Fp is used only while its frame or staged call is live;
 //   R3  sp is at or above every live slot (stage / set_sp / enter keep it so): staging never
-//       overwrites one and live() covers them all;
-//   R4  nothing writes the slots with_args lends to a cfunc while it runs (they are below sp).
+//       overwrites one and live() covers them all.
 pub use crate::slots::*;
 use crate::value::*;
 use crate::vm::{raise_stack_overflow, Ctx, Esc};
@@ -146,10 +145,4 @@ fn put_many(d: &[Slot], vals: &[Value]) {
 pub fn nil_fill(st: Stk, from: usize, to: usize) {
     let mut i = from;
     while i < to { st[i].set(NIL); i += 1; }
-}
-
-/// The staged arguments themselves (Cell<Value> has the layout of Value).
-#[inline(always)]
-pub fn with_args<R>(st: Stk, argc: usize, f: impl FnOnce(&[Value]) -> R) -> R {
-    f(unsafe { std::slice::from_raw_parts(st.0.add(2) as *const Value, argc) })
 }

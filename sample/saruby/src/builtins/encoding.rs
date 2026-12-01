@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EK {
@@ -778,7 +778,6 @@ fn const_names(n: &str) -> Vec<String> {
 }
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(enc_to_s, enc_inspect, enc_names, enc_dummy_p, enc_ascii_compat_p, enc_s_find, enc_s_list, enc_s_name_list, enc_s_aliases, enc_s_default_external, enc_s_default_internal, enc_s_set_default_external, enc_s_set_default_internal, enc_s_locale_charmap, enc_s_compatible_p, enc_dump, enc_s_load);
     let vmr = c.vm();
     let ek = vmr.c_encoding.get();
     for i in 0..NENC {

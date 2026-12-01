@@ -15,7 +15,7 @@ use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 /// Encoding id of a transcoder-side name (case-insensitive, aliases too).
 pub fn enc_id(name: &str) -> Option<u8> { if name.is_empty() { None } else { en::find_enc(name.as_bytes()) } }
@@ -615,7 +615,7 @@ cfa!(ec_primitive_convert, |c, a, _b| {
 /// primitive_convert(q0's source q1, destination q2, nil, nil, flags) and its error / finished checks: q2.
 #[inline(always)]
 fn ec_convert_rest(c: &mut Ctx, q: &crate::gc::Park, flags: i64, finished_err: bool) -> RV {
-    let r = ec_primitive_convert(c, q.get(0), &[q.get(1), q.get(2), NIL, NIL, Value::fix(flags)], Blk::NONE)?;
+    let r = ec_primitive_convert::call(c, q.get(0), &[q.get(1), q.get(2), NIL, NIL, Value::fix(flags)], Blk::NONE)?;
     if r == res_sym(Res::InvalidByteSequence) || r == res_sym(Res::UndefinedConversion) || r == res_sym(Res::IncompleteInput) {
         let ec = ec_of(c, q.get(0))?.clone();
         let e = econv_exception(c, &ec).unwrap();
@@ -734,7 +734,6 @@ cfa!(ec_s_search_convpath, |c, a, _b| {
 
 /// Encoding::Converter, defined on its first reference ("saruby/econv", builtins/prelude.rs).
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(ec_primitive_convert, ec_putback, s_encode, s_encode_bang, exc_source_encoding, exc_destination_encoding, exc_source_encoding_name, exc_destination_encoding_name, exc_error_bytes, exc_readagain_bytes, exc_incomplete_input, exc_error_char, ec_initialize, ec_inspect, ec_convpath, ec_source_encoding, ec_destination_encoding, ec_convert, ec_finish, ec_primitive_errinfo, ec_insert_output, ec_last_error, ec_replacement, ec_set_replacement, ec_eq, ec_s_asciicompat_encoding, ec_s_search_convpath);
     if c.vm().c_econv.get() != NIL { return; }
     let k = define_class_under(c, c.vm().c_encoding.get(), "Converter", c.vm().c_object.get());
     class_set_alloc(c, k, AllocKind::None);

@@ -9,7 +9,7 @@ use crate::heap::no_legacy_hn::*;
 use crate::heap::no_legacy_str::*;
 use crate::array::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::numeric_methods::num_to_long;
 use crate::builtins::object::to_sym_arg;
 use crate::builtins::sys;
@@ -73,7 +73,7 @@ cfa!(interrupt_init, |c, a, b| {
     a.check_argc(c, 0, 1)?;
     let m = match a.get(0) { Some(m) => m.v(c), None => c.str_new_enc(b"Interrupt", crate::object::ENC_ASCII) };
     // the by-value entry stages the receiver and both arguments at once
-    sig_initialize(c, a.recv().v(c), &[Value::fix(2), m], b)
+    sig_initialize::call(c, a.recv().v(c), &[Value::fix(2), m], b)
 });
 cfa!(sig_signo, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"signo"))) });
 use crate::builtins::math::{num_to_dbl, domain_err};
@@ -189,7 +189,6 @@ cfa!(p_setpgrp, |_c, _a, _b| { sys::setpgid(0, 0); Ok(Value::fix(0)) });
 cfa!(th_ignore_deadlock, |_c, _a, _b| { Ok(Value::bool(crate::builtins::thread::IGNORE_DEADLOCK.load(std::sync::atomic::Ordering::Relaxed))) });
 cfa!(th_set_ignore_deadlock, |c, a, _b| { crate::builtins::thread::IGNORE_DEADLOCK.store(a.arg(0).v(c).truthy(), std::sync::atomic::Ordering::Relaxed); Ok(a.arg(0).v(c)) });
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(m_deprecate_constant, m_remove_cvar, m_undefined_instance_methods, le_path, nme_private_call, sig_initialize, interrupt_init, sig_signo, m_expm1, m_gamma, m_lgamma, m_erf, m_erfc, m_cbrt, k_global_variables, k_test, io_wait, io_each_codepoint, gc_total_time, gc_verify_internal_consistency, k_gem, p_getsid, p_setpgrp, th_ignore_deadlock, th_set_ignore_deadlock);
     let vmr = c.vm();
     let md = vmr.c_module.get();
     define_cfunc(c, md, "deprecate_constant", m_deprecate_constant, -1);

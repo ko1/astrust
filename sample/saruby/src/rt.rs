@@ -188,11 +188,11 @@ pub fn srb_aref_out(c: &mut Ctx, a: Value, b: Value, line: Pos, cc: &OpCc) -> RV
         if b.is_fixnum() { return Ok(am::ary_entry(c, a, b.as_fix())); }
         // rb_ary_aref1: any index, raising from this line
         c.frame_mut().pos = line;
-        return am::a_aref(c, a, &[b], Blk::NONE);
+        return am::a_aref::call(c, a, &[b], Blk::NONE);
     }
     if is_hash(a) && obj_klass(a) == vm().c_hash.get() && !redef(R_HASH_AREF) {
         c.frame_mut().pos = line;
-        return hm::h_aref(c, a, &[b], Blk::NONE);
+        return hm::h_aref::call(c, a, &[b], Blk::NONE);
     }
     // Integer#[] (optcarrot's bit tests): its body when the site's cache holds it, without the call
     use crate::inline_builtin::*;
@@ -208,11 +208,11 @@ pub fn srb_ltlt_out(c: &mut Ctx, a: Value, b: Value, line: Pos, cc: &OpCc) -> RV
     if booted() && !redef(R_STR_LTLT) { FAST_STR_LTLT.store(vm().c_string.get().raw(), Relaxed); }
     if is_array(a) && obj_klass(a) == vm().c_array.get() && !redef(R_ARY_LTLT) {
         c.frame_mut().pos = line;
-        return crate::builtins::array_methods::a_ltlt(c, a, &[b], Blk::NONE);
+        return crate::builtins::array_methods::a_ltlt::call(c, a, &[b], Blk::NONE);
     }
     if is_string(a) && obj_klass(a) == vm().c_string.get() && !redef(R_STR_LTLT) {
         c.frame_mut().pos = line;
-        return crate::builtins::string_methods::s_ltlt(c, a, &[b], Blk::NONE);
+        return crate::builtins::string_methods::s_ltlt::call(c, a, &[b], Blk::NONE);
     }
     srb_binop(c, a, b, s::ltlt, line, cc)
 }
@@ -230,7 +230,7 @@ pub fn srb_aset_out(c: &mut Ctx, a: Value, b: Value, v: Value, line: Pos, cc: &O
     }
     if is_hash(a) && obj_klass(a) == vm().c_hash.get() && !redef(R_HASH_ASET) {
         c.frame_mut().pos = line;
-        return hm::h_aset(c, a, &[b, v], Blk::NONE);
+        return hm::h_aset::call(c, a, &[b, v], Blk::NONE);
     }
     srb_aset(c, a, b, v, line, cc)
 }

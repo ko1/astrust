@@ -5,7 +5,7 @@
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::symbol::intern;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::value::*;
 use crate::vm::*;
 
@@ -62,7 +62,6 @@ cfa!(ss_errors, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(ss_lex, ss_errors);
     let o = c.vm().c_object.get();
     let m = match const_get_at(c, o, intern(b"SyntaxSuggest")) { Some(m) if crate::array::is_class_or_module(m) => m, _ => define_module(c, "SyntaxSuggest") };
     let _ = define_module_under(c, m, "Prism");

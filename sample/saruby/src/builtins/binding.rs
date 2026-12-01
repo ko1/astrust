@@ -14,7 +14,7 @@ use crate::symbol::sym_str;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::{Fixed, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub struct RBinding { pub self_: Value, pub env: Value, pub names: Vec<Vec<(Sym, u32, u32)>>, pub cref: *const Cref, pub me: *const MethodEntry, pub file: &'static str, pub line: u32, pub dc: Value,
     pub implicit: Vec<Sym>,   // its own block's numbered parameters / `it` (compile.rs names: _1.. / __it)
@@ -471,7 +471,6 @@ cfa!(b_source_location, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(b_lvar_get, b_lvar_set, b_lvar_defined, b_receiver, b_eval, b_local_variables, b_source_location, b_implicit_get, b_implicit_defined, b_implicit_parameters);
     let vmr = c.vm();
     let k = vmr.c_binding.get();
     define_cfunc(c, k, "local_variable_get", b_lvar_get, 1);

@@ -19,7 +19,7 @@ use crate::symbol::{intern, sym_str};
 use crate::value::*;
 use crate::vm::*;
 use crate::args::{Fixed, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::cell::Cell;
 
 const PRELUDE_FILE: &str = "<internal:prelude>";
@@ -468,7 +468,7 @@ cfa!(tp_new, |c, a, blk| {
     })
 });
 cfa!(tp_s_trace, |c, a, blk| {
-    let t = tp_new(c, a.recv().v(c), &a.vals(c), blk)?;
+    let t = tp_new::call(c, a.recv().v(c), &a.vals(c), blk)?;
     crate::args::rooted(c, t, |c, ts| { enable(c, ts, 0, 0, Fixed::imm(NIL))?; Ok(ts.v(c)) })
 });
 
@@ -672,15 +672,12 @@ cfa!(k_set_trace_func, |c, a, _b| {
 
 /// set_trace_func at boot; TracePoint itself is defined on its first reference ("saruby/tracepoint").
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(k_set_trace_func);
     let vmr = c.vm();
     define_module_function(c, vmr.m_kernel.get(), "set_trace_func", k_set_trace_func, 1);
     crate::builtins::lazy_const(c, vmr.c_object.get(), "TracePoint", "saruby/tracepoint");
 }
 pub fn init_class(c: &mut Ctx) {
     if c.vm().c_tracepoint.get() != NIL { return; }
-    cfa_pairs!(tp_new, tp_s_trace, tp_enable, tp_disable, tp_enabled_p, tp_event, tp_lineno, tp_path, tp_method_id, tp_callee_id, tp_defined_class,
-        tp_self, tp_binding, tp_return_value, tp_raised_exception, tp_eval_script, tp_parameters, tp_inspect, tp_s_allow_reentry, tp_s_stat);
     let k = define_class(c, "TracePoint", c.vm().c_object.get());
     class_set_alloc(c, k, AllocKind::None);
     c.vm().c_tracepoint.set(k);

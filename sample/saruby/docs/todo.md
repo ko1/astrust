@@ -24,6 +24,8 @@
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
+- [ ] [P1][M] user 依頼（2026-12-01、原文「2は直そうか　遅くていいよ」）: by-value の cfunc ABI の残り（exc_initialize / exc_s_exception / k_loop / k_catch / f_resume / s_length / s_bytesize / s_empty ほか）を slots にし、by-value の ABI そのもの（CFunc の型・登録・pair table）を消す。遅くなってよい
+
 - **状況（2026-11-28、lead）**: GC=copy + gc_check precise + `SARUBY_GC_PRECISE_ALL=1` + stress で master d9691e9 は t/hand 2262 本中 **2106 本が落ちる**（marksweep で落ちる 326 本 + copy でだけ落ちる 1780 本。PD agent の計測）。原因: 組み込み関数が self / 引数 / 根を値で持ったまま GC 点をまたぐ（機械スタックの走査による pin に頼っていた）。対処は phase 1c = 組み込みの呼び出し規約を slots にする（`docs/gc_moving_1c.md`、koruby の規約が基準。user 2026-11-28「呼び出し規約は koruby みたいなのじゃダメ？」「遅くなるのはある程度はしょうがないと思っています」）。試作 branch c1c-proto、記録 ~/ruby/src/trials/2026-11-28-saruby-phase1c-cfunc-abi/。機械スタックを見る通常の設定は、間隔つきの stress（64 / 17）+ PURGE で t/hand 全件が 3 backend とも健全（SG agent、~/ruby/src/trials/2026-11-28-saruby-gc-stress-gate/）。
 
 user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-moving 領域に、はアリ」。

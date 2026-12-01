@@ -16,7 +16,7 @@ use crate::heap::no_legacy_hn::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::hash::*;
@@ -105,9 +105,9 @@ cfa!(tr_clear, |_c, _a, _b| {
     Ok(NIL)
 });
 cfa!(tr_block, |c, a, b| {
-    tr_start(c, a.recv().v(c), &[], b)?;
+    tr_start::call(c, a.recv().v(c), &[], b)?;
     let r = if b.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given (yield)") } else { yield1(c, b, NIL) };
-    tr_stop(c, a.recv().v(c), &[], b)?;
+    tr_stop::call(c, a.recv().v(c), &[], b)?;
     r
 });
 cfa!(alloc_file, |c, a, _b| {
@@ -429,7 +429,6 @@ cfa!(count_nodes, |c, a, _b| { count_hash(c, a, vec![]) });
 /// `require 'objspace.so'`.
 pub fn init_ext(c: &mut Ctx) {
     let os = c.vm().m_object_space.get();
-    cfa_pairs!(tr_start, tr_stop, tr_clear, tr_block, alloc_file, alloc_line, alloc_path, alloc_mid, alloc_gen, memsize_of, memsize_of_all, count_objects, count_objects_size, count_nodes, count_tdata_objects, count_imemo_objects, count_symbols, reachable_objects_from, reachable_objects_from_root, internal_class_of, internal_super_of, os_dump, os_dump_all, os_dump_shapes, iow_type, iow_id, iow_inspect);
     let fs: [(&str, CFunc, i32); 22] = [
         ("trace_object_allocations_start", tr_start, 0), ("trace_object_allocations_stop", tr_stop, 0),
         ("trace_object_allocations_clear", tr_clear, 0), ("trace_object_allocations", tr_block, 0),
@@ -581,7 +580,6 @@ cfa!(os_id2ref, |c, a, _b| {
 /// Boot: _id2ref; WeakMap and WeakKeyMap are made on first reference (saruby/weakmap).
 pub fn init_core(c: &mut Ctx) {
     let os = c.vm().m_object_space.get();
-    cfa_pairs!(os_id2ref);
     define_module_function(c, os, "_id2ref", os_id2ref, 1);
     crate::builtins::lazy_consts(c, os, &["WeakMap", "WeakKeyMap"], "saruby/weakmap");
 }
@@ -593,7 +591,6 @@ pub fn init_weak(c: &mut Ctx) {
     let wm = define_class_under(c, os, "WeakMap", vmr.c_object.get());
     vmr.c_object_space_weak_map.set(wm);
     include_module(c, wm, vmr.m_enumerable.get());
-    cfa_pairs!(wm_init, wm_aref, wm_aset, wm_key, wm_size, wm_delete, wm_keys, wm_values, wm_each, wm_inspect, wkm_aset, wkm_getkey, wkm_clear, wkm_inspect);
     define_private_cfunc(c, wm, "initialize", wm_init, 0);
     define_cfunc(c, wm, "[]", wm_aref, 1);
     define_cfunc(c, wm, "[]=", wm_aset, 2);

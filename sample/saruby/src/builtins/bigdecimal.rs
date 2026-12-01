@@ -11,7 +11,7 @@ use crate::heap::no_legacy_hn::*;
 use crate::heap::no_legacy_str::*;
 use crate::args::Rooted;
 use crate::bignum::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::kernel::*;
 use crate::builtins::numeric_methods::{num_to_long, to_integer};
 use crate::heap::{obj_set_flags, Global};
@@ -1592,7 +1592,7 @@ fn to_i_real(c: &mut Ctx, r: &Real, env: &Env) -> RV {
 
 // ---- methods -----------------------------------------------------------------------------------
 
-type M = fn(&mut Ctx, Value, &[Value], Blk) -> RV;
+type M = CFunc;
 
 cfa!(m_precision, |c, a, _b| { let a = slf(c, a.recv().v(c))?; Ok(c.int_from_i64(count_precision_and_scale(&a.r).0 as i64)) });
 cfa!(m_scale, |c, a, _b| { let a = slf(c, a.recv().v(c))?; Ok(c.int_from_i64(count_precision_and_scale(&a.r).1 as i64)) });
@@ -1869,7 +1869,7 @@ cfa!(m_quo, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
     let n = if a.len() > 1 { check_int_precision(c, a.arg(1).v(c))? as i64 } else { -1 };
     if n > 0 { return div2_value(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c)); }
-    m_divide(c, a.recv().v(c), &a.first_n(1).vals(c), Blk::NONE)
+    m_divide::call(c, a.recv().v(c), &a.first_n(1).vals(c), Blk::NONE)
 });
 cfa!(m_mod, |c, a, _b| {
     let env = env(c)?;
@@ -2131,7 +2131,6 @@ cfa!(m_clone, |c, a, _b| { Ok(a.recv().v(c)) });
 /// Run by the first `require "bigdecimal.so"`.
 pub fn init(c: &mut Ctx) {
     if CLASS.get(c) != NIL { return; }
-    cfa_pairs!(m_precision, m_scale, m_precision_scale, m_n_significant_digits, m_hash, m_dump, s_load, s_mode, s_limit, s_double_fig, s_save_exception_mode, s_save_rounding_mode, s_save_limit, s_interpret_loosely, k_bigdecimal, m_add, m_sub, m_mult, m_add2, m_sub2, m_mult2, m_divide, m_div, m_quo, m_mod, m_remainder, m_divmod, m_cmp, m_eq, m_lt, m_le, m_gt, m_ge, m_zero_p, m_nonzero_p, m_coerce, m_uplus, m_neg, m_abs, m_fix, m_frac, m_round, m_truncate, m_floor, m_ceil, m_to_s, m_inspect, m_split, m_exponent, m_sign, m_nan_p, m_infinite_p, m_finite_p, m_to_i, m_to_f, m_to_r, m_decimal_shift, m_clone);
     let k = define_class(c, "BigDecimal", c.vm().c_numeric.get());
     class_set_alloc(c, k, AllocKind::None);
     CLASS.set(c, k);

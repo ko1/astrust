@@ -731,10 +731,10 @@ fn poison_klass() -> Value {
 /// (must fault under SARUBY_GC_STRESS=1); 2: in a local outside any zone (the stack scan keeps it);
 /// 3: sp moved below a live park (must abort, docs/gc_moving.md 12.3); 4 (GC=copy): gc::fixed's husk (a use must fault).
 #[cfg(feature = "gc_check")]
-pub fn check_rooting(c: &mut Ctx, _s: Value, a: &[Value], _b: crate::vm::Blk) -> crate::vm::RV {
+pub fn check_rooting(c: &mut Ctx, _s: &crate::slots::Slot, a: &[crate::slots::Slot], _b: crate::vm::Blk) -> crate::vm::RV {
     fn churn(c: &mut Ctx) { for _ in 0..64 { std::hint::black_box(c.str_new(b"churn churn churn churn churn churn")); } }
     fn reread(c: &mut Ctx, s: Value) -> Value { let b = c.str_bytes(s).to_vec(); c.str_new(&b) }
-    let mode = a.first().map_or(0, |v| v.as_fix());
+    let mode = a.first().map_or(0, |v| v.get().as_fix());
     match mode {
         0 => c.park(1, |c, p| precise(c, |c| { let s = c.str_new(b"parked"); p.set(0, s); churn(c); Ok(reread(c, p.get(0))) })),
         1 => precise(c, |c| { let s = c.str_new(b"local"); churn(c); Ok(reread(c, std::hint::black_box(s))) }),

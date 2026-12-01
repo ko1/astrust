@@ -11,7 +11,7 @@ use crate::symbol::sym_bytes;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 /// The encoding of a symbol's String: its own (crate::symbol::intern_enc), else US-ASCII or UTF-8.
 pub fn sym_encoding(s: crate::value::Sym) -> u8 {
@@ -54,7 +54,7 @@ fn via_str(c: &mut Ctx, s: Value, f: crate::vm::CFunc, a: crate::args::Args<'_>,
     // f's receiver has no staged slot: the frozen name, which sym_names holds (CRuby's rb_sym2str); the arguments read
     // after it is made
     let st = sym_name_str(c, s);
-    f(c, st, &a.vals(c), b)
+    crate::args::call_cfunc(c, f, st, &a.vals(c), b)
 }
 cfa!(sym_upcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_upcase, a, b)?; Ok(c.str_to_sym(r)) });
 cfa!(sym_downcase, |c, a, b| { let r = via_str(c, a.recv().v(c), crate::builtins::string_methods::s_downcase, a, b)?; Ok(c.str_to_sym(r)) });
@@ -68,8 +68,8 @@ cfa!(sym_match, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_meth
 cfa!(sym_match_m, |c, a, b| via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match, a, b));
 cfa!(sym_match_p, |c, a, b| { a.check_argc(c, 1, 2)?; via_str(c, a.recv().v(c), crate::builtins::string_methods::s_match_p, a, b) });
 cfa!(sym_empty, |c, a, _b| Ok(Value::bool(sym_bytes(a.recv().v(c).as_sym()).is_empty())));
-cfa!(sym_casecmp, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp(c, st.get(), &[o], b) }) } });
-cfa!(sym_casecmp_p, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp_p(c, st.get(), &[o], b) }) } });
+cfa!(sym_casecmp, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp::call(c, st.get(), &[o], b) }) } });
+cfa!(sym_casecmp_p, |c, a, b| { if !a.arg(0).v(c).is_sym() { return Ok(NIL); } { let st = sym_name_str(c, a.recv().v(c)); crate::args::rooted(c, st, |c, st| { let o = sym_name_str(c, a.arg(0).v(c)); crate::builtins::string_methods::s_casecmp_p::call(c, st.get(), &[o], b) }) } });
 cfa!(sym_all, |c, a, _b| {
     c.park(1, |c, p| {
         p.set(0, c.ary_new());
@@ -86,7 +86,6 @@ static FALSE_S: crate::heap::Global = crate::heap::Global::new();
 cfa!(special_to_s, |c, a, _b| { let s = a.recv().read(c); Ok(if s.v() == NIL { NIL_S.get(c) } else if s.v() == TRUE { TRUE_S.get(c) } else { FALSE_S.get(c) }) });
 cfa!(nil_inspect, |c, a, _b| Ok(c.str_new_enc(b"nil", ENC_ASCII)));
 pub fn init(c: &mut Ctx, _k: Value) {
-    cfa_pairs!(sym_to_s, sym_name, sym_inspect, sym_to_proc, sym_eq, sym_to_sym, sym_length, sym_cmp, sym_upcase, sym_downcase, sym_capitalize, sym_swapcase, sym_succ, sym_aref, sym_start_with, sym_end_with, sym_match, sym_match_m, sym_match_p, sym_empty, sym_casecmp, sym_casecmp_p, sym_all, sym_encoding_m, special_to_s, nil_inspect);
     for (g, t) in [(&NIL_S, &b""[..]), (&TRUE_S, b"true"), (&FALSE_S, b"false")] { let v = c.str_new_enc(t, ENC_ASCII); obj_set_flags(v, crate::object::FL_FROZEN); g.set(c, v); }
     for kk in [c.vm().c_nil.get(), c.vm().c_true.get(), c.vm().c_false.get()] { define_cfunc(c, kk, "to_s", special_to_s, 0); }
     define_cfunc(c, c.vm().c_nil.get(), "inspect", nil_inspect, 0);

@@ -52,8 +52,6 @@ pub const BI_INT_AREF: u32 = 21;
 /// cache_key of Kernel#send / BasicObject#__send__ (vm.rs send_fast); no body here.  Not public_send:
 /// CRuby keeps its frame on the backtrace.
 pub const BI_SEND: u32 = 1 << 10;
-/// A converted builtin with no inline body here: bits 12.. are its slots entry's index (args.rs, vm.rs slots_entry).
-pub const BI_SLOTS: u32 = 1 << 11;
 
 /// The receivers body b expects: C_INT (fixnums), C_FLO (flonums), else any heap object.
 #[inline(always)]
@@ -135,16 +133,16 @@ pub fn bi_body(c: &mut Ctx, bi: u32, r: Value, a0: Value) -> Option<Value> {
     let nb = crate::vm::Blk::NONE;
     let fix = r.is_fixnum();
     match bi {
-        1 => nm::int_even(c, r, &[], nb).ok(),
-        2 => nm::int_odd(c, r, &[], nb).ok(),
-        3 => nm::int_zero(c, r, &[], nb).ok(),
-        4 => nm::int_uminus(c, r, &[], nb).ok(),
-        5 => nm::int_abs(c, r, &[], nb).ok(),
-        6 => nm::int_to_i(c, r, &[], nb).ok(),
+        1 => nm::int_even::call(c, r, &[], nb).ok(),
+        2 => nm::int_odd::call(c, r, &[], nb).ok(),
+        3 => nm::int_zero::call(c, r, &[], nb).ok(),
+        4 => nm::int_uminus::call(c, r, &[], nb).ok(),
+        5 => nm::int_abs::call(c, r, &[], nb).ok(),
+        6 => nm::int_to_i::call(c, r, &[], nb).ok(),
         // Integer#succ / #pred are the generic int_arith: the fixnum case here, the rest in the builtin
         7 => if fix { r.fix_add(Value::fix(1)) } else { None },
         8 => if fix { r.fix_sub(Value::fix(1)) } else { None },
-        9 => nm::int_to_f(c, r, &[], nb).ok(),
+        9 => nm::int_to_f::call(c, r, &[], nb).ok(),
         // Float#to_i raises for NaN and the infinities (a frame for the backtrace): the finite case here
         10 => {
             if !is_float(r) { return None; }
@@ -153,17 +151,17 @@ pub fn bi_body(c: &mut Ctx, bi: u32, r: Value, a0: Value) -> Option<Value> {
             const L: f64 = (1u64 << 62) as f64;
             if f > -L && f < L { Some(Value::fix(f as i64)) } else { None }
         }
-        11 => am::a_length(c, r, &[], nb).ok(),
-        12 => am::a_empty(c, r, &[], nb).ok(),
-        13 => am::a_first(c, r, &[], nb).ok(),
-        14 => am::a_last(c, r, &[], nb).ok(),
+        11 => am::a_length::call(c, r, &[], nb).ok(),
+        12 => am::a_empty::call(c, r, &[], nb).ok(),
+        13 => am::a_first::call(c, r, &[], nb).ok(),
+        14 => am::a_last::call(c, r, &[], nb).ok(),
         // a frozen Array raises (in the builtin, with its frame)
-        15 => if obj_flags(r) & FL_FROZEN == 0 { am::a_push(c, r, &[a0], nb).ok() } else { None },
-        16 => hm::h_size(c, r, &[], nb).ok(),
-        17 => hm::h_empty(c, r, &[], nb).ok(),
-        18 => sm::s_length(c, r, &[], nb).ok(),
-        19 => sm::s_bytesize(c, r, &[], nb).ok(),
-        20 => sm::s_empty(c, r, &[], nb).ok(),
+        15 => if obj_flags(r) & FL_FROZEN == 0 { am::a_push::call(c, r, &[a0], nb).ok() } else { None },
+        16 => hm::h_size::call(c, r, &[], nb).ok(),
+        17 => hm::h_empty::call(c, r, &[], nb).ok(),
+        18 => sm::s_length::call(c, r, &[], nb).ok(),
+        19 => sm::s_bytesize::call(c, r, &[], nb).ok(),
+        20 => sm::s_empty::call(c, r, &[], nb).ok(),
         // Integer#[] takes ranges and two arguments too: one fixnum index here.
         // bit i of a fixnum (two's complement, so the sign beyond bit 62); 0 for a negative i
         BI_INT_AREF => (fix && a0.is_fixnum()).then(|| {

@@ -7,7 +7,7 @@ use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 // 0: not loaded, 1: loaded, 2: disabled (options are read on another thread), 3: loading
@@ -24,7 +24,6 @@ pub fn boot(c: &mut Ctx) {
     if STATE.load(Relaxed) == 2 { return; }
     let m = define_module(c, "DidYouMean");
     let co = define_module_under(c, m, "Correctable");
-    cfa_pairs!(dym_detailed_message, dym_original_message, dym_corrections, dym_spell_checker, dym_spell_checkers, dym_correct_error, dym_formatter, dym_set_formatter);
     define_cfunc(c, co, "detailed_message", dym_detailed_message, -1);
     define_cfunc(c, co, "original_message", dym_original_message, 0);
     define_cfunc(c, co, "corrections", dym_corrections, 0);
@@ -63,7 +62,7 @@ fn load(c: &mut Ctx) -> Result<bool, Esc> {
     if STATE.load(Relaxed) == 0 {
         STATE.store(3, Relaxed);
         if let Some(m) = module(c) {
-            let sk = singleton_class(c, m); cfa_pairs!(initial_load_path); define_private_cfunc(c, sk, "__initial_load_path", initial_load_path, 0);
+            let sk = singleton_class(c, m); define_private_cfunc(c, sk, "__initial_load_path", initial_load_path, 0);
             // the library defines these itself; a pending autoload would find its own feature "not defining" them
             for n in CONSTS {
                 let nm = intern(n.as_bytes());
@@ -99,7 +98,7 @@ fn stub_method(c: &mut Ctx, a: Args, b: Blk, name: &[u8]) -> RV {
         let Some(co) = co else {
             // while the library loads: as without it
             return match name {
-                b"detailed_message" => { let av = c.ary(q.get(1)).to_vec(); crate::builtins::exception::exc_detailed_message(c, q.get(0), &av, b) }
+                b"detailed_message" => { let av = c.ary(q.get(1)).to_vec(); crate::builtins::exception::exc_detailed_message::call(c, q.get(0), &av, b) }
                 b"original_message" => funcall(c, q.get(0), intern(b"to_s"), &[], std::ptr::null()),
                 _ => Ok(c.ary_new()),
             };

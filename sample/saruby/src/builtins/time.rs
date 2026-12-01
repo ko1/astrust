@@ -10,7 +10,7 @@ use crate::heap::no_legacy_str::*;
 use crate::args::{Arg, Args, Rooted};
 use crate::bignum::*;
 use crate::slots::Slot;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::kernel::*;
 use crate::builtins::rational::*;
 use crate::string::expect_str;
@@ -1249,10 +1249,6 @@ pub fn init(c: &mut Ctx) -> Value {
     d(c, "utc?", t_utc_p, 0); d(c, "gmt?", t_utc_p, 0); d(c, "strftime", t_strftime, 1); d(c, "to_s", t_to_s, 0); d(c, "inspect", t_inspect, 0);
     d(c, "ctime", t_ctime, 0); d(c, "asctime", t_ctime, 0); d(c, "to_a", t_to_a, 0); d(c, "deconstruct_keys", t_deconstruct_keys, 1);
     d(c, "round", t_round, -1); d(c, "floor", t_floor, -1); d(c, "ceil", t_ceil, -1); d(c, "xmlschema", t_xmlschema, -1); crate::builtins::object::alias_builtin(c, k, "iso8601", "xmlschema");
-    cfa_pairs!(t_local, t_utc_s, t_now, t_at, t_initialize, t_init_copy, t_year, t_month, t_day, t_hour, t_min, t_sec, t_wday, t_yday, t_isdst, t_utc_offset,
-        t_sunday, t_monday, t_tuesday, t_wednesday, t_thursday, t_friday, t_saturday, t_zone, t_to_i, t_to_f, t_to_r, t_usec, t_nsec, t_subsec, t_utc_p,
-        t_utc, t_getutc, t_localtime, t_getlocal, t_plus, t_minus, t_cmp, t_eql, t_hash, t_round, t_floor, t_ceil, t_strftime, t_to_s, t_ctime,
-        t_inspect, t_to_a, t_deconstruct_keys, t_xmlschema);
     d(c, "sunday?", t_sunday, 0); d(c, "monday?", t_monday, 0); d(c, "tuesday?", t_tuesday, 0); d(c, "wednesday?", t_wednesday, 0);
     d(c, "thursday?", t_thursday, 0); d(c, "friday?", t_friday, 0); d(c, "saturday?", t_saturday, 0);
     k

@@ -12,7 +12,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 /// RANGE_FL_INIT (a bit of the exception-only FL_PRIVATE_CALL); a range with an end is initialized too
 const FL_RANGE_INIT: u32 = crate::object::FL_PRIVATE_CALL;
@@ -199,7 +199,7 @@ cfa!(r_reverse_each, |c, a, blk| {
         return Ok(slf.v(c));
     }
     c.park(1, |c, p| {
-        p.set(0, r_to_a(c, slf.v(c), &[], Blk::NONE)?);
+        p.set(0, r_to_a::call(c, slf.v(c), &[], Blk::NONE)?);
         let n = c.ary_len(p.get(0));
         for i in (0..n).rev() { let v = c.ary_get(p.get(0), i); yield1(c, blk, v)?; }
         Ok(())
@@ -237,7 +237,7 @@ cfa!(r_count, |c, a, blk| {
     if a.is_empty() && blk.is_null() {
         let (b, e, _) = c.range_parts(slf.v(c));
         if e == NIL || (b == NIL && e != NIL) { return Ok(c.float_new(f64::INFINITY)); }
-        if is_integer(b) { return r_size(c, slf.v(c), &[], blk); }
+        if is_integer(b) { return r_size::call(c, slf.v(c), &[], blk); }
     }
     crate::builtins::enum_native::call_enumerable(c, slf.v(c), "count", &a.vals(c), blk)   // range_count: rb_call_super
 });
@@ -443,7 +443,7 @@ cfa!(r_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
             Ok(p.get(4))
         });
     }
-    let arr = r_to_a(c, slf.v(c), &[], Blk::NONE)?;
+    let arr = r_to_a::call(c, slf.v(c), &[], Blk::NONE)?;
     let _ = (b, x);
     funcall(c, arr, intern(b"last"), &a.vals(c), std::ptr::null())
 });
@@ -455,7 +455,7 @@ cfa!(r_min, |c, a, blk| {
         if a.len() > 1 && !blk.is_null() { return crate::builtins::enum_native::call_enumerable(c, slf.v(c), "min", &a.vals(c), blk); }   // rb_call_super
         a.check_argc(c, 0, 1)?;
         if let Some(n) = a.get(0) { if n.v(c) != NIL { let nn = crate::builtins::numeric_methods::num_to_long(c, n.v(c))?; if nn < 0 { return arg_err(c, "negative array size (or size too big)"); } if nn >= 1 << 60 { return arg_err(c, "array size too big"); } } }
-        if blk.is_null() { return r_first(c, slf.v(c), &a.vals(c), blk); }
+        if blk.is_null() { return r_first::call(c, slf.v(c), &a.vals(c), blk); }
         let e = c.range_parts(slf.v(c)).1;
         if e == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the minimum of endless range with custom comparison method"); }
         return crate::builtins::enum_native::call_enumerable(c, slf.v(c), "min", &a.vals(c), blk);
@@ -530,8 +530,8 @@ cfa!(r_minmax, |c, a, blk| {
         return crate::builtins::enum_native::call_enumerable(c, slf.v(c), "minmax", &a.vals(c), blk);
     }
     c.park(1, |c, p| {
-        p.set(0, r_min(c, slf.v(c), &[], Blk::NONE)?);
-        let hi = r_max(c, slf.v(c), &[], Blk::NONE)?;
+        p.set(0, r_min::call(c, slf.v(c), &[], Blk::NONE)?);
+        let hi = r_max::call(c, slf.v(c), &[], Blk::NONE)?;
         Ok(c.ary_new_from(&[p.get(0), hi]))
     })
 });
@@ -548,7 +548,7 @@ cfa!(r_sum, |c, a, blk| {
             p.set(0, c.int_from_i128(s2));
             let init = init(c);
             // int_range_sum: rb_int_plus, no call of a redefined Integer#+
-            if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[p.get(0)], Blk::NONE); }
+            if is_integer(init) { return crate::builtins::numeric_methods::int_plus::call(c, init, &[p.get(0)], Blk::NONE); }
             funcall(c, init, s::plus, &[p.get(0)], std::ptr::null())
         });
     }
@@ -562,12 +562,12 @@ cfa!(r_sum, |c, a, blk| {
         return c.park(1, |c, p| {
             p.set(0, c.big_to_value(s2));
             let init = init(c);
-            if is_integer(init) { return crate::builtins::numeric_methods::int_plus(c, init, &[p.get(0)], Blk::NONE); }
+            if is_integer(init) { return crate::builtins::numeric_methods::int_plus::call(c, init, &[p.get(0)], Blk::NONE); }
             funcall(c, init, s::plus, &[p.get(0)], std::ptr::null())
         });
     }
-    let arr = r_to_a(c, slf.v(c), &[], Blk::NONE)?;
-    crate::builtins::array_methods::a_sum(c, arr, &a.vals(c), blk)
+    let arr = r_to_a::call(c, slf.v(c), &[], Blk::NONE)?;
+    crate::builtins::array_methods::a_sum::call(c, arr, &a.vals(c), blk)
 });
 // range_step of range.c (3.4+): numeric ranges step either way, others need a step that moves toward the end.
 cfa!(r_step, |c, a, blk| {
@@ -679,7 +679,7 @@ cfa!(r_step, |c, a, blk| {
 
 thread_local!(static PCT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 fn mid_of(_a: &[Value]) -> crate::value::Sym { if PCT.with(|p| p.get()) { intern(b"%") } else { s::step } }
-cfa!(r_pct, |c, a, blk| { PCT.with(|p| p.set(true)); let r = r_step(c, a.recv().v(c), &a.vals(c), blk); PCT.with(|p| p.set(false)); r });
+cfa!(r_pct, |c, a, blk| { PCT.with(|p| p.set(true)); let r = r_step::call(c, a.recv().v(c), &a.vals(c), blk); PCT.with(|p| p.set(false)); r });
 // Range#bsearch after CRuby range.c (same probe order: BSEARCH / bsearch_integer_range / doubling for endless).
 // The probed value is in `val`, the last value answering true in `satisfied` (slots of the caller's park).
 enum Probe { Found, Smaller(bool) }
@@ -834,8 +834,6 @@ cfa!(r_to_set, |c, a, blk| {
 /// Defines the methods of Range `k`; the entry of Range#each, for `vm.ids`.
 pub fn init(c: &mut Ctx, k: Value) -> *const MethodEntry {
     let k = crate::args::Fixed::class(k);   // Range never moves
-    cfa_pairs!(r_initialize, r_begin, r_end, r_excl, r_each, r_reverse_each, r_to_a, r_size, r_count, r_include, r_cover, r_eqq, r_eq, r_eql,
-        r_hash, r_to_s, r_inspect, r_first, r_last, r_min, r_max, r_minmax, r_sum, r_step, r_pct, r_bsearch, r_overlap, r_to_set);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k.v(c), n, f, a);
     define_private_cfunc(c, k.v(c), "initialize", r_initialize, -1);
     d(c, "begin", r_begin, 0); d(c, "first", r_first, -1); d(c, "end", r_end, 0); d(c, "last", r_last, -1); d(c, "exclude_end?", r_excl, 0);

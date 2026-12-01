@@ -5,7 +5,7 @@ use crate::array::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -202,7 +202,7 @@ cfa!(cv_resume, |c, _a, _b| {
     set_state(2);
     Ok(NIL)
 });
-cfa!(cv_start, |c, a, b| { cv_setup::slots(c, a.recv_slot(), a.slots(), b)?; cv_resume(c, NIL, &[], b) });
+cfa!(cv_start, |c, a, b| { cv_setup::slots(c, a.recv_slot(), a.slots(), b)?; cv_resume::call(c, NIL, &[], b) });
 cfa!(cv_suspend, |c, _a, _b| {
     if state(c) != 2 { return rt_err(c, "coverage measurement is not running"); }
     set_state(1);
@@ -341,7 +341,6 @@ cfa!(cv_running, |c, _a, _b| { Ok(Value::bool(state(c) == 2)) });
 
 /// Init_coverage
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(cv_supported, cv_setup, cv_resume, cv_start, cv_suspend, cv_peek_result, cv_result, cv_line_stub, cv_state, cv_running);
     let ob = c.vm().c_object.get();
     let m = const_get_at(c, ob, intern(b"Coverage")).unwrap_or_else(|| define_module(c, "Coverage"));
     define_singleton_cfunc(c, m, "supported?", cv_supported, 1);

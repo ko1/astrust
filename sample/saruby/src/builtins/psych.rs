@@ -6,7 +6,7 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::array::*;
 use crate::builtins::encoding::{default_internal, ENC_UTF16BE, ENC_UTF16LE};
 use crate::builtins::kernel::*;
@@ -211,7 +211,7 @@ cfa!(p_parse, |c, a, b| {
     let path = if a.len() == 2 { a.arg(1).v(c) } else if respond_to(c, a.arg(0).v(c), intern(b"path"), false) { funcall(c, a.arg(0).v(c), intern(b"path"), &[], std::ptr::null())? } else { c.str_new(b"<unknown>") };
     let h = ivar_get(c, a.recv().v(c), intern(b"@handler"));
     // by-value entry: h, the yaml argument and path are read just before the call and nothing collects in between
-    p_native_parse(c, a.recv().v(c), &[h, a.arg(0).v(c), path], b)
+    p_native_parse::call(c, a.recv().v(c), &[h, a.arg(0).v(c), path], b)
 });
 cfa!(p_mark, |c, a, _b| {
     let m = c.data::<PParser>(a.recv().v(c)).map(|d| d.mark).unwrap_or_default();
@@ -421,7 +421,6 @@ pub fn init(c: &mut Ctx) -> RV {
     let o = c.vm().c_object.get();
     let m = module_under(c, o, "Psych");
     M_PSYCH.set(c, m);
-    cfa_pairs!(libyaml_version, p_native_parse, p_parse, p_mark, e_initialize, e_start_stream, e_end_stream, e_start_document, e_end_document, e_scalar, e_start_sequence, e_end_sequence, e_start_mapping, e_end_mapping, e_alias, e_canonical, e_set_canonical, e_indentation, e_set_indentation, e_line_width, e_set_line_width, tr_build_exception, cl_path2class);
     define_singleton_cfunc(c, m, "libyaml_version", libyaml_version, 0);
 
     let p = class_under(c, m, "Parser", o);

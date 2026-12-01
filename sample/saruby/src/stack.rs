@@ -163,21 +163,3 @@ pub fn nil_fill(st: Stk, from: usize, to: usize) {
     while i < to { st[i].set(NIL); i += 1; }
 }
 
-/// The arguments staged at st[2..2 + argc] as the `&[Value]` a cfunc takes.  A copy: a slot
-/// is a Cell, so no `&[Value]` can point into the stack.  (The staged originals stay below sp.)
-#[inline(always)]
-pub fn with_args<R>(st: Stk, argc: usize, f: impl FnOnce(&[Value]) -> R) -> R {
-    // fixed-size copies: slots past argc hold stale but valid Values and are not exposed
-    fn copy<const N: usize>(st: Stk) -> Option<[Value; N]> {
-        let s = st.get(2..2 + N)?;
-        Some(std::array::from_fn(|i| s[i].get()))
-    }
-    if argc == 0 { return f(&[]); }
-    if argc <= 2 { if let Some(a) = copy::<2>(st) { return f(&a[..argc]); } }
-    if argc <= 6 { if let Some(a) = copy::<6>(st) { return f(&a[..argc]); } }
-    // GC=copy, until the cfunc ABI passes slots (phase 1c): a Vec is not scanned, so its Values go stale when
-    // their objects move; an array on the machine stack pins them.  More than 32 arguments still take the Vec.
-    #[cfg(feature = "gc-copy")]
-    if argc <= 32 { if let Some(a) = copy::<32>(st) { return f(&a[..argc]); } }
-    f(&to_vec(&st[2..2 + argc]))
-}

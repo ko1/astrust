@@ -16,7 +16,7 @@ use crate::builtins::sys;
 use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::Rooted;
 use crate::vm::*;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -392,9 +392,9 @@ cfa!(f_s_split, |c, a, b| {
     // the path (0), the dirname (1) and the basename (2) are parked: each step allocates
     c.park(3, |c, q| {
         q.set(0, sv);
-        let d = f_s_dirname(c, a.recv().v(c), &[q.get(0)], b)?;
+        let d = f_s_dirname::call(c, a.recv().v(c), &[q.get(0)], b)?;
         q.set(1, d);
-        let bn = f_s_basename(c, a.recv().v(c), &[q.get(0)], b)?;
+        let bn = f_s_basename::call(c, a.recv().v(c), &[q.get(0)], b)?;
         q.set(2, bn);
         Ok(c.ary_new_from(&[q.get(1), q.get(2)]))
     })
@@ -675,7 +675,7 @@ cfa!(f_chown, |c, a, _b| {
 });
 macro_rules! fmeta_fn {
     ($name:ident, |$c:ident, $m:ident| $e:expr) => {
-        fn $name($c: &mut Ctx, s: Value, _a: &[Value], _b: Blk) -> RV { let fd = crate::builtins::io::get_io($c, s)?.fd; match fd_meta(fd) { Ok($m) => Ok($e), Err(e) => Err(os_err($c, &e, "")) } }
+        cfa!($name, |$c, a, _b| { let fd = crate::builtins::io::get_io($c, a.recv().v($c))?.fd; match fd_meta(fd) { Ok($m) => Ok($e), Err(e) => Err(os_err($c, &e, "")) } });
     };
 }
 fmeta_fn!(f_mtime, |c, m| time_of(c, m.mtime(), m.mtime_nsec()));
@@ -1175,7 +1175,7 @@ cfa!(d_s_home, |c, a, _b| {
     let h = home_of(c, &u)?;
     Ok(c.str_new(&h))
 });
-cfa!(d_s_exist, |c, a, b| f_s_dir_p(c, a.recv().v(c), &a.vals(c), b));
+cfa!(d_s_exist, |c, a, b| f_s_dir_p::call(c, a.recv().v(c), &a.vals(c), b));
 cfa!(d_s_chroot, |c, a, _b| {
     let p = path_arg(c, a.arg(0).v(c))?;
     if sys::chroot(&p.cstr()) < 0 { return Err(last_err_at(c, "dir_s_chroot - ", &p)); }
@@ -1251,7 +1251,7 @@ cfa!(d_each, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each"), &a.vals(c), NIL); }
     d_check(c, a.recv().v(c))?;
     ivar_set_raw(c, a.recv().v(c), iv("@pos"), Value::fix(0));
-    loop { let v = d_read(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
+    loop { let v = d_read::call(c, a.recv().v(c), &[], Blk::NONE)?; if v == NIL { break; } yield1(c, blk, v)?; }
     Ok(a.recv().v(c))
 });
 cfa!(d_children, |c, _a, _b| {
@@ -1268,14 +1268,14 @@ cfa!(d_children, |c, _a, _b| {
 });
 cfa!(d_each_child, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_child"), &a.vals(c), NIL); }
-    let l = d_children(c, a.recv().v(c), &[], Blk::NONE)?;
+    let l = d_children::call(c, a.recv().v(c), &[], Blk::NONE)?;
     each_elem(c, l, blk)?;
     Ok(a.recv().v(c))
 });
 cfa!(d_rewind, |c, _a, _b| { d_check(c, _a.recv().v(c))?; ivar_set_raw(c, _a.recv().v(c), iv("@pos"), Value::fix(0)); Ok(_a.recv().v(c)) });
 cfa!(d_tell, |c, _a, _b| { let (_, p) = d_check(c, _a.recv().v(c))?; Ok(Value::fix(p as i64)) });
 cfa!(d_seek, |c, a, _b| { d_check(c, a.recv().v(c))?; let n = num_to_long(c, a.arg(0).v(c))?; let pv = c.int_from_i64(n.max(0)); ivar_set_raw(c, a.recv().v(c), iv("@pos"), pv); Ok(a.recv().v(c)) });
-cfa!(d_set_pos, |c, a, b| { d_seek(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.arg(0).v(c)) });
+cfa!(d_set_pos, |c, a, b| { d_seek::call(c, a.recv().v(c), &a.vals(c), b)?; Ok(a.arg(0).v(c)) });
 cfa!(d_close, |c, _a, _b| {
     if ivar_get(c, _a.recv().v(c), iv("@closed")).truthy() { return Ok(NIL); }
     ivar_set_raw(c, _a.recv().v(c), iv("@closed"), TRUE);
@@ -1323,12 +1323,12 @@ cfa!(d_s_fchdir, |c, a, blk| {
     r
 });
 cfa!(d_chdir, |c, _a, blk| {
-    let fd = d_fileno(c, _a.recv().v(c), &[], Blk::NONE)?;
-    let r = d_s_fchdir(c, _a.recv().v(c), &[fd], blk)?;
+    let fd = d_fileno::call(c, _a.recv().v(c), &[], Blk::NONE)?;
+    let r = d_s_fchdir::call(c, _a.recv().v(c), &[fd], blk)?;
     Ok(if blk.is_null() { Value::fix(0) } else { r })
 });
 cfa!(d_s_open, |c, a, blk| {
-    let d = crate::builtins::object::c_new(c, a.recv().v(c), &a.vals(c), Blk::NONE)?;
+    let d = crate::builtins::object::c_new::call(c, a.recv().v(c), &a.vals(c), Blk::NONE)?;
     if blk.is_null() { return Ok(d); }
     // the Dir (0), the block's result (1) and the pending exception (2) are parked: the close runs Ruby
     c.park(3, |c, q| {
@@ -1336,7 +1336,7 @@ cfa!(d_s_open, |c, a, blk| {
         let r = yield1(c, blk, q.get(0));
         if let Ok(v) = r { q.set(1, v); }
         let ek = c.esc; q.set(2, c.esc_val);
-        let cl = d_close(c, q.get(0), &[], Blk::NONE);
+        let cl = d_close::call(c, q.get(0), &[], Blk::NONE);
         if r.is_err() { c.esc = ek; c.esc_val = q.get(2); return r; }
         cl?;
         Ok(q.get(1))
@@ -1376,7 +1376,6 @@ pub fn init_stat(c: &mut Ctx) {
     sd(c, "sticky?", st_sticky, 0); sd(c, "owned?", st_owned, 0); sd(c, "grpowned?", st_grpowned, 0); sd(c, "<=>", st_cmp, 1); sd(c, "inspect", st_inspect, 0);
 }
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(st_size, st_mode, st_uid, st_gid, st_ino, st_dev, st_dev_major, st_dev_minor, st_rdev, st_rdev_major, st_rdev_minor, st_nlink, st_blksize, st_blocks, st_atime, st_mtime, st_ctime, st_file, st_dir, st_symlink, st_pipe, st_socket, st_chardev, st_blockdev, st_readable, st_writable, st_executable, st_readable_real, st_writable_real, st_executable_real, st_world_readable, st_world_writable, st_zero, st_size_p, st_ftype, st_setuid, st_setgid, st_sticky, st_owned, st_grpowned, f_s_exist, f_s_file_p, f_s_dir_p, f_s_symlink_p, f_s_pipe_p, f_s_socket_p, f_s_chardev_p, f_s_blockdev_p, f_s_readable, f_s_writable, f_s_executable, f_s_readable_real, f_s_writable_real, f_s_executable_real, f_s_zero, f_s_setuid, f_s_setgid, f_s_sticky, f_s_owned, f_s_grpowned, f_s_size, f_s_mtime, f_s_atime, f_s_ctime, st_cmp, st_inspect, d_inspect, st_birthtime, st_initialize, st_init_copy, f_s_stat, f_s_lstat, f_stat, f_lstat, f_s_size_p, f_s_world_readable, f_s_world_writable, f_s_identical, f_s_birthtime, f_birthtime, f_s_ftype, f_s_rename, f_s_symlink, f_s_link, f_s_readlink, f_s_chmod, f_s_chown, f_s_lchown, f_s_lchmod, f_s_truncate, f_s_utime, f_s_lutime, f_s_basename, f_s_extname, f_s_split, f_s_join, f_s_expand_path, f_s_absolute_path, f_s_absolute_path_p, f_s_realpath, f_s_realdirpath, f_s_path, f_size, f_truncate, f_flock, f_chmod, f_chown, d_s_glob, d_s_aref, d_s_pwd, d_s_rmdir, d_s_entries, d_s_children, d_s_each_child, d_s_foreach, d_s_empty, d_s_exist, d_s_chroot, d_initialize, d_s_for_fd, d_fileno, d_read, d_each, d_children, d_each_child, d_rewind, d_tell, d_seek, d_set_pos, d_close, d_path, d_s_fchdir, d_chdir, d_s_open, f_s_delete, f_s_umask, f_s_mkfifo, f_s_dirname, f_s_fnmatch, d_s_chdir, d_s_mkdir, d_s_home);
     let vmr = c.vm();
     let (io, f) = (vmr.c_io.get(), vmr.c_file.get());
     crate::builtins::prelude::lazy_const(c, f, "Stat", "saruby/stat");

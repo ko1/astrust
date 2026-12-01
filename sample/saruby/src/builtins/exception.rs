@@ -9,7 +9,7 @@ use crate::heap::no_legacy_hn::*;
 use crate::heap::no_legacy_str::*;
 use crate::heap::obj_set_klass;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::array::*;
 use crate::builtins::kernel::*;
 use crate::string::*;
@@ -201,14 +201,12 @@ pub fn raise_errno_plain(c: &mut Ctx, no: i64, detail: &str) -> Esc {
 
 pub fn io_err_to_errno(e: &std::io::Error) -> i64 { e.raw_os_error().map(|x| x as i64).unwrap_or(5) }
 
-// By value on purpose (every `raise Klass, msg` runs both, and the slots entry costs ~100 instructions when
-// funcall'd): no GC point before the values are used (ivar_set_raw does not collect), and c_new stages its input.
-fn exc_initialize(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV {
-    check_argc(c, a, 0, 1)?;
-    ivar_set_raw(c, slf, s::mesg, if a.is_empty() { NIL } else { a[0] });
+cfa!(exc_initialize, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
+    ivar_set_raw(c, a.recv().v(c), s::mesg, if a.is_empty() { NIL } else { a.arg(0).v(c) });
     Ok(NIL)
-}
-fn exc_s_exception(c: &mut Ctx, slf: Value, a: &[Value], b: Blk) -> RV { crate::builtins::object::c_new(c, slf, a, b) }
+});
+cfa!(exc_s_exception, |c, a, b| crate::builtins::object::c_new::slots(c, a.recv_slot(), a.slots(), b));
 cfa!(exc_exception, |c, a, _b| { a.check_argc(c, 0, 1)?;
     if a.is_empty() || a.arg(0).v(c) == a.recv().v(c) { return Ok(a.recv().v(c)); }
     exc_copy_with(c, a.recv().v(c), a.arg(0).v(c))
@@ -344,7 +342,7 @@ cfa!(syntax_err_detailed_message, |c, a, b| {
 fn super_from_ss(c: &mut Ctx, slf: Value, a: &[Value], b: Blk, kw: bool) -> RV {
     let mid = s::detailed_message;
     let me = super_method(c, class_of(slf), SS_MOD.get(c), mid);
-    if me.is_null() { return exc_detailed_message(c, slf, a, b); }
+    if me.is_null() { return exc_detailed_message::call(c, slf, a, b); }
     let base = c.top();
     stack_check(c, a.len() + 4)?;
     base[0].set(slf); base[1].set(NIL);
@@ -413,7 +411,7 @@ cfa!(exc_set_backtrace, |c, a, _b| {
         Ok(p.get(0))
     })
 });
-pub fn exc_locations(c: &mut Ctx, slf: Value) -> Value { exc_backtrace_locations(c, slf, &[], Blk::NONE).unwrap_or(NIL) }
+pub fn exc_locations(c: &mut Ctx, slf: Value) -> Value { exc_backtrace_locations::call(c, slf, &[], Blk::NONE).unwrap_or(NIL) }
 cfa!(exc_backtrace_locations, |c, a, _b| {
     let locs = ivar_get(c, a.recv().v(c), intern(b"__bt_locs"));
     if locs != NIL { return Ok(locs); }
@@ -519,7 +517,7 @@ cfa!(loc_to_s, |c, a, _b| {
     Ok(c.str_new(s.as_bytes()))
 });
 cfa!(loc_inspect, |c, a, b| {
-    let s = loc_to_s(c, a.recv().v(c), &a.vals(c), b)?;
+    let s = loc_to_s::call(c, a.recv().v(c), &a.vals(c), b)?;
     funcall(c, s, intern(b"inspect"), &[], std::ptr::null())
 });
 cfa!(k_caller_locations, |c, args, _b| {
@@ -892,7 +890,7 @@ cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status)
 // uncaught_throw_init: (tag, value, *exception's arguments)
 cfa!(uncaught_init, |c, a, b| {
     a.check_argc(c, 2, usize::MAX)?;
-    exc_initialize(c, a.recv().v(c), &a.from(2).vals(c), b)?;
+    exc_initialize::call(c, a.recv().v(c), &a.from(2).vals(c), b)?;
     ivar_set_raw(c, a.recv().v(c), intern(b"tag"), a.arg(0).v(c));
     ivar_set_raw(c, a.recv().v(c), intern(b"value"), a.arg(1).v(c));
     Ok(NIL)
@@ -900,7 +898,7 @@ cfa!(uncaught_init, |c, a, b| {
 // uncaught_throw_to_s: the message is a format string given the tag
 cfa!(uncaught_to_s, |c, a, b| {
     let m = ivar_get(c, a.recv().v(c), s::mesg);
-    if m == NIL { return exc_to_s(c, a.recv().v(c), &a.vals(c), b); }
+    if m == NIL { return exc_to_s::call(c, a.recv().v(c), &a.vals(c), b); }
     let tag = ivar_get(c, a.recv().v(c), intern(b"tag"));
     funcall(c, a.recv().v(c), intern(b"format"), &[m, tag], std::ptr::null())
 });
@@ -967,7 +965,6 @@ cfa!(syscallerr_init, |c, a, _b| {
 cfa!(syscallerr_errno, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), s::errno)) });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(loc_dup, loc_marshal_dump, bt_limit, lje_reason, lje_exit_value, syntax_err_init, key_err_init, nmpk_err_init, frozen_err_init, sysexit_init, name_err_init, exc_set_backtrace, exc_full_message, syntax_err_detailed_message, syscallerr_init, exc_exception, exc_to_s, exc_message, exc_detailed_message, exc_inspect, exc_backtrace, exc_backtrace_locations, loc_path, loc_abs_path, loc_lineno, loc_label, loc_base_label, loc_to_s, loc_inspect, k_caller_locations, th_each_caller_location, exc_cause, exc_eq, exc_s_to_tty, name_err_name, name_err_local_variables, name_err_receiver, nm_err_args, nmpk_err_matchee, key_err_key, stop_iter_result, sysexit_status, sysexit_success, uncaught_init, uncaught_to_s, uncaught_tag, uncaught_value, syserr_eqq, syscallerr_errno);
     let vmr = c.vm();
     let e = vmr.c_exception.get();
     define_private_cfunc(c, e, "initialize", exc_initialize, -1);

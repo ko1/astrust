@@ -19,7 +19,7 @@ use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
 use crate::slots::Slot;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 static M_JSON: Global = Global::new();
 static C_STATE: Global = Global::new();
@@ -484,7 +484,7 @@ impl Parser<'_> {
     fn array(&mut self, c: &mut Ctx) -> RV {
         self.enter(c)?;
         self.pos += 1;
-        let out = if self.ary_class.get() == NIL { c.ary_new() } else { crate::builtins::object::c_new(c, self.ary_class.get(), &[], Blk::NONE)? };
+        let out = if self.ary_class.get() == NIL { c.ary_new() } else { crate::builtins::object::c_new::call(c, self.ary_class.get(), &[], Blk::NONE)? };
         // the result parked once per Array: each element's parse allocates
         c.park(1, |c, p| { p.set(0, out); self.array_in(c, &p) })
     }
@@ -510,7 +510,7 @@ impl Parser<'_> {
         self.enter(c)?;
         let start = self.pos;
         self.pos += 1;
-        let out = if self.obj_class.get() == NIL { c.hash_new() } else { crate::builtins::object::c_new(c, self.obj_class.get(), &[], Blk::NONE)? };
+        let out = if self.obj_class.get() == NIL { c.hash_new() } else { crate::builtins::object::c_new::call(c, self.obj_class.get(), &[], Blk::NONE)? };
         // slots: 0 the result, 1 the key, 2 the value (read back from the slot after the last GC point)
         c.park(3, |c, p| { p.set(0, out); self.object_in(c, start, p) })
     }
@@ -646,7 +646,7 @@ cfa!(coder_dump, |c, a, _b| {
     })
 });
 cfa!(coder_load, |c, a, _b| { parse_with(c, a.arg(0).v(c), ivar_get(c, a.recv().v(c), intern(b"@opts")), false) });
-cfa!(j_aref, |c, a, b| { if is_string(a.arg(0).v(c)) { j_parse(c, a.recv().v(c), &a.vals(c), b) } else { j_generate(c, a.recv().v(c), &a.vals(c), b) } });
+cfa!(j_aref, |c, a, b| { if is_string(a.arg(0).v(c)) { j_parse::call(c, a.recv().v(c), &a.vals(c), b) } else { j_generate::call(c, a.recv().v(c), &a.vals(c), b) } });
 cfa!(k_j, |c, a, _b| {
     for i in 0..a.len() { let s = generate_with(c, a.arg(i).v(c), NIL)?; let mut b = c.str_bytes(s).to_vec(); b.push(b'\n'); stdout_write(c, &b)?; }
     Ok(NIL)
@@ -658,7 +658,6 @@ cfa!(k_jj, |c, a, _b| {
 
 pub fn init(c: &mut Ctx) {
     if M_JSON.get(c) != NIL { return; }
-    cfa_pairs!(st_generate, st_get, st_set, st_aref, st_to_h, coder_load, j_aref, j_generate, j_pretty_generate, j_dump, o_to_json, st_initialize, j_parse, j_parse_bang, j_load, j_load_file, coder_initialize, coder_dump, k_j, k_jj);
     let (c_standard_error, c_object, m_kernel) = (c.vm().c_standard_error.get(), c.vm().c_object.get(), c.vm().m_kernel.get());
     let m = define_module(c, "JSON");
     M_JSON.set(c, m);

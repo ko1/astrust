@@ -13,7 +13,7 @@ use crate::heap::no_legacy_str::*;
 use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::Rooted;
 use crate::vm::*;
 
@@ -281,7 +281,7 @@ cfa!(m_set_winsize, |c, a, _b| {
     // parked: 0 = self, 1.. = the elements as they are now (CRuby reads them before converting any; to_int runs Ruby code)
     c.park(5, |c, q| {
         q.set(0, a.recv().v(c));
-        let size = crate::builtins::kernel::k_array(c, NIL, &[a.arg(0).v(c)], Blk::NONE)?;
+        let size = crate::builtins::kernel::k_array::call(c, NIL, &[a.arg(0).v(c)], Blk::NONE)?;
         let n = c.ary_len(size);
         if n != 2 && n != 4 { return arg_err(c, format!("wrong number of arguments (given {}, expected 2 or 4)", n)); }
         for i in 0..n { q.set(1 + i, c.ary_get(size, i)); }
@@ -361,8 +361,8 @@ fn console_scroll(c: &mut Ctx, io: Value, line: i32) -> RV {
 cfa!(m_scroll_forward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n) });
 cfa!(m_scroll_backward, |c, a, _b| { let n = int_arg(c, a.arg(0).v(c))?; console_scroll(c, a.recv().v(c), n.wrapping_neg()) });
 cfa!(m_clear_screen, |c, _a, _b| {
-    m_erase_screen(c, _a.recv().v(c), &[Value::fix(2)], Blk::NONE)?;
-    m_goto(c, _a.recv().v(c), &[Value::fix(0), Value::fix(0)], Blk::NONE)
+    m_erase_screen::call(c, _a.recv().v(c), &[Value::fix(2)], Blk::NONE)?;
+    m_goto::call(c, _a.recv().v(c), &[Value::fix(0), Value::fix(0)], Blk::NONE)
 });
 cfa!(m_hide_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25l")?; Ok(_a.recv().v(c)) });
 cfa!(m_show_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25h")?; Ok(_a.recv().v(c)) });
@@ -402,7 +402,7 @@ cfa!(m_set_cursor, |c, a, _b| {
     };
     if c.ary_len(p) != 2 { return arg_err(c, "expected 2D coordinate"); }
     let (y, x) = (c.ary_get(p, 0), c.ary_get(p, 1));
-    m_goto(c, a.recv().v(c), &[y, x], Blk::NONE)
+    m_goto::call(c, a.recv().v(c), &[y, x], Blk::NONE)
 });
 fn not_impl(c: &mut Ctx, name: &str) -> RV { err(c, c.vm().c_not_impl_error.get(), format!("{}() function is unimplemented on this machine", name)) }
 cfa!(m_pressed, |c, _a, _b| not_impl(c, "pressed?"));
@@ -486,7 +486,6 @@ cfa!(platform_tty_p, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(s_console, platform_tty_p, m_raw, m_set_raw, m_cooked, m_set_cooked, m_getch, m_input_pending, m_noecho, m_set_echo, m_echo_p, mode_init_copy, mode_echo, mode_set_echo, mode_set_raw, mode_raw, mode_min, mode_set_min, mode_time, mode_set_time, m_console_mode, m_set_console_mode, m_winsize, m_set_winsize, m_iflush, m_oflush, m_ioflush, m_beep, m_goto, m_cursor_up, m_cursor_down, m_cursor_left, m_cursor_right, m_goto_column, m_erase_line, m_erase_screen, m_scroll_forward, m_scroll_backward, m_clear_screen, m_hide_cursor, m_show_cursor, m_cursor, m_set_cursor, m_pressed, m_input_events, m_winsize_changed, m_ttyname, m_getpass);
     let io = c.vm().c_io.get();
     let con = define_module_under(c, io, "Console");
     let ms: &[(&str, CFunc, i32)] = &[("raw", m_raw, -1), ("raw!", m_set_raw, -1), ("cooked", m_cooked, 0), ("cooked!", m_set_cooked, 0),

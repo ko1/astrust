@@ -16,7 +16,7 @@ use crate::hash::*;
 use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes};
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
@@ -1290,7 +1290,6 @@ fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
 
 /// Defines Marshal and returns it (boot).
 pub fn init(c: &mut Ctx) -> Value {
-    cfa_pairs!(m_dump, m_load, time_dump, time_load);
     let m = define_module(c, "Marshal");
     define_module_function(c, m, "dump", m_dump, -1);
     // marshal.rb: singleton methods only

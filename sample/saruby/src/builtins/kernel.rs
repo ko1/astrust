@@ -16,7 +16,7 @@ use crate::value::*;
 use crate::vm::*;
 use crate::gc::{kept, result_slot};
 use crate::args::{Args, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::io::Write;
 
 // ---- output ---------------------------------------------------------------------------
@@ -373,7 +373,7 @@ cfa!(k_print, |c, a, b| {
     let so = *c.vm().globals.borrow().get(&intern(b"$stdout")).unwrap_or(&c.vm().stdout.get());
     // rb_io_print to $stdout: $_, $, and $\, and a #write of $stdout's own
     if so != c.vm().stdout.get() || stdout_slow() || a.is_empty() || io::OUTPUT_SEPS.load(std::sync::atomic::Ordering::Relaxed) {
-        if c.data::<io::RIo>(so).is_some() { return io::io_print(c, so, &a.vals(c), b); }
+        if c.data::<io::RIo>(so).is_some() { return io::io_print::call(c, so, &a.vals(c), b); }
         io::print_dyn(c, so, &a.vals(c))?; return Ok(NIL);
     }
     let mut out = vec![];
@@ -655,9 +655,8 @@ cfa!(k_raise, |c, args, _b| {
 
 // ---- control ------------------------------------------------------------------------------
 
-// By value on purpose (hot): the receiver is used at once, and the block is not a Value.
-fn k_loop(c: &mut Ctx, slf: Value, _args: &[Value], blk: Blk) -> RV {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf, s::loop_, &[], NIL); }
+cfa!(k_loop, |c, a, blk| {
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), s::loop_, &[], NIL); }
     loop {
         // a check point per step, as the back edge of CRuby's `while true; yield; end`
         if crate::vm::ints_pending() { crate::builtins::thread::poll(c)?; }
@@ -673,14 +672,13 @@ fn k_loop(c: &mut Ctx, slf: Value, _args: &[Value], blk: Blk) -> RV {
             }
         }
     }
-}
+});
 
 // (Ruby thread, tag): a throw only reaches a catch of its own thread
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
-// By value on purpose (hot): the tag is parked at entry when it matters (precise); the machine stack is scanned otherwise.
-fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
-    let tag = if args.is_empty() { new_object(c, c.vm().c_object.get()) } else { args[0] };
+cfa!(k_catch, |c, a, blk| {
+    let tag = if a.is_empty() { new_object(c, c.vm().c_object.get()) } else { a.arg(0).v(c) };
     if !crate::gc::PRECISE {
         // the machine stack is scanned: the locals are enough
         let th = crate::builtins::thread::current_thread(c);
@@ -714,7 +712,7 @@ fn k_catch(c: &mut Ctx, _s: Value, args: &[Value], blk: Blk) -> RV {
             ok => ok,
         }
     })
-}
+});
 
 cfa!(k_throw, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
@@ -866,7 +864,7 @@ fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
             }
         }
         let v = vs.get();
-        if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer(c, NIL, &[sv], b); }
+        if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer::call(c, NIL, &[sv], b); }
         let cn = class_path(c, real_class_of(c, v));
         if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
         let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
@@ -1059,7 +1057,7 @@ cfa!(k_hash_conv, |c, args, _b| {
 
 // A Values helper: it does not collect, and its callers read the receiver just before the call.
 pub fn obj_hash(_c: &mut Ctx, slf: Value, _args: &[Value], _b: Blk) -> RV {
-    if is_integer(slf) { return crate::builtins::numeric_methods::int_hash(_c, slf, _args, _b); }
+    if is_integer(slf) { return crate::builtins::numeric_methods::int_hash::call(_c, slf, _args, _b); }
     // from the object id: a moving collection keeps it (CRuby's rb_objid_hash)
     let h = crate::astrust::hash_u64(if slf.is_heap() { crate::vm::object_id(slf) } else { slf.raw() });
     Ok(Value::fix((h >> 2) as i64))
@@ -1753,7 +1751,6 @@ fn on_line(c: &mut Ctx, a: Args<'_>, m: &[u8]) -> RV {
 cfa!(k_chomp, |c, a, _b| { on_line(c, a, b"chomp") });
 cfa!(k_chop, |c, a, _b| { a.check_argc(c, 0, 0)?; on_line(c, a, b"chop") });
 pub fn define_dash_n(c: &mut Ctx) {
-    cfa_pairs!(k_chomp, k_chop);
     let k = c.vm().m_kernel.get();
     define_module_function(c, k, "chomp", k_chomp, -1);
     define_module_function(c, k, "chop", k_chop, -1);
@@ -1769,7 +1766,7 @@ fn autoload_cbase(c: &Ctx) -> Value {
     while c.class(k).is_singleton { k = c.class(k).superclass; }
     k
 }
-cfa!(k_autoload, |c, args, b| { let k = autoload_cbase(c); m_autoload(c, k, &args.vals(c), b) });
+cfa!(k_autoload, |c, args, b| { let k = autoload_cbase(c); m_autoload::call(c, k, &args.vals(c), b) });
 // rb_mod_autoload / rb_autoload_str.
 cfa!(m_autoload, |c, args, _b| {
     args.check_argc(c, 2, 2)?;
@@ -1869,7 +1866,7 @@ cfa!(m_s_nesting, |c, _args, _b| {
     }
     Ok(out)
 });
-cfa!(k_autoload_p, |c, args, b| { let k = autoload_cbase(c); m_autoload_p(c, k, &args.vals(c), b) });
+cfa!(k_autoload_p, |c, args, b| { let k = autoload_cbase(c); m_autoload_p::call(c, k, &args.vals(c), b) });
 cfa!(m_autoload_p, |c, args, _b| {
     args.check_argc(c, 1, 2)?;
     let nm = crate::builtins::object::to_sym_arg(c, args.arg(0).v(c))?;
@@ -1931,7 +1928,6 @@ pub fn init(c: &mut Ctx) {
     mf(c, "puts", k_puts, -1);
     mf(c, "print", k_print, -1);
     mf(c, "p", k_p, -1);
-    cfa_pairs!(k_putc, k_warn, k_exit, k_exit_bang, k_abort, k_integer, k_float, k_untrace_var, k_load, m_ruby2_keywords, m_autoload_p, k_print, k_p, k_puts, k_eval, h_s_r2k_hash, k_throw, k_printf, k_sprintf, k_raise, k_block_given, k_lambda, k_proc, k_method_name, k_callee_name, k_caller, k_at_exit, k_gets, k_readline, k_readlines, k_string, k_array, k_hash_conv, k_trace_var, lp_resolve_feature_path, k_require, k_require_relative, k_autoload, m_autoload, h_s_r2k_hash_p, m_s_nesting, k_autoload_p, k_dir, k_binding, k_local_variables);
     mf(c, "putc", k_putc, 1);
     mf(c, "printf", k_printf, -1);
     mf(c, "sprintf", k_sprintf, -1);

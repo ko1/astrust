@@ -477,10 +477,8 @@ pub fn locals(c: &mut Ctx, f: Value) -> Value {
 }
 /// The main thread's running fiber while a green thread runs (the scheduler's), else the current one.
 pub fn main_thread_fiber(c: &Ctx) -> Value { if THREAD_ROOT.get(c) == MAIN_ROOT.get(c) { CUR.get(c) } else { SCHED.get(c) } }
-// Fiber#resume / Fiber.yield stay by value: as slots entries the call to resume_kw is no longer a tail jump and the extra frame
-// across the stack switch costs ~8 branch mispredictions a resume / yield pair (+35% cycles on a ping-pong loop).  The argument
-// Array of the slow path is built from slots (resume_value).
-pub fn f_resume(c: &mut Ctx, slf: Value, a: &[Value], _b: Blk) -> RV { resume_kw(c, slf, UNDEF, a, false) }
+// the arguments go to resume_value's slots before anything allocates; no GC point between a.vals and there
+crate::cfa!(f_resume, |c, a, _b| { let av = a.vals(c); resume_kw(c, a.recv().v(c), UNDEF, &av, false) });
 // the fiber read from its slot after the arguments' Array is made
 crate::cfa!(f_transfer, |c, a, _b| { let v = pass_args(c, a.recv().v(c), &a.vals(c)); transfer_kw(c, a.recv().v(c), v, false) });
 crate::cfa!(f_s_yield, |c, a, _b| {
@@ -643,7 +641,6 @@ pub fn init(c: &mut Ctx) {
     define_singleton_cfunc(c, k, "yield", f_s_yield, -1);
     define_singleton_cfunc(c, k, "current", f_s_current, 0);
     define_cfunc(c, k, "resume", f_resume, -1);
-    crate::cfa_pairs!(f_transfer, f_raise, f_s_yield, f_alive, f_s_current, f_backtrace, f_backtrace_locations, f_kill);
     define_cfunc(c, k, "transfer", f_transfer, -1);
     define_cfunc(c, k, "raise", f_raise, -1);
     define_cfunc(c, k, "kill", f_kill, 0);

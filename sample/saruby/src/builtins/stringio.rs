@@ -14,7 +14,7 @@ use crate::heap::no_legacy_str::*;
 use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::Rooted;
 use crate::vm::*;
 use crate::gc::PRECISE;
@@ -322,7 +322,7 @@ cfa!(sio_binmode, |c, _a, _b| {
 });
 cfa!(sio_reopen, |c, a, b| {
     check_frozen(c, a.recv().v(c))?;
-    if a.len() == 1 && !is_string(a.arg(0).v(c)) { return sio_copy(c, a.recv().v(c), &a.vals(c), b); }
+    if a.len() == 1 && !is_string(a.arg(0).v(c)) { return sio_copy::call(c, a.recv().v(c), &a.vals(c), b); }
     strio(c, a.recv().v(c))?;
     strio_init(c, a.recv(), a)
 });
@@ -468,7 +468,7 @@ cfa!(sio_readbyte, |c, _a, _b| {
 });
 cfa!(sio_each_char, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &a.vals(c), NIL); }
-    loop { let ch = sio_getc(c, a.recv().v(c), &[], nb())?; if ch == NIL { break; } yield1(c, blk, ch)?; }
+    loop { let ch = sio_getc::call(c, a.recv().v(c), &[], nb())?; if ch == NIL { break; } yield1(c, blk, ch)?; }
     Ok(a.recv().v(c))
 });
 cfa!(sio_each_codepoint, |c, a, blk| {
@@ -980,7 +980,6 @@ pub fn init_once(c: &mut Ctx) { if !DONE.swap(true, std::sync::atomic::Ordering:
 static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn init(c: &mut Ctx) {
-    cfa_pairs!(sio_initialize, sio_s_new, sio_s_open, sio_false, sio_nil, sio_self, sio_zero, sio_first, sio_true, sio_fcntl, sio_string, sio_set_string, sio_close, sio_close_read, sio_close_write, sio_closed, sio_closed_read, sio_closed_write, sio_eof, sio_copy, sio_lineno, sio_set_lineno, sio_binmode, sio_reopen, sio_pos, sio_set_pos, sio_rewind, sio_each_byte, sio_getc, sio_getbyte, sio_ungetc, sio_ungetbyte, sio_readchar, sio_readbyte, sio_each_char, sio_each_codepoint, sio_gets, sio_readline, sio_each, sio_readlines, sio_read, sio_sysread, sio_putc, sio_printf, sio_addstr, sio_syswrite, sio_size, sio_truncate, sio_external_encoding, sio_internal_encoding, sio_set_encoding_by_bom, gr_getch, sio_seek, sio_pread, sio_write, sio_puts, sio_print, sio_write_nonblock, sio_read_nonblock, sio_set_encoding, gr_getpass);
     let vmr = c.vm();
     let k = define_class(c, "StringIO", vmr.c_object.get());
     class_set_alloc(c, k, AllocKind::None);
