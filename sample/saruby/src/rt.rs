@@ -320,10 +320,14 @@ pub fn srb_tostr(c: &mut Ctx, v: Value) -> RV {
         if v.is_sym() { return Ok(c.str_new_enc(crate::symbol::sym_bytes(v.as_sym()), crate::builtins::symbol_methods::sym_encoding(v.as_sym()))); }
         if v == NIL { return Ok(c.str_new_enc(b"", crate::object::ENC_ASCII)); }
     }
-    let r = funcall(c, v, s::to_s, &[], std::ptr::null())?;
-    if is_string(r) { return Ok(r); }
-    let t = crate::builtins::kernel::any_to_s_str(c, v);
-    Ok(c.str_new(t.as_bytes()))
+    // v parked: #to_s may collect and the fallback reads v again
+    c.park(1, |c, p| {
+        p.set(0, v);
+        let r = funcall(c, v, s::to_s, &[], std::ptr::null())?;
+        if is_string(r) { return Ok(r); }
+        let t = crate::builtins::kernel::any_to_s_str(c, p.get(0));
+        Ok(c.str_new(t.as_bytes()))
+    })
 }
 
 pub fn srb_regex_lit(c: &mut Ctx, src: Str, opts: u32, lc: &LitCache) -> RV {
