@@ -139,7 +139,8 @@ fn new_fiber_with(c: &mut Ctx, klass: Value, proc_: Value, blocking: bool, stora
 
 /// Give a fiber its stacks and a first frame that runs fiber_main.
 fn start(c: &mut Ctx, f: Value) -> Result<(), Esc> {
-    collect_dead_fibers(c);
+    // the collection may move the fiber: read it back from the park
+    let f = c.park(1, |c, p| { p.set(0, f); collect_dead_fibers(c); Ok(p.get(0)) })?;
     let Some((mut stack, _)) = NativeStack::take() else {
         let k = c.vm().c_fiber_error.get();
         return err(c, k, "can't alloc machine stack to fiber");
@@ -202,7 +203,10 @@ fn leave(c: &mut Ctx, to: Value, (to_sp, top): (usize, usize), save: *mut usize,
 
 /// Leave the running fiber `cur` for `to`, passing `v` (an exception to raise there if `exc`).
 fn switch_to(c: &mut Ctx, cur: Value, to: Value, v: Value, exc: bool) -> Result<(Value, bool), Esc> {
-    if !fd(c, to).started { start(c, to)?; }
+    // start may collect: the three are read back from the park
+    let (cur, to, v) = if fd(c, to).started { (cur, to, v) } else {
+        c.park(3, |c, p| { p.set(0, cur); p.set(1, to); p.set(2, v); start(c, p.get(1))?; Ok((p.get(0), p.get(1), p.get(2))) })?
+    };
     let e = fdm(c, to).enter();
     let save = fdm(c, cur).suspend();
     Ok(leave(c, to, e, save, v, exc))
