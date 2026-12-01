@@ -230,12 +230,18 @@ fn forked_main_exit(c: &mut Ctx, is_err: bool, v: Value) -> ! {
 }
 /// Give every runnable thread one turn; true when any ran.
 fn run_pass(c: &mut Ctx) -> Result<bool, Esc> {
-    let v: Vec<Value> = c.ary(LIST.get(c)).iter().copied().filter(|&t| th(c, t).runnable(c)).collect();
-    if v.is_empty() { return Ok(false); }
+    if !c.ary(LIST.get(c)).iter().any(|&t| th(c, t).runnable(c)) { return Ok(false); }
     // a thread killed during the pass leaves LIST: the parked snapshot keeps it alive; a thread's start Array
     // parked while its fiber is made; t re-read from the snapshot after each switch
     c.park(2, |c, q| {
-        q.set(0, c.ary_from_vec(v));
+        // the snapshot is filled from LIST itself: a Vec of threads would not move with them
+        q.set(0, c.ary_new());
+        let mut j = 0;
+        while j < c.ary_len(LIST.get(c)) {
+            let t = c.ary_get(LIST.get(c), j);
+            j += 1;
+            if th(c, t).runnable(c) { c.ary_push(q.get(0), t); }
+        }
         let mut i = 0;
         while let Some(&t) = c.ary(q.get(0)).get(i) {
             i += 1;

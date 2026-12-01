@@ -1115,7 +1115,8 @@ pub fn EVAL_node_call_kw<D_recv: Disp, D_args: DispList, H_line: crate::vm::Line
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_call_x<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NodePtr, args: NodeList, mid: Sym, flags: u32, line: H_line, ci: CiRef, cc: &CallCache) -> RV {
     // base[2]: the keywords Hash while the arguments run (srb_callx_arg); the arguments' slots later
-    let base = stage(c, 3)?;
+    // an attribute assignment keeps its value in the slot under base (srb_call_x)
+    let (b0, base) = if flags & crate::compile::CF_ATTR != 0 { let b0 = stage(c, 4)?; (b0, skip(b0, 1)) } else { let b = stage(c, 3)?; (b, b) };
     base[2].set(NIL);
     let r0 = <D_recv as Disp>::call(c, recv, fp)?;
     base[0].set(r0);
@@ -1133,7 +1134,7 @@ pub fn EVAL_node_call_x<D_recv: Disp, D_args: DispList, H_line: crate::vm::LineH
     };
     line.store(c.frame_mut());
     if splat1 { return srb_call_splat1(c, cc, mid, base, tmp, ci, flags, fp); }
-    srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp)
+    srb_call_x(c, cc, mid, base, &b0[0], tmp, base[2].get(), blkv, ci, flags, fp)
 }
 
 

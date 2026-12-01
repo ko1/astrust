@@ -760,8 +760,7 @@ impl Loader<'_> {
                     let v;
                     if !c.class(m).is_module {
                         v = self.object0(c, true, None, NIL)?;
-                        let k = obj_klass(v);
-                        if !v.is_heap() || k != m || c.class(k).is_singleton {
+                        if !v.is_heap() || obj_klass(v) != m || c.class(obj_klass(v)).is_singleton {
                             let kn = class_path(c, class_of(v));
                             return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
                         }

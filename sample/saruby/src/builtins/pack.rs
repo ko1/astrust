@@ -216,22 +216,21 @@ pub fn pack(c: &mut Ctx, ary: Value, a: &[Value]) -> RV {
     crate::args::enter_v(c, ary, a, |c, recv, rest| pack_r(c, recv, Args::of_slots(recv, rest)))
 }
 fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
+    // slot 0: the buffer String, 1: the associated Strings Array, 2: the result
+    c.park(3, |c, q| {
     let (n, buffer) = one_kw(c, a, "buffer")?;
+    // the buffer is in its slot before expect_str / format_ascii_compat allocate
+    q.set(0, buffer.unwrap_or(NIL));
     if n != 1 { return argc_err(c, n, 1, 1); }
     let fv = expect_str(c, a.arg(0).v(c))?;
     format_ascii_compat(c, fv)?;
     let fmt = c.str_bytes(fv).to_vec();
-    // slot 0: the buffer String, 1: the associated Strings Array, 2: the result
-    c.park(3, |c, q| {
-    let has_buf = match buffer {
-        None | Some(NIL) => false,
-        Some(b) => {
-            if !is_string(b) { return type_err(c, format!("buffer must be String, not {}", class_path(c, real_class_of(c, b)))); }
-            check_frozen(c, b)?;
-            q.set(0, b);
-            true
-        }
-    };
+    let has_buf = q.get(0) != NIL;
+    if has_buf {
+        let b = q.get(0);
+        if !is_string(b) { return type_err(c, format!("buffer must be String, not {}", class_path(c, real_class_of(c, b)))); }
+        check_frozen(c, b)?;
+    }
     let mut res: Vec<u8> = if has_buf { c.str_bytes(q.get(0)).to_vec() } else { vec![] };
     let mut idx = 0usize;
     let mut enc_info = 1;   // 0 BINARY, 1 US-ASCII, 2 UTF-8

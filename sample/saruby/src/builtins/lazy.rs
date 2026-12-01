@@ -494,8 +494,12 @@ cfa!(lazy_take, |c, a, blk| {
     let len = num_to_long(c, a.arg(0).v(c))?;
     if len < 0 { return arg_err(c, "attempt to take negative size"); }
     let n = c.int_from_i64(len);   // no more conversion
-    let args = c.ary_new_from(&[n]);
-    add(c, a.recv(), Kind::Take, blk, n, args, "take")
+    // n (a Bignum for a huge count) parked while the args Array is allocated
+    c.park(1, |c, q| {
+        q.set(0, n);
+        let args = c.ary_new_from(&[q.get(0)]);
+        add(c, a.recv(), Kind::Take, blk, q.get(0), args, "take")
+    })
 });
 cfa!(lazy_drop, |c, a, blk| {
     let len = num_to_long(c, a.arg(0).v(c))?;

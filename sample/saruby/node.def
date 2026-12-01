@@ -912,7 +912,8 @@ NODE_DEF
 node_call_x(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym, flags: u32, line@hole: u32, ci: CiRef, cc@ref: CallCache)
 {
     // base[2]: the keywords Hash while the arguments run (srb_callx_arg); the arguments' slots later
-    let base = stage(c, 3)?;
+    // an attribute assignment keeps its value in the slot under base (srb_call_x)
+    let (b0, base) = if flags & crate::compile::CF_ATTR != 0 { let b0 = stage(c, 4)?; (b0, skip(b0, 1)) } else { let b = stage(c, 3)?; (b, b) };
     base[2].set(NIL);
     let r0 = EVAL_ARG!(c, recv)?;
     base[0].set(r0);
@@ -930,7 +931,7 @@ node_call_x(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym, 
     };
     line.store(c.frame_mut());
     if splat1 { return srb_call_splat1(c, cc, mid, base, tmp, ci, flags, fp); }
-    srb_call_x(c, cc, mid, base, tmp, base[2].get(), blkv, ci, flags, fp)
+    srb_call_x(c, cc, mid, base, &b0[0], tmp, base[2].get(), blkv, ci, flags, fp)
 }
 
 // recv.send(:m, args...) (or __send__) from compile.rs: `call` is recv.m(args...) allowing private methods, `general`
