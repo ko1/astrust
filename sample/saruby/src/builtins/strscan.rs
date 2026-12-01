@@ -13,7 +13,7 @@ use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub struct RScan { str: Value, pos: usize, prev: usize, groups: Option<Vec<Option<(usize, usize)>>>, re: Value, fixed: bool, base: usize }
 impl RData for RScan {
@@ -264,7 +264,7 @@ cfa!(ss_values_at, |c, a, b| {
     // slot: the result
     c.park(1, |c, p| {
         p.set(0, c.ary_new());
-        for i in 0..a.len() { let v = ss_aref(c, a.recv().v(c), &[a.arg(i).v(c)], b)?; c.ary_push(p.get(0), v); }
+        for i in 0..a.len() { let v = ss_aref::call(c, a.recv().v(c), &[a.arg(i).v(c)], b)?; c.ary_push(p.get(0), v); }
         Ok(p.get(0))
     })
 });
@@ -347,8 +347,7 @@ pub fn init(c: &mut Ctx) {
     const_set(c, k, intern(b"Id"), v);
     define_private_cfunc(c, k, "initialize", ss_initialize, -1);
     define_private_cfunc(c, k, "initialize_copy", ss_init_copy, 1);
-    define_singleton_cfunc(c, k, "must_C_version", |_c, s, _a, _b| Ok(s), 0);
-    cfa_pairs!(ss_initialize, ss_init_copy, ss_scan, ss_match_p, ss_skip, ss_check, ss_scan_until, ss_skip_until, ss_exist_p, ss_check_until, ss_scan_full, ss_search_full, ss_getch, ss_get_byte, ss_scan_byte, ss_peek_byte, ss_peek, ss_eos, ss_rest_p, ss_rest, ss_rest_size, ss_string, ss_set_string, ss_concat, ss_pos, ss_charpos, ss_set_pos, ss_reset, ss_terminate, ss_unscan, ss_bol, ss_matched, ss_matched_p, ss_matched_size, ss_pre_match, ss_post_match, ss_aref, ss_size, ss_captures, ss_values_at, ss_named_captures, ss_scan_integer, ss_inspect, ss_fixed_anchor_p);
+    define_singleton_cfunc(c, k, "must_C_version", |_c, s, _a, _b| Ok(s.get()), 0);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     d(c, "scan", ss_scan, 1); d(c, "match?", ss_match_p, 1); d(c, "skip", ss_skip, 1); d(c, "check", ss_check, 1); d(c, "scan_until", ss_scan_until, 1);
     d(c, "skip_until", ss_skip_until, 1); d(c, "exist?", ss_exist_p, 1); d(c, "check_until", ss_check_until, 1); d(c, "scan_full", ss_scan_full, 3);

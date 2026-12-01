@@ -11,7 +11,7 @@ use crate::builtins::kernel::*;
 use crate::symbol::{intern, s, sym_str};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 #[derive(Clone, Copy)]
 pub struct REnum {
@@ -272,7 +272,7 @@ cfa!(e_with_index, |c, a, blk| {
 });
 cfa!(e_each_with_index, |c, a, blk| {
     if blk.is_null() { return enum_for_sized(c, a.recv().v(c), intern(b"each_with_index"), &[]); }
-    e_with_index(c, a.recv().v(c), &[], blk)
+    e_with_index::call(c, a.recv().v(c), &[], blk)
 });
 cfa!(e_with_object, |c, a, blk| {
     if blk.is_null() { let mid = this_mid(c, intern(b"with_object")); return enum_for_sized(c, a.recv().v(c), mid, &a.vals(c)); }
@@ -314,7 +314,7 @@ cfa!(e_next_values, |c, a, blk| {
     if l != UNDEF { renum_mut(c, slf.raw()).look = UNDEF; return Ok(l); }
     crate::fiber::enum_next_values(c, slf.v(c))
 });
-cfa!(e_next, |c, a, blk| { let vs = e_next_values(c, a.recv().v(c), &[], blk)?; Ok(ary2sv(c, vs, false)) });
+cfa!(e_next, |c, a, blk| { let vs = e_next_values::call(c, a.recv().v(c), &[], blk)?; Ok(ary2sv(c, vs, false)) });
 fn set_look(c: &mut Ctx, e: Value, vs: Value) { renum_mut(c, e).look = vs; }
 fn peek_values(c: &mut Ctx, slf: impl Rooted) -> RV {
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
@@ -632,7 +632,7 @@ fn take_push(c: &mut Ctx, d: Value, v: Value) -> RV {
     Ok(NIL)
 }
 cfa!(e_first, |c, a, blk| {
-    if !a.is_empty() { return e_take(c, a.recv().v(c), &a.vals(c), blk); }
+    if !a.is_empty() { return e_take::call(c, a.recv().v(c), &a.vals(c), blk); }
     // first_i: keep the value and break, every time; q0 the data [value, fiber]
     c.park(1, |c, q| {
         let fib = crate::fiber::current(c);
@@ -718,7 +718,7 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     let all = collect_all(c, slf)?;
     funcall(c, all, intern(b"last"), &a.vals(c), blk)
 });
-cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first(c, a.recv().v(c), &a.vals(c), b) });
+cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first::call(c, a.recv().v(c), &a.vals(c), b) });
 
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if let Some(&e) = c.data::<REnum>(v) {
@@ -752,7 +752,6 @@ pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
 pub struct Classes { pub enumerator: Value, pub yielder: Value, pub generator: Value, pub lazy: Value, pub chain: Value, pub arith_seq: Value }
 /// `e` is Enumerator, already marked as having no allocator (its subclasses inherit that).
 pub fn init(c: &mut Ctx, e: Value, object: Value, enumerable: Value) -> Classes {
-    cfa_pairs!(e_each, e_with_index, e_each_with_index, e_with_object, e_next_values, e_next, e_peek_values, e_peek, e_feed, e_rewind, e_size, e_inspect, e_initialize, y_ltlt, e_take, e_first, arith_eq, arith_last, y_s_new, y_yield, y_to_proc, arith_begin, arith_end, arith_step, arith_excl, arith_hash, arith_first);
     include_module(c, e, enumerable);
     let k = Classes { enumerator: e, yielder: define_class_under(c, e, "Yielder", object), generator: define_class_under(c, e, "Generator", object),
                       lazy: define_class_under(c, e, "Lazy", e), chain: define_class_under(c, e, "Chain", e), arith_seq: define_class_under(c, e, "ArithmeticSequence", e) };

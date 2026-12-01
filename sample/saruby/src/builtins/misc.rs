@@ -13,7 +13,7 @@ use crate::builtins::kernel::*;
 use crate::builtins::numeric_methods::num_to_long;
 use crate::hash::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -580,10 +580,6 @@ cfa!(warning_aset, |c, a, _b| {
 });
 cfa!(warning_categories, |c, _a, _b| { let v: Vec<Value> = WARN_CAT_NAMES.iter().map(|n| sym_value(n)).collect(); Ok(c.ary_new_from(&v)) });
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(os_define_finalizer, gc_start, gc_start_full, gc_count, gc_disable, gc_enable, gc_stat, gc_latest_info, gc_stat_heap, gc_config, gc_set_stress,
-        prof_raw_data, prof_report, prof_total_time, gc_auto_compact, gc_set_auto_compact, gc_measure_total_time, gc_set_measure_total_time, gc_stress,
-        gc_compact, gc_latest_compact_info, gc_verify_compaction, prof_enabled, prof_enable, prof_disable, prof_clear, prof_result,
-        os_each_object, os_garbage_collect, warning_warn, os_undefine_finalizer, rbconfig_ruby, warning_aref, warning_aset, warning_categories);
     let vmr = c.vm();
     let ob = vmr.c_object.get();
     // GC / ObjectSpace

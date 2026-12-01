@@ -23,7 +23,7 @@ use crate::symbol::{intern, s, sym_bytes};
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub const EXTERNAL: u32 = 1;
 pub const INTERNAL: u32 = 2;
@@ -1234,7 +1234,6 @@ pub fn init(c: &mut Ctx) {
     cs(c, "LITTLE_ENDIAN", 4); cs(c, "BIG_ENDIAN", 8); cs(c, "HOST_ENDIAN", if cfg!(target_endian = "big") { 8 } else { 4 }); cs(c, "NETWORK_ENDIAN", 8);
     define_private_cfunc(c, k, "initialize", b_initialize, -1);
     define_private_cfunc(c, k, "initialize_copy", b_init_copy, 1);
-    cfa_pairs!(s_size_of, s_for, s_string, s_map, b_initialize, b_init_copy, b_to_s, b_inspect, b_hexdump, b_size, b_valid_p, b_null_p, b_empty_p, b_external_p, b_internal_p, b_mapped_p, b_shared_p, b_locked_p, b_private_p, b_readonly_p, b_locked, b_free, b_slice, b_transfer, b_resize, b_cmp, b_get_value, b_get_values, b_each, b_values, b_each_byte, b_set_value, b_set_values, b_copy, b_get_string, b_set_string, b_clear, b_and, b_or, b_xor, b_not, b_and_bang, b_or_bang, b_xor_bang, b_not_bang, b_read, b_pread, b_write, b_pwrite);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     d(c, "inspect", b_inspect, 0); d(c, "hexdump", b_hexdump, -1); d(c, "to_s", b_to_s, 0); d(c, "size", b_size, 0);
     d(c, "valid?", b_valid_p, 0); d(c, "transfer", b_transfer, 0);

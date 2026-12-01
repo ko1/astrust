@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use crate::args::Rooted;
 use crate::array::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::kernel::class_name_for_err;
 use crate::builtins::numeric_methods::num_to_long;
 use crate::builtins::sys;
@@ -54,7 +54,6 @@ cfa!(io_pathconf, |c, a, _b| {
     Ok(Value::fix(r))
 });
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(etc_sysconf, etc_confstr, io_pathconf);
     let ob = c.vm().c_object.get();
     let m = const_get_at(c, ob, intern(b"Etc")).unwrap_or_else(|| define_module(c, "Etc"));
     define_module_function(c, m, "sysconf", etc_sysconf, 1);

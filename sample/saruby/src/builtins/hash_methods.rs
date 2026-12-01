@@ -1,6 +1,5 @@
 // Hash methods, on the context-borrowing heap accessors (heap.rs, docs/safe_heap.md).
-// Builtins on the slot ABI (docs/gc_moving_1c_recipe.md); h_aref / h_aset / h_size / h_empty stay by value: their
-// bodies read nothing after a GC point (hash.rs roots what its slow paths need) and Rust callers pass values.
+// Builtins on the slot ABI (docs/gc_moving_1c_recipe.md).
 #![forbid(unsafe_code)]
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
@@ -14,12 +13,7 @@ use crate::slots::Slot;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
-
-macro_rules! cfn { ($(#[$m:meta])* $name:ident, |$c:ident, $s:ident, $a:ident, $b:ident| $body:expr) => {
-    $(#[$m])* #[allow(unused_variables)]
-    pub fn $name($c: &mut Ctx, $s: Value, $a: &[Value], $b: Blk) -> RV { $body }
-}; }
+use crate::cfa;
 
 fn modify(c: &mut Ctx, h: Value) -> Result<(), Esc> { if obj_flags(h) & FL_FROZEN != 0 { return Err(raise_frozen(c, h)); } Ok(()) }
 fn enum_or<F: FnOnce(&mut Ctx) -> RV>(c: &mut Ctx, slf: Value, mid: &str, a: &[Value], blk: Blk, f: F) -> RV {
@@ -178,8 +172,8 @@ cfa!(h_s_aref, |c, a, blk| c.park(1, |c, hs| {
     for i in (0..a.len()).step_by(2) { hash_aset(c, hs.get(0), a.arg(i).v(c), a.arg(i + 1).v(c))?; }
     Ok(hs.get(0))
 }));
-cfn!(#[inline] h_aref, |c, slf, a, blk| h_aref_at(c, slf, a[0], ()));
-cfn!(#[inline] h_aset, |c, slf, a, blk| h_aset_at(c, slf, a[0], a[1], ()));
+cfa!(#[inline] h_aref, |c, a, blk| h_aref_at(c, a.recv().v(c), a.arg(0).v(c), ()));
+cfa!(#[inline] h_aset, |c, a, blk| h_aset_at(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c), ()));
 /// Hash#[] / Hash#[]= with the line an operator node stores only where they raise or call out.  The values are
 /// read only before the first GC point (hash.rs roots them for its slow paths); h_aset_at answers v read again.
 #[inline] pub fn h_aref_at(c: &mut Ctx, slf: Value, k: Value, line: impl AtLine) -> RV { crate::hash::hash_aref_at(c, slf, k, line) }
@@ -216,8 +210,8 @@ cfa!(h_delete, |c, a, blk| {
     modify(c, a.recv().v(c))?;
     match hash_delete(c, a.recv().v(c), a.arg(0).v(c))? { Some(v) => Ok(v), None => if blk.is_null() { Ok(NIL) } else { yield1(c, blk, a.arg(0).v(c)) } }
 });
-cfn!(#[inline] h_size, |c, slf, a, blk| Ok(Value::fix(c.hash_len(slf) as i64)));
-cfn!(#[inline] h_empty, |c, slf, a, blk| Ok(Value::bool(c.hash_len(slf) == 0)));
+cfa!(#[inline] h_size, |c, a, blk| Ok(Value::fix(c.hash_len(a.recv().v(c)) as i64)));
+cfa!(#[inline] h_empty, |c, a, blk| Ok(Value::bool(c.hash_len(a.recv().v(c)) == 0)));
 cfa!(h_keys, |c, a, blk| Ok(c.ary_from_vec(c.hash(a.recv().v(c)).entries.iter().filter(|e| e.key != UNDEF).map(|e| e.key).collect())));
 cfa!(h_values, |c, a, blk| Ok(c.ary_from_vec(c.hash(a.recv().v(c)).entries.iter().filter(|e| e.key != UNDEF).map(|e| e.val).collect())));
 cfa!(h_values_at, |c, a, blk| c.park(1, |c, p| {
@@ -227,7 +221,7 @@ cfa!(h_values_at, |c, a, blk| c.park(1, |c, p| {
 }));
 cfa!(h_fetch_values, |c, a, blk| c.park(1, |c, p| {
     p.set(0, c.ary_new());
-    for i in 0..a.len() { let v = h_fetch(c, a.recv().v(c), &[a.arg(i).v(c)], blk)?; c.ary_push(p.get(0), v); }
+    for i in 0..a.len() { let v = h_fetch::call(c, a.recv().v(c), &[a.arg(i).v(c)], blk)?; c.ary_push(p.get(0), v); }
     Ok(p.get(0))
 }));
 /// Hash#each for a baked site (inline_iter.rs: a block with 2+ parameters), each pair as two values through `y`.
@@ -601,7 +595,7 @@ cfa!(h_partition, |c, a, blk| enum_or(c, a.recv().v(c), "partition", &a.vals(c),
     })?;
     Ok(c.ary_new_from(&[q.get(0), q.get(1)]))
 })));
-cfa!(h_sum, |c, a, blk| { let arr = hash_to_a_r(c, a.recv())?; crate::builtins::array_methods::a_sum(c, arr, &a.vals(c), blk) });
+cfa!(h_sum, |c, a, blk| { let arr = hash_to_a_r(c, a.recv())?; crate::builtins::array_methods::a_sum::call(c, arr, &a.vals(c), blk) });
 cfa!(h_min_by, |c, a, blk| { let arr = hash_to_a_r(c, a.recv())?; funcall(c, arr, intern(b"min_by"), &a.vals(c), blk) });
 cfa!(h_sort_by, |c, a, blk| { let arr = hash_to_a_r(c, a.recv())?; funcall(c, arr, s::sort_by, &a.vals(c), blk) });
 cfa!(h_slice, |c, a, blk| c.park(1, |c, p| {
@@ -705,10 +699,10 @@ cfa!(h_lt_le, |c, a, blk| {
     each_entry(c, a.recv(), |c, k, v| { match hash_get_opt(c, o.v(c), k.get())? { Some(w) if crate::builtins::array_methods::rb_eq(c, v.get(), w)? => {}, _ => { ok = false; return Ok(false); } } Ok(true) })?;
     Ok(Value::bool(ok))
 });
-cfa!(h_le, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; h_lt_le(c, a.recv().v(c), &[o], blk) });
-cfa!(h_lt, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; if c.hash_len(a.recv().v(c)) >= c.hash_len(o) { return Ok(FALSE); } h_lt_le(c, a.recv().v(c), &[o], blk) });
-cfa!(h_ge, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; h_lt_le(c, o, &[a.recv().v(c)], blk) });
-cfa!(h_gt, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; if c.hash_len(a.recv().v(c)) <= c.hash_len(o) { return Ok(FALSE); } h_lt_le(c, o, &[a.recv().v(c)], blk) });
+cfa!(h_le, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; h_lt_le::call(c, a.recv().v(c), &[o], blk) });
+cfa!(h_lt, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; if c.hash_len(a.recv().v(c)) >= c.hash_len(o) { return Ok(FALSE); } h_lt_le::call(c, a.recv().v(c), &[o], blk) });
+cfa!(h_ge, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; h_lt_le::call(c, o, &[a.recv().v(c)], blk) });
+cfa!(h_gt, |c, a, blk| { let o = to_hash_conv(c, a.arg(0))?; if c.hash_len(a.recv().v(c)) <= c.hash_len(o) { return Ok(FALSE); } h_lt_le::call(c, o, &[a.recv().v(c)], blk) });
 cfa!(h_freeze, |c, a, blk| { obj_set_flags(a.recv().v(c), FL_FROZEN); Ok(a.recv().v(c)) });
 /// The body of Hash#to_proc's lambda (proc.rs gives it arity 1).
 pub fn hash_proc_call(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, args| {
@@ -723,7 +717,7 @@ cfa!(h_to_proc, |c, a, blk| {
     Ok(p)
 });
 cfa!(h_s_try_convert, |c, a, blk| Ok(check_hash(c, a.arg(0).v(c))?.unwrap_or(NIL)));
-cfa!(h_initialize_copy, |c, a, blk| h_replace(c, a.recv().v(c), &a.vals(c), blk));
+cfa!(h_initialize_copy, |c, a, blk| h_replace::call(c, a.recv().v(c), &a.vals(c), blk));
 
 cfa!(h_deconstruct_keys, |c, a, blk| Ok(a.recv().v(c)));
 cfa!(h_flatten, |c, a, blk| {
@@ -741,14 +735,6 @@ cfa!(h_flatten, |c, a, blk| {
 
 pub fn init(c: &mut Ctx, k: Value) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
-    cfa_pairs!(h_initialize, h_s_aref, h_fetch, h_key_p, h_value_p, h_key, h_delete, h_keys, h_values, h_values_at,
-               h_fetch_values, h_each, h_each_key, h_each_value, h_each_with_index, h_map, h_flat_map, h_select, h_reject, h_select_b,
-               h_keep_if, h_reject_b, h_delete_if, h_filter_map, h_find, h_any, h_all, h_count, h_to_a, h_to_h,
-               h_to_hash, h_inspect, h_eq, h_eql, h_hash, h_merge, h_update, h_clear, h_replace, h_default,
-               h_set_default, h_default_proc, h_set_default_proc, h_invert, h_transform_values, h_transform_values_b, h_transform_keys, h_transform_keys_b, h_sort_by_fallback, h_min_by_fallback,
-               h_group_by, h_partition, h_sum, h_min_by, h_sort_by, h_slice, h_except, h_filter_keys_dig, h_shift, h_first,
-               h_compare_by_identity, h_compare_by_identity_p, h_rehash, h_compact, h_compact_b, h_assoc, h_rassoc, h_lt_le, h_le, h_lt,
-               h_ge, h_gt, h_freeze, h_to_proc, h_s_try_convert, h_initialize_copy, h_deconstruct_keys, h_flatten);
     define_private_cfunc(c, k, "initialize", h_initialize, -1);
     define_private_cfunc(c, k, "initialize_copy", h_initialize_copy, 1);
     define_singleton_cfunc(c, k, "[]", h_s_aref, -1);

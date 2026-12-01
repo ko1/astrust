@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use crate::builtins::numeric_methods::num_to_long;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::sys;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
@@ -38,7 +38,6 @@ cfa!(s_syslog, |c, a, _b| {
 cfa!(s_closelog, |_c, _a, _b| { sys::closelog(); Ok(NIL) });
 cfa!(s_setlogmask, |c, a, _b| { let m = num_to_long(c, a.arg(0).v(c))? as i32; Ok(Value::fix(sys::setlogmask(m) as i64)) });
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(s_openlog, s_syslog, s_closelog, s_setlogmask);
     let ob = c.vm().c_object.get();
     let m = const_get_at(c, ob, intern(b"Syslog")).unwrap_or_else(|| define_module(c, "Syslog"));
     define_singleton_cfunc(c, m, "__openlog", s_openlog, 3);

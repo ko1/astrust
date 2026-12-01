@@ -21,7 +21,7 @@ use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static M_JSON: Global = Global::new();
@@ -1344,7 +1344,6 @@ pub fn class_under(c: &mut Ctx, outer: Value, name: &str, sup: Value) -> Value {
 
 /// Init_parser, run by `require "json/ext/parser"`.
 pub fn init(c: &mut Ctx) -> RV {
-    cfa_pairs!(pc_initialize, pc_parse, parser_s_parse, rp_initialize, rp_feed, rp_parse, rp_value_p, rp_value, rp_clear, rp_partial_value, rp_rest, rp_eos_p, rp_partial_value_p, rp_parsed_bytes);
     let f = c.str_new(b"json/common");
     require_feature(c, f, false)?;
     let o = c.vm().c_object.get();

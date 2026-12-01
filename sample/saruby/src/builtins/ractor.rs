@@ -23,7 +23,7 @@ use std::collections::VecDeque;
 use crate::gc::Park;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 /// One port's queue (struct ractor_queue); messages are already copied / moved.
 struct PortQ { id: u64, q: VecDeque<Value>, closed: bool }
@@ -745,8 +745,8 @@ cfa!(r_aset, |c, a, _b| {
     hash_aset(c, h, k, a.arg(1).v(c))?;
     Ok(a.arg(1).v(c))
 });
-cfa!(r_s_aref, |c, a, b| { let r = current(c); r_aref(c, r, &a.vals(c), b) });
-cfa!(r_s_aset, |c, a, b| { let r = current(c); r_aset(c, r, &a.vals(c), b) });
+cfa!(r_s_aref, |c, a, b| { let r = current(c); r_aref::call(c, r, &a.vals(c), b) });
+cfa!(r_s_aset, |c, a, b| { let r = current(c); r_aset::call(c, r, &a.vals(c), b) });
 cfa!(r_s_store_if_absent, |c, a, b| {
     // the block runs Ruby code: the key and the locals Hash are read again from park slots
     c.park(2, |c, p| {
@@ -917,7 +917,6 @@ cfa!(moved_missing, |c, _a, _b| { error(c, &E_MOVED, "can not send any methods t
 /// The "saruby/ractor" feature: Ractor is defined on first reference.
 pub fn init(c: &mut Ctx) {
     if C_RACTOR.get(c) != NIL { return; }
-    cfa_pairs!(r_s_shareable_proc, r_s_shareable_lambda, re_ractor, r_s_new, r_s_select, r_s_make_shareable, p_s_new, p_send, p_receive, p_close, p_closed, p_inspect, r_s_current, r_s_main, r_s_main_p, r_s_count, r_s_receive, r_receive, r_send, r_close, r_default_port, r_name, r_inspect, r_join, r_value, r_monitor, r_unmonitor, r_aref, r_aset, r_s_aref, r_s_aset, r_s_store_if_absent, r_s_shareable_p, moved_missing);
     let vmr = c.vm();
     let ob = vmr.c_object.get();
     let k = define_class(c, "Ractor", ob);

@@ -12,7 +12,7 @@ use crate::numeric::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub fn f64_to_int(c: &mut Ctx, f: f64) -> Value {
     let t = f.trunc();
@@ -638,7 +638,7 @@ cfa!(#[inline] int_odd, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() 
 cfa!(int_positive, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() > 0 } else { !c.big(a.recv().v(c)).neg })));
 cfa!(int_negative, |c, a, blk| Ok(Value::bool(if a.recv().v(c).is_fixnum() { a.recv().v(c).as_fix() < 0 } else { c.big(a.recv().v(c)).neg })));
 cfa!(int_divmod, |c, a, blk| {
-    if is_float(a.arg(0).v(c)) { let f = c.float_new(c.num_to_f64(a.recv().v(c)).unwrap()); return flo_divmod(c, f, &a.vals(c), Blk::NONE); }
+    if is_float(a.arg(0).v(c)) { let f = c.float_new(c.num_to_f64(a.recv().v(c)).unwrap()); return flo_divmod::call(c, f, &a.vals(c), Blk::NONE); }
     if !is_integer(a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), s::divmod, false); }
     let q = int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div)?;
     pair_after(c, q, move |c| int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Mod))
@@ -663,7 +663,7 @@ cfa!(int_fdiv, |c, a, blk| {
 });
 cfa!(int_remainder, |c, a, blk| {
     if is_float(a.arg(0).v(c)) { if float_val(a.arg(0).v(c)) == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); } return Ok(c.float_new(c.num_to_f64(a.recv().v(c)).unwrap() % float_val(a.arg(0).v(c)))); }
-    if !is_integer(a.arg(0).v(c)) { return num_remainder(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
+    if !is_integer(a.arg(0).v(c)) { return num_remainder::call(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
     let y = c.to_big(a.arg(0).v(c));
     if y.is_zero() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
     Ok(c.big_to_value(c.to_big(a.recv().v(c)).divrem_trunc(&y).1))
@@ -803,8 +803,8 @@ cfa!(int_coerce, |c, a, blk| {
 });
 cfa!(int_gcdlcm, |c, a, blk| {
     if !is_integer(a.arg(0).v(c)) { return type_err(c, "not an integer"); }
-    let g = int_gcd(c, a.recv().v(c), &a.vals(c), Blk::NONE)?;
-    pair_after(c, g, move |c| int_lcm(c, a.recv().v(c), &a.vals(c), Blk::NONE))
+    let g = int_gcd::call(c, a.recv().v(c), &a.vals(c), Blk::NONE)?;
+    pair_after(c, g, move |c| int_lcm::call(c, a.recv().v(c), &a.vals(c), Blk::NONE))
 });
 cfa!(int_allbits, |c, a, blk| {
     let m = to_integer(c, a.arg(0).v(c))?;
@@ -1177,8 +1177,8 @@ fn num_step_generic(c: &mut Ctx, s: impl Rooted, from: Value, lim: impl Rooted, 
 cfa!(num_integer_p, |_c, a, blk| Ok(FALSE));
 cfa!(num_zero_p, |c, a, blk| { let r = funcall(c, a.recv().v(c), s::eq, &[Value::fix(0)], std::ptr::null())?; Ok(Value::bool(r.truthy())) });
 cfa!(num_nonzero_p, |c, a, blk| { let r = funcall(c, a.recv().v(c), s::zero_p, &[], std::ptr::null())?; Ok(if r.truthy() { NIL } else { a.recv().v(c) }) });
-cfa!(num_positive_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_positive(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::gt, &[Value::fix(0)], std::ptr::null()) });
-cfa!(num_negative_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_negative(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null()) });
+cfa!(num_positive_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_positive::call(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::gt, &[Value::fix(0)], std::ptr::null()) });
+cfa!(num_negative_p, |c, a, blk| if is_integer(a.recv().v(c)) { int_negative::call(c, a.recv().v(c), &a.vals(c), Blk::NONE) } else { funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null()) });
 cfa!(num_abs, |c, a, blk| { let neg = funcall(c, a.recv().v(c), s::lt, &[Value::fix(0)], std::ptr::null())?; if neg.truthy() { funcall(c, a.recv().v(c), s::uminus, &[], std::ptr::null()) } else { Ok(a.recv().v(c)) } });
 cfa!(num_uplus, |c, a, blk| Ok(a.recv().v(c)));
 // num_clone: Numerics are immutable; freeze: false cannot be honoured
@@ -1202,10 +1202,10 @@ cfa!(num_coerce, |c, a, blk| {
     let x = c.float_new(x);
     Ok(pair_after_v(c, x, move |c| c.float_new(y)))
 });
-cfa!(num_floor, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_floor(c, f, &a.vals(c), Blk::NONE) });
-cfa!(num_ceil, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_ceil(c, f, &a.vals(c), Blk::NONE) });
-cfa!(num_round, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_round(c, f, &a.vals(c), Blk::NONE) });
-cfa!(num_truncate, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_truncate(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_floor, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_floor::call(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_ceil, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_ceil::call(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_round, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_round::call(c, f, &a.vals(c), Blk::NONE) });
+cfa!(num_truncate, |c, a, blk| { let f = rb_float(c, a.recv().v(c))?; let f = c.float_new(f); flo_truncate::call(c, f, &a.vals(c), Blk::NONE) });
 cfa!(num_div, |c, a, blk| {
     if a.arg(0).v(c) == Value::fix(0) || funcall(c, Value::fix(0), s::eq, &[a.arg(0).v(c)], std::ptr::null())?.truthy() { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
     let q = funcall(c, a.recv().v(c), s::div, &[a.arg(0).v(c)], std::ptr::null())?;
@@ -1298,7 +1298,7 @@ cfa!(num_real_p, |_c, a, blk| Ok(TRUE));
 cfa!(num_finite_p, |_c, a, blk| Ok(TRUE));
 cfa!(num_infinite_p, |_c, a, blk| Ok(NIL));
 cfa!(num_eql, |c, a, blk| {
-    if is_integer(a.recv().v(c)) { return int_eql(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
+    if is_integer(a.recv().v(c)) { return int_eql::call(c, a.recv().v(c), &a.vals(c), Blk::NONE); }
     if real_class_of(c, a.recv().v(c)) != real_class_of(c, a.arg(0).v(c)) { return Ok(FALSE); }
     funcall(c, a.recv().v(c), s::eq, &[a.arg(0).v(c)], std::ptr::null())
 });
@@ -1314,17 +1314,6 @@ cfa!(num_arg, |c, a, blk| { let neg = funcall(c, a.recv().v(c), s::lt, &[Value::
 pub const FLOAT_CONSTS: [(&str, f64); 5] = [("INFINITY", f64::INFINITY), ("NAN", f64::NAN), ("EPSILON", f64::EPSILON), ("MAX", f64::MAX), ("MIN", f64::MIN_POSITIVE)];
 /// Defines the methods of Numeric `n`, Integer `k` and Float `f`.
 pub fn init(c: &mut Ctx, n: Value, k: Value, f: Value) {
-    cfa_pairs!(int_plus, int_minus, int_mul, int_div, int_mod, int_pow_m, int_uminus, int_not, int_and, int_or, int_xor, int_lshift, int_rshift,
-        int_aref, int_eq, int_eql, int_cmp, int_lt, int_le, int_gt, int_ge, int_abs, int_to_s, int_to_f, int_to_i, int_chr, int_ord, int_succ,
-        int_pred, int_zero, int_even, int_odd, int_positive, int_negative, int_divmod, int_idiv, int_fdiv, int_remainder, int_gcd, int_lcm,
-        int_round, int_floor, int_ceil, int_truncate, int_digits, int_bit_length, int_size, int_s_try_convert, int_hash, int_coerce, int_gcdlcm,
-        int_allbits, int_anybits, int_nobits, int_s_sqrt, int_ceildiv, int_integer_p, flo_plus, flo_minus, flo_mul, flo_div, flo_mod, flo_pow,
-        flo_uminus, flo_eq, flo_eql, flo_cmp, flo_lt, flo_le, flo_gt, flo_ge, flo_to_s, flo_to_i, flo_abs, flo_nan, flo_infinite, flo_finite,
-        flo_zero, flo_positive, flo_negative, flo_coerce, flo_hash, flo_round, flo_floor, flo_ceil, flo_truncate, flo_next_float, flo_prev_float,
-        num_integer_p, num_zero_p, num_nonzero_p, num_positive_p, num_negative_p, num_abs, num_uplus, num_clone, num_uminus, num_coerce, num_floor,
-        num_ceil, num_round, num_truncate, num_div, num_modulo, num_divmod, num_remainder, num_fdiv, num_quo, num_to_int, num_numerator,
-        num_denominator, num_sadded, num_real_p, num_finite_p, num_infinite_p, num_eql, num_i, num_to_c, num_real, num_imag, num_conj, num_rect,
-        num_arg, int_times, int_upto, int_downto, num_step, flo_divmod);
     define_cfunc(c, n, "step", num_step, -1);
     define_cfunc(c, n, "floor", num_floor, -1);
     define_cfunc(c, n, "ceil", num_ceil, -1);
@@ -1358,7 +1347,7 @@ pub fn init(c: &mut Ctx, n: Value, k: Value, f: Value) {
     define_cfunc(c, n, "infinite?", num_infinite_p, 0);
     define_cfunc(c, n, "eql?", num_eql, 1);
     // num_cmp: 0 for the same object, else nil
-    define_cfunc(c, n, "<=>", |_c, s, a, _b| Ok(if s == a[0] { Value::fix(0) } else { NIL }), 1);
+    define_cfunc(c, n, "<=>", |_c, s, a, _b| Ok(if s.get() == a[0].get() { Value::fix(0) } else { NIL }), 1);
     define_cfunc(c, n, "i", num_i, 0);
     define_cfunc(c, n, "to_c", num_to_c, 0);
     define_cfunc(c, n, "real", num_real, 0);
@@ -1391,7 +1380,7 @@ pub fn init(c: &mut Ctx, n: Value, k: Value, f: Value) {
     define_singleton_cfunc(c, k, "try_convert", int_s_try_convert, 1);
     // rb_cmpint for the prelude's Comparable#==
     let im = c.vm().m_internal.get();
-    define_singleton_cfunc(c, im, "__cmpint", |c, _s, a, _b| Ok(Value::fix(crate::builtins::array_methods::cmp_result(c, a[0], NIL, NIL)?)), 1);
+    define_singleton_cfunc(c, im, "__cmpint", |c, _s, a, _b| Ok(Value::fix(crate::builtins::array_methods::cmp_result(c, a[0].get(), NIL, NIL)?)), 1);
     // rb_undef_method(CLASS_OF(rb_cInteger / rb_cFloat), "new")
     for kk in [k, f] { let sk = singleton_class(c, kk); define_method_me(c, sk, s::new, new_me(s::new, sk, VISI_PUBLIC, MKind::Undef)); }
 
@@ -1404,7 +1393,7 @@ pub fn init(c: &mut Ctx, n: Value, k: Value, f: Value) {
     d(c, "zero?", flo_zero, 0); d(c, "positive?", flo_positive, 0); d(c, "negative?", flo_negative, 0); d(c, "divmod", flo_divmod, 1);
     d(c, "coerce", flo_coerce, 1); d(c, "hash", flo_hash, 0); d(c, "round", flo_round, -1); d(c, "floor", flo_floor, -1);
     d(c, "ceil", flo_ceil, -1); d(c, "truncate", flo_truncate, -1); d(c, "next_float", flo_next_float, 0); d(c, "prev_float", flo_prev_float, 0);
-    d(c, "to_f", |_c, s, _a, _b| Ok(s), 0);
+    d(c, "to_f", |_c, s, _a, _b| Ok(s.get()), 0);
     d(c, "fdiv", flo_div, 1);
     d(c, "quo", flo_div, 1);
     for (nm, v) in [("DIG", 15), ("MANT_DIG", 53), ("MAX_EXP", 1024), ("MIN_EXP", -1021), ("MAX_10_EXP", 308), ("MIN_10_EXP", -307), ("RADIX", 2)] {

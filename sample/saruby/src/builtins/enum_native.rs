@@ -11,7 +11,7 @@ use crate::builtins::numeric_methods::num_to_long;
 use crate::slots::Slot;
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 // Enumerable.__int(n): implicit Integer conversion (to_int) with CRuby's errors.
 cfa!(e_int, |c, a, _b| {
@@ -38,7 +38,7 @@ cfa!(e_kw, |c, a, _b| {
 });
 // Enumerable.__to_a_n(obj, *args) / __range_sum(range, init) { }
 cfa!(e_to_a_n, |c, a, _b| en_to_a_gen(c, a.arg(0), &a.from(1).vals(c)));
-cfa!(e_range_sum, |c, a, b| crate::builtins::range_methods::r_sum(c, a.arg(0).v(c), &a.from(1).vals(c), b));
+cfa!(e_range_sum, |c, a, b| crate::builtins::range_methods::r_sum::call(c, a.arg(0).v(c), &a.from(1).vals(c), b));
 
 // ---- Comparable (compar.c): x <=> y always called, rb_cmpint of its answer ----
 fn cmpint(c: &mut Ctx, x: impl Rooted, y: impl Rooted) -> Result<i64, Esc> {
@@ -109,7 +109,6 @@ fn en_sort_by_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     crate::builtins::array_methods::sort_by_body(c, acc, blk)
 }
 pub fn init_comparable(c: &mut Ctx, m: Value) {
-    cfa_pairs!(cmp_gt, cmp_ge, cmp_lt, cmp_le, cmp_between, cmp_clamp);
     define_cfunc(c, m, ">", cmp_gt, 1); define_cfunc(c, m, ">=", cmp_ge, 1);
     define_cfunc(c, m, "<", cmp_lt, 1); define_cfunc(c, m, "<=", cmp_le, 1);
     define_cfunc(c, m, "between?", cmp_between, 2); define_cfunc(c, m, "clamp", cmp_clamp, -1);
@@ -626,35 +625,35 @@ fn en_each_cons_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV { sli
 // Enumerable's own entries of the methods Array / Hash answer natively: a thin test, then a tail call
 // to the Array / Hash body or the generic one (the direct bodies get the values: they stage their own)
 cfa!(en_map, |c, a, blk| {
-    if hash_direct(c, a.recv().v(c)) { hm::h_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_map_gen(c, a.recv(), &a.vals(c), blk) }
+    if hash_direct(c, a.recv().v(c)) { hm::h_map::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_map_gen(c, a.recv(), &a.vals(c), blk) }
 });
 cfa!(en_flat_map, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_flat_map(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_flat_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_flat_map_gen(c, a.recv(), &a.vals(c), blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_flat_map::call(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_flat_map::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_flat_map_gen(c, a.recv(), &a.vals(c), blk) }
 });
 cfa!(en_filter_map, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_filter_map(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_filter_map(c, a.recv().v(c), &a.vals(c), blk) } else { en_filter_map_gen(c, a.recv(), &a.vals(c), blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_filter_map::call(c, a.recv().v(c), &a.vals(c), blk) } else if hash_direct(c, a.recv().v(c)) { hm::h_filter_map::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_filter_map_gen(c, a.recv(), &a.vals(c), blk) }
 });
 cfa!(en_to_a, |c, a, blk| {
-    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_entries(c, a.recv().v(c), &[], blk) } else { en_to_a_gen(c, a.recv(), &a.vals(c)) }
+    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_entries::call(c, a.recv().v(c), &[], blk) } else { en_to_a_gen(c, a.recv(), &a.vals(c)) }
 });
 cfa!(en_each_with_index, |c, a, blk| {
-    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_each_with_index(c, a.recv().v(c), &[], blk) }
-    else if a.is_empty() && hash_direct(c, a.recv().v(c)) { hm::h_each_with_index(c, a.recv().v(c), &[], blk) } else { en_each_with_index_gen(c, a.recv(), &a.vals(c), blk) }
+    if a.is_empty() && ary_direct(c, a.recv().v(c)) { am::a_each_with_index::call(c, a.recv().v(c), &[], blk) }
+    else if a.is_empty() && hash_direct(c, a.recv().v(c)) { hm::h_each_with_index::call(c, a.recv().v(c), &[], blk) } else { en_each_with_index_gen(c, a.recv(), &a.vals(c), blk) }
 });
 cfa!(en_include, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_include(c, a.recv().v(c), &a.vals(c), blk) } else { en_include_gen(c, a.recv(), a.arg(0).v(c)) }
+    if ary_direct(c, a.recv().v(c)) { am::a_include::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_include_gen(c, a.recv(), a.arg(0).v(c)) }
 });
 cfa!(en_inject, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_inject(c, a.recv().v(c), &a.vals(c), blk) } else { en_inject_gen(c, a, blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_inject::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_inject_gen(c, a, blk) }
 });
 cfa!(en_sort_by, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_sort_by(c, a.recv().v(c), &a.vals(c), blk) } else { en_sort_by_gen(c, a.recv(), &a.vals(c), blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_sort_by::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_sort_by_gen(c, a.recv(), &a.vals(c), blk) }
 });
 cfa!(en_each_slice, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_each_slice(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_slice_gen(c, a, blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_each_slice::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_slice_gen(c, a, blk) }
 });
 cfa!(en_each_cons, |c, a, blk| {
-    if ary_direct(c, a.recv().v(c)) { am::a_each_cons(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_cons_gen(c, a, blk) }
+    if ary_direct(c, a.recv().v(c)) { am::a_each_cons::call(c, a.recv().v(c), &a.vals(c), blk) } else { en_each_cons_gen(c, a, blk) }
 });
 
 /// (Enumerable's entry, of Hash?, the body, its arity): what fill_cc caches for an Array / Hash site (direct_body)
@@ -696,7 +695,7 @@ cfa!(en_partition, |c, a, blk| {
 cfa!(en_tally, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
     let h = if a.is_empty() { c.hash_new() } else {
-        let h = e_hash(c, NIL, &a.vals(c), Blk::NONE)?;
+        let h = e_hash::call(c, NIL, &a.vals(c), Blk::NONE)?;
         if is_frozen(h) { return Err(raise_frozen(c, h)); }
         h
     };
@@ -735,7 +734,7 @@ cfa!(en_take, |c, a, blk| {
 });
 cfa!(en_first, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
-    if !a.is_empty() { return en_take(c, a.recv().v(c), &a.vals(c), blk); }
+    if !a.is_empty() { return en_take::call(c, a.recv().v(c), &a.vals(c), blk); }
     let fib = crate::fiber::current(c);
     let d = c.ary_new_from(&[NIL, fib]);
     with_slot(c, d, |c, ds| {
@@ -830,9 +829,6 @@ cfa!(e_set_eq, |c, a, blk| {
 });
 
 fn define_enumerable_natives(c: &mut Ctx, m: Value) {
-    cfa_pairs!(e_int, e_argc, e_kw, e_ivget, e_to_a_n, e_range_sum, e_hash, e_to_a, e_ivset, e_ivinit, en_select, en_reject, en_each_with_object, en_find, en_count, en_minmax_by, en_min, en_max, en_minmax,
-               en_min_by, en_max_by, en_group_by, en_map, en_flat_map, en_filter_map, en_to_a, en_each_with_index, en_include, en_inject,
-               en_sort_by, en_each_slice, en_each_cons, en_partition, en_tally, en_take, en_first, e_each, e_set_init, e_set_like, e_set_merge, e_set_eq);
     define_cfunc(c, m, "partition", en_partition, 0); define_cfunc(c, m, "tally", en_tally, -1);
     define_cfunc(c, m, "each_slice", en_each_slice, 1); define_cfunc(c, m, "each_cons", en_each_cons, 1);
     define_cfunc(c, m, "map", en_map, 0); define_cfunc(c, m, "collect", en_map, 0);

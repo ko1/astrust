@@ -17,7 +17,7 @@ use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
 use crate::slots::Slot;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub const LZ_HIDE: u8 = 1;    // Enumerable#lazy: no ":each" in #inspect (@method false)
 pub const LZ_GEN: u8 = 2;     // Lazy.new: `gen` runs per element of recv.each (lazy_init_block_i)
@@ -546,7 +546,7 @@ cfa!(lazy_zip, |c, a, blk| {
     if ary == NIL { let all = c.ary_new_from(&a.vals(c)); return add(c, a.recv(), Kind::Zip, blk, all, all, "zip"); }
     add(c, a.recv(), Kind::ZipArrays, blk, ary, ary, "zip")
 });
-fn lazy_lazy(_c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(slf) }
+cfa!(lazy_lazy, |c, a, _b| Ok(a.recv().v(c)));
 cfa!(lazy_eager, |c, _a, _b| {
     let k = c.vm().c_enumerator.get();
     Ok(new_enum(c, k, _a.recv().v(c), s::each, &[], TRUE))
@@ -601,17 +601,15 @@ cfa!(en_chain, |c, a, _b| {
 });
 
 pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
-    cfa_pairs!(lazy_with_index, lazy_map, lazy_flat_map, lazy_select, lazy_filter_map, lazy_reject, lazy_take_while, lazy_drop_while, lazy_grep, lazy_grep_v,
-               lazy_uniq, lazy_compact, lazy_take, lazy_drop, lazy_each_with_index, lazy_eager, lazy_to_enum, en_lazy, en_chain, lazy_zip, lazy_initialize);
     define_cfunc(c, enumerable, "lazy", en_lazy, 0);
     define_singleton_cfunc(c, c.vm().m_internal.get(), "__chain", en_chain, 1);
     macro_rules! enumerable_alias {
-        ($($n:literal),*) => { $( define_private_cfunc(c, k, concat!("_enumerable_", $n), |c, s, a, b| { let m = c.vm().m_enumerable.get(); call_method_of(c, m, s, intern($n.as_bytes()), a, b) }, -1); )* };
+        ($($n:literal),*) => { $( define_private_cfunc(c, k, concat!("_enumerable_", $n), |c, s, a, b| { let m = c.vm().m_enumerable.get(); call_method_of(c, m, s.get(), intern($n.as_bytes()), &crate::args::Args::of_slots(s, a).vals(c), b) }, -1); )* };
     }
     enumerable_alias!("map", "collect", "flat_map", "collect_concat", "select", "find_all", "filter", "filter_map", "reject",
                       "grep", "grep_v", "zip", "take", "take_while", "drop", "drop_while", "uniq");
-    define_private_cfunc(c, k, "_enumerable_with_index", |c, s, a, b| { let e = c.vm().c_enumerator.get(); call_method_of(c, e, s, intern(b"with_index"), a, b) }, -1);
-    define_private_cfunc(c, k, "_enumerable_each_with_index", |c, s, a, b| { let e = c.vm().c_enumerator.get(); call_method_of(c, e, s, intern(b"each_with_index"), a, b) }, -1);
+    define_private_cfunc(c, k, "_enumerable_with_index", |c, s, a, b| { let e = c.vm().c_enumerator.get(); call_method_of(c, e, s.get(), intern(b"with_index"), &crate::args::Args::of_slots(s, a).vals(c), b) }, -1);
+    define_private_cfunc(c, k, "_enumerable_each_with_index", |c, s, a, b| { let e = c.vm().c_enumerator.get(); call_method_of(c, e, s.get(), intern(b"each_with_index"), &crate::args::Args::of_slots(s, a).vals(c), b) }, -1);
     define_private_cfunc(c, k, "initialize", lazy_initialize, -1);
     define_cfunc(c, k, "to_enum", lazy_to_enum, -1);
     define_cfunc(c, k, "enum_for", lazy_to_enum, -1);
@@ -633,11 +631,11 @@ pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
     define_cfunc(c, k, "drop", lazy_drop, 1);
     define_cfunc(c, k, "drop_while", lazy_drop_while, 0);
     define_cfunc(c, k, "lazy", lazy_lazy, 0);
-    define_cfunc(c, k, "chunk", |c, s, a, b| lazy_super(c, s, "chunk", a, b), -1);
-    define_cfunc(c, k, "slice_before", |c, s, a, b| lazy_super(c, s, "slice_before", a, b), -1);
-    define_cfunc(c, k, "slice_after", |c, s, a, b| lazy_super(c, s, "slice_after", a, b), -1);
-    define_cfunc(c, k, "slice_when", |c, s, a, b| lazy_super(c, s, "slice_when", a, b), -1);
-    define_cfunc(c, k, "chunk_while", |c, s, a, b| lazy_super(c, s, "chunk_while", a, b), -1);
+    define_cfunc(c, k, "chunk", |c, s, a, b| lazy_super(c, s.get(), "chunk", &crate::args::Args::of_slots(s, a).vals(c), b), -1);
+    define_cfunc(c, k, "slice_before", |c, s, a, b| lazy_super(c, s.get(), "slice_before", &crate::args::Args::of_slots(s, a).vals(c), b), -1);
+    define_cfunc(c, k, "slice_after", |c, s, a, b| lazy_super(c, s.get(), "slice_after", &crate::args::Args::of_slots(s, a).vals(c), b), -1);
+    define_cfunc(c, k, "slice_when", |c, s, a, b| lazy_super(c, s.get(), "slice_when", &crate::args::Args::of_slots(s, a).vals(c), b), -1);
+    define_cfunc(c, k, "chunk_while", |c, s, a, b| lazy_super(c, s.get(), "chunk_while", &crate::args::Args::of_slots(s, a).vals(c), b), -1);
     define_cfunc(c, k, "uniq", lazy_uniq, 0);
     define_cfunc(c, k, "compact", lazy_compact, 0);
     define_cfunc(c, k, "with_index", lazy_with_index, -1);

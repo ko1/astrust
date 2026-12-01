@@ -14,7 +14,7 @@ use crate::symbol::{intern, s, sym_str};
 use crate::value::*;
 use crate::vm::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 fn sym_proc_call(c: &mut Ctx, a: crate::args::Args, blk: Blk, _o: Blk) -> RV { a.with_vals(c, |c, data, args| {
     if args.is_empty() { return arg_err(c, "no receiver given"); }
@@ -174,7 +174,7 @@ cfa!(proc_parameters, |c, a, _b| {
     match kind {
         BlockKind::Iseq(is) => Ok(params_list(c, is, lambda)),
         BlockKind::Sym(_) => Ok(rows_to_ary(c, vec![vec![sym_value("req")], vec![sym_value("rest")]])),
-        BlockKind::Method => method_parameters(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => method_parameters::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
         _ => Ok(rows_to_ary(c, vec![vec![sym_value("rest")]])),
     }
 });
@@ -303,7 +303,7 @@ cfa!(proc_source_location, |c, a, _b| {
     let slf = a.recv();
     match c.proc_data(slf.v(c)).blk.kind {
         BlockKind::Iseq(is) => iseq_location(c, is),
-        BlockKind::Method => meth_source_location(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => meth_source_location::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
         _ => Ok(NIL),
     }
 });
@@ -435,7 +435,7 @@ cfa!(meth_source_location, |c, a, blk| {
     let me = c.method_obj(slf.v(c)).me;
     match c.me_ref(me).map(|m| m.kind) {
         Some(MKind::Iseq(is)) => iseq_location(c, is),
-        Some(MKind::Bmethod) => { let p = c.me_ref(me).map_or(NIL, |m| m.body.get()); proc_source_location(c, p, &[], blk) }
+        Some(MKind::Bmethod) => { let p = c.me_ref(me).map_or(NIL, |m| m.body.get()); proc_source_location::call(c, p, &[], blk) }
         // natively-defined Kernel methods that CRuby 4.0 writes in kernel.rb
         Some(MKind::Cfunc(..)) if me_owner(c, c.method_obj(slf.v(c)).me) == c.vm().m_kernel.get() => {
             let line = match sym_str(c.method_obj(slf.v(c)).name).as_str() { "tap" => 89, "then" | "yield_self" => 121, _ => return Ok(NIL) };
@@ -461,7 +461,7 @@ fn meth_sig(c: &mut Ctx, slf: Value) -> Result<String, Esc> {
         return Ok(format!("({})", inner));
     }
     if forwarding { return Ok(format!("(...) {}:{}", file, line)); }
-    let ps = method_parameters(c, slf, &[], Blk::NONE)?;
+    let ps = method_parameters::call(c, slf, &[], Blk::NONE)?;
     let mut parts = vec![];
     for e in c.ary(ps) {
         let e = c.ary(*e);
@@ -548,8 +548,8 @@ cfa!(meth_super_method, |c, a, _b| {
     Ok(new_method_obj(c, obj_klass(slf.v(c)), MethodObj { recv: m.recv, me: sm, name: mid, unbound: m.unbound, owner }))
 });
 cfa!(meth_curry, |c, a, b| {
-    let p = meth_to_proc(c, a.recv().v(c), &[], b)?;
-    proc_curry(c, p, &a.vals(c), b)
+    let p = meth_to_proc::call(c, a.recv().v(c), &[], b)?;
+    proc_curry::call(c, p, &a.vals(c), b)
 });
 cfa!(um_bind, |c, a, _b| {
     let (slf, o) = (a.recv(), a.arg(0));
@@ -564,16 +564,12 @@ cfa!(um_bind, |c, a, _b| {
 });
 cfa!(um_bind_call, |c, a, b| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let m = um_bind(c, a.recv().v(c), &a.first_n(1).vals(c), b)?;
-    meth_call(c, m, &a.from(1).vals(c), b)
+    let m = um_bind::call(c, a.recv().v(c), &a.first_n(1).vals(c), b)?;
+    meth_call::call(c, m, &a.from(1).vals(c), b)
 });
 
 /// Boot: methods of Proc, Method and UnboundMethod.
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(proc_call, proc_arity_m, proc_lambda_p, proc_to_proc, proc_parameters, proc_curry, proc_inspect, proc_compose_right,
-        proc_compose_left, proc_s_new, proc_eq, proc_hash, proc_source_location, proc_binding, proc_ruby2kw, mm_forward, meth_call,
-        meth_to_proc, meth_arity, meth_name, meth_owner, meth_receiver, meth_unbind, meth_original_name, method_parameters,
-        meth_source_location, meth_inspect, meth_eq, meth_hash, meth_super_method, meth_curry, um_bind, um_bind_call);
     let vmr = c.vm();
     let p = vmr.c_proc.get();
     define_cfunc(c, p, "call", proc_call, -1);

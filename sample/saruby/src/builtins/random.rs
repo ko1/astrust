@@ -15,7 +15,7 @@ use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
 use crate::args::{Args, Fixed, Rooted};
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 const N: usize = 624;
 const M: usize = 397;
@@ -466,8 +466,8 @@ cfa!(r_state, |c, a, _b| {
 cfa!(r_left, |c, a, _b| Ok(Value::fix(rr(c, a.recv().v(c)).mt.left as i64)));
 // rand_mt_dump: [state, left, seed]
 cfa!(r_mdump, |c, a, b| {
-    let st = r_state(c, a.recv().v(c), &[], b)?;
-    let l = r_left(c, a.recv().v(c), &[], b)?;
+    let st = r_state::call(c, a.recv().v(c), &[], b)?;
+    let l = r_left::call(c, a.recv().v(c), &[], b)?;
     let sd = rr(c, a.recv().v(c)).seed;
     Ok(c.ary_from_vec(vec![st, l, sd]))
 });
@@ -522,7 +522,6 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 
 /// Boot: defines Random; returns (Random, the default generator).
 pub fn init(c: &mut Ctx) -> (Value, Value) {
-    cfa_pairs!(r_rand, r_random_number, k_rand, k_srand, r_bytes, r_init, r_seed, r_eq, r_init_copy, r_state, r_left, r_mdump, r_mload, s_new_seed, s_seed, s_bytes, s_urandom);
     let vmr = c.vm();
     let base = new_class(c, vmr.c_object.get());
     class_set_alloc(c, base, AllocKind::None);

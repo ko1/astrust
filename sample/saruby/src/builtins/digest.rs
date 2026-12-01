@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use crate::args::Rooted;
 use crate::array::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 #[allow(unused_imports)]
@@ -302,12 +302,12 @@ cfa!(i_digest_bang, |c, a, _b| {
     c.park(2, |c, p| { p.set(0, a.recv().v(c)); let v = call0(c, a.recv().v(c), b"finish")?; p.set(1, v); call0(c, p.get(0), b"reset")?; Ok(p.get(1)) })
 });
 cfa!(i_hexdigest, |c, a, _b| { let v = digest_of(c, a.recv().v(c), &a.vals(c))?; hexencode(c, v) });
-cfa!(i_hexdigest_bang, |c, a, b| { let v = i_digest_bang(c, a.recv().v(c), &a.vals(c), b)?; hexencode(c, v) });
+cfa!(i_hexdigest_bang, |c, a, b| { let v = i_digest_bang::call(c, a.recv().v(c), &a.vals(c), b)?; hexencode(c, v) });
 cfa!(i_to_s, |c, a, _b| { call0(c, a.recv().v(c), b"hexdigest") });
 cfa!(i_inspect, |c, a, b| {
     // the class name is read before the digest is made (the receiver goes stale then)
     let name = class_path(c, real_class_of(c, a.recv().v(c)));
-    let h = i_hexdigest(c, a.recv().v(c), &[], b)?;
+    let h = i_hexdigest::call(c, a.recv().v(c), &[], b)?;
     let mut out = format!("#<{}: ", name).into_bytes();
     out.extend_from_slice(c.str_bytes(h));
     out.push(b'>');
@@ -320,9 +320,9 @@ cfa!(i_equal, |c, a, b| {
         let dm = digest_mod(c);
         let inst = const_get_at(c, dm, intern(b"Instance")).unwrap_or(NIL);
         if is_kind_of(c, p.get(3), inst) {
-            p.set(0, i_digest(c, p.get(2), &[], b)?); p.set(1, i_digest(c, p.get(3), &[], b)?);
+            p.set(0, i_digest::call(c, p.get(2), &[], b)?); p.set(1, i_digest::call(c, p.get(3), &[], b)?);
         } else {
-            p.set(0, i_to_s(c, p.get(2), &[], b)?);
+            p.set(0, i_to_s::call(c, p.get(2), &[], b)?);
             let s2 = check_str(c, p.get(3))?;
             if s2 == NIL { return Ok(FALSE); }
             p.set(1, s2);
@@ -332,7 +332,7 @@ cfa!(i_equal, |c, a, b| {
     })
 });
 cfa!(i_digest_length, |c, a, b| {
-    let d = i_digest(c, a.recv().v(c), &[], b)?;
+    let d = i_digest::call(c, a.recv().v(c), &[], b)?;
     let d = expect_str(c, d)?;
     Ok(Value::fix(c.str_bytes(d).len() as i64))
 });
@@ -429,7 +429,6 @@ cfa!(b_block_length, |c, a, _b| { let a = algo_of_class(c, real_class_of(c, a.re
 /// Init_digest
 pub fn init(c: &mut Ctx) {
     let ob = c.vm().c_object.get();
-    cfa_pairs!(c_init, c_s_digest, i_new, b_copy, b_update, s_hexencode, i_update, i_finish, i_reset, i_block_length, i_digest, i_digest_bang, i_hexdigest, i_hexdigest_bang, i_to_s, i_inspect, i_equal, i_digest_length, i_length, c_s_hexdigest, b_reset, b_finish, b_digest_length, b_block_length, bb_s, bb_class, bb_inst);
     let m = match const_get_at(c, ob, intern(b"Digest")) { Some(v) if is_class_or_module(v) && c.class(v).is_module => v, _ => define_module(c, "Digest") };
     define_module_function(c, m, "hexencode", s_hexencode, 1);
     let i = define_module_under(c, m, "Instance");

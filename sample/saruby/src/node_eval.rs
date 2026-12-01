@@ -1467,14 +1467,14 @@ pub fn EVAL_node_opt_ltlt<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, 
         let k = obj_klass(lhs).raw();
         // a frozen Array (the only raise of Array#<<) goes out of line, keeping the line's store off this path
         if k == fast_ary_ltlt() && obj_flags(lhs) & FL_FROZEN == 0 {
-            return crate::builtins::array_methods::a_ltlt(c, lhs, &[rhs], Blk::NONE);
+            return crate::builtins::array_methods::a_ltlt::call(c, lhs, &[rhs], Blk::NONE);
         }
         if k == fast_str_ltlt() {
             // the common case of String#<< (a String of the same encoding onto a modifiable one: neither frozen nor
             // locked, one test as str_modify); the rest, which may raise, is String#<<
             if is_string(rhs) && obj_flags(lhs) & FL_MODIFY_CHECK == 0 && c.str_enc(lhs) == c.str_enc(rhs) { c.str_append_same_enc(lhs, rhs); return Ok(lhs); }
             line.store(c.frame_mut());
-            return crate::builtins::string_methods::s_ltlt(c, lhs, &[rhs], Blk::NONE);
+            return crate::builtins::string_methods::s_ltlt::call(c, lhs, &[rhs], Blk::NONE);
         }
     }
     srb_ltlt_out(c, lhs, rhs, line.pos(), cc)

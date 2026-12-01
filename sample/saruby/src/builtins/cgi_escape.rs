@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use crate::array::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::builtins::encoding as en;
 #[allow(unused_imports)]
 use crate::heap::no_legacy::*;   // the old accessors cannot be named here
@@ -210,7 +210,6 @@ pub fn init(c: &mut Ctx) -> Result<(), Esc> {
             ivar_set_raw(c, ext, intern(format!("__super_{}", n).as_bytes()), um);
         }
     }
-    cfa_pairs!(e_escape_html, e_unescape_html, e_escape, e_escape_uri, e_unescape, e_unescape_uri);
     let d = |c: &mut Ctx, n: &str, f: CFunc, ar: i32| define_cfunc(c, ext, n, f, ar);
     d(c, "escapeHTML", e_escape_html, 1); d(c, "unescapeHTML", e_unescape_html, 1);
     d(c, "escapeURIComponent", e_escape_uri, 1); d(c, "escape_uri_component", e_escape_uri, 1);

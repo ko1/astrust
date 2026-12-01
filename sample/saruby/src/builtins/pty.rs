@@ -10,7 +10,7 @@ use crate::heap::no_legacy::*;
 #[allow(unused_imports)]
 use crate::heap::no_legacy_str::*;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
@@ -138,7 +138,6 @@ cfa!(pty_check, |c, a, _b| {
 cfa!(child_exited_status, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"status"))) });
 
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(pty_open, pty_spawn, pty_check, child_exited_status);
     let m = define_module(c, "PTY");
     define_module_function(c, m, "getpty", pty_spawn, -1);
     define_module_function(c, m, "spawn", pty_spawn, -1);

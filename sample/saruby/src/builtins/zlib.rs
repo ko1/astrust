@@ -17,7 +17,7 @@ use crate::string::*;
 use crate::symbol::intern;
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::{Fixed, Rooted};
 use crate::slots::Slot;
 
@@ -1362,7 +1362,7 @@ cfa!(gzr_getc, |c, _a, _b| {
     with_gz_io(c, _a.recv().v(c), NIL, true, |c, g, io, _ob, eco| gz_getc(c, g, io, eco))
 });
 cfa!(gzr_readchar, |c, a, b| {
-    let d = gzr_getc(c, a.recv().v(c), &a.vals(c), b)?;
+    let d = gzr_getc::call(c, a.recv().v(c), &a.vals(c), b)?;
     if d == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
     Ok(d)
 });
@@ -1372,22 +1372,22 @@ cfa!(gzr_getbyte, |c, _a, _b| {
     Ok(Value::fix(c.str_bytes(d)[0] as i64))
 });
 cfa!(gzr_readbyte, |c, a, b| {
-    let d = gzr_getbyte(c, a.recv().v(c), &a.vals(c), b)?;
+    let d = gzr_getbyte::call(c, a.recv().v(c), &a.vals(c), b)?;
     if d == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
     Ok(d)
 });
 cfa!(gzr_each_char, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &[], NIL); }
-    loop { let ch = gzr_getc(c, a.recv().v(c), &a.vals(c), Blk::NONE)?; if ch == NIL { break; } yield1(c, blk, ch)?; }
+    loop { let ch = gzr_getc::call(c, a.recv().v(c), &a.vals(c), Blk::NONE)?; if ch == NIL { break; } yield1(c, blk, ch)?; }
     Ok(NIL)
 });
 cfa!(gzr_each_byte, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &[], NIL); }
-    loop { let ch = gzr_getbyte(c, a.recv().v(c), &a.vals(c), Blk::NONE)?; if ch == NIL { break; } yield1(c, blk, ch)?; }
+    loop { let ch = gzr_getbyte::call(c, a.recv().v(c), &a.vals(c), Blk::NONE)?; if ch == NIL { break; } yield1(c, blk, ch)?; }
     Ok(NIL)
 });
 cfa!(gzr_ungetc, |c, a, b| {
-    if a.arg(0).v(c).is_fixnum() { return gzr_ungetbyte(c, a.recv().v(c), &a.vals(c), b); }
+    if a.arg(0).v(c).is_fixnum() { return gzr_ungetbyte::call(c, a.recv().v(c), &a.vals(c), b); }
     with_gz(c, a.recv().v(c), true, |_c, _g| Ok(NIL))?;
     let mut sv = expect_str(c, a.arg(0).v(c))?;
     let enc2 = with_gz(c, a.recv().v(c), true, |_c, g| Ok(g.enc2.map(|e| Value::fix(e as i64)).unwrap_or(NIL)))?;
@@ -1557,7 +1557,7 @@ cfa!(gzr_gets, |c, a, _b| {
     c.park(1, |c, p| { p.set(0, d); if d != NIL { gvar_set(c, intern(b"$_"), p.get(0))?; } Ok(p.get(0)) })
 });
 cfa!(gzr_readline, |c, a, b| {
-    let d = gzr_gets(c, a.recv().v(c), &a.vals(c), b)?;
+    let d = gzr_gets::call(c, a.recv().v(c), &a.vals(c), b)?;
     if d == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
     Ok(d)
 });
@@ -1800,7 +1800,6 @@ end
 
 /// Run by the first `require "zlib"`.
 pub fn init(c: &mut Ctx) {
-    cfa_pairs!(def_initialize, def_s_deflate, def_deflate, def_flush, def_params, inf_initialize, inf_inflate, gzw_initialize, gzw_flush, gzw_write, gzr_initialize, gzr_read, gzr_readpartial, gzr_each, gzr_readlines, z_gzip, z_adler32, z_crc32, z_adler32_combine, z_crc32_combine, z_crc_table, z_zlib_version, zs_end, zs_reset, zs_finish, zs_flush_next_in, zs_flush_next_out, zs_avail_out, zs_set_avail_out, zs_avail_in, zs_total_in, zs_total_out, zs_data_type, zs_adler, zs_finished_p, zs_closed_p, def_init_copy, def_addstr, def_set_dictionary, inf_s_inflate, inf_add_dictionary, inf_addstr, inf_sync, inf_sync_point_p, inf_set_dictionary, gzf_to_io, gzf_crc, gzf_mtime, gzf_level, gzf_os_code, gzf_orig_name, gzf_comment, gzf_lineno, gzf_set_lineno, gzw_set_mtime, gzw_set_orig_name, gzw_set_comment, gzf_close, gzf_finish, gzf_closed_p, gzf_eof_p, gzf_sync, gzf_set_sync, gzf_total_in, gzf_total_out, gzf_path, gzw_putc, gzr_rewind, gzr_unused, gzr_getc, gzr_readchar, gzr_getbyte, gzr_readbyte, gzr_each_char, gzr_each_byte, gzr_ungetc, gzr_ungetbyte, gzr_gets, gzr_readline, gzr_external_encoding, z_gunzip);
     let (std_err, object) = (c.vm().c_standard_error.get(), c.vm().c_object.get());
     let m = define_module(c, "Zlib");
     let error = define_class_under(c, m, "Error", std_err);

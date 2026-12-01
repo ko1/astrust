@@ -6,7 +6,7 @@ use crate::heap::no_legacy::*;   // the old accessors cannot be named here
 use crate::heap::no_legacy_hn::*;
 use crate::builtins::kernel::class_name_for_err;
 use crate::args::Rooted;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::value::*;
 use crate::vm::*;
 
@@ -97,7 +97,7 @@ cfa!(m_log, |c, a, _b| {
 cfa!(m_log1p, |c, a, _b| {
     let (d, n) = dbl_rshift(c, a.arg(0).v(c))?;
     if n != 0 {
-        let x1 = crate::builtins::numeric_methods::int_plus(c, a.arg(0).v(c), &[Value::fix(1)], Blk::NONE)?;
+        let x1 = crate::builtins::numeric_methods::int_plus::call(c, a.arg(0).v(c), &[Value::fix(1)], Blk::NONE)?;
         let (d, n) = log_split(c, x1)?;
         return Ok(c.float_new(if d == 0.0 { f64::NEG_INFINITY } else { d.ln() + n as f64 * std::f64::consts::LN_2 }));
     }
@@ -122,7 +122,6 @@ cfa!(m_frexp, |c, a, _b| {
 /// Defines the functions and constants of Math `m`.
 pub fn init(c: &mut Ctx, m: impl crate::args::Rooted) {
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_module_function(c, m.v(c), n, f, a);
-    cfa_pairs!(m_sin, m_cos, m_tan, m_asin, m_acos, m_atan, m_exp, m_sqrt, m_cbrt, m_sinh, m_cosh, m_tanh, m_asinh, m_acosh, m_atanh, m_log2, m_log10, m_log, m_atan2, m_hypot, m_ldexp, m_frexp, m_log1p);
     d(c, "sin", m_sin, 1); d(c, "cos", m_cos, 1); d(c, "tan", m_tan, 1); d(c, "asin", m_asin, 1); d(c, "acos", m_acos, 1); d(c, "atan", m_atan, 1);
     d(c, "exp", m_exp, 1); d(c, "sqrt", m_sqrt, 1); d(c, "cbrt", m_cbrt, 1); d(c, "sinh", m_sinh, 1); d(c, "cosh", m_cosh, 1); d(c, "tanh", m_tanh, 1);
     d(c, "asinh", m_asinh, 1); d(c, "acosh", m_acosh, 1); d(c, "atanh", m_atanh, 1); d(c, "log2", m_log2, 1); d(c, "log10", m_log10, 1); d(c, "log", m_log, -1);

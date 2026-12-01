@@ -114,11 +114,10 @@ impl std::ops::Deref for ArgVals {
     #[inline(always)] fn deref(&self) -> &[Value] { if self.n <= 8 { &self.inl[..self.n] } else { &self.heap } }
 }
 
-/// A slots entry: `(c, receiver slot, argument slots, block)`.
-pub type CFuncS = for<'a> fn(&mut Ctx, &'a Slot, &'a [Slot], crate::vm::Blk<'a>) -> RV;
+/// A builtin's entry (the slots convention).
+pub type CFuncS = crate::vm::CFunc;
 
-/// The by-value entry of a converted builtin: its inputs staged in slots of its own (for callers that hold only
-/// Values: direct Rust calls, invoke_cfunc), released when the body returns.
+/// A call's inputs staged in slots of their own (for Rust callers that hold only Values), released when the body returns.
 #[inline(always)]
 pub fn enter_v(c: &mut Ctx, recv: Value, a: &[Value], f: impl FnOnce(&mut Ctx, &Slot, &[Slot]) -> RV) -> RV {
     c.park(1 + a.len(), |c, p| {
@@ -135,26 +134,14 @@ pub fn rooted<R>(c: &mut Ctx, v: Value, f: impl FnOnce(&mut Ctx, &Slot) -> Resul
     c.park(1, |c, p| { p.set(0, v); f(c, p.slot(0)) })
 }
 
-// The slots entries of the converted builtins, by index (a call cache keeps the index in `bi`), and the by-value
-// entry each belongs to.  Filled at boot by cfa_pairs!; read without a lock at each call.
-const MAX_SLOT_FNS: usize = 4096;
-static SLOT_FNS: [std::sync::OnceLock<CFuncS>; MAX_SLOT_FNS] = [const { std::sync::OnceLock::new() }; MAX_SLOT_FNS];
-static BY_VALUE: std::sync::RwLock<Vec<usize>> = std::sync::RwLock::new(Vec::new());
-pub fn pair(v: crate::vm::CFunc, s: CFuncS) {
-    let mut t = BY_VALUE.write().unwrap();
-    if t.contains(&(v as usize)) { return; }
-    assert!(t.len() < MAX_SLOT_FNS, "args.rs: raise MAX_SLOT_FNS");
-    let _ = SLOT_FNS[t.len()].set(s);
-    t.push(v as usize);
-}
-/// The index of the slots entry of the builtin whose by-value entry is `v`.
-pub fn slot_index(v: crate::vm::CFunc) -> Option<u32> { BY_VALUE.read().unwrap().iter().position(|&p| p == v as usize).map(|i| i as u32) }
+/// Calls a builtin from Rust code that holds only Values: the inputs staged in slots of their own, released when it returns.
 #[inline(always)]
-pub fn slot_fn(i: u32) -> Option<CFuncS> { SLOT_FNS.get(i as usize)?.get().copied() }
+pub fn call_cfunc(c: &mut Ctx, f: crate::vm::CFunc, recv: Value, a: &[Value], blk: crate::vm::Blk) -> RV {
+    enter_v(c, recv, a, |c, recv, rest| f(c, recv, rest, blk))
+}
 
-/// A converted builtin.  `$name` is its by-value entry (what is registered and what Rust callers call) and
-/// `$name::slots` its slots entry (what a call cache calls): a function and a module of the same name.  The body sees
-/// only `Args`.  The file's init must list `$name` in `cfa_pairs!` (tools/heap_audit.rb checks).
+/// A converted builtin.  `$name` is its entry (what is registered); `$name::slots` is the same function by path.  The body
+/// sees only `Args`.  (A constant and a module of the same name: the namespaces differ.)
 #[macro_export]
 macro_rules! cfa { ($(#[$m:meta])* $name:ident, |$c:ident, $a:ident, $b:ident| $body:expr) => {
     #[allow(non_snake_case)]
@@ -165,14 +152,10 @@ macro_rules! cfa { ($(#[$m:meta])* $name:ident, |$c:ident, $a:ident, $b:ident| $
             let $a = $crate::args::Args::of_slots(recv, rest);
             $body
         }
+        /// For Rust code that holds only Values (not an entry: nothing registers it).
+        #[allow(dead_code)]
+        pub fn call($c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV { $crate::args::call_cfunc($c, slots, slf, a, blk) }
     }
-    pub fn $name(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk) -> RV {
-        $crate::args::enter_v(c, slf, a, |c, recv, rest| $name::slots(c, recv, rest, blk))
-    }
-}; }
-
-/// At boot: the converted builtins of a file (pairs each by-value entry with its slots entry).
-#[macro_export]
-macro_rules! cfa_pairs { ($($name:ident),* $(,)?) => {
-    { $($crate::args::pair($name, $name::slots);)* }
+    #[allow(non_upper_case_globals)]
+    pub const $name: $crate::vm::CFunc = $name::slots;
 }; }

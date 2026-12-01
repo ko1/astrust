@@ -15,7 +15,7 @@ use crate::symbol::{intern, s};
 use crate::object::*;
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 
 pub struct RComplex { pub re: Value, pub im: Value }
 impl RData for RComplex {
@@ -517,7 +517,7 @@ cfa!(cpx_eql, |c, a, blk| {
     if !is_complex(c, o.v(c)) { return Ok(FALSE); }
     let (re, im) = cpx_parts(c, slf.v(c)); let (or, oi) = cpx_parts(c, o.v(c));
     if real_class_of(c, re) != real_class_of(c, or) || real_class_of(c, im) != real_class_of(c, oi) { return Ok(FALSE); }
-    cpx_eq(c, slf.v(c), &a.vals(c), Blk::NONE)
+    cpx_eq::call(c, slf.v(c), &a.vals(c), Blk::NONE)
 });
 
 /// x.to_s as a String (rb_String): another class is a TypeError, not a crash on a non-String
@@ -600,7 +600,7 @@ cfa!(cpx_denominator, |c, a, blk| {
 cfa!(cpx_numerator, |c, a, blk| {
     // 0 the common denominator, 1 the real part, 2 the imaginary numerator
     c.park(3, |c, p| {
-        let cd = cpx_denominator(c, a.recv().v(c), &[], nul())?; p.set(0, cd);
+        let cd = cpx_denominator::call(c, a.recv().v(c), &[], nul())?; p.set(0, cd);
         let re = cpx_parts(c, a.recv().v(c)).0;
         let rn = funcall(c, re, intern(b"numerator"), &[], nul())?; p.set(1, rn);
         let re = cpx_parts(c, a.recv().v(c)).0;
@@ -783,10 +783,6 @@ cfa!(nil_to_c, |c, a, blk| Ok(cpx_raw(c, Value::fix(0), Value::fix(0))));
 
 /// Boot: defines Complex (returned) and the conversions on the other classes.
 pub fn init(c: &mut Ctx) -> Value {
-    cfa_pairs!(cpx_plus, cpx_minus, cpx_mul, cpx_div, cpx_fdiv, cpx_uminus, cpx_pow, cpx_eq, cpx_cmp, cpx_coerce, cpx_real, cpx_imag, cpx_abs,
-        cpx_abs2, cpx_arg, cpx_rect, cpx_polar_m, cpx_conj, cpx_real_p, cpx_finite_p, cpx_infinite_p, cpx_hash, cpx_eql, cpx_to_s, cpx_inspect,
-        cpx_to_i, cpx_to_f, cpx_to_r, cpx_rationalize, cpx_to_c, cpx_denominator, cpx_numerator, s_rect, s_polar, str_to_c, k_complex, num_to_c,
-        num_i, num_polar, num_abs2, flo_arg, nil_to_c);
     let vmr = c.vm();
     let k = define_class(c, "Complex", vmr.c_numeric.get());
     class_set_alloc(c, k, AllocKind::None);
@@ -806,7 +802,7 @@ pub fn init(c: &mut Ctx) -> Value {
     d(c, "inspect", cpx_inspect, 0); d(c, "to_i", cpx_to_i, 0); d(c, "to_f", cpx_to_f, 0); d(c, "to_r", cpx_to_r, 0);
     d(c, "rationalize", cpx_rationalize, -1); d(c, "to_c", cpx_to_c, 0); d(c, "numerator", cpx_numerator, 0);
     d(c, "denominator", cpx_denominator, 0);
-    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let (re, im) = cpx_parts(c, s); Ok(c.ary_new_from(&[re, im])) }, 0);
+    define_private_cfunc(c, k, "marshal_dump", |c, s, _a, _b| { let (re, im) = cpx_parts(c, s.get()); Ok(c.ary_new_from(&[re, im])) }, 0);
     for nm in ["%", "<", "<=", ">", ">=", "between?", "clamp", "div", "divmod", "floor", "ceil", "modulo", "remainder",
                "round", "step", "truncate", "i", "positive?", "negative?"] {
         let id = intern(nm.as_bytes());

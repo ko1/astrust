@@ -158,7 +158,6 @@ pub fn init(c: &mut Ctx) {
     define_singleton_cfunc(c, k, "[]=", f_s_aset, 2);
     define_singleton_cfunc(c, k, "blocking?", f_s_blocking_p, 0);
     define_singleton_cfunc(c, k, "blocking", f_s_blocking, 0);
-    crate::cfa_pairs!(f_s_set_scheduler, f_s_new, f_s_aref, f_s_aset, f_storage, f_storage_set, f_blocking_p, f_s_blocking_p, f_s_blocking, f_s_scheduler, f_s_current_scheduler, f_s_schedule, f_inspect);
     define_singleton_cfunc(c, k, "set_scheduler", f_s_set_scheduler, 1);
     define_singleton_cfunc(c, k, "scheduler", f_s_scheduler, 0);
     define_singleton_cfunc(c, k, "current_scheduler", f_s_current_scheduler, 0);

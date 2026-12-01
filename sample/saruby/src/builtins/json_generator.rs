@@ -20,7 +20,7 @@ use crate::symbol::{intern, s};
 use crate::array::*;
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
+use crate::cfa;
 use crate::args::Rooted;
 
 static M_JSON: Global = Global::new();
@@ -835,7 +835,7 @@ fn empty_frozen(c: &mut Ctx) -> Value { let v = c.str_new(b""); crate::heap::obj
 
 macro_rules! str_attr {
     ($get:ident, $set:ident, $f:ident) => {
-        fn $get(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { let v = cfg_of(c, slf).$f; Ok(if v == NIL { empty_frozen(c) } else { v }) }
+        cfa!($get, |c, a, _b| { let v = cfg_of(c, a.recv().v(c)).$f; Ok(if v == NIL { empty_frozen(c) } else { v }) });
         cfa!($set, |c, a, _b| { frozen_check(c, a.recv().v(c))?; let v = string_config(c, a.arg(0).v(c))?; cfg_mut(c, a.recv().v(c)).$f = v; Ok(NIL) });
     };
 }
@@ -846,7 +846,7 @@ str_attr!(st_object_nl, st_set_object_nl, object_nl);
 str_attr!(st_array_nl, st_set_array_nl, array_nl);
 macro_rules! bool_attr {
     ($get:ident, $set:ident, $f:ident) => {
-        fn $get(c: &mut Ctx, slf: Value, _a: &[Value], _b: Blk) -> RV { Ok(Value::bool(cfg_of(c, slf).$f)) }
+        cfa!($get, |c, a, _b| { Ok(Value::bool(cfg_of(c, a.recv().v(c)).$f)) });
         cfa!($set, |c, a, _b| { frozen_check(c, a.recv().v(c))?; cfg_mut(c, a.recv().v(c)).$f = a.arg(0).v(c).truthy(); Ok(NIL) });
     };
 }
@@ -904,7 +904,7 @@ cfa!(st_s_from_state, |c, a, _b| {
     let k = C_STATE.get(c);
     funcall(c, k, intern(b"new"), &[], std::ptr::null())
 });
-fn from_state(c: &mut Ctx, o: Value) -> RV { let k = C_STATE.get(c); st_s_from_state(c, k, &[o], Blk::NONE) }
+fn from_state(c: &mut Ctx, o: Value) -> RV { let k = C_STATE.get(c); st_s_from_state::call(c, k, &[o], Blk::NONE) }
 fn set_proc_once(c: &mut Ctx, g: &Global, p: Value, name: &str) -> RV {
     if !is_proc(p) { return type_err(c, format!("{} must be a Proc", name)); }
     if g.get(c) != NIL { return arg_err(c, format!("{} can only be set once", name)); }
@@ -965,7 +965,7 @@ cfa!(gm_raw_object, |c, _a, _b| c.park(2, |c, p| {
     hash_aset(c, p.get(0), k, p.get(1))?;
     Ok(p.get(0))
 }));
-cfa!(gm_raw, |c, a, b| { let h = gm_raw_object(c, a.recv().v(c), &[], b)?; gm_hash(c, h, &a.vals(c), b) });
+cfa!(gm_raw, |c, a, b| { let h = gm_raw_object::call(c, a.recv().v(c), &[], b)?; gm_hash::call(c, h, &a.vals(c), b) });
 cfa!(gm_string_included, |c, a, _b| {
     let ext = M_STRING_EXTEND.get(c);
     let r = funcall(c, a.arg(0).v(c), intern(b"extend"), &[ext], std::ptr::null())?;
@@ -995,7 +995,6 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 
 /// Init_generator, run by `require "json/ext/generator"`.
 pub fn init(c: &mut Ctx) -> RV {
-    cfa_pairs!(st_generate, st_generate_no_fallback, gm_object, st_set_indent, st_set_space, st_set_space_before, st_set_object_nl, st_set_array_nl, st_set_script_safe, st_set_strict, st_set_allow_nan, st_set_ascii_only, st_as_json, st_set_as_json, st_check_circular, st_max_nesting, st_set_max_nesting, st_depth, st_set_depth, st_buffer_initial_length, st_set_buffer_initial_length, st_sort_keys, st_set_sort_keys, st_rfc8785, st_set_rfc8785, st_allow_duplicate_key, st_initialize, st_configure, st_init_copy, st_s_from_state, st_s_default_sort_keys, st_s_rfc_number, st_s_rfc_sort, st_s_generate, st_s_generate_no_fallback, gm_hash, gm_array, gm_integer, gm_float, gm_string, gm_true, gm_false, gm_nil, gm_raw_object, gm_raw, gm_string_included, gm_json_create);
     let f = c.str_new(b"json/common");
     require_feature(c, f, false)?;
     let o = c.vm().c_object.get();

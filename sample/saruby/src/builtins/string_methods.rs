@@ -15,12 +15,7 @@ use crate::string::*;
 use crate::symbol::{intern, s};
 use crate::value::*;
 use crate::vm::*;
-use crate::{cfa, cfa_pairs};
-
-macro_rules! cfn { ($(#[$m:meta])* $name:ident, |$c:ident, $s:ident, $a:ident, $b:ident| $body:expr) => {
-    $(#[$m])* #[allow(unused_variables)]
-    pub fn $name($c: &mut Ctx, $s: Value, $a: &[Value], $b: Blk) -> RV { $body }
-}; }
+use crate::cfa;
 
 /// Character index → byte offset (None if out of range); `i` may equal the length.
 fn char_to_byte(c: &Ctx, v: Value, i: usize) -> Option<usize> {
@@ -244,8 +239,8 @@ cfa!(s_s_new, |c, a, blk| {
     crate::args::rooted(c, o, |c, o| { let kw = kw_arg(c, &a.vals(c)).is_some(); funcall_kw(c, o.get(), s::initialize, &a.vals(c), blk, kw)?; Ok(o.get()) })
 });
 // by value: inline_builtin calls these three on a value, and their bodies cannot collect
-cfn!(#[inline] s_length, |c, slf, a, b_| Ok(Value::fix(c.str_char_len(slf) as i64)));
-cfn!(#[inline] s_bytesize, |c, slf, a, b_| Ok(Value::fix(c.str_bytes(slf).len() as i64)));
+cfa!(#[inline] s_length, |c, a, b_| Ok(Value::fix(c.str_char_len(a.recv().v(c)) as i64)));
+cfa!(#[inline] s_bytesize, |c, a, b_| Ok(Value::fix(c.str_bytes(a.recv().v(c)).len() as i64)));
 cfa!(s_plus, |c, a, b_| {
     let o = expect_str(c, a.arg(0).v(c))?;
     let enc = compat(c, a.recv().v(c), o)?;
@@ -724,7 +719,7 @@ cfa!(s_chars, |c, a, blk| {
 });
 cfa!(s_each_char, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_char"), &[], NIL); }
-    s_chars(c, a.recv().v(c), &a.vals(c), blk)
+    s_chars::call(c, a.recv().v(c), &a.vals(c), blk)
 });
 cfa!(s_bytes, |c, a, blk| {
     if !blk.is_null() { let mut i = 0; while let Some(&x) = c.str_bytes(a.recv().v(c)).get(i) { yield1(c, blk, Value::fix(x as i64))?; i += 1; } return Ok(a.recv().v(c)); }
@@ -732,7 +727,7 @@ cfa!(s_bytes, |c, a, blk| {
 });
 cfa!(s_each_byte, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_byte"), &[], NIL); }
-    s_bytes(c, a.recv().v(c), &a.vals(c), blk)
+    s_bytes::call(c, a.recv().v(c), &a.vals(c), blk)
 });
 /// How lines are cut (rb_str_enumerate_lines): `rs` empty is paragraph mode; `nl` / `cr` are "\n" / "\r"
 /// in the string's encoding when `rs` is that newline (chomp then also drops a "\r" before it).
@@ -842,7 +837,7 @@ cfa!(s_lines, |c, a, blk| {
 });
 cfa!(s_each_line, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_line"), &a.vals(c), NIL); }
-    s_lines(c, a.recv().v(c), &a.vals(c), blk)
+    s_lines::call(c, a.recv().v(c), &a.vals(c), blk)
 });
 cfa!(s_split, |c, a, blk| {
     let slf = a.recv();
@@ -1351,7 +1346,7 @@ fn justify(c: &mut Ctx, a: Args<'_>, mode: u8) -> RV {
 cfa!(s_ljust, |c, a, b_| justify(c, a, b'l'));
 cfa!(s_rjust, |c, a, b_| justify(c, a, b'r'));
 cfa!(s_center, |c, a, b_| justify(c, a, b'c'));
-cfn!(#[inline] s_empty, |c, slf, a, b_| Ok(Value::bool(c.str_bytes(slf).is_empty())));
+cfa!(#[inline] s_empty, |c, a, b_| Ok(Value::bool(c.str_bytes(a.recv().v(c)).is_empty())));
 cfa!(s_replace, |c, a, b_| { let o = expect_str(c, a.arg(0).v(c))?; let nb = c.str_bytes(o).to_vec(); let e = c.str_enc(o); let r = c.str_modify(a.recv().v(c))?; r.set_bytes(nb.into()); r.set_enc(e); Ok(a.recv().v(c)) });
 cfa!(s_clear, |c, a, b_| { c.str_modify(a.recv().v(c))?.b.clear(); Ok(a.recv().v(c)) });
 cfa!(s_insert, |c, a, b_| {
@@ -1456,7 +1451,7 @@ fn unicode_normalize_common(c: &mut Ctx, a: crate::args::Args, id: &[u8]) -> RV 
     funcall(c, m, intern(id), &args, std::ptr::null())
 }
 cfa!(s_unicode_normalize, |c, a, b_| unicode_normalize_common(c, a, b"normalize"));
-cfa!(s_unicode_normalize_b, |c, a, b_| { let r = unicode_normalize_common(c, a, b"normalize")?; s_replace(c, a.recv().v(c), &[r], b_) });
+cfa!(s_unicode_normalize_b, |c, a, b_| { let r = unicode_normalize_common(c, a, b"normalize")?; s_replace::call(c, a.recv().v(c), &[r], b_) });
 cfa!(s_unicode_normalized_p, |c, a, b_| unicode_normalize_common(c, a, b"normalized?"));
 /// String#scrub with `rep` (nil: the default replacement); None if valid.
 pub fn scrub_bytes(c: &mut Ctx, s: Value, rep: Value) -> Result<Option<Vec<u8>>, Esc> { crate::args::rooted(c, s, |c, s| scrub_impl(c, s, &[rep], Blk::NONE)) }
@@ -1742,11 +1737,11 @@ cfa!(s_grapheme_clusters, |c, a, blk| {
 });
 cfa!(s_each_grapheme, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_grapheme_cluster"), &[], NIL); }
-    s_grapheme_clusters(c, a.recv().v(c), &a.vals(c), blk)
+    s_grapheme_clusters::call(c, a.recv().v(c), &a.vals(c), blk)
 });
 cfa!(s_each_codepoint, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_codepoint"), &[], NIL); }
-    s_codepoints(c, a.recv().v(c), &a.vals(c), blk)
+    s_codepoints::call(c, a.recv().v(c), &a.vals(c), blk)
 });
 cfa!(s_codepoints, |c, a, blk| {
     check_valid(c, a.recv().v(c))?;
@@ -2022,7 +2017,7 @@ fn via_u8(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, f: CFunc, bang: bool, 
         if bang { check_frozen(c, q.get(0))?; }
         q.set(2, to_u8(c, q.get(0)));
         let args = c.ary(q.get(1)).to_vec();   // the Strings stay in q1
-        q.set(3, f(c, q.get(2), &args, Blk::NONE)?);
+        q.set(3, crate::args::call_cfunc(c, f, q.get(2), &args, Blk::NONE)?);
         if bang {
             if q.get(3) == NIL { return Ok(NIL); }
             let w = regexp::utf8_to_wide(c.str_bytes(q.get(2)), enc);
@@ -2150,7 +2145,6 @@ cfa!(w_partition, |c, a, b| { if is_string(a.arg(0).v(c)) && wide(c, a.recv().v(
 cfa!(w_rpartition, |c, a, b| { if is_string(a.arg(0).v(c)) && wide(c, a.recv().v(c)) { via_u8(c, a.recv().v(c), &a.vals(c), b, s_rpartition, false, false) } else { s_rpartition::slots(c, a.recv_slot(), a.slots(), b) } });
 
 pub fn init(c: &mut Ctx, k: Value) {
-    cfa_pairs!(w_chomp, w_chop, w_upcase, w_downcase, w_swapcase, w_capitalize, w_chomp_b, w_chop_b, w_upcase_b, w_downcase_b, w_swapcase_b, w_capitalize_b, w_strip, w_strip_b, w_lstrip, w_lstrip_b, w_rstrip, w_rstrip_b, w_ljust, w_rjust, w_center, w_each_line, w_partition, w_rpartition, s_upcase, s_upcase_b, s_downcase, s_downcase_b, s_swapcase, s_swapcase_b, s_capitalize, s_capitalize_b, s_aset, s_strip, s_strip_b, s_lstrip, s_lstrip_b, s_rstrip, s_rstrip_b, s_split, s_match, s_concat, s_start_with, s_end_with, s_prepend, s_append_as_bytes, s_sub, s_gsub, s_sub_b, s_gsub_b, s_upto, s_s_new, s_initialize, s_match_op, s_scan, s_plus, s_mul, s_mod, s_eq, s_eql, s_hash, s_cmp, s_match_p, s_aref, s_ltlt, s_to_s, s_to_sym, s_to_i, s_to_f, s_inspect, s_dump, s_reverse, s_reverse_b, s_include, s_index, s_rindex, s_chomp, s_chomp_b, s_chop, s_chop_b, s_chr, s_chars, s_each_char, s_bytes, s_each_byte, s_lines, s_each_line, w_lines, s_tr, s_tr_b, s_tr_s, s_tr_s_b, s_delete, s_delete_b, s_count, s_squeeze, s_squeeze_b, s_ljust, s_rjust, s_center, s_replace, s_clear, s_insert, s_ord, s_sum, s_succ, s_succ_b, s_hex, s_oct, s_freeze, s_uplus, s_uminus, s_encoding, s_force_encoding, s_b, s_valid_encoding, s_ascii_only, s_unicode_normalize, s_unicode_normalize_b, s_unicode_normalized_p, s_scrub, s_scrub_b, s_casecmp, s_casecmp_p, s_partition, s_rpartition, s_delete_prefix, s_delete_suffix, s_delete_prefix_b, s_delete_suffix_b, s_slice_b, s_getbyte, s_setbyte, s_byteslice, s_unpack, s_unpack1, s_crypt, s_grapheme_clusters, s_each_grapheme, s_each_codepoint, s_codepoints, s_squish, s_undump, s_byteindex, s_byterindex, s_bytesplice, s_between, s_intern_frozen_p, s_dup, s_s_try_convert);
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, k, n, f, a);
     define_private_cfunc(c, k, "initialize", s_initialize, -1);
     define_module(c, "UnicodeNormalize");
