@@ -647,14 +647,19 @@ cfa!(a_rotate_b, |c, a, blk| { a.check_argc(c, 0, 1)?;
 fn check_string_type(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
     if is_string(x) { return Ok(Some(x)); }
     if !crate::rt::conv_target(x) { return Ok(None); }
-    let r = if crate::string::mm_redef() { crate::string::check_funcall(c, x, s::to_str)? }
-        else if respond_to(c, x, s::to_str, true) { Some(funcall(c, x, s::to_str, &[], std::ptr::null())?) } else { None };
-    match r {
-        None => Ok(None),
-        Some(r) if r == NIL => Ok(None),
-        Some(r) if is_string(r) => Ok(Some(r)),
-        Some(r) => { let cls = class_path(c, real_class_of(c, x)); type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cls, cls, class_path(c, real_class_of(c, r)))) }
-    }
+    // x parked: #to_str may collect and the error message reads x again
+    let r = c.park(1, |c, p| {
+        p.set(0, x);
+        let r = if crate::string::mm_redef() { crate::string::check_funcall(c, x, s::to_str)? }
+            else if respond_to(c, x, s::to_str, true) { Some(funcall(c, x, s::to_str, &[], std::ptr::null())?) } else { None };
+        match r {
+            None => Ok(NIL),
+            Some(r) if r == NIL => Ok(NIL),
+            Some(r) if is_string(r) => Ok(r),
+            Some(r) => { let x = p.get(0); let cls = class_path(c, real_class_of(c, x)); type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cls, cls, class_path(c, real_class_of(c, r)))) }
+        }
+    })?;
+    Ok(if r == NIL { None } else { Some(r) })
 }
 /// ary_join_1_str: append, the first String also gives its encoding.
 fn join_str(c: &mut Ctx, out: &Slot, x: Value, first: &mut bool) -> Result<(), Esc> {
@@ -1099,16 +1104,20 @@ pub fn minmax_impl(c: &mut Ctx, slf: Value, a: &[Value], blk: Blk, want_max: boo
     };
     check_argc(c, a, 0, 1)?;
     if !a.is_empty() && a[0] != NIL {
-        let n = Nmin::size(c, a[0], false)?;
-        if n == 0 { return Ok(c.ary_new()); }
-        // slot 0 the receiver, slot 1 the Nmin state
-        return c.precise_cfunc(slf, &[NIL], |c, p| {
-            let d = Nmin::state(c, n, false, want_max);
-            p.set(1, d);
-            let nm = Nmin::on(c, p.slot(1), blk);
-            let mut i = 0;
-            while let Some(&x) = c.ary(p.get(0)).get(i) { nm.add(c, x, NIL)?; i += 1; }
-            nm.finish(c)
+        // the receiver parked: the count's #to_int may collect
+        return c.park(1, |c, q| {
+            q.set(0, slf);
+            let n = Nmin::size(c, a[0], false)?;
+            if n == 0 { return Ok(c.ary_new()); }
+            // slot 0 the receiver, slot 1 the Nmin state
+            c.precise_cfunc(q.get(0), &[NIL], |c, p| {
+                let d = Nmin::state(c, n, false, want_max);
+                p.set(1, d);
+                let nm = Nmin::on(c, p.slot(1), blk);
+                let mut i = 0;
+                while let Some(&x) = c.ary(p.get(0)).get(i) { nm.add(c, x, NIL)?; i += 1; }
+                nm.finish(c)
+            })
         });
     }
     let mut best = NIL; let mut first = true;
@@ -1453,9 +1462,10 @@ pub fn ary_gen_size(c: &mut Ctx, marker: Sym, ary: Value, args: Value) -> Option
 }
 #[inline(always)]
 fn emit_gen(c: &mut Ctx, slf: Value, g: Gen, a: &[Value], blk: Blk, mid: &str) -> RV {
-    // parked: 0 self, 1 the snapshot of its elements (the count's #to_int and the block may collect)
-    c.park(2, |c, q| {
+    // parked: 0 self, 1 the snapshot of its elements (the count's #to_int and the block may collect), 2.. the arguments
+    c.park(2 + a.len(), |c, q| {
     q.set(0, slf);
+    for (i, &x) in a.iter().enumerate() { q.set(2 + i, x); }
     // combination / repeated_combination convert the count first; permutation checks arity only with a block
     let k = match g {
         Gen::Comb | Gen::RComb => num_to_long(c, a[0])?,
@@ -1463,7 +1473,10 @@ fn emit_gen(c: &mut Ctx, slf: Value, g: Gen, a: &[Value], blk: Blk, mid: &str) -
         Gen::Perm => { check_argc(c, a, 0, 1)?; if a.is_empty() || a[0] == NIL { c.ary_len(q.get(0)) as i64 } else { num_to_long(c, a[0])? } }
         Gen::RPerm => num_to_long(c, a[0])?,
     };
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, q.get(0), intern(mid.as_bytes()), a, Value::sym(gen_marker(g))); }
+    if blk.is_null() {
+        let av: Vec<Value> = (0..a.len()).map(|i| q.get(2 + i)).collect();
+        return crate::builtins::enumerator::enum_for(c, q.get(0), intern(mid.as_bytes()), &av, Value::sym(gen_marker(g)));
+    }
     let n = c.ary_len(q.get(0));
     let none = k < 0 || (matches!(g, Gen::Comb | Gen::Perm) && k as usize > n) || (matches!(g, Gen::RComb | Gen::RPerm) && n == 0 && k > 0);
     if none { return Ok(q.get(0)); }
