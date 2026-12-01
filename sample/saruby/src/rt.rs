@@ -1072,7 +1072,7 @@ fn block_by_to_proc(c: &mut Ctx, blkv: Value, holder: &mut Block) -> Result<*con
 }
 
 /// Stage tmp (+ kw) as arguments at base and call.
-pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, tmp: Value, kw: Value, blkv: Value, ci: CiRef, flags: u32, fp: Fp) -> RV {
+pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, hold: &crate::slots::Slot, tmp: Value, kw: Value, blkv: Value, ci: CiRef, flags: u32, fp: Fp) -> RV {
     let n = c.ary(tmp).len();
     let has_kw = kw != NIL && (c.hash(kw).live > 0 || ci.kinds.contains(&AK_KW));
     let total = n + if has_kw { 1 } else { 0 };
@@ -1088,9 +1088,9 @@ pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, tmp: Value, 
         &lit
     } else { block_from_value(c, blkv, &mut holder)? };
     let fl = flags & !CF_ATTR | if has_kw { CF_KW | if !ci.kinds.contains(&AK_KW) { CF_KW_SPLAT } else { 0 } } else { 0 };
-    // the assigned value waits in base[1] (tmp is no longer needed): a moving GC updates the slot, not a local
+    // `hold` (node_call_x stages it under base for an attribute assignment): the assigned value waits there, a moving GC updates the slot, not a local
     let attr = flags & CF_ATTR != 0 && total > 0;
-    if attr { let av = base[1 + total].get(); base[1].set(av); }
+    if attr { hold.set(base[1 + total].get()); }
     let r = call_cached(c, cc, mid, base, total as u32, blk, fl);
     std::hint::black_box((&tmp, &kw, &blkv));
     let r = match r {
@@ -1098,7 +1098,7 @@ pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, tmp: Value, 
         r => r,
     };
     lit = holder; let _ = lit;
-    if attr { r.map(|_| base[1].get()) } else { r }
+    if attr { r.map(|_| hold.get()) } else { r }
 }
 
 /// A call whose only argument is a splat (no block, keywords or attribute assignment).
@@ -1122,7 +1122,7 @@ pub fn srb_call_splat1(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, v: Valu
         base[2].set(NIL);
         let mut blkv = NIL;
         srb_callx_arg(c, ci, 0, v, &base[1], &base[2], &mut blkv)?;
-        return srb_call_x(c, cc, mid, base, base[1].get(), base[2].get(), blkv, ci, flags, fp);
+        return srb_call_x(c, cc, mid, base, &base[0], base[1].get(), base[2].get(), blkv, ci, flags, fp);   // no attribute assignment here: hold unused
     }
     stack_check(c, n + 4)?;
     base[1].set(v);
