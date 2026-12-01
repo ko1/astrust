@@ -881,42 +881,43 @@ impl Held {
     }
 }
 
-/// Feature `precise`: an @child value of generated node code while a later child is evaluated, in a slot staged
-/// above sp (saruby_gen.rb's child_keep! / child_reread!, docs/gc_moving.md 12.7).
+/// Feature `precise`: an @child value of generated node code, kept while later children and the node's body run, in
+/// its own slot of the frame: index `u.kslot + i` (the node's first kept slot + the child's number), assigned by
+/// the compiler (compile.rs assign_kslots) from the node's depth in the tree, and counted in the frame's size.  The
+/// frame is a `[Slot; FRAME]`, so the index needs no check; no sp traffic, nothing to release.
 #[cfg(feature = "precise")]
-pub struct Keep(crate::stack::Stk);
-#[cfg(feature = "precise")]
-impl Keep {
-    #[inline(always)]
-    pub fn new(c: &mut Ctx, v: Value) -> Result<Keep, crate::vm::Esc> { let st = crate::stack::stage(c, 1)?; st[0].set(v); Ok(Keep(st)) }
-    #[inline(always)]
-    pub fn get(&self) -> Value { self.0[0].get() }
-    /// The first Keep of a node, when its body returned: sp back below its slot (and the later Keeps').
-    #[inline(always)]
-    pub fn release(self, c: &mut Ctx) { c.set_sp(self.0, 0); }
+#[inline(always)]
+pub fn kept_set(c: &Ctx, fp: crate::stack::Fp, idx: u32, v: Value) -> Value {
+    let s = crate::stack::slot(fp, idx);
+    #[cfg(feature = "gc_check")] check_kept(c, s);
+    let _ = c;
+    s.set(v);
+    v
 }
-/// An @child evaluated before another @child: kept in a slot (feature `precise`), else the value as it was.
+#[cfg(feature = "precise")]
+#[inline(always)]
+pub fn kept_get(fp: crate::stack::Fp, idx: u32) -> Value { crate::stack::slot(fp, idx).get() }
+/// gc_check: a kept slot is below sp, where the collector scans (the frame was made with room for it).
+#[cfg(all(feature = "precise", feature = "gc_check"))]
+fn check_kept(c: &Ctx, s: &crate::slots::Slot) {
+    let a = s as *const crate::slots::Slot as usize;
+    assert!(a < c.top_addr(), "gc_check: a kept child's slot is above sp (the frame is smaller than its tree's kept depth)");
+}
+/// An @child evaluated by generated code: kept in its slot (feature `precise`), else the value as it was.
 /// Macros, so that the default build's code is the plain `let` (baked code expands them with libsaruby's features).
 #[cfg(feature = "precise")]
 #[macro_export]
-macro_rules! child_keep { ($c:ident, $v:expr) => {{ let v = $v; $crate::gc::Keep::new($c, v)? }} }
+macro_rules! child_keep { ($c:ident, $fp:ident, $u:ident, $i:literal, $v:expr) => {{ let v = $v; $crate::gc::kept_set($c, $fp, $u.kslot as u32 + $i, v) }} }
 #[cfg(not(feature = "precise"))]
 #[macro_export]
-macro_rules! child_keep { ($c:ident, $v:expr) => { $v } }
-/// After the last @child: the kept ones read back; `$k` keeps the first Keep for child_done!.
+macro_rules! child_keep { ($c:ident, $fp:ident, $u:ident, $i:literal, $v:expr) => { $v } }
+/// After the last @child: the earlier ones read back from their slots.
 #[cfg(feature = "precise")]
 #[macro_export]
-macro_rules! child_reread { ($c:ident, $k:ident, $first:ident $(, $rest:ident)*) => { let $k = $first; let $first = $k.get(); $(let $rest = $rest.get();)* } }
+macro_rules! child_reread { ($fp:ident, $u:ident $(, $i:literal => $x:ident)*) => { $(let $x = $crate::gc::kept_get($fp, $u.kslot as u32 + $i);)* } }
 #[cfg(not(feature = "precise"))]
 #[macro_export]
-macro_rules! child_reread { ($c:ident, $k:ident $(, $x:ident)*) => {} }
-/// The node body's result `$e`, the slots of the Keeps released after it (they root the children while it runs).
-#[cfg(feature = "precise")]
-#[macro_export]
-macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => {{ let r = $e; $k.release($c); r }} }
-#[cfg(not(feature = "precise"))]
-#[macro_export]
-macro_rules! child_done { ($c:ident, $k:ident, $e:expr) => { $e } }
+macro_rules! child_reread { ($fp:ident, $u:ident $(, $i:literal => $x:ident)*) => {} }
 
 #[cold]
 #[inline(never)]

@@ -283,8 +283,8 @@ fn SPECIALIZE_node_tostr(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_tostr_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_tostr{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_tostr{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -312,8 +312,8 @@ fn SPECIALIZE_node_dsym(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_dsym_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_s = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_s);\n", t_s, child_ptr_expr(n, u.s)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_dsym{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_s = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_s, child_ptr_expr(n, u.s)));
+    body.push_str(&format!("        EVAL_node_dsym{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -375,8 +375,8 @@ fn SPECIALIZE_node_dregex(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_dregex_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_s = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_s);\n", t_s, child_ptr_expr(n, u.s)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_dregex{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_s = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_s, child_ptr_expr(n, u.s)));
+    body.push_str(&format!("        EVAL_node_dregex{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -526,9 +526,9 @@ fn SPECIALIZE_node_range_new(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_range_new_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_b = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_b, child_ptr_expr(n, u.b)));
-    body.push_str(&format!("        let v_e = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_b, v_e);\n", t_e, child_ptr_expr(n, u.e)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_range_new{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_b = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_b, child_ptr_expr(n, u.b)));
+    body.push_str(&format!("        let v_e = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_b);\n", t_e, child_ptr_expr(n, u.e)));
+    body.push_str(&format!("        EVAL_node_range_new{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -618,8 +618,8 @@ fn SPECIALIZE_node_lvar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_lvar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_lvar_set{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_val, child_ptr_expr(n, u.val)));
+    body.push_str(&format!("        EVAL_node_lvar_set{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -679,8 +679,8 @@ fn SPECIALIZE_node_dvar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_dvar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_dvar_set{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_val, child_ptr_expr(n, u.val)));
+    body.push_str(&format!("        EVAL_node_dvar_set{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -742,8 +742,8 @@ fn SPECIALIZE_node_ivar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_ivar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_ivar_set{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_ivar_set{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -778,8 +778,8 @@ fn SPECIALIZE_node_ivar_arith(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_ivar_arith_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_ivar_arith{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_ivar_arith{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -837,8 +837,8 @@ fn SPECIALIZE_node_gasgn(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_gasgn_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_gasgn{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_gasgn{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -896,8 +896,8 @@ fn SPECIALIZE_node_cvar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_cvar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_cvar_set{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_cvar_set{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -959,8 +959,8 @@ fn SPECIALIZE_node_const_path(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_const_path_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_parent = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_parent);\n", t_parent, child_ptr_expr(n, u.parent)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_const_path{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_parent = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_parent, child_ptr_expr(n, u.parent)));
+    body.push_str(&format!("        EVAL_node_const_path{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -1021,8 +1021,8 @@ fn SPECIALIZE_node_const_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_const_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_const_set{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_const_set{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -1055,9 +1055,9 @@ fn SPECIALIZE_node_const_set_on(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_const_set_on_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_parent = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_parent, child_ptr_expr(n, u.parent)));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_parent, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_const_set_on{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_parent = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_parent, child_ptr_expr(n, u.parent)));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_parent);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_const_set_on{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -1430,8 +1430,8 @@ fn SPECIALIZE_node_newarray_minmax(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_newarray_minmax_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_a = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_a);\n", t_a, child_ptr_expr(n, u.a)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_newarray_minmax{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_a = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_a, child_ptr_expr(n, u.a)));
+    body.push_str(&format!("        EVAL_node_newarray_minmax{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -1460,12 +1460,12 @@ fn SPECIALIZE_node_opt_not(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_not_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_not{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_opt_not{}({})\n    }}\n", "", a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_not_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_not{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_not{}({})\n    }}\n", "", a.join(", ")));
 
     body.push_str("}
 ");
@@ -1632,8 +1632,8 @@ fn SPECIALIZE_node_loop_break(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_loop_break_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_loop_break{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_loop_break{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -1661,8 +1661,8 @@ fn SPECIALIZE_node_loop_next(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_loop_next_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_loop_next{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_loop_next{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -1690,8 +1690,8 @@ fn SPECIALIZE_node_break(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_break_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_break{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_break{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -1719,8 +1719,8 @@ fn SPECIALIZE_node_next(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_next_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_next{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_next{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -1748,8 +1748,8 @@ fn SPECIALIZE_node_return(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_return_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_return{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_v = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        EVAL_node_return{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -2202,8 +2202,8 @@ fn SPECIALIZE_node_send_sym(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_send_sym_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_recv = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_recv);\n", t_recv, child_ptr_expr(n, u.recv)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_send_sym{}({}))\n    }}\n", format!("::<{}, {}>", t_call, t_general), a.join(", ")));
+    body.push_str(&format!("        let v_recv = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
+    body.push_str(&format!("        EVAL_node_send_sym{}({})\n    }}\n", format!("::<{}, {}>", t_call, t_general), a.join(", ")));
 
 
     body.push_str("}
@@ -2429,9 +2429,9 @@ fn SPECIALIZE_node_opt_plus(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_plus_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_plus{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_plus{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2466,9 +2466,9 @@ fn SPECIALIZE_node_opt_minus(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_minus_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_minus{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_minus{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2503,9 +2503,9 @@ fn SPECIALIZE_node_opt_mul(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_mul_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_mul{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_mul{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2540,9 +2540,9 @@ fn SPECIALIZE_node_opt_div(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_div_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_div{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_div{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2575,9 +2575,9 @@ fn SPECIALIZE_node_opt_pow(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_pow_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_pow{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_pow{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2610,9 +2610,9 @@ fn SPECIALIZE_node_opt_mod(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_mod_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_mod{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_mod{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2647,14 +2647,14 @@ fn SPECIALIZE_node_opt_lt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_lt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_lt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_lt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_lt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_lt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_lt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2688,14 +2688,14 @@ fn SPECIALIZE_node_opt_le(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_le_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_le{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_le{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_le_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_le{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_le{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2729,14 +2729,14 @@ fn SPECIALIZE_node_opt_gt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_gt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_gt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_gt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_gt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_gt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_gt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2770,14 +2770,14 @@ fn SPECIALIZE_node_opt_ge(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_ge_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_ge{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_ge{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_ge_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_ge{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_ge{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2811,14 +2811,14 @@ fn SPECIALIZE_node_opt_eq(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_eq_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_eq{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_eq{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_eq_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_eq{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_eq{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2852,14 +2852,14 @@ fn SPECIALIZE_node_opt_neq(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_neq_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_neq{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_neq{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
     body.push_str(&format!("    #[inline(always)]\n    fn test(c: &mut Ctx, n: NodePtr, fp: Fp) -> Result<bool, Esc> {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_neq_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_TEST_node_opt_neq{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_TEST_node_opt_neq{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
     body.push_str("}
 ");
@@ -2891,9 +2891,9 @@ fn SPECIALIZE_node_opt_ltlt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_ltlt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_ltlt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_ltlt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2926,9 +2926,9 @@ fn SPECIALIZE_node_opt_gtgt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_gtgt_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_gtgt{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_gtgt{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2961,9 +2961,9 @@ fn SPECIALIZE_node_opt_xor(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_xor_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_xor{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_xor{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -2996,9 +2996,9 @@ fn SPECIALIZE_node_opt_and(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_and_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_and{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_and{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -3031,9 +3031,9 @@ fn SPECIALIZE_node_opt_or(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_or_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_lhs, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_or{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_lhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_lhs, child_ptr_expr(n, u.lhs)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_lhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_opt_or{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -3068,9 +3068,9 @@ fn SPECIALIZE_node_opt_aref(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_aref_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_recv = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
-    body.push_str(&format!("        let v_idx = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_recv, v_idx);\n", t_idx, child_ptr_expr(n, u.idx)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_aref{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_recv = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
+    body.push_str(&format!("        let v_idx = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_recv);\n", t_idx, child_ptr_expr(n, u.idx)));
+    body.push_str(&format!("        EVAL_node_opt_aref{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -3107,10 +3107,10 @@ fn SPECIALIZE_node_opt_aset(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_opt_aset_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_recv = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
-    body.push_str(&format!("        let v_idx = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_idx, child_ptr_expr(n, u.idx)));
-    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_recv, v_idx, v_val);\n", t_val, child_ptr_expr(n, u.val)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_opt_aset{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
+    body.push_str(&format!("        let v_recv = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
+    body.push_str(&format!("        let v_idx = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?);\n", t_idx, child_ptr_expr(n, u.idx)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, fp, u, 2, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_recv, 1 => v_idx);\n", t_val, child_ptr_expr(n, u.val)));
+    body.push_str(&format!("        EVAL_node_opt_aset{}({})\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
     body.push_str("}
@@ -3133,6 +3133,7 @@ fn SPECIALIZE_node_method_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.nlocals));
+    a.push(format!("{}u32", u.nfill));
     a.push(format!("{}u32", u.nparams));
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_method_entry_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_method_entry_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -3147,7 +3148,7 @@ fn SPECIALIZE_node_method_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
 
     body.push_str(&format!("        EVAL_node_method_entry{}({})\n    }}\n", format!("::<{}, {}>", t_line, t_body), a.join(", ")));
 
-    let a_spec: Vec<String> = a.iter().enumerate().map(|(i, x)| if i == 8 { "ca".to_string() } else { x.clone() }).collect();
+    let a_spec: Vec<String> = a.iter().enumerate().map(|(i, x)| if i == 9 { "ca".to_string() } else { x.clone() }).collect();
     body.push_str(&format!("    #[inline(always)]\n    fn spec(c: &mut Ctx, n: NodePtr, fp: Fp, ca: CallArgs) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_method_entry_struct>({});\n", "n"));
 
@@ -3172,6 +3173,7 @@ fn SPECIALIZE_node_block_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.nlocals));
+    a.push(format!("{}u32", u.nfill));
     a.push(format!("{}u32", u.nparams));
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_block_entry_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_block_entry_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -3186,7 +3188,7 @@ fn SPECIALIZE_node_block_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
 
     body.push_str(&format!("        EVAL_node_block_entry{}({})\n    }}\n", format!("::<{}, {}>", t_line, t_body), a.join(", ")));
 
-    let a_spec: Vec<String> = a.iter().enumerate().map(|(i, x)| if i == 8 { "ca".to_string() } else { x.clone() }).collect();
+    let a_spec: Vec<String> = a.iter().enumerate().map(|(i, x)| if i == 9 { "ca".to_string() } else { x.clone() }).collect();
     body.push_str(&format!("    #[inline(always)]\n    fn spec(c: &mut Ctx, n: NodePtr, fp: Fp, ca: CallArgs) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_block_entry_struct>({});\n", "n"));
 
@@ -3248,8 +3250,8 @@ fn SPECIALIZE_node_singleton_def(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_singleton_def_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_recv = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_recv);\n", t_recv, child_ptr_expr(n, u.recv)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_singleton_def{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_recv = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
+    body.push_str(&format!("        EVAL_node_singleton_def{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -3345,8 +3347,8 @@ fn SPECIALIZE_node_sclass(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_sclass_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_recv = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_recv);\n", t_recv, child_ptr_expr(n, u.recv)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_sclass{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_recv = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_recv, child_ptr_expr(n, u.recv)));
+    body.push_str(&format!("        EVAL_node_sclass{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -3376,9 +3378,9 @@ fn SPECIALIZE_node_alias(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_alias_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_newname = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_newname, child_ptr_expr(n, u.newname)));
-    body.push_str(&format!("        let v_oldname = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_newname, v_oldname);\n", t_oldname, child_ptr_expr(n, u.oldname)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_alias{}({}))\n    }}\n", "", a.join(", ")));
+    body.push_str(&format!("        let v_newname = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_newname, child_ptr_expr(n, u.newname)));
+    body.push_str(&format!("        let v_oldname = crate::child_keep!(c, fp, u, 1, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(fp, u, 0 => v_newname);\n", t_oldname, child_ptr_expr(n, u.oldname)));
+    body.push_str(&format!("        EVAL_node_alias{}({})\n    }}\n", "", a.join(", ")));
 
 
     body.push_str("}
@@ -3470,8 +3472,8 @@ fn SPECIALIZE_node_masgn(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_masgn_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
-    body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_masgn{}({}))\n    }}\n", format!("::<{}>", t_targets), a.join(", ")));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, fp, u, 0, <{} as Disp>::call(c, {}, fp)?);\n", t_rhs, child_ptr_expr(n, u.rhs)));
+    body.push_str(&format!("        EVAL_node_masgn{}({})\n    }}\n", format!("::<{}>", t_targets), a.join(", ")));
 
 
     body.push_str("}

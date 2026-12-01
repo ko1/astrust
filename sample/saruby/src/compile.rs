@@ -525,6 +525,9 @@ impl<'a> Compiler<'a> {
         // is a check point, as a loop body (CRuby checks at the block's leave)
         let body = if kind == IseqKind::Block && !always_calls(body) { ALLOC_node_poll(line, body) } else { body };
         let mut sc = self.scopes.pop().unwrap();
+        // kept @children live in frame slots after the locals (gc.rs kept_set): the frame is that much larger
+        let nl0 = sc.nslots;
+        sc.nslots = assign_kslots(body, &params, nl0);
         // traced code is run by invoke_iseq / run_block_iseq, which report its call events
         let lead_only_entry = !self.trace;
         // evaluators reach their frame through a FRAME-slot window (stack.rs)
@@ -554,13 +557,13 @@ impl<'a> Compiler<'a> {
             let mut fl = 0;
             if sc.env_size > 0 { fl |= ME_ENV; }
             if sc.needs_id || sc.captured.contains(&Sym(u32::MAX)) { fl |= ME_ID; }
-            if fl == 0 && sc.nslots as usize == 2 + params.lead.len() && leaf_body(body) { fl |= ME_LEAF; }
+            if fl == 0 && nl0 as usize == 2 + params.lead.len() && leaf_body(body) { fl |= ME_LEAF; }
             if nocall_body(body) { fl |= ME_NOCALL; }
-            ALLOC_node_method_entry(sc.nslots, params.lead.len() as u32, fl, line, body)
+            ALLOC_node_method_entry(sc.nslots, nl0, params.lead.len() as u32, fl, line, body)
         } else { std::ptr::null_mut() };
         let bentry = if (kind == IseqKind::Block || kind == IseqKind::Lambda) && lead_only && lead_only_entry {
             let fl = if sc.env_size > 0 { ME_ENV } else { 0 } | if kind == IseqKind::Lambda { ME_LAMBDA } else { 0 };
-            ALLOC_node_block_entry(sc.nslots, params.lead.len() as u32, fl, line, body)
+            ALLOC_node_block_entry(sc.nslots, nl0, params.lead.len() as u32, fl, line, body)
         } else { std::ptr::null_mut() };
         // dense keyword layout: lead then keywords in declared order, nothing else.  kentry takes
         // them all as plain params (a site passing every keyword in order); dentry takes none.
@@ -572,13 +575,13 @@ impl<'a> Compiler<'a> {
             let mut fl = 0;
             if sc.env_size > 0 { fl |= ME_ENV; }
             if sc.needs_id || sc.captured.contains(&Sym(u32::MAX)) { fl |= ME_ID; }
-            if fl == 0 && sc.nslots as usize == 2 + np && leaf_body(b) { fl |= ME_LEAF; }
+            if fl == 0 && nl0 as usize == 2 + np && leaf_body(b) { fl |= ME_LEAF; }
             if nocall_body(b) { fl |= ME_NOCALL; }
             fl
         };
         let kentry = if dense {
             let np = params.lead.len() + params.kw.len();
-            ALLOC_node_method_entry(sc.nslots, np as u32, me_flags(np, body), line, body)
+            ALLOC_node_method_entry(sc.nslots, nl0, np as u32, me_flags(np, body), line, body)
         } else { std::ptr::null_mut() };
         // dentry runs the defaults in its own copy of the body: not where a literal's identity is cached per node
         let dentry = if dense && params.kw.iter().all(|k| !k.required) {
@@ -588,7 +591,7 @@ impl<'a> Compiler<'a> {
             v.push(body);
             let b = self.seq(v);
             if has_lit_cache(b) { std::ptr::null_mut() }
-            else { ALLOC_node_method_entry(sc.nslots, params.lead.len() as u32, me_flags(params.lead.len(), b), line, b) }
+            else { ALLOC_node_method_entry(sc.nslots, nl0, params.lead.len() as u32, me_flags(params.lead.len(), b), line, b) }
         } else { std::ptr::null_mut() };
         let dentry = if dentry.is_null() { dentry } else { layout_tree(dentry) };
         // one block per body: baked code addresses its nodes (and their caches) as root + constant
@@ -2595,6 +2598,27 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
 fn has_lit_cache(body: NodePtr) -> bool {
     !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_dregex" | "node_bignum" | "node_range_lit"))
+}
+
+/// Give the nodes of an iseq's trees their kept-child slots (NodeKind.kslots): slot `nl0 + depth`, depth being the
+/// number of kept children above the node.  A node reached twice (a shared subtree) takes the larger.  Returns the
+/// frame size: the locals' and the deepest kept slot's.
+fn assign_kslots(body: NodePtr, params: &Params, nl0: u32) -> u32 {
+    if !cfg!(feature = "precise") { return nl0; }
+    fn walk(n: NodePtr, base: u32, seen: &mut HashMap<usize, u32>, mx: &mut u32) {
+        if n.is_null() { return; }
+        if let Some(&b) = seen.get(&(n as usize)) { if b >= base { return; } }
+        seen.insert(n as usize, base);
+        let k = node_kind(n);
+        *mx = (*mx).max(base + k.nkept as u32);
+        (k.kslots)(n, base, &mut |ch, b| walk(ch, b, seen, mx));
+    }
+    let (mut seen, mut mx) = (HashMap::default(), nl0);
+    let kws = params.kw.iter().filter_map(|k| k.default);
+    for r in std::iter::once(body).chain(params.opt.iter().map(|o| o.1)).chain(params.destructure.iter().copied()).chain(kws) {
+        walk(r, nl0, &mut seen, &mut mx);
+    }
+    mx
 }
 
 /// Is every node of a method body one that cannot call, raise, allocate or look at its frame?

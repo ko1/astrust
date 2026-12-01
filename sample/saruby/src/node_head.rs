@@ -16,6 +16,8 @@ pub struct NodeKind {
     pub no_inline: bool,
     pub size: usize,
     pub children: fn(NodePtr, bool, &mut dyn FnMut(&mut NodePtr)),
+    pub nkept: usize,   // @child operands
+    pub kslots: fn(NodePtr, u32, &mut dyn FnMut(NodePtr, u32)),
 }
 
 pub const NF_HAS_HASH: u32 = 1;
@@ -366,12 +368,14 @@ pub struct node_dstr_struct {
 #[repr(C)]
 pub struct node_tostr_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_dsym_struct {
     pub s: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -389,6 +393,7 @@ pub struct node_dregex_struct {
     pub opts: u32,
     pub once: bool,
     pub lc: LitCache,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -424,6 +429,7 @@ pub struct node_range_new_struct {
     pub b: NodePtr,
     pub e: NodePtr,
     pub excl: bool,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -446,6 +452,7 @@ pub struct node_lvar_get_struct {
 pub struct node_lvar_set_struct {
     pub idx: u32,
     pub val: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -461,6 +468,7 @@ pub struct node_dvar_set_struct {
     pub hops: u32,
     pub idx: u32,
     pub val: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -476,6 +484,7 @@ pub struct node_ivar_set_struct {
     pub name: Sym,
     pub v: NodePtr,
     pub ic: IvarCache,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -486,6 +495,7 @@ pub struct node_ivar_arith_struct {
     pub v: NodePtr,
     pub ic: IvarCache,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -499,6 +509,7 @@ pub struct node_gvar_struct {
 pub struct node_gasgn_struct {
     pub name: Sym,
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -512,6 +523,7 @@ pub struct node_cvar_get_struct {
 pub struct node_cvar_set_struct {
     pub name: Sym,
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -526,6 +538,7 @@ pub struct node_const_struct {
 pub struct node_const_path_struct {
     pub parent: NodePtr,
     pub name: Sym,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -539,6 +552,7 @@ pub struct node_top_const_struct {
 pub struct node_const_set_struct {
     pub name: Sym,
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -547,6 +561,7 @@ pub struct node_const_set_on_struct {
     pub parent: NodePtr,
     pub name: Sym,
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -627,6 +642,7 @@ pub struct node_newarray_minmax_struct {
     pub a: NodePtr,
     pub mx: u32,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -634,6 +650,7 @@ pub struct node_newarray_minmax_struct {
 pub struct node_opt_not_struct {
     pub v: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -676,30 +693,35 @@ pub struct node_dowhile_sp_struct {
 #[repr(C)]
 pub struct node_loop_break_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_loop_next_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_break_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_next_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_return_struct {
     pub v: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -816,6 +838,7 @@ pub struct node_send_sym_struct {
     pub call: NodePtr,
     pub general: NodePtr,
     pub g: SendGuard,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -869,6 +892,7 @@ pub struct node_opt_plus_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -878,6 +902,7 @@ pub struct node_opt_minus_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -887,6 +912,7 @@ pub struct node_opt_mul_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -896,6 +922,7 @@ pub struct node_opt_div_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -904,6 +931,7 @@ pub struct node_opt_pow_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -912,6 +940,7 @@ pub struct node_opt_mod_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -921,6 +950,7 @@ pub struct node_opt_lt_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -930,6 +960,7 @@ pub struct node_opt_le_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -939,6 +970,7 @@ pub struct node_opt_gt_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -948,6 +980,7 @@ pub struct node_opt_ge_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -957,6 +990,7 @@ pub struct node_opt_eq_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -966,6 +1000,7 @@ pub struct node_opt_neq_struct {
     pub rhs: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -974,6 +1009,7 @@ pub struct node_opt_ltlt_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -982,6 +1018,7 @@ pub struct node_opt_gtgt_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -990,6 +1027,7 @@ pub struct node_opt_xor_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -998,6 +1036,7 @@ pub struct node_opt_and_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1006,6 +1045,7 @@ pub struct node_opt_or_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
     pub cc: OpCc,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1015,6 +1055,7 @@ pub struct node_opt_aref_struct {
     pub idx: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1025,12 +1066,14 @@ pub struct node_opt_aset_struct {
     pub val: NodePtr,
     pub cc: OpCc,
     pub tf: TyFb,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_method_entry_struct {
     pub nlocals: u32,
+    pub nfill: u32,
     pub nparams: u32,
     pub flags: u32,
     pub body: NodePtr,
@@ -1040,6 +1083,7 @@ pub struct node_method_entry_struct {
 #[repr(C)]
 pub struct node_block_entry_struct {
     pub nlocals: u32,
+    pub nfill: u32,
     pub nparams: u32,
     pub flags: u32,
     pub body: NodePtr,
@@ -1058,6 +1102,7 @@ pub struct node_singleton_def_struct {
     pub recv: NodePtr,
     pub mid: Sym,
     pub body: IseqRef,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1085,6 +1130,7 @@ pub struct node_module_struct {
 pub struct node_sclass_struct {
     pub recv: NodePtr,
     pub body: IseqRef,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1092,6 +1138,7 @@ pub struct node_sclass_struct {
 pub struct node_alias_struct {
     pub newname: NodePtr,
     pub oldname: NodePtr,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1115,6 +1162,7 @@ pub struct node_masgn_struct {
     pub keep: u32,
     pub targets: NodeList,
     pub splat_rhs: bool,
+    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1186,12 +1234,12 @@ pub fn ALLOC_node_dstr(parts: NodeList, enc: u32, cap: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_tostr(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_tostr, node_tostr_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_tostr, node_tostr_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_dsym(s: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_dsym, node_dsym_struct { s }, |_| { })
+    node_allocate_with(&KIND_node_dsym, node_dsym_struct { s, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1201,7 +1249,7 @@ pub fn ALLOC_node_regexp(src: Str, opts: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_dregex(s: NodePtr, opts: u32, once: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_dregex, node_dregex_struct { s, opts, once, lc: Default::default() }, |_| { })
+    node_allocate_with(&KIND_node_dregex, node_dregex_struct { s, opts, once, lc: Default::default(), kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1226,7 +1274,7 @@ pub fn ALLOC_node_hash(items: NodeList, kinds: Str) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_range_new(b: NodePtr, e: NodePtr, excl: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_range_new, node_range_new_struct { b, e, excl }, |_| { })
+    node_allocate_with(&KIND_node_range_new, node_range_new_struct { b, e, excl, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1241,7 +1289,7 @@ pub fn ALLOC_node_lvar_get(idx: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_lvar_set(idx: u32, val: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_lvar_set, node_lvar_set_struct { idx, val }, |_| { })
+    node_allocate_with(&KIND_node_lvar_set, node_lvar_set_struct { idx, val, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1251,7 +1299,7 @@ pub fn ALLOC_node_dvar_get(hops: u32, idx: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_dvar_set(hops: u32, idx: u32, val: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_dvar_set, node_dvar_set_struct { hops, idx, val }, |_| { })
+    node_allocate_with(&KIND_node_dvar_set, node_dvar_set_struct { hops, idx, val, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1261,12 +1309,12 @@ pub fn ALLOC_node_ivar_get(name: Sym) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_ivar_set(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_ivar_set, node_ivar_set_struct { name, v, ic: Default::default() }, |_| { })
+    node_allocate_with(&KIND_node_ivar_set, node_ivar_set_struct { name, v, ic: Default::default(), kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_ivar_arith(name: Sym, sub: bool, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_ivar_arith, node_ivar_arith_struct { name, sub, v, ic: Default::default(), cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_ivar_arith, node_ivar_arith_struct { name, sub, v, ic: Default::default(), cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1276,7 +1324,7 @@ pub fn ALLOC_node_gvar(name: Sym) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_gasgn(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_gasgn, node_gasgn_struct { name, v }, |_| { })
+    node_allocate_with(&KIND_node_gasgn, node_gasgn_struct { name, v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1286,7 +1334,7 @@ pub fn ALLOC_node_cvar_get(name: Sym) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_cvar_set(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_cvar_set, node_cvar_set_struct { name, v }, |_| { })
+    node_allocate_with(&KIND_node_cvar_set, node_cvar_set_struct { name, v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1296,7 +1344,7 @@ pub fn ALLOC_node_const(name: Sym, line: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_const_path(parent: NodePtr, name: Sym, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_const_path, node_const_path_struct { parent, name }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_const_path, node_const_path_struct { parent, name, kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1306,12 +1354,12 @@ pub fn ALLOC_node_top_const(name: Sym, line: u32) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_const_set(name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_const_set, node_const_set_struct { name, v }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_const_set, node_const_set_struct { name, v, kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_const_set_on(parent: NodePtr, name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_const_set_on, node_const_set_on_struct { parent, name, v }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_const_set_on, node_const_set_on_struct { parent, name, v, kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1371,12 +1419,12 @@ pub fn ALLOC_node_or(lhs: NodePtr, rhs: NodePtr) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_newarray_minmax(a: NodePtr, mx: u32, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_newarray_minmax, node_newarray_minmax_struct { a, mx, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_newarray_minmax, node_newarray_minmax_struct { a, mx, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_not(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_not, node_opt_not_struct { v, cc: Default::default() }, |_| { })
+    node_allocate_with(&KIND_node_opt_not, node_opt_not_struct { v, cc: Default::default(), kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1401,27 +1449,27 @@ pub fn ALLOC_node_dowhile_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bo
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_loop_break(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_loop_break, node_loop_break_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_loop_break, node_loop_break_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_loop_next(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_loop_next, node_loop_next_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_loop_next, node_loop_next_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_break(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_break, node_break_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_break, node_break_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_next(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_next, node_next_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_next, node_next_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_return(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_return, node_return_struct { v }, |_| { })
+    node_allocate_with(&KIND_node_return, node_return_struct { v, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1486,7 +1534,7 @@ pub fn ALLOC_node_call_x(recv: NodePtr, args: NodeList, mid: Sym, flags: u32, li
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_send_sym(recv: NodePtr, smid: Sym, call: NodePtr, general: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_send_sym, node_send_sym_struct { recv, smid, call, general, g: Default::default() }, |_| { })
+    node_allocate_with(&KIND_node_send_sym, node_send_sym_struct { recv, smid, call, general, g: Default::default(), kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1521,107 +1569,107 @@ pub fn ALLOC_node_lambda(blk: IseqRef) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_plus(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_plus, node_opt_plus_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_plus, node_opt_plus_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_minus(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_minus, node_opt_minus_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_minus, node_opt_minus_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_mul(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_mul, node_opt_mul_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_mul, node_opt_mul_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_div(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_div, node_opt_div_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_div, node_opt_div_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_pow(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_pow, node_opt_pow_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_pow, node_opt_pow_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_mod(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_mod, node_opt_mod_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_mod, node_opt_mod_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_lt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_lt, node_opt_lt_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_lt, node_opt_lt_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_le(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_le, node_opt_le_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_le, node_opt_le_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_gt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_gt, node_opt_gt_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_gt, node_opt_gt_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_ge(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_ge, node_opt_ge_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_ge, node_opt_ge_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_eq(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_eq, node_opt_eq_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_eq, node_opt_eq_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_neq(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_neq, node_opt_neq_struct { lhs, rhs, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_neq, node_opt_neq_struct { lhs, rhs, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_ltlt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_ltlt, node_opt_ltlt_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_ltlt, node_opt_ltlt_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_gtgt(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_gtgt, node_opt_gtgt_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_gtgt, node_opt_gtgt_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_xor(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_xor, node_opt_xor_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_xor, node_opt_xor_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_and(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_and, node_opt_and_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_and, node_opt_and_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_or(lhs: NodePtr, rhs: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_or, node_opt_or_struct { lhs, rhs, cc: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_or, node_opt_or_struct { lhs, rhs, cc: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_aref(recv: NodePtr, idx: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_aref, node_opt_aref_struct { recv, idx, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_aref, node_opt_aref_struct { recv, idx, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_opt_aset(recv: NodePtr, idx: NodePtr, val: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_opt_aset, node_opt_aset_struct { recv, idx, val, cc: Default::default(), tf: Default::default() }, |h| { h.line = line; })
+    node_allocate_with(&KIND_node_opt_aset, node_opt_aset_struct { recv, idx, val, cc: Default::default(), tf: Default::default(), kslot: 0 }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_method_entry(nlocals: u32, nparams: u32, flags: u32, line: u32, body: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_method_entry, node_method_entry_struct { nlocals, nparams, flags, body }, |h| { h.line = line; })
+pub fn ALLOC_node_method_entry(nlocals: u32, nfill: u32, nparams: u32, flags: u32, line: u32, body: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_method_entry, node_method_entry_struct { nlocals, nfill, nparams, flags, body }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_block_entry(nlocals: u32, nparams: u32, flags: u32, line: u32, body: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_block_entry, node_block_entry_struct { nlocals, nparams, flags, body }, |h| { h.line = line; })
+pub fn ALLOC_node_block_entry(nlocals: u32, nfill: u32, nparams: u32, flags: u32, line: u32, body: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_block_entry, node_block_entry_struct { nlocals, nfill, nparams, flags, body }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1631,7 +1679,7 @@ pub fn ALLOC_node_def(mid: Sym, body: IseqRef) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_singleton_def(recv: NodePtr, mid: Sym, body: IseqRef) -> NodePtr {
-    node_allocate_with(&KIND_node_singleton_def, node_singleton_def_struct { recv, mid, body }, |_| { })
+    node_allocate_with(&KIND_node_singleton_def, node_singleton_def_struct { recv, mid, body, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1646,12 +1694,12 @@ pub fn ALLOC_node_module(cpath: NodePtr, name: Sym, body: IseqRef, has_cpath: bo
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_sclass(recv: NodePtr, body: IseqRef) -> NodePtr {
-    node_allocate_with(&KIND_node_sclass, node_sclass_struct { recv, body }, |_| { })
+    node_allocate_with(&KIND_node_sclass, node_sclass_struct { recv, body, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_alias(newname: NodePtr, oldname: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_alias, node_alias_struct { newname, oldname }, |_| { })
+    node_allocate_with(&KIND_node_alias, node_alias_struct { newname, oldname, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1666,7 +1714,7 @@ pub fn ALLOC_node_undef(names: NodeList) -> NodePtr {
 
 #[allow(non_snake_case)]
 pub fn ALLOC_node_masgn(rhs: NodePtr, tmp: u32, keep: u32, targets: NodeList, splat_rhs: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_masgn, node_masgn_struct { rhs, tmp, keep, targets, splat_rhs }, |_| { })
+    node_allocate_with(&KIND_node_masgn, node_masgn_struct { rhs, tmp, keep, targets, splat_rhs, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -2383,6 +2431,814 @@ fn CHILDREN_node_special(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr))
     f(&mut u.arg);
 }
 
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_internal(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_internal_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_self(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_self_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_lit(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_lit_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_float(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_float_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_str(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_str_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_str_chilled(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_str_chilled_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_str_frozen(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_str_frozen_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_str_freeze_lit(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_str_freeze_lit_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dstr(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dstr_struct>(n);
+
+    for &x in u.parts.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_tostr(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_tostr_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dsym(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dsym_struct>(n);
+    u.kslot = base as u16;
+    f(u.s, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_regexp(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_regexp_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dregex(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dregex_struct>(n);
+    u.kslot = base as u16;
+    f(u.s, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_bignum(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_bignum_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ary(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ary_struct>(n);
+
+    for &x in u.elems.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ary_build(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ary_build_struct>(n);
+
+    for &x in u.elems.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_hash(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_hash_struct>(n);
+
+    for &x in u.items.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_range_new(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_range_new_struct>(n);
+    u.kslot = base as u16;
+    f(u.b, base + 0);
+    f(u.e, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_range_lit(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_range_lit_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_lvar_get(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_lvar_get_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_lvar_set(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_lvar_set_struct>(n);
+    u.kslot = base as u16;
+    f(u.val, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dvar_get(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dvar_get_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dvar_set(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dvar_set_struct>(n);
+    u.kslot = base as u16;
+    f(u.val, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ivar_get(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ivar_get_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ivar_set(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ivar_set_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ivar_arith(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ivar_arith_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_gvar(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_gvar_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_gasgn(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_gasgn_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_cvar_get(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_cvar_get_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_cvar_set(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_cvar_set_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_const(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_const_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_const_path(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_const_path_struct>(n);
+    u.kslot = base as u16;
+    f(u.parent, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_top_const(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_top_const_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_const_set(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_const_set_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_const_set_on(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_const_set_on_struct>(n);
+    u.kslot = base as u16;
+    f(u.parent, base + 0);
+    f(u.v, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_errinfo(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_errinfo_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_nth_ref(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_nth_ref_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_backref(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_backref_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_block(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_block_struct>(n);
+
+    for &x in u.stmts.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_line(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_line_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_trace(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_trace_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_poll(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_poll_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_cov(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_cov_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_if(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_if_struct>(n);
+
+    f(u.cond, base + 0);
+    f(u.then_b, base + 0);
+    f(u.else_b, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_and(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_and_struct>(n);
+
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_or(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_or_struct>(n);
+
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_newarray_minmax(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_newarray_minmax_struct>(n);
+    u.kslot = base as u16;
+    f(u.a, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_not(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_not_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_while(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_while_struct>(n);
+
+    f(u.cond, base + 0);
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dowhile(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dowhile_struct>(n);
+
+    f(u.cond, base + 0);
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_while_sp(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_while_sp_struct>(n);
+
+    f(u.cond, base + 0);
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_dowhile_sp(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_dowhile_sp_struct>(n);
+
+    f(u.cond, base + 0);
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_loop_break(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_loop_break_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_loop_next(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_loop_next_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_break(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_break_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_next(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_next_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_return(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_return_struct>(n);
+    u.kslot = base as u16;
+    f(u.v, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_retry(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_retry_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_redo(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_redo_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_rescue(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_rescue_struct>(n);
+
+    f(u.body, base + 0);
+    for &x in u.clauses.iter() { f(x, base + 0); }
+    f(u.else_b, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_resbody(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_resbody_struct>(n);
+
+    for &x in u.classes.iter() { f(x, base + 0); }
+    f(u.assign, base + 0);
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_ensure(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_ensure_struct>(n);
+
+    f(u.body, base + 0);
+    f(u.ens, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_when(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_when_struct>(n);
+
+    for &x in u.pats.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_when_lit(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_when_lit_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_defined(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_defined_struct>(n);
+
+    f(u.recv, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_call(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_call_struct>(n);
+
+    f(u.recv, base + 0);
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_call_blk(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_call_blk_struct>(n);
+
+    f(u.recv, base + 0);
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_call_kw(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_call_kw_struct>(n);
+
+    f(u.recv, base + 0);
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_call_x(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_call_x_struct>(n);
+
+    f(u.recv, base + 0);
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_send_sym(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_send_sym_struct>(n);
+    u.kslot = base as u16;
+    f(u.recv, base + 0);
+    f(u.call, base + 1);
+    f(u.general, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_attrasgn(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_attrasgn_struct>(n);
+
+    f(u.recv, base + 0);
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_super(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_super_struct>(n);
+
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_yield(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_yield_struct>(n);
+
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_yield_x(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_yield_x_struct>(n);
+
+    for &x in u.args.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_block_given(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_block_given_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_lambda(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_lambda_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_plus(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_plus_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_minus(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_minus_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_mul(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_mul_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_div(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_div_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_pow(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_pow_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_mod(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_mod_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_lt(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_lt_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_le(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_le_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_gt(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_gt_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_ge(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_ge_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_eq(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_eq_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_neq(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_neq_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_ltlt(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_ltlt_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_gtgt(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_gtgt_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_xor(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_xor_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_and(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_and_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_or(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_or_struct>(n);
+    u.kslot = base as u16;
+    f(u.lhs, base + 0);
+    f(u.rhs, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_aref(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_aref_struct>(n);
+    u.kslot = base as u16;
+    f(u.recv, base + 0);
+    f(u.idx, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_opt_aset(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_opt_aset_struct>(n);
+    u.kslot = base as u16;
+    f(u.recv, base + 0);
+    f(u.idx, base + 1);
+    f(u.val, base + 2);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_method_entry(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_method_entry_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_block_entry(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_block_entry_struct>(n);
+
+    f(u.body, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_def(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_def_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_singleton_def(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_singleton_def_struct>(n);
+    u.kslot = base as u16;
+    f(u.recv, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_class(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_class_struct>(n);
+
+    f(u.cpath, base + 0);
+    f(u.superclass, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_module(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_module_struct>(n);
+
+    f(u.cpath, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_sclass(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_sclass_struct>(n);
+    u.kslot = base as u16;
+    f(u.recv, base + 0);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_alias(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_alias_struct>(n);
+    u.kslot = base as u16;
+    f(u.newname, base + 0);
+    f(u.oldname, base + 1);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_valias(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_valias_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_undef(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_undef_struct>(n);
+
+    for &x in u.names.iter() { f(x, base + 0); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_masgn(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_masgn_struct>(n);
+    u.kslot = base as u16;
+    f(u.rhs, base + 0);
+    for &x in u.targets.iter() { f(x, base + 1); }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_masgn_elem(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_masgn_elem_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_unsupported(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_unsupported_struct>(n);
+
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn KSLOTS_node_special(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_special_struct>(n);
+
+    f(u.arg, base + 0);
+}
+
 #[allow(non_upper_case_globals)]
 pub static KIND_node_internal: NodeKind = NodeKind {
     name: "node_internal",
@@ -2396,6 +3252,8 @@ pub static KIND_node_internal: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_internal_struct>>(),
     children: CHILDREN_node_internal,
+    nkept: 0,
+    kslots: KSLOTS_node_internal,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_internal_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_internal_struct>>() <= 8);
 impl NodeStruct for node_internal_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_internal } }
@@ -2413,6 +3271,8 @@ pub static KIND_node_self: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_self_struct>>(),
     children: CHILDREN_node_self,
+    nkept: 0,
+    kslots: KSLOTS_node_self,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_self_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_self_struct>>() <= 8);
 impl NodeStruct for node_self_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_self } }
@@ -2430,6 +3290,8 @@ pub static KIND_node_lit: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_lit_struct>>(),
     children: CHILDREN_node_lit,
+    nkept: 0,
+    kslots: KSLOTS_node_lit,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_lit_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lit_struct>>() <= 8);
 impl NodeStruct for node_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lit } }
@@ -2447,6 +3309,8 @@ pub static KIND_node_float: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_float_struct>>(),
     children: CHILDREN_node_float,
+    nkept: 0,
+    kslots: KSLOTS_node_float,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_float_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_float_struct>>() <= 8);
 impl NodeStruct for node_float_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_float } }
@@ -2464,6 +3328,8 @@ pub static KIND_node_str: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_str_struct>>(),
     children: CHILDREN_node_str,
+    nkept: 0,
+    kslots: KSLOTS_node_str,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_str_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_str_struct>>() <= 8);
 impl NodeStruct for node_str_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_str } }
@@ -2481,6 +3347,8 @@ pub static KIND_node_str_chilled: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_str_chilled_struct>>(),
     children: CHILDREN_node_str_chilled,
+    nkept: 0,
+    kslots: KSLOTS_node_str_chilled,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_str_chilled_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_str_chilled_struct>>() <= 8);
 impl NodeStruct for node_str_chilled_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_str_chilled } }
@@ -2498,6 +3366,8 @@ pub static KIND_node_str_frozen: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_str_frozen_struct>>(),
     children: CHILDREN_node_str_frozen,
+    nkept: 0,
+    kslots: KSLOTS_node_str_frozen,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_str_frozen_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_str_frozen_struct>>() <= 8);
 impl NodeStruct for node_str_frozen_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_str_frozen } }
@@ -2515,6 +3385,8 @@ pub static KIND_node_str_freeze_lit: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_str_freeze_lit_struct>>(),
     children: CHILDREN_node_str_freeze_lit,
+    nkept: 0,
+    kslots: KSLOTS_node_str_freeze_lit,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_str_freeze_lit_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_str_freeze_lit_struct>>() <= 8);
 impl NodeStruct for node_str_freeze_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_str_freeze_lit } }
@@ -2532,6 +3404,8 @@ pub static KIND_node_dstr: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dstr_struct>>(),
     children: CHILDREN_node_dstr,
+    nkept: 0,
+    kslots: KSLOTS_node_dstr,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dstr_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dstr_struct>>() <= 8);
 impl NodeStruct for node_dstr_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dstr } }
@@ -2549,6 +3423,8 @@ pub static KIND_node_tostr: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_tostr_struct>>(),
     children: CHILDREN_node_tostr,
+    nkept: 1,
+    kslots: KSLOTS_node_tostr,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_tostr_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_tostr_struct>>() <= 8);
 impl NodeStruct for node_tostr_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_tostr } }
@@ -2566,6 +3442,8 @@ pub static KIND_node_dsym: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dsym_struct>>(),
     children: CHILDREN_node_dsym,
+    nkept: 1,
+    kslots: KSLOTS_node_dsym,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dsym_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dsym_struct>>() <= 8);
 impl NodeStruct for node_dsym_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dsym } }
@@ -2583,6 +3461,8 @@ pub static KIND_node_regexp: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_regexp_struct>>(),
     children: CHILDREN_node_regexp,
+    nkept: 0,
+    kslots: KSLOTS_node_regexp,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_regexp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_regexp_struct>>() <= 8);
 impl NodeStruct for node_regexp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_regexp } }
@@ -2600,6 +3480,8 @@ pub static KIND_node_dregex: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dregex_struct>>(),
     children: CHILDREN_node_dregex,
+    nkept: 1,
+    kslots: KSLOTS_node_dregex,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dregex_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dregex_struct>>() <= 8);
 impl NodeStruct for node_dregex_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dregex } }
@@ -2617,6 +3499,8 @@ pub static KIND_node_bignum: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_bignum_struct>>(),
     children: CHILDREN_node_bignum,
+    nkept: 0,
+    kslots: KSLOTS_node_bignum,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_bignum_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_bignum_struct>>() <= 8);
 impl NodeStruct for node_bignum_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_bignum } }
@@ -2634,6 +3518,8 @@ pub static KIND_node_ary: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ary_struct>>(),
     children: CHILDREN_node_ary,
+    nkept: 0,
+    kslots: KSLOTS_node_ary,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ary_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ary_struct>>() <= 8);
 impl NodeStruct for node_ary_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ary } }
@@ -2651,6 +3537,8 @@ pub static KIND_node_ary_build: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ary_build_struct>>(),
     children: CHILDREN_node_ary_build,
+    nkept: 0,
+    kslots: KSLOTS_node_ary_build,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ary_build_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ary_build_struct>>() <= 8);
 impl NodeStruct for node_ary_build_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ary_build } }
@@ -2668,6 +3556,8 @@ pub static KIND_node_hash: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_hash_struct>>(),
     children: CHILDREN_node_hash,
+    nkept: 0,
+    kslots: KSLOTS_node_hash,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_hash_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_hash_struct>>() <= 8);
 impl NodeStruct for node_hash_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_hash } }
@@ -2685,6 +3575,8 @@ pub static KIND_node_range_new: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_range_new_struct>>(),
     children: CHILDREN_node_range_new,
+    nkept: 2,
+    kslots: KSLOTS_node_range_new,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_range_new_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_range_new_struct>>() <= 8);
 impl NodeStruct for node_range_new_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_range_new } }
@@ -2702,6 +3594,8 @@ pub static KIND_node_range_lit: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_range_lit_struct>>(),
     children: CHILDREN_node_range_lit,
+    nkept: 0,
+    kslots: KSLOTS_node_range_lit,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_range_lit_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_range_lit_struct>>() <= 8);
 impl NodeStruct for node_range_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_range_lit } }
@@ -2719,6 +3613,8 @@ pub static KIND_node_lvar_get: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_lvar_get_struct>>(),
     children: CHILDREN_node_lvar_get,
+    nkept: 0,
+    kslots: KSLOTS_node_lvar_get,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_get_struct>>() <= 8);
 impl NodeStruct for node_lvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_get } }
@@ -2736,6 +3632,8 @@ pub static KIND_node_lvar_set: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_lvar_set_struct>>(),
     children: CHILDREN_node_lvar_set,
+    nkept: 1,
+    kslots: KSLOTS_node_lvar_set,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_lvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lvar_set_struct>>() <= 8);
 impl NodeStruct for node_lvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lvar_set } }
@@ -2753,6 +3651,8 @@ pub static KIND_node_dvar_get: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dvar_get_struct>>(),
     children: CHILDREN_node_dvar_get,
+    nkept: 0,
+    kslots: KSLOTS_node_dvar_get,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_get_struct>>() <= 8);
 impl NodeStruct for node_dvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_get } }
@@ -2770,6 +3670,8 @@ pub static KIND_node_dvar_set: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dvar_set_struct>>(),
     children: CHILDREN_node_dvar_set,
+    nkept: 1,
+    kslots: KSLOTS_node_dvar_set,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dvar_set_struct>>() <= 8);
 impl NodeStruct for node_dvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dvar_set } }
@@ -2787,6 +3689,8 @@ pub static KIND_node_ivar_get: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ivar_get_struct>>(),
     children: CHILDREN_node_ivar_get,
+    nkept: 0,
+    kslots: KSLOTS_node_ivar_get,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ivar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ivar_get_struct>>() <= 8);
 impl NodeStruct for node_ivar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ivar_get } }
@@ -2804,6 +3708,8 @@ pub static KIND_node_ivar_set: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ivar_set_struct>>(),
     children: CHILDREN_node_ivar_set,
+    nkept: 1,
+    kslots: KSLOTS_node_ivar_set,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ivar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ivar_set_struct>>() <= 8);
 impl NodeStruct for node_ivar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ivar_set } }
@@ -2821,6 +3727,8 @@ pub static KIND_node_ivar_arith: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ivar_arith_struct>>(),
     children: CHILDREN_node_ivar_arith,
+    nkept: 1,
+    kslots: KSLOTS_node_ivar_arith,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ivar_arith_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ivar_arith_struct>>() <= 8);
 impl NodeStruct for node_ivar_arith_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ivar_arith } }
@@ -2838,6 +3746,8 @@ pub static KIND_node_gvar: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_gvar_struct>>(),
     children: CHILDREN_node_gvar,
+    nkept: 0,
+    kslots: KSLOTS_node_gvar,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_gvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gvar_struct>>() <= 8);
 impl NodeStruct for node_gvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gvar } }
@@ -2855,6 +3765,8 @@ pub static KIND_node_gasgn: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_gasgn_struct>>(),
     children: CHILDREN_node_gasgn,
+    nkept: 1,
+    kslots: KSLOTS_node_gasgn,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_gasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gasgn_struct>>() <= 8);
 impl NodeStruct for node_gasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gasgn } }
@@ -2872,6 +3784,8 @@ pub static KIND_node_cvar_get: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_cvar_get_struct>>(),
     children: CHILDREN_node_cvar_get,
+    nkept: 0,
+    kslots: KSLOTS_node_cvar_get,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_cvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_cvar_get_struct>>() <= 8);
 impl NodeStruct for node_cvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_cvar_get } }
@@ -2889,6 +3803,8 @@ pub static KIND_node_cvar_set: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_cvar_set_struct>>(),
     children: CHILDREN_node_cvar_set,
+    nkept: 1,
+    kslots: KSLOTS_node_cvar_set,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_cvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_cvar_set_struct>>() <= 8);
 impl NodeStruct for node_cvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_cvar_set } }
@@ -2906,6 +3822,8 @@ pub static KIND_node_const: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_const_struct>>(),
     children: CHILDREN_node_const,
+    nkept: 0,
+    kslots: KSLOTS_node_const,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_const_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_struct>>() <= 8);
 impl NodeStruct for node_const_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const } }
@@ -2923,6 +3841,8 @@ pub static KIND_node_const_path: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_const_path_struct>>(),
     children: CHILDREN_node_const_path,
+    nkept: 1,
+    kslots: KSLOTS_node_const_path,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_const_path_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_path_struct>>() <= 8);
 impl NodeStruct for node_const_path_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const_path } }
@@ -2940,6 +3860,8 @@ pub static KIND_node_top_const: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_top_const_struct>>(),
     children: CHILDREN_node_top_const,
+    nkept: 0,
+    kslots: KSLOTS_node_top_const,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_top_const_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_top_const_struct>>() <= 8);
 impl NodeStruct for node_top_const_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_top_const } }
@@ -2957,6 +3879,8 @@ pub static KIND_node_const_set: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_const_set_struct>>(),
     children: CHILDREN_node_const_set,
+    nkept: 1,
+    kslots: KSLOTS_node_const_set,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_const_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_set_struct>>() <= 8);
 impl NodeStruct for node_const_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const_set } }
@@ -2974,6 +3898,8 @@ pub static KIND_node_const_set_on: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_const_set_on_struct>>(),
     children: CHILDREN_node_const_set_on,
+    nkept: 2,
+    kslots: KSLOTS_node_const_set_on,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_const_set_on_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_const_set_on_struct>>() <= 8);
 impl NodeStruct for node_const_set_on_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_const_set_on } }
@@ -2991,6 +3917,8 @@ pub static KIND_node_errinfo: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_errinfo_struct>>(),
     children: CHILDREN_node_errinfo,
+    nkept: 0,
+    kslots: KSLOTS_node_errinfo,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_errinfo_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_errinfo_struct>>() <= 8);
 impl NodeStruct for node_errinfo_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_errinfo } }
@@ -3008,6 +3936,8 @@ pub static KIND_node_nth_ref: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_nth_ref_struct>>(),
     children: CHILDREN_node_nth_ref,
+    nkept: 0,
+    kslots: KSLOTS_node_nth_ref,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_nth_ref_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_nth_ref_struct>>() <= 8);
 impl NodeStruct for node_nth_ref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_nth_ref } }
@@ -3025,6 +3955,8 @@ pub static KIND_node_backref: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_backref_struct>>(),
     children: CHILDREN_node_backref,
+    nkept: 0,
+    kslots: KSLOTS_node_backref,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_backref_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_backref_struct>>() <= 8);
 impl NodeStruct for node_backref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_backref } }
@@ -3042,6 +3974,8 @@ pub static KIND_node_block: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_block_struct>>(),
     children: CHILDREN_node_block,
+    nkept: 0,
+    kslots: KSLOTS_node_block,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_block_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_block_struct>>() <= 8);
 impl NodeStruct for node_block_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_block } }
@@ -3059,6 +3993,8 @@ pub static KIND_node_line: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_line_struct>>(),
     children: CHILDREN_node_line,
+    nkept: 0,
+    kslots: KSLOTS_node_line,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_line_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_line_struct>>() <= 8);
 impl NodeStruct for node_line_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_line } }
@@ -3076,6 +4012,8 @@ pub static KIND_node_trace: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_trace_struct>>(),
     children: CHILDREN_node_trace,
+    nkept: 0,
+    kslots: KSLOTS_node_trace,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_trace_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_trace_struct>>() <= 8);
 impl NodeStruct for node_trace_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_trace } }
@@ -3093,6 +4031,8 @@ pub static KIND_node_poll: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_poll_struct>>(),
     children: CHILDREN_node_poll,
+    nkept: 0,
+    kslots: KSLOTS_node_poll,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_poll_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_poll_struct>>() <= 8);
 impl NodeStruct for node_poll_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_poll } }
@@ -3110,6 +4050,8 @@ pub static KIND_node_cov: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_cov_struct>>(),
     children: CHILDREN_node_cov,
+    nkept: 0,
+    kslots: KSLOTS_node_cov,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_cov_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_cov_struct>>() <= 8);
 impl NodeStruct for node_cov_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_cov } }
@@ -3127,6 +4069,8 @@ pub static KIND_node_if: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_if_struct>>(),
     children: CHILDREN_node_if,
+    nkept: 0,
+    kslots: KSLOTS_node_if,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_if_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_if_struct>>() <= 8);
 impl NodeStruct for node_if_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_if } }
@@ -3144,6 +4088,8 @@ pub static KIND_node_and: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_and_struct>>(),
     children: CHILDREN_node_and,
+    nkept: 0,
+    kslots: KSLOTS_node_and,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_and_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_and_struct>>() <= 8);
 impl NodeStruct for node_and_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_and } }
@@ -3161,6 +4107,8 @@ pub static KIND_node_or: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_or_struct>>(),
     children: CHILDREN_node_or,
+    nkept: 0,
+    kslots: KSLOTS_node_or,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_or_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_or_struct>>() <= 8);
 impl NodeStruct for node_or_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_or } }
@@ -3178,6 +4126,8 @@ pub static KIND_node_newarray_minmax: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_newarray_minmax_struct>>(),
     children: CHILDREN_node_newarray_minmax,
+    nkept: 1,
+    kslots: KSLOTS_node_newarray_minmax,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_newarray_minmax_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_newarray_minmax_struct>>() <= 8);
 impl NodeStruct for node_newarray_minmax_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_newarray_minmax } }
@@ -3195,6 +4145,8 @@ pub static KIND_node_opt_not: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_not_struct>>(),
     children: CHILDREN_node_opt_not,
+    nkept: 1,
+    kslots: KSLOTS_node_opt_not,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_not_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_not_struct>>() <= 8);
 impl NodeStruct for node_opt_not_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_not } }
@@ -3212,6 +4164,8 @@ pub static KIND_node_while: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_while_struct>>(),
     children: CHILDREN_node_while,
+    nkept: 0,
+    kslots: KSLOTS_node_while,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_while_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_while_struct>>() <= 8);
 impl NodeStruct for node_while_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_while } }
@@ -3229,6 +4183,8 @@ pub static KIND_node_dowhile: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dowhile_struct>>(),
     children: CHILDREN_node_dowhile,
+    nkept: 0,
+    kslots: KSLOTS_node_dowhile,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_struct>>() <= 8);
 impl NodeStruct for node_dowhile_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile } }
@@ -3246,6 +4202,8 @@ pub static KIND_node_while_sp: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_while_sp_struct>>(),
     children: CHILDREN_node_while_sp,
+    nkept: 0,
+    kslots: KSLOTS_node_while_sp,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_while_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_while_sp_struct>>() <= 8);
 impl NodeStruct for node_while_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_while_sp } }
@@ -3263,6 +4221,8 @@ pub static KIND_node_dowhile_sp: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>(),
     children: CHILDREN_node_dowhile_sp,
+    nkept: 0,
+    kslots: KSLOTS_node_dowhile_sp,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_sp_struct>>() <= 8);
 impl NodeStruct for node_dowhile_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile_sp } }
@@ -3280,6 +4240,8 @@ pub static KIND_node_loop_break: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_loop_break_struct>>(),
     children: CHILDREN_node_loop_break,
+    nkept: 1,
+    kslots: KSLOTS_node_loop_break,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_loop_break_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_loop_break_struct>>() <= 8);
 impl NodeStruct for node_loop_break_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_loop_break } }
@@ -3297,6 +4259,8 @@ pub static KIND_node_loop_next: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_loop_next_struct>>(),
     children: CHILDREN_node_loop_next,
+    nkept: 1,
+    kslots: KSLOTS_node_loop_next,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_loop_next_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_loop_next_struct>>() <= 8);
 impl NodeStruct for node_loop_next_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_loop_next } }
@@ -3314,6 +4278,8 @@ pub static KIND_node_break: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_break_struct>>(),
     children: CHILDREN_node_break,
+    nkept: 1,
+    kslots: KSLOTS_node_break,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_break_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_break_struct>>() <= 8);
 impl NodeStruct for node_break_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_break } }
@@ -3331,6 +4297,8 @@ pub static KIND_node_next: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_next_struct>>(),
     children: CHILDREN_node_next,
+    nkept: 1,
+    kslots: KSLOTS_node_next,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_next_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_next_struct>>() <= 8);
 impl NodeStruct for node_next_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_next } }
@@ -3348,6 +4316,8 @@ pub static KIND_node_return: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_return_struct>>(),
     children: CHILDREN_node_return,
+    nkept: 1,
+    kslots: KSLOTS_node_return,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_return_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_return_struct>>() <= 8);
 impl NodeStruct for node_return_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_return } }
@@ -3365,6 +4335,8 @@ pub static KIND_node_retry: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_retry_struct>>(),
     children: CHILDREN_node_retry,
+    nkept: 0,
+    kslots: KSLOTS_node_retry,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_retry_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_retry_struct>>() <= 8);
 impl NodeStruct for node_retry_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_retry } }
@@ -3382,6 +4354,8 @@ pub static KIND_node_redo: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_redo_struct>>(),
     children: CHILDREN_node_redo,
+    nkept: 0,
+    kslots: KSLOTS_node_redo,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_redo_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_redo_struct>>() <= 8);
 impl NodeStruct for node_redo_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_redo } }
@@ -3399,6 +4373,8 @@ pub static KIND_node_rescue: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_rescue_struct>>(),
     children: CHILDREN_node_rescue,
+    nkept: 0,
+    kslots: KSLOTS_node_rescue,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_rescue_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_rescue_struct>>() <= 8);
 impl NodeStruct for node_rescue_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_rescue } }
@@ -3416,6 +4392,8 @@ pub static KIND_node_resbody: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_resbody_struct>>(),
     children: CHILDREN_node_resbody,
+    nkept: 0,
+    kslots: KSLOTS_node_resbody,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_resbody_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_resbody_struct>>() <= 8);
 impl NodeStruct for node_resbody_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_resbody } }
@@ -3433,6 +4411,8 @@ pub static KIND_node_ensure: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_ensure_struct>>(),
     children: CHILDREN_node_ensure,
+    nkept: 0,
+    kslots: KSLOTS_node_ensure,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_ensure_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ensure_struct>>() <= 8);
 impl NodeStruct for node_ensure_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ensure } }
@@ -3450,6 +4430,8 @@ pub static KIND_node_when: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_when_struct>>(),
     children: CHILDREN_node_when,
+    nkept: 0,
+    kslots: KSLOTS_node_when,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_when_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_when_struct>>() <= 8);
 impl NodeStruct for node_when_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_when } }
@@ -3467,6 +4449,8 @@ pub static KIND_node_when_lit: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_when_lit_struct>>(),
     children: CHILDREN_node_when_lit,
+    nkept: 0,
+    kslots: KSLOTS_node_when_lit,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_when_lit_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_when_lit_struct>>() <= 8);
 impl NodeStruct for node_when_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_when_lit } }
@@ -3484,6 +4468,8 @@ pub static KIND_node_defined: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_defined_struct>>(),
     children: CHILDREN_node_defined,
+    nkept: 0,
+    kslots: KSLOTS_node_defined,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_defined_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_defined_struct>>() <= 8);
 impl NodeStruct for node_defined_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_defined } }
@@ -3501,6 +4487,8 @@ pub static KIND_node_call: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_call_struct>>(),
     children: CHILDREN_node_call,
+    nkept: 0,
+    kslots: KSLOTS_node_call,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_call_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_call_struct>>() <= 8);
 impl NodeStruct for node_call_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_call } }
@@ -3518,6 +4506,8 @@ pub static KIND_node_call_blk: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_call_blk_struct>>(),
     children: CHILDREN_node_call_blk,
+    nkept: 0,
+    kslots: KSLOTS_node_call_blk,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_call_blk_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_call_blk_struct>>() <= 8);
 impl NodeStruct for node_call_blk_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_call_blk } }
@@ -3535,6 +4525,8 @@ pub static KIND_node_call_kw: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_call_kw_struct>>(),
     children: CHILDREN_node_call_kw,
+    nkept: 0,
+    kslots: KSLOTS_node_call_kw,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_call_kw_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_call_kw_struct>>() <= 8);
 impl NodeStruct for node_call_kw_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_call_kw } }
@@ -3552,6 +4544,8 @@ pub static KIND_node_call_x: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_call_x_struct>>(),
     children: CHILDREN_node_call_x,
+    nkept: 0,
+    kslots: KSLOTS_node_call_x,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_call_x_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_call_x_struct>>() <= 8);
 impl NodeStruct for node_call_x_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_call_x } }
@@ -3569,6 +4563,8 @@ pub static KIND_node_send_sym: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_send_sym_struct>>(),
     children: CHILDREN_node_send_sym,
+    nkept: 1,
+    kslots: KSLOTS_node_send_sym,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_send_sym_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_send_sym_struct>>() <= 8);
 impl NodeStruct for node_send_sym_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_send_sym } }
@@ -3586,6 +4582,8 @@ pub static KIND_node_attrasgn: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_attrasgn_struct>>(),
     children: CHILDREN_node_attrasgn,
+    nkept: 0,
+    kslots: KSLOTS_node_attrasgn,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_attrasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_attrasgn_struct>>() <= 8);
 impl NodeStruct for node_attrasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_attrasgn } }
@@ -3603,6 +4601,8 @@ pub static KIND_node_super: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_super_struct>>(),
     children: CHILDREN_node_super,
+    nkept: 0,
+    kslots: KSLOTS_node_super,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_super_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_super_struct>>() <= 8);
 impl NodeStruct for node_super_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_super } }
@@ -3620,6 +4620,8 @@ pub static KIND_node_yield: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_yield_struct>>(),
     children: CHILDREN_node_yield,
+    nkept: 0,
+    kslots: KSLOTS_node_yield,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_yield_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_yield_struct>>() <= 8);
 impl NodeStruct for node_yield_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_yield } }
@@ -3637,6 +4639,8 @@ pub static KIND_node_yield_x: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_yield_x_struct>>(),
     children: CHILDREN_node_yield_x,
+    nkept: 0,
+    kslots: KSLOTS_node_yield_x,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_yield_x_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_yield_x_struct>>() <= 8);
 impl NodeStruct for node_yield_x_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_yield_x } }
@@ -3654,6 +4658,8 @@ pub static KIND_node_block_given: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_block_given_struct>>(),
     children: CHILDREN_node_block_given,
+    nkept: 0,
+    kslots: KSLOTS_node_block_given,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_block_given_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_block_given_struct>>() <= 8);
 impl NodeStruct for node_block_given_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_block_given } }
@@ -3671,6 +4677,8 @@ pub static KIND_node_lambda: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_lambda_struct>>(),
     children: CHILDREN_node_lambda,
+    nkept: 0,
+    kslots: KSLOTS_node_lambda,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_lambda_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lambda_struct>>() <= 8);
 impl NodeStruct for node_lambda_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lambda } }
@@ -3688,6 +4696,8 @@ pub static KIND_node_opt_plus: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_plus_struct>>(),
     children: CHILDREN_node_opt_plus,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_plus,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_plus_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_plus_struct>>() <= 8);
 impl NodeStruct for node_opt_plus_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_plus } }
@@ -3705,6 +4715,8 @@ pub static KIND_node_opt_minus: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_minus_struct>>(),
     children: CHILDREN_node_opt_minus,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_minus,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_minus_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_minus_struct>>() <= 8);
 impl NodeStruct for node_opt_minus_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_minus } }
@@ -3722,6 +4734,8 @@ pub static KIND_node_opt_mul: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_mul_struct>>(),
     children: CHILDREN_node_opt_mul,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_mul,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_mul_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_mul_struct>>() <= 8);
 impl NodeStruct for node_opt_mul_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_mul } }
@@ -3739,6 +4753,8 @@ pub static KIND_node_opt_div: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_div_struct>>(),
     children: CHILDREN_node_opt_div,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_div,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_div_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_div_struct>>() <= 8);
 impl NodeStruct for node_opt_div_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_div } }
@@ -3756,6 +4772,8 @@ pub static KIND_node_opt_pow: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_pow_struct>>(),
     children: CHILDREN_node_opt_pow,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_pow,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_pow_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_pow_struct>>() <= 8);
 impl NodeStruct for node_opt_pow_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_pow } }
@@ -3773,6 +4791,8 @@ pub static KIND_node_opt_mod: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_mod_struct>>(),
     children: CHILDREN_node_opt_mod,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_mod,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_mod_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_mod_struct>>() <= 8);
 impl NodeStruct for node_opt_mod_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_mod } }
@@ -3790,6 +4810,8 @@ pub static KIND_node_opt_lt: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_lt_struct>>(),
     children: CHILDREN_node_opt_lt,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_lt,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_lt_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_lt_struct>>() <= 8);
 impl NodeStruct for node_opt_lt_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_lt } }
@@ -3807,6 +4829,8 @@ pub static KIND_node_opt_le: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_le_struct>>(),
     children: CHILDREN_node_opt_le,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_le,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_le_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_le_struct>>() <= 8);
 impl NodeStruct for node_opt_le_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_le } }
@@ -3824,6 +4848,8 @@ pub static KIND_node_opt_gt: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_gt_struct>>(),
     children: CHILDREN_node_opt_gt,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_gt,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_gt_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_gt_struct>>() <= 8);
 impl NodeStruct for node_opt_gt_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_gt } }
@@ -3841,6 +4867,8 @@ pub static KIND_node_opt_ge: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_ge_struct>>(),
     children: CHILDREN_node_opt_ge,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_ge,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_ge_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_ge_struct>>() <= 8);
 impl NodeStruct for node_opt_ge_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_ge } }
@@ -3858,6 +4886,8 @@ pub static KIND_node_opt_eq: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_eq_struct>>(),
     children: CHILDREN_node_opt_eq,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_eq,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_eq_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_eq_struct>>() <= 8);
 impl NodeStruct for node_opt_eq_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_eq } }
@@ -3875,6 +4905,8 @@ pub static KIND_node_opt_neq: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_neq_struct>>(),
     children: CHILDREN_node_opt_neq,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_neq,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_neq_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_neq_struct>>() <= 8);
 impl NodeStruct for node_opt_neq_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_neq } }
@@ -3892,6 +4924,8 @@ pub static KIND_node_opt_ltlt: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_ltlt_struct>>(),
     children: CHILDREN_node_opt_ltlt,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_ltlt,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_ltlt_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_ltlt_struct>>() <= 8);
 impl NodeStruct for node_opt_ltlt_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_ltlt } }
@@ -3909,6 +4943,8 @@ pub static KIND_node_opt_gtgt: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_gtgt_struct>>(),
     children: CHILDREN_node_opt_gtgt,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_gtgt,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_gtgt_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_gtgt_struct>>() <= 8);
 impl NodeStruct for node_opt_gtgt_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_gtgt } }
@@ -3926,6 +4962,8 @@ pub static KIND_node_opt_xor: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_xor_struct>>(),
     children: CHILDREN_node_opt_xor,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_xor,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_xor_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_xor_struct>>() <= 8);
 impl NodeStruct for node_opt_xor_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_xor } }
@@ -3943,6 +4981,8 @@ pub static KIND_node_opt_and: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_and_struct>>(),
     children: CHILDREN_node_opt_and,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_and,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_and_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_and_struct>>() <= 8);
 impl NodeStruct for node_opt_and_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_and } }
@@ -3960,6 +5000,8 @@ pub static KIND_node_opt_or: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_or_struct>>(),
     children: CHILDREN_node_opt_or,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_or,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_or_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_or_struct>>() <= 8);
 impl NodeStruct for node_opt_or_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_or } }
@@ -3977,6 +5019,8 @@ pub static KIND_node_opt_aref: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_aref_struct>>(),
     children: CHILDREN_node_opt_aref,
+    nkept: 2,
+    kslots: KSLOTS_node_opt_aref,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_aref_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_aref_struct>>() <= 8);
 impl NodeStruct for node_opt_aref_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_aref } }
@@ -3994,6 +5038,8 @@ pub static KIND_node_opt_aset: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_opt_aset_struct>>(),
     children: CHILDREN_node_opt_aset,
+    nkept: 3,
+    kslots: KSLOTS_node_opt_aset,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_opt_aset_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_opt_aset_struct>>() <= 8);
 impl NodeStruct for node_opt_aset_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_opt_aset } }
@@ -4011,6 +5057,8 @@ pub static KIND_node_method_entry: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_method_entry_struct>>(),
     children: CHILDREN_node_method_entry,
+    nkept: 0,
+    kslots: KSLOTS_node_method_entry,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_method_entry_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_method_entry_struct>>() <= 8);
 impl NodeStruct for node_method_entry_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_method_entry } }
@@ -4028,6 +5076,8 @@ pub static KIND_node_block_entry: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_block_entry_struct>>(),
     children: CHILDREN_node_block_entry,
+    nkept: 0,
+    kslots: KSLOTS_node_block_entry,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_block_entry_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_block_entry_struct>>() <= 8);
 impl NodeStruct for node_block_entry_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_block_entry } }
@@ -4045,6 +5095,8 @@ pub static KIND_node_def: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_def_struct>>(),
     children: CHILDREN_node_def,
+    nkept: 0,
+    kslots: KSLOTS_node_def,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_def_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_def_struct>>() <= 8);
 impl NodeStruct for node_def_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_def } }
@@ -4062,6 +5114,8 @@ pub static KIND_node_singleton_def: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_singleton_def_struct>>(),
     children: CHILDREN_node_singleton_def,
+    nkept: 1,
+    kslots: KSLOTS_node_singleton_def,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_singleton_def_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_singleton_def_struct>>() <= 8);
 impl NodeStruct for node_singleton_def_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_singleton_def } }
@@ -4079,6 +5133,8 @@ pub static KIND_node_class: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_class_struct>>(),
     children: CHILDREN_node_class,
+    nkept: 0,
+    kslots: KSLOTS_node_class,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_class_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_class_struct>>() <= 8);
 impl NodeStruct for node_class_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_class } }
@@ -4096,6 +5152,8 @@ pub static KIND_node_module: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_module_struct>>(),
     children: CHILDREN_node_module,
+    nkept: 0,
+    kslots: KSLOTS_node_module,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_module_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_module_struct>>() <= 8);
 impl NodeStruct for node_module_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_module } }
@@ -4113,6 +5171,8 @@ pub static KIND_node_sclass: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_sclass_struct>>(),
     children: CHILDREN_node_sclass,
+    nkept: 1,
+    kslots: KSLOTS_node_sclass,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_sclass_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_sclass_struct>>() <= 8);
 impl NodeStruct for node_sclass_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_sclass } }
@@ -4130,6 +5190,8 @@ pub static KIND_node_alias: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_alias_struct>>(),
     children: CHILDREN_node_alias,
+    nkept: 2,
+    kslots: KSLOTS_node_alias,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_alias_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_alias_struct>>() <= 8);
 impl NodeStruct for node_alias_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_alias } }
@@ -4147,6 +5209,8 @@ pub static KIND_node_valias: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_valias_struct>>(),
     children: CHILDREN_node_valias,
+    nkept: 0,
+    kslots: KSLOTS_node_valias,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_valias_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_valias_struct>>() <= 8);
 impl NodeStruct for node_valias_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_valias } }
@@ -4164,6 +5228,8 @@ pub static KIND_node_undef: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_undef_struct>>(),
     children: CHILDREN_node_undef,
+    nkept: 0,
+    kslots: KSLOTS_node_undef,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_undef_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_undef_struct>>() <= 8);
 impl NodeStruct for node_undef_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_undef } }
@@ -4181,6 +5247,8 @@ pub static KIND_node_masgn: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_masgn_struct>>(),
     children: CHILDREN_node_masgn,
+    nkept: 1,
+    kslots: KSLOTS_node_masgn,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_masgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_masgn_struct>>() <= 8);
 impl NodeStruct for node_masgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_masgn } }
@@ -4198,6 +5266,8 @@ pub static KIND_node_masgn_elem: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_masgn_elem_struct>>(),
     children: CHILDREN_node_masgn_elem,
+    nkept: 0,
+    kslots: KSLOTS_node_masgn_elem,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_masgn_elem_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_masgn_elem_struct>>() <= 8);
 impl NodeStruct for node_masgn_elem_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_masgn_elem } }
@@ -4215,6 +5285,8 @@ pub static KIND_node_unsupported: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_unsupported_struct>>(),
     children: CHILDREN_node_unsupported,
+    nkept: 0,
+    kslots: KSLOTS_node_unsupported,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_unsupported_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_unsupported_struct>>() <= 8);
 impl NodeStruct for node_unsupported_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_unsupported } }
@@ -4232,6 +5304,8 @@ pub static KIND_node_special: NodeKind = NodeKind {
     no_inline: false,
     size: std::mem::size_of::<NodeOf<node_special_struct>>(),
     children: CHILDREN_node_special,
+    nkept: 0,
+    kslots: KSLOTS_node_special,
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_special_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_special_struct>>() <= 8);
 impl NodeStruct for node_special_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_special } }
