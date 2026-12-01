@@ -24,7 +24,8 @@
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
-- [ ] [P1][M] user 依頼（2026-12-01、原文「2は直そうか　遅くていいよ」）: by-value の cfunc ABI の残り（exc_initialize / exc_s_exception / k_loop / k_catch / f_resume / s_length / s_bytesize / s_empty ほか）を slots にし、by-value の ABI そのもの（CFunc の型・登録・pair table）を消す。遅くなってよい
+- [x] [P1][M] user 依頼（2026-12-01、原文「2は直そうか　遅くていいよ」）: by-value の cfunc ABI の残り（exc_initialize / exc_s_exception / k_loop / k_catch / f_resume / s_length / s_bytesize / s_empty ほか）を slots にし、by-value の ABI そのもの（CFunc の型・登録・pair table）を消す。遅くなってよい
+  済み（abi-remove agent）: `CFunc` が slots の型（`fn(&mut Ctx, &Slot, &[Slot], Blk)`）になり、cfa! が定数 `$name`（登録用）と `$name::slots` / `$name::call`（Value しか持たない Rust 側の呼び出し用の helper、登録されない）を作る。pair table・cfa_pairs!・BI_SLOTS・with_args・cfn! を消した。残る by-value: CBlockFn の shim（Args::with_vals）と ArgVals（別の項目）、`call_cfunc`（Rust からの呼び出し）
 
 - **状況（2026-11-28、lead）**: GC=copy + gc_check precise + `SARUBY_GC_PRECISE_ALL=1` + stress で master d9691e9 は t/hand 2262 本中 **2106 本が落ちる**（marksweep で落ちる 326 本 + copy でだけ落ちる 1780 本。PD agent の計測）。原因: 組み込み関数が self / 引数 / 根を値で持ったまま GC 点をまたぐ（機械スタックの走査による pin に頼っていた）。対処は phase 1c = 組み込みの呼び出し規約を slots にする（`docs/gc_moving_1c.md`、koruby の規約が基準。user 2026-11-28「呼び出し規約は koruby みたいなのじゃダメ？」「遅くなるのはある程度はしょうがないと思っています」）。試作 branch c1c-proto、記録 ~/ruby/src/trials/2026-11-28-saruby-phase1c-cfunc-abi/。機械スタックを見る通常の設定は、間隔つきの stress（64 / 17）+ PURGE で t/hand 全件が 3 backend とも健全（SG agent、~/ruby/src/trials/2026-11-28-saruby-gc-stress-gate/）。
 
@@ -62,7 +63,7 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - [ ] [P1][M][推定] array_methods.rs の残り 9 entry（aset / insert / cmp / sum / values_at / sample / shuffle / cycle / inject）と、本体の中で作った値を GC 点をまたいで持つ箇所（script も compiler も見つけない。関門で出る）
   - [ ] [P1][M][推定] ABI の外の類: stale なコピーを slot / object に書く（visit_ctx 70 本、REnum の visit 75 本、make_backtrace_lazy 36 本: 書いた場所が未特定）、enum_native の run_each / int_range、transcode s_encode、hash h_aset_at、string subst
   - [ ] [P1][M][推定] 変換の本番（doc 13.3 の順: kernel.rs の require と vm.rs / regexp.rs の helper → array_methods.rs → rt.rs の呼び出し helper → string / hash / object / numeric ...）。単位ごとの関門は doc 13.2（copy + gc_check precise + PRECISE_ALL + STRESS の sweep、address space 制限なし、間隔 7 / 17、control）
-  - [ ] [P1][M][推定] 最後に機械 ABI を切り替える（`MKind::Cfunc` が slot entry を持つ。値渡し entry・`with_args`・`BI_SLOTS` を消す）
+  - [x] [P1][M][推定] 最後に機械 ABI を切り替える（`MKind::Cfunc` が slot entry を持つ。値渡し entry・`with_args`・`BI_SLOTS` を消す）（済み 2026-12-01）
   - [ ] [P1][M][推定] `Fixed::class` の gc_check 検査、`&Cell<Value>` をどこでも `Rooted` にできる穴（local の Cell）を slot 専用型で塞ぐ
   - [ ] [P1][M][推定] 試作の glue の制限: inline body（`inline_builtin.rs` TABLE）を持つ builtin は slot entry を cache に載せられない
 - [ ] [P1][L][推定] builtins の Rust バッファが持つ Value（約 30 + 115 か所）を 1 ファイルずつ precise にする

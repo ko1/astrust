@@ -117,8 +117,7 @@ impl std::ops::Deref for ArgVals {
 /// A builtin's entry (the slots convention).
 pub type CFuncS = crate::vm::CFunc;
 
-/// The by-value entry of a converted builtin: its inputs staged in slots of its own (for callers that hold only
-/// Values: direct Rust calls, invoke_cfunc), released when the body returns.
+/// A call's inputs staged in slots of their own (for Rust callers that hold only Values), released when the body returns.
 #[inline(always)]
 pub fn enter_v(c: &mut Ctx, recv: Value, a: &[Value], f: impl FnOnce(&mut Ctx, &Slot, &[Slot]) -> RV) -> RV {
     c.park(1 + a.len(), |c, p| {
