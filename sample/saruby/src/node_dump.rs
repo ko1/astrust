@@ -991,6 +991,7 @@ fn DUMP_node_method_entry(out: &mut String, n: NodePtr) {
     let u = node_u::<node_method_entry_struct>(n);
     out.push_str("(node_method_entry");
     out.push(' '); out.push_str(&format!("{:?}", u.nlocals));
+    out.push(' '); out.push_str(&format!("{:?}", u.nfill));
     out.push(' '); out.push_str(&format!("{:?}", u.nparams));
     out.push(' '); out.push_str(&format!("{:?}", u.flags));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
@@ -1004,6 +1005,7 @@ fn DUMP_node_block_entry(out: &mut String, n: NodePtr) {
     let u = node_u::<node_block_entry_struct>(n);
     out.push_str("(node_block_entry");
     out.push(' '); out.push_str(&format!("{:?}", u.nlocals));
+    out.push(' '); out.push_str(&format!("{:?}", u.nfill));
     out.push(' '); out.push_str(&format!("{:?}", u.nparams));
     out.push(' '); out.push_str(&format!("{:?}", u.flags));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));

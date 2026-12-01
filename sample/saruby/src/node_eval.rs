@@ -1547,7 +1547,7 @@ pub fn EVAL_node_opt_aset<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_method_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, flags: u32, line: H_line, body: NodePtr, ca: CallArgs) -> RV {
+pub fn EVAL_node_method_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nfill: u32, nparams: u32, flags: u32, line: H_line, body: NodePtr, ca: CallArgs) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit_body("entry", n, flags & ME_ENV != 0, nparams as usize, !ca.blk.is_null());
     // nothing in a leaf body can call, raise or look at a frame
     if flags & ME_LEAF != 0 { return <D_body as Disp>::call(c, body, fp); }
@@ -1565,7 +1565,7 @@ pub fn EVAL_node_method_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut
         fp[1].set(NIL);
     }
     let mut i = 2 + nparams;
-    while i < nlocals { slot(fp, i).set(NIL); i += 1; }
+    while i < nfill { slot(fp, i).set(NIL); i += 1; }
     if flags & ME_ENV != 0 { { let is = unsafe { &*fr.iseq() }; crate::vm::with_block_held(c, blk, |c| make_env(c, is, fp, NIL)); } }
     c.frame = &mut *fr;
     let r = <D_body as Disp>::call(c, body, fp);
@@ -1581,7 +1581,7 @@ pub fn EVAL_node_method_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_block_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, flags: u32, line: H_line, body: NodePtr, ca: CallArgs) -> RV {
+pub fn EVAL_node_block_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nfill: u32, nparams: u32, flags: u32, line: H_line, body: NodePtr, ca: CallArgs) -> RV {
     let b = unsafe { &*ca.blk };
     // a lambda (ME_LAMBDA, called with its exact arity) is its own return target
     let lambda = flags & ME_LAMBDA != 0;
@@ -1598,7 +1598,7 @@ pub fn EVAL_node_block_entry<H_line: crate::vm::LineHole, D_body: Disp>(c: &mut 
         fp[1].set(b.env.get());
     }
     let mut i = 2 + nparams;
-    while i < nlocals { slot(fp, i).set(NIL); i += 1; }
+    while i < nfill { slot(fp, i).set(NIL); i += 1; }
     enter_base(c, fp, nlocals)?;
     if flags & ME_ENV != 0 { { let is = unsafe { &*fr.h.iseq() }; let env = b.env.get(); crate::vm::with_block_held(c, b, |c| make_env(c, is, fp, env)); } }
     if !shared { c.frame = &mut fr.h; }

@@ -1700,6 +1700,7 @@ fn HASH_node_method_entry(n: NodePtr) -> u64 {
     let u = node_u::<node_method_entry_struct>(n);
     let mut h = hash_str("node_method_entry");
     h = hash_merge(h, hash_u64(u.nlocals as u64));
+    h = hash_merge(h, hash_u64(u.nfill as u64));
     h = hash_merge(h, hash_u64(u.nparams as u64));
     h = hash_merge(h, hash_u64(u.flags as u64));
     h = hash_merge(h, hash_node(u.body));
@@ -1719,6 +1720,7 @@ fn HASH_node_block_entry(n: NodePtr) -> u64 {
     let u = node_u::<node_block_entry_struct>(n);
     let mut h = hash_str("node_block_entry");
     h = hash_merge(h, hash_u64(u.nlocals as u64));
+    h = hash_merge(h, hash_u64(u.nfill as u64));
     h = hash_merge(h, hash_u64(u.nparams as u64));
     h = hash_merge(h, hash_u64(u.flags as u64));
     h = hash_merge(h, hash_node(u.body));

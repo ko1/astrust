@@ -1245,14 +1245,14 @@ node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Valu
         let k = obj_klass(lhs).raw();
         // a frozen Array (the only raise of Array#<<) goes out of line, keeping the line's store off this path
         if k == fast_ary_ltlt() && obj_flags(lhs) & FL_FROZEN == 0 {
-            return crate::builtins::array_methods::a_ltlt(c, lhs, &[rhs], Blk::NONE);
+            return crate::builtins::array_methods::a_ltlt::call(c, lhs, &[rhs], Blk::NONE);
         }
         if k == fast_str_ltlt() {
             // the common case of String#<< (a String of the same encoding onto a modifiable one: neither frozen nor
             // locked, one test as str_modify); the rest, which may raise, is String#<<
             if is_string(rhs) && obj_flags(lhs) & FL_MODIFY_CHECK == 0 && c.str_enc(lhs) == c.str_enc(rhs) { c.str_append_same_enc(lhs, rhs); return Ok(lhs); }
             line.store(c.frame_mut());
-            return crate::builtins::string_methods::s_ltlt(c, lhs, &[rhs], Blk::NONE);
+            return crate::builtins::string_methods::s_ltlt::call(c, lhs, &[rhs], Blk::NONE);
         }
     }
     srb_ltlt_out(c, lhs, rhs, line.pos(), cc)
@@ -1323,7 +1323,7 @@ node_opt_aset(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, idx@child: Val
 // Entry of a required-params-only method: frame setup with its sizes baked in.  me / block come in ca:
 // from a call that compiled the entry in, or from c.call_* (CallArgs).  flags: ME_* (vm.rs), decided by the compiler.
 NODE_DEF
-node_method_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, flags: u32, line@hole: u32, body: NODE, ca@specin: CallArgs)
+node_method_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nfill: u32, nparams: u32, flags: u32, line@hole: u32, body: NODE, ca@specin: CallArgs)
 {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit_body("entry", n, flags & ME_ENV != 0, nparams as usize, !ca.blk.is_null());
     // nothing in a leaf body can call, raise or look at a frame
@@ -1342,7 +1342,7 @@ node_method_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, f
         fp[1].set(NIL);
     }
     let mut i = 2 + nparams;
-    while i < nlocals { slot(fp, i).set(NIL); i += 1; }
+    while i < nfill { slot(fp, i).set(NIL); i += 1; }
     if flags & ME_ENV != 0 { { let is = unsafe { &*fr.iseq() }; crate::vm::with_block_held(c, blk, |c| make_env(c, is, fp, NIL)); } }
     c.frame = &mut *fr;
     let r = EVAL_ARG!(c, body);
@@ -1358,7 +1358,7 @@ node_method_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, f
 // Entry of a block with only required params run as a plain block (run_block_fast; a `->` lambda: call_proc_kw): frame setup with
 // its sizes baked in.  The Block comes in ca.blk (CallArgs), the arguments are at fp[2..], sp is at the base.
 NODE_DEF
-node_block_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, flags: u32, line@hole: u32, body: NODE, ca@specin: CallArgs)
+node_block_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nfill: u32, nparams: u32, flags: u32, line@hole: u32, body: NODE, ca@specin: CallArgs)
 {
     let b = unsafe { &*ca.blk };
     // a lambda (ME_LAMBDA, called with its exact arity) is its own return target
@@ -1376,7 +1376,7 @@ node_block_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nparams: u32, fl
         fp[1].set(b.env.get());
     }
     let mut i = 2 + nparams;
-    while i < nlocals { slot(fp, i).set(NIL); i += 1; }
+    while i < nfill { slot(fp, i).set(NIL); i += 1; }
     enter_base(c, fp, nlocals)?;
     if flags & ME_ENV != 0 { { let is = unsafe { &*fr.h.iseq() }; let env = b.env.get(); crate::vm::with_block_held(c, b, |c| make_env(c, is, fp, env)); } }
     if !shared { c.frame = &mut fr.h; }

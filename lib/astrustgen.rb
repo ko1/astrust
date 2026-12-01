@@ -393,8 +393,14 @@ module ASTrustGen
         RS
       end
 
+      # Embedder hook: a node with @child operands carries `kslot`, the index in its frame of its first kept child's
+      # slot (the embedder's compiler sets it through KindKslots, assign_kslots).
+      def kept_slot? = false
+      def kslot_field? = kept_slot? && @operands.any?(&:child?)
+
       def build_struct
         fields = @operands.reject { it.virtual? || it.head_hole? }.map { "    pub #{it.name}: #{it.storage_type}," }
+        fields << "    pub kslot: u16," if kslot_field?
         <<~RS
         #[allow(non_camel_case_types)]
         #[repr(C)]
@@ -408,7 +414,8 @@ module ASTrustGen
 
       def build_alloc
         inits = @operands.reject { it.virtual? || it.head_hole? }.map { it.ref? ? "#{it.name}: Default::default()" : it.name }
-        head = @operands.select(&:head_hole?).map { "h.#{it.name} = #{it.name}; " }.join
+        inits << "kslot: 0" if kslot_field?
+        head =@operands.select(&:head_hole?).map { "h.#{it.name} = #{it.name}; " }.join
         <<~RS
         #[allow(non_snake_case)]
         pub fn ALLOC_#{@name}(#{alloc_params}) -> NodePtr {
@@ -432,6 +439,8 @@ module ASTrustGen
             no_inline: #{no_inline?},
             size: std::mem::size_of::<NodeOf<#{struct_name}>>(),
             children: CHILDREN_#{@name},
+            nkept: #{@operands.count(&:child?)},
+            kslots: KSLOTS_#{@name},
         };
         const _: () = assert!(std::mem::size_of::<NodeOf<#{struct_name}>>() % 8 == 0 && std::mem::align_of::<NodeOf<#{struct_name}>>() <= 8);
         impl NodeStruct for #{struct_name} { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_#{@name} } }
@@ -450,6 +459,29 @@ module ASTrustGen
         #[allow(non_snake_case, unused_variables)]
         fn CHILDREN_#{@name}(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
             let u = node_u_mut::<#{struct_name}>(n);
+        #{stmts.join("\n")}
+        }
+        RS
+      end
+
+      # KSLOTS_<name>(n, base, f): this node's kept children use the frame slots base, base+1, ...; f(child, base of the
+      # child) for every child: @child number i is evaluated while i earlier ones are kept, a lazy one (NODE / NODES)
+      # while all of them are.
+      def build_kslots
+        k = @operands.count(&:child?)
+        i = -1
+        stmts = @operands.map do |op|
+          if op.child? then i += 1; "    f(u.#{op.name}, base + #{i});"
+          elsif op.node? then "    f(u.#{op.name}, base + #{k});"
+          elsif op.nodes? then "    for &x in u.#{op.name}.iter() { f(x, base + #{k}); }"
+          end
+        end.compact
+        set = kslot_field? ? "    u.kslot = base as u16;" : ""
+        <<~RS
+        #[allow(non_snake_case, unused_variables)]
+        fn KSLOTS_#{@name}(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+            let u = node_u_mut::<#{struct_name}>(n);
+        #{set}
         #{stmts.join("\n")}
         }
         RS
@@ -723,6 +755,8 @@ module ASTrustGen
           pub no_inline: bool,
           pub size: usize,
           pub children: fn(NodePtr, bool, &mut dyn FnMut(&mut NodePtr)),
+          pub nkept: usize,   // @child operands
+          pub kslots: fn(NodePtr, u32, &mut dyn FnMut(NodePtr, u32)),
       }
 
       pub const NF_HAS_HASH: u32 = 1;
@@ -1000,6 +1034,7 @@ module ASTrustGen
       #{@nodes.values.map(&:build_struct).join("\n")}
       #{@nodes.values.map(&:build_alloc).join("\n")}
       #{@nodes.values.map(&:build_children).join("\n")}
+      #{@nodes.values.map(&:build_kslots).join("\n")}
       #{@nodes.values.map(&:build_kind).join("\n")}
       RS
     end
