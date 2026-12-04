@@ -364,12 +364,6 @@ pub struct node_dstr_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_tostr_struct {
-    pub v: NodePtr,
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
 pub struct node_dsym_struct {
     pub s: NodePtr,
 }
@@ -400,7 +394,7 @@ pub struct node_bignum_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_ary_struct {
+pub struct node_ary_lit_struct {
     pub elems: NodeList,
 }
 
@@ -490,13 +484,13 @@ pub struct node_ivar_arith_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_gvar_struct {
+pub struct node_gvar_get_struct {
     pub name: Sym,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_gasgn_struct {
+pub struct node_gvar_set_struct {
     pub name: Sym,
     pub v: NodePtr,
 }
@@ -647,7 +641,7 @@ pub struct node_while_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dowhile_struct {
+pub struct node_post_while_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
@@ -665,7 +659,7 @@ pub struct node_while_sp_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dowhile_sp_struct {
+pub struct node_post_while_sp_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
     pub until: bool,
@@ -686,7 +680,7 @@ pub struct node_loop_next_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_break_struct {
+pub struct node_block_break_struct {
     pub v: NodePtr,
 }
 
@@ -1096,7 +1090,7 @@ pub struct node_alias_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_valias_struct {
+pub struct node_gvar_alias_struct {
     pub newname: Sym,
     pub oldname: Sym,
 }
@@ -1185,11 +1179,6 @@ pub fn ALLOC_node_dstr(parts: NodeList, enc: u32, cap: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_tostr(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_tostr, node_tostr_struct { v }, |_| { })
-}
-
-#[allow(non_snake_case)]
 pub fn ALLOC_node_dsym(s: NodePtr) -> NodePtr {
     node_allocate_with(&KIND_node_dsym, node_dsym_struct { s }, |_| { })
 }
@@ -1210,8 +1199,8 @@ pub fn ALLOC_node_bignum(digits: Str) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_ary(elems: NodeList) -> NodePtr {
-    node_allocate_with(&KIND_node_ary, node_ary_struct { elems }, |_| { })
+pub fn ALLOC_node_ary_lit(elems: NodeList) -> NodePtr {
+    node_allocate_with(&KIND_node_ary_lit, node_ary_lit_struct { elems }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1270,13 +1259,13 @@ pub fn ALLOC_node_ivar_arith(name: Sym, sub: bool, v: NodePtr, line: u32) -> Nod
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_gvar(name: Sym) -> NodePtr {
-    node_allocate_with(&KIND_node_gvar, node_gvar_struct { name }, |_| { })
+pub fn ALLOC_node_gvar_get(name: Sym) -> NodePtr {
+    node_allocate_with(&KIND_node_gvar_get, node_gvar_get_struct { name }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_gasgn(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_gasgn, node_gasgn_struct { name, v }, |_| { })
+pub fn ALLOC_node_gvar_set(name: Sym, v: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_gvar_set, node_gvar_set_struct { name, v }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1385,8 +1374,8 @@ pub fn ALLOC_node_while(cond: NodePtr, body: NodePtr, until: bool, poll: bool, l
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dowhile(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_dowhile, node_dowhile_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_post_while(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_post_while, node_post_while_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1395,8 +1384,8 @@ pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dowhile_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_dowhile_sp, node_dowhile_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_post_while_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_post_while_sp, node_post_while_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1410,8 +1399,8 @@ pub fn ALLOC_node_loop_next(v: NodePtr) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_break(v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_break, node_break_struct { v }, |_| { })
+pub fn ALLOC_node_block_break(v: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_block_break, node_block_break_struct { v }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1655,8 +1644,8 @@ pub fn ALLOC_node_alias(newname: NodePtr, oldname: NodePtr) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_valias(newname: Sym, oldname: Sym) -> NodePtr {
-    node_allocate_with(&KIND_node_valias, node_valias_struct { newname, oldname }, |_| { })
+pub fn ALLOC_node_gvar_alias(newname: Sym, oldname: Sym) -> NodePtr {
+    node_allocate_with(&KIND_node_gvar_alias, node_gvar_alias_struct { newname, oldname }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1739,12 +1728,6 @@ fn CHILDREN_node_dstr(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_tostr(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_tostr_struct>(n);
-    f(&mut u.v);
-}
-
-#[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_dsym(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_dsym_struct>(n);
     f(&mut u.s);
@@ -1769,8 +1752,8 @@ fn CHILDREN_node_bignum(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_ary(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_ary_struct>(n);
+fn CHILDREN_node_ary_lit(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_ary_lit_struct>(n);
     if own { let mut l = u.elems.to_vec(); for x in l.iter_mut() { f(x); } u.elems = Box::leak(l.into_boxed_slice()); } else { for &x in u.elems.iter() { f(&mut { x }); } }
 }
 
@@ -1842,14 +1825,14 @@ fn CHILDREN_node_ivar_arith(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePt
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_gvar(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_gvar_struct>(n);
+fn CHILDREN_node_gvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_gvar_get_struct>(n);
 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_gasgn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_gasgn_struct>(n);
+fn CHILDREN_node_gvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_gvar_set_struct>(n);
     f(&mut u.v);
 }
 
@@ -1986,8 +1969,8 @@ fn CHILDREN_node_while(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dowhile(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dowhile_struct>(n);
+fn CHILDREN_node_post_while(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_post_while_struct>(n);
     f(&mut u.cond);
     f(&mut u.body);
 }
@@ -2000,8 +1983,8 @@ fn CHILDREN_node_while_sp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dowhile_sp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dowhile_sp_struct>(n);
+fn CHILDREN_node_post_while_sp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_post_while_sp_struct>(n);
     f(&mut u.cond);
     f(&mut u.body);
 }
@@ -2019,8 +2002,8 @@ fn CHILDREN_node_loop_next(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_break(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_break_struct>(n);
+fn CHILDREN_node_block_break(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_block_break_struct>(n);
     f(&mut u.v);
 }
 
@@ -2347,8 +2330,8 @@ fn CHILDREN_node_alias(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_valias(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_valias_struct>(n);
+fn CHILDREN_node_gvar_alias(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_gvar_alias_struct>(n);
 
 }
 
@@ -2537,23 +2520,6 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_dstr_struct>>() % 8 == 0 &
 impl NodeStruct for node_dstr_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dstr } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_tostr: NodeKind = NodeKind {
-    name: "node_tostr",
-    default_dispatcher: DISPATCH_node_tostr,
-    hash_func: HASH_node_tostr,
-    profile: PROF_node_tostr,
-    holes: 0,
-    specializer: SPECIALIZE_node_tostr,
-    dumper: DUMP_node_tostr,
-    replacer: REPLACE_node_tostr,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_tostr_struct>>(),
-    children: CHILDREN_node_tostr,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_tostr_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_tostr_struct>>() <= 8);
-impl NodeStruct for node_tostr_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_tostr } }
-
-#[allow(non_upper_case_globals)]
 pub static KIND_node_dsym: NodeKind = NodeKind {
     name: "node_dsym",
     default_dispatcher: DISPATCH_node_dsym,
@@ -2622,21 +2588,21 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_bignum_struct>>() % 8 == 0
 impl NodeStruct for node_bignum_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_bignum } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_ary: NodeKind = NodeKind {
-    name: "node_ary",
-    default_dispatcher: DISPATCH_node_ary,
-    hash_func: HASH_node_ary,
-    profile: PROF_node_ary,
+pub static KIND_node_ary_lit: NodeKind = NodeKind {
+    name: "node_ary_lit",
+    default_dispatcher: DISPATCH_node_ary_lit,
+    hash_func: HASH_node_ary_lit,
+    profile: PROF_node_ary_lit,
     holes: 0,
-    specializer: SPECIALIZE_node_ary,
-    dumper: DUMP_node_ary,
-    replacer: REPLACE_node_ary,
+    specializer: SPECIALIZE_node_ary_lit,
+    dumper: DUMP_node_ary_lit,
+    replacer: REPLACE_node_ary_lit,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_ary_struct>>(),
-    children: CHILDREN_node_ary,
+    size: std::mem::size_of::<NodeOf<node_ary_lit_struct>>(),
+    children: CHILDREN_node_ary_lit,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_ary_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ary_struct>>() <= 8);
-impl NodeStruct for node_ary_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ary } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_ary_lit_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_ary_lit_struct>>() <= 8);
+impl NodeStruct for node_ary_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ary_lit } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_ary_build: NodeKind = NodeKind {
@@ -2826,38 +2792,38 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_ivar_arith_struct>>() % 8 
 impl NodeStruct for node_ivar_arith_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_ivar_arith } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_gvar: NodeKind = NodeKind {
-    name: "node_gvar",
-    default_dispatcher: DISPATCH_node_gvar,
-    hash_func: HASH_node_gvar,
-    profile: PROF_node_gvar,
+pub static KIND_node_gvar_get: NodeKind = NodeKind {
+    name: "node_gvar_get",
+    default_dispatcher: DISPATCH_node_gvar_get,
+    hash_func: HASH_node_gvar_get,
+    profile: PROF_node_gvar_get,
     holes: 0,
-    specializer: SPECIALIZE_node_gvar,
-    dumper: DUMP_node_gvar,
-    replacer: REPLACE_node_gvar,
+    specializer: SPECIALIZE_node_gvar_get,
+    dumper: DUMP_node_gvar_get,
+    replacer: REPLACE_node_gvar_get,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_gvar_struct>>(),
-    children: CHILDREN_node_gvar,
+    size: std::mem::size_of::<NodeOf<node_gvar_get_struct>>(),
+    children: CHILDREN_node_gvar_get,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_gvar_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gvar_struct>>() <= 8);
-impl NodeStruct for node_gvar_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gvar } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_gvar_get_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gvar_get_struct>>() <= 8);
+impl NodeStruct for node_gvar_get_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gvar_get } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_gasgn: NodeKind = NodeKind {
-    name: "node_gasgn",
-    default_dispatcher: DISPATCH_node_gasgn,
-    hash_func: HASH_node_gasgn,
-    profile: PROF_node_gasgn,
+pub static KIND_node_gvar_set: NodeKind = NodeKind {
+    name: "node_gvar_set",
+    default_dispatcher: DISPATCH_node_gvar_set,
+    hash_func: HASH_node_gvar_set,
+    profile: PROF_node_gvar_set,
     holes: 0,
-    specializer: SPECIALIZE_node_gasgn,
-    dumper: DUMP_node_gasgn,
-    replacer: REPLACE_node_gasgn,
+    specializer: SPECIALIZE_node_gvar_set,
+    dumper: DUMP_node_gvar_set,
+    replacer: REPLACE_node_gvar_set,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_gasgn_struct>>(),
-    children: CHILDREN_node_gasgn,
+    size: std::mem::size_of::<NodeOf<node_gvar_set_struct>>(),
+    children: CHILDREN_node_gvar_set,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_gasgn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gasgn_struct>>() <= 8);
-impl NodeStruct for node_gasgn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gasgn } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_gvar_set_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gvar_set_struct>>() <= 8);
+impl NodeStruct for node_gvar_set_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gvar_set } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_cvar_get: NodeKind = NodeKind {
@@ -3217,21 +3183,21 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_while_struct>>() % 8 == 0 
 impl NodeStruct for node_while_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_while } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dowhile: NodeKind = NodeKind {
-    name: "node_dowhile",
-    default_dispatcher: DISPATCH_node_dowhile,
-    hash_func: HASH_node_dowhile,
-    profile: PROF_node_dowhile,
+pub static KIND_node_post_while: NodeKind = NodeKind {
+    name: "node_post_while",
+    default_dispatcher: DISPATCH_node_post_while,
+    hash_func: HASH_node_post_while,
+    profile: PROF_node_post_while,
     holes: 1,
-    specializer: SPECIALIZE_node_dowhile,
-    dumper: DUMP_node_dowhile,
-    replacer: REPLACE_node_dowhile,
+    specializer: SPECIALIZE_node_post_while,
+    dumper: DUMP_node_post_while,
+    replacer: REPLACE_node_post_while,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dowhile_struct>>(),
-    children: CHILDREN_node_dowhile,
+    size: std::mem::size_of::<NodeOf<node_post_while_struct>>(),
+    children: CHILDREN_node_post_while,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_struct>>() <= 8);
-impl NodeStruct for node_dowhile_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_post_while_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_post_while_struct>>() <= 8);
+impl NodeStruct for node_post_while_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_post_while } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_while_sp: NodeKind = NodeKind {
@@ -3251,21 +3217,21 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_while_sp_struct>>() % 8 ==
 impl NodeStruct for node_while_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_while_sp } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dowhile_sp: NodeKind = NodeKind {
-    name: "node_dowhile_sp",
-    default_dispatcher: DISPATCH_node_dowhile_sp,
-    hash_func: HASH_node_dowhile_sp,
-    profile: PROF_node_dowhile_sp,
+pub static KIND_node_post_while_sp: NodeKind = NodeKind {
+    name: "node_post_while_sp",
+    default_dispatcher: DISPATCH_node_post_while_sp,
+    hash_func: HASH_node_post_while_sp,
+    profile: PROF_node_post_while_sp,
     holes: 1,
-    specializer: SPECIALIZE_node_dowhile_sp,
-    dumper: DUMP_node_dowhile_sp,
-    replacer: REPLACE_node_dowhile_sp,
+    specializer: SPECIALIZE_node_post_while_sp,
+    dumper: DUMP_node_post_while_sp,
+    replacer: REPLACE_node_post_while_sp,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>(),
-    children: CHILDREN_node_dowhile_sp,
+    size: std::mem::size_of::<NodeOf<node_post_while_sp_struct>>(),
+    children: CHILDREN_node_post_while_sp,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dowhile_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dowhile_sp_struct>>() <= 8);
-impl NodeStruct for node_dowhile_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dowhile_sp } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_post_while_sp_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_post_while_sp_struct>>() <= 8);
+impl NodeStruct for node_post_while_sp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_post_while_sp } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_loop_break: NodeKind = NodeKind {
@@ -3302,21 +3268,21 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_loop_next_struct>>() % 8 =
 impl NodeStruct for node_loop_next_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_loop_next } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_break: NodeKind = NodeKind {
-    name: "node_break",
-    default_dispatcher: DISPATCH_node_break,
-    hash_func: HASH_node_break,
-    profile: PROF_node_break,
+pub static KIND_node_block_break: NodeKind = NodeKind {
+    name: "node_block_break",
+    default_dispatcher: DISPATCH_node_block_break,
+    hash_func: HASH_node_block_break,
+    profile: PROF_node_block_break,
     holes: 0,
-    specializer: SPECIALIZE_node_break,
-    dumper: DUMP_node_break,
-    replacer: REPLACE_node_break,
+    specializer: SPECIALIZE_node_block_break,
+    dumper: DUMP_node_block_break,
+    replacer: REPLACE_node_block_break,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_break_struct>>(),
-    children: CHILDREN_node_break,
+    size: std::mem::size_of::<NodeOf<node_block_break_struct>>(),
+    children: CHILDREN_node_block_break,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_break_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_break_struct>>() <= 8);
-impl NodeStruct for node_break_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_break } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_block_break_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_block_break_struct>>() <= 8);
+impl NodeStruct for node_block_break_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_block_break } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_next: NodeKind = NodeKind {
@@ -4135,21 +4101,21 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_alias_struct>>() % 8 == 0 
 impl NodeStruct for node_alias_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_alias } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_valias: NodeKind = NodeKind {
-    name: "node_valias",
-    default_dispatcher: DISPATCH_node_valias,
-    hash_func: HASH_node_valias,
-    profile: PROF_node_valias,
+pub static KIND_node_gvar_alias: NodeKind = NodeKind {
+    name: "node_gvar_alias",
+    default_dispatcher: DISPATCH_node_gvar_alias,
+    hash_func: HASH_node_gvar_alias,
+    profile: PROF_node_gvar_alias,
     holes: 0,
-    specializer: SPECIALIZE_node_valias,
-    dumper: DUMP_node_valias,
-    replacer: REPLACE_node_valias,
+    specializer: SPECIALIZE_node_gvar_alias,
+    dumper: DUMP_node_gvar_alias,
+    replacer: REPLACE_node_gvar_alias,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_valias_struct>>(),
-    children: CHILDREN_node_valias,
+    size: std::mem::size_of::<NodeOf<node_gvar_alias_struct>>(),
+    children: CHILDREN_node_gvar_alias,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_valias_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_valias_struct>>() <= 8);
-impl NodeStruct for node_valias_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_valias } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_gvar_alias_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_gvar_alias_struct>>() <= 8);
+impl NodeStruct for node_gvar_alias_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_gvar_alias } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_undef: NodeKind = NodeKind {

@@ -99,13 +99,6 @@ node_dstr(c: &mut Ctx, n: NodePtr, fp: Fp, parts: NODES, enc: u32, cap: u32)
 }
 
 NODE_DEF
-node_tostr(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
-{
-    if is_string(v) { return Ok(v); }
-    srb_tostr(c, v)
-}
-
-NODE_DEF
 node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value)
 {
     srb_dsym(c, s)
@@ -133,7 +126,7 @@ node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
 }
 
 NODE_DEF
-node_ary(c: &mut Ctx, n: NodePtr, fp: Fp, elems: NODES)
+node_ary_lit(c: &mut Ctx, n: NodePtr, fp: Fp, elems: NODES)
 {
     let k = EVAL_LEN!(elems);
     // in locals, stored from registers: staged slots are read back with a wide load that stalls on their stores.
@@ -300,13 +293,13 @@ node_ivar_arith(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, v@child: 
 }
 
 NODE_DEF
-node_gvar(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
+node_gvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 {
     srb_gvar_get(c, name)
 }
 
 NODE_DEF
-node_gasgn(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
+node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
 {
     srb_gvar_set(c, name, v)
 }
@@ -496,7 +489,7 @@ node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool,
 }
 
 NODE_DEF
-node_dowhile(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_post_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     loop {
         if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
@@ -542,7 +535,7 @@ node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bo
 }
 
 NODE_DEF
-node_dowhile_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
 {
     let m = c.sp_mark();
     loop {
@@ -580,7 +573,7 @@ node_loop_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
 }
 
 NODE_DEF
-node_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_block_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
 {
     srb_break(c, v)
 }
@@ -1431,7 +1424,7 @@ node_alias(c: &mut Ctx, n: NodePtr, fp: Fp, newname@child: Value, oldname@child:
 }
 
 NODE_DEF
-node_valias(c: &mut Ctx, n: NodePtr, fp: Fp, newname: Sym, oldname: Sym)
+node_gvar_alias(c: &mut Ctx, n: NodePtr, fp: Fp, newname: Sym, oldname: Sym)
 {
     crate::builtins::kernel::gvar_alias(c, newname, oldname);
     Ok(NIL)
