@@ -704,12 +704,11 @@ impl<'a> Compiler<'a> {
             }
             Kind::RationalNode { numerator, denominator } => {
                 let a = self.integer(numerator); let b = self.integer(denominator);
-                self.fcall("Rational", vec![a, b], line)
+                ALLOC_node_rational(a, b)
             }
             Kind::ImaginaryNode { numeric } => {
-                let z = ALLOC_node_lit(Value::fix(0));
                 let v = self.c(numeric);
-                self.fcall("Complex", vec![z, v], line)
+                ALLOC_node_imaginary(v)
             }
             Kind::StringNode { unescaped } => {
                 let enc = self.lit_enc(n.flags);
@@ -1173,7 +1172,7 @@ impl<'a> Compiler<'a> {
                 let b = self.stmts(statements.as_deref());
                 let is = self.finish_iseq(b, Params::default(), IseqKind::Block, self.block_label(), line, Sym(0));
                 is.end_once.set(1);
-                ALLOC_node_call_blk(ALLOC_node_self(), leak(vec![]), intern(b"at_exit"), CF_FCALL, line, is)
+                ALLOC_node_end_block(is)
             }
             Kind::EmbeddedStatementsNode { statements } => self.stmts(statements.as_deref()),
             Kind::EmbeddedVariableNode { variable } => self.c(variable),

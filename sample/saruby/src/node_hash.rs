@@ -234,6 +234,56 @@ fn PROF_node_bignum(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_rational(n: NodePtr) -> u64 {
+    let u = node_u::<node_rational_struct>(n);
+    let mut h = hash_str("node_rational");
+    h = hash_merge(h, hash_node(u.num));
+    h = hash_merge(h, hash_node(u.den));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_rational(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_rational_struct>(n);
+    let mut h = hash_str("node_rational");
+    h = hash_merge(h, profile_node(pc, u.num));
+    h = hash_merge(h, profile_node(pc, u.den));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_imaginary(n: NodePtr) -> u64 {
+    let u = node_u::<node_imaginary_struct>(n);
+    let mut h = hash_str("node_imaginary");
+    h = hash_merge(h, hash_node(u.im));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_imaginary(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_imaginary_struct>(n);
+    let mut h = hash_str("node_imaginary");
+    h = hash_merge(h, profile_node(pc, u.im));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_end_block(n: NodePtr) -> u64 {
+    let u = node_u::<node_end_block_struct>(n);
+    let mut h = hash_str("node_end_block");
+    h = hash_merge(h, crate::compile::iseq_hash(u.blk));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_end_block(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_end_block_struct>(n);
+    let mut h = hash_str("node_end_block");
+
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
 fn HASH_node_ary_lit(n: NodePtr) -> u64 {
     let u = node_u::<node_ary_lit_struct>(n);
     let mut h = hash_str("node_ary_lit");

@@ -112,6 +112,31 @@ pub fn DISPATCH_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_rational(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_rational");
+    let u = node_u::<node_rational_struct>(n);
+    let v_num = crate::child_keep!(c, <Dyn as Disp>::call(c, u.num, fp)?);
+    let v_den = crate::child_keep!(c, <Dyn as Disp>::call(c, u.den, fp)?); crate::child_reread!(c, kept_, v_num, v_den);
+    crate::child_done!(c, kept_, EVAL_node_rational(c, n, fp, v_num, v_den))
+}
+
+#[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_imaginary");
+    let u = node_u::<node_imaginary_struct>(n);
+    let v_im = crate::child_keep!(c, <Dyn as Disp>::call(c, u.im, fp)?); crate::child_reread!(c, kept_, v_im);
+    crate::child_done!(c, kept_, EVAL_node_imaginary(c, n, fp, v_im))
+}
+
+#[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_end_block(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_end_block");
+    let u = node_u::<node_end_block_struct>(n);
+
+    EVAL_node_end_block(c, n, fp, u.blk)
+}
+
+#[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_ary_lit(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_ary_lit");
     let u = node_u::<node_ary_lit_struct>(n);

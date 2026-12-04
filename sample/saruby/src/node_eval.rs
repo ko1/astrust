@@ -42,6 +42,12 @@ use crate::symbol::s;
 // /#{x}/o: src is lazy, evaluated only the first time
 
 
+// `2r` / `1.5r`: a fresh Rational per evaluation; never calls a redefined Kernel#Rational (as CRuby)
+
+// `3i` / `1.5ri`: Complex(0, im) without calling a redefined Kernel#Complex
+
+// END { }: the block becomes an at_exit proc the first time only; never calls a redefined at_exit
+
 
 // items with kinds: 0 = element, 1 = *splat
 
@@ -301,6 +307,32 @@ pub fn EVAL_node_regexp_once<D_src: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, src: 
 pub fn EVAL_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
     Ok(srb_biglit(c, digits, lc))
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num: Value, den: Value) -> RV {
+    Ok(crate::builtins::rational::rat_new(c, num, den))
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im: Value) -> RV {
+    Ok(crate::builtins::complex::cpx_raw(c, Value::fix(0), im))
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_end_block(c: &mut Ctx, n: NodePtr, fp: Fp, blk: IseqRef) -> RV {
+    if blk.end_once.get() == 2 { return Ok(NIL); }
+    blk.end_once.set(2);
+    let b = make_block(c, blk, fp);
+    let p = block_to_proc(c, &b)?;
+    c.ary_push(c.vm().at_exit.get(), p);
+    Ok(p)
 }
 
 

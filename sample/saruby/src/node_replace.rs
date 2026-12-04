@@ -84,6 +84,25 @@ fn REPLACE_node_bignum(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_rational(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_rational_struct>(n);
+    if u.num == old { u.num = new; }
+    if u.den == old { u.den = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_imaginary(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_imaginary_struct>(n);
+    if u.im == old { u.im = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_end_block(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_end_block_struct>(n);
+
+}
+
+#[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_ary_lit(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_ary_lit_struct>(n);
     if u.elems.contains(&old) { u.elems = Box::leak(u.elems.iter().map(|&x| if x == old { new } else { x }).collect::<Vec<_>>().into_boxed_slice()); }

@@ -133,6 +133,32 @@ node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
     Ok(srb_biglit(c, digits, lc))
 }
 
+// `2r` / `1.5r`: a fresh Rational per evaluation; never calls a redefined Kernel#Rational (as CRuby)
+NODE_DEF
+node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num@child: Value, den@child: Value)
+{
+    Ok(crate::builtins::rational::rat_new(c, num, den))
+}
+
+// `3i` / `1.5ri`: Complex(0, im) without calling a redefined Kernel#Complex
+NODE_DEF
+node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im@child: Value)
+{
+    Ok(crate::builtins::complex::cpx_raw(c, Value::fix(0), im))
+}
+
+// END { }: the block becomes an at_exit proc the first time only; never calls a redefined at_exit
+NODE_DEF
+node_end_block(c: &mut Ctx, n: NodePtr, fp: Fp, blk: IseqRef)
+{
+    if blk.end_once.get() == 2 { return Ok(NIL); }
+    blk.end_once.set(2);
+    let b = make_block(c, blk, fp);
+    let p = block_to_proc(c, &b)?;
+    c.ary_push(c.vm().at_exit.get(), p);
+    Ok(p)
+}
+
 NODE_DEF
 node_ary_lit(c: &mut Ctx, n: NodePtr, fp: Fp, elems: NODES)
 {

@@ -127,6 +127,31 @@ fn DUMP_node_bignum(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_rational(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_rational_struct>(n);
+    out.push_str("(node_rational");
+    out.push(' '); dump_node(out, u.num);
+    out.push(' '); dump_node(out, u.den);
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_imaginary(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_imaginary_struct>(n);
+    out.push_str("(node_imaginary");
+    out.push(' '); dump_node(out, u.im);
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_end_block(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_end_block_struct>(n);
+    out.push_str("(node_end_block");
+    out.push(' '); out.push_str("<blk>");
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
 fn DUMP_node_ary_lit(out: &mut String, n: NodePtr) {
     let u = node_u::<node_ary_lit_struct>(n);
     out.push_str("(node_ary_lit");

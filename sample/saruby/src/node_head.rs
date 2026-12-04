@@ -400,6 +400,25 @@ pub struct node_bignum_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
+pub struct node_rational_struct {
+    pub num: NodePtr,
+    pub den: NodePtr,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+pub struct node_imaginary_struct {
+    pub im: NodePtr,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+pub struct node_end_block_struct {
+    pub blk: IseqRef,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
 pub struct node_ary_lit_struct {
     pub elems: NodeList,
 }
@@ -1210,6 +1229,21 @@ pub fn ALLOC_node_bignum(digits: Str) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
+pub fn ALLOC_node_rational(num: NodePtr, den: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_rational, node_rational_struct { num, den }, |_| { })
+}
+
+#[allow(non_snake_case)]
+pub fn ALLOC_node_imaginary(im: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_imaginary, node_imaginary_struct { im }, |_| { })
+}
+
+#[allow(non_snake_case)]
+pub fn ALLOC_node_end_block(blk: IseqRef) -> NodePtr {
+    node_allocate_with(&KIND_node_end_block, node_end_block_struct { blk }, |_| { })
+}
+
+#[allow(non_snake_case)]
 pub fn ALLOC_node_ary_lit(elems: NodeList) -> NodePtr {
     node_allocate_with(&KIND_node_ary_lit, node_ary_lit_struct { elems }, |_| { })
 }
@@ -1765,6 +1799,25 @@ fn CHILDREN_node_regexp_once(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodeP
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_bignum(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_bignum_struct>(n);
+
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_rational(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_rational_struct>(n);
+    f(&mut u.num);
+    f(&mut u.den);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_imaginary(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_imaginary_struct>(n);
+    f(&mut u.im);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_end_block(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_end_block_struct>(n);
 
 }
 
@@ -2620,6 +2673,57 @@ pub static KIND_node_bignum: NodeKind = NodeKind {
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_bignum_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_bignum_struct>>() <= 8);
 impl NodeStruct for node_bignum_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_bignum } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_rational: NodeKind = NodeKind {
+    name: "node_rational",
+    default_dispatcher: DISPATCH_node_rational,
+    hash_func: HASH_node_rational,
+    profile: PROF_node_rational,
+    holes: 0,
+    specializer: SPECIALIZE_node_rational,
+    dumper: DUMP_node_rational,
+    replacer: REPLACE_node_rational,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_rational_struct>>(),
+    children: CHILDREN_node_rational,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_rational_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_rational_struct>>() <= 8);
+impl NodeStruct for node_rational_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_rational } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_imaginary: NodeKind = NodeKind {
+    name: "node_imaginary",
+    default_dispatcher: DISPATCH_node_imaginary,
+    hash_func: HASH_node_imaginary,
+    profile: PROF_node_imaginary,
+    holes: 0,
+    specializer: SPECIALIZE_node_imaginary,
+    dumper: DUMP_node_imaginary,
+    replacer: REPLACE_node_imaginary,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_imaginary_struct>>(),
+    children: CHILDREN_node_imaginary,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_imaginary_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_imaginary_struct>>() <= 8);
+impl NodeStruct for node_imaginary_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_imaginary } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_end_block: NodeKind = NodeKind {
+    name: "node_end_block",
+    default_dispatcher: DISPATCH_node_end_block,
+    hash_func: HASH_node_end_block,
+    profile: PROF_node_end_block,
+    holes: 0,
+    specializer: SPECIALIZE_node_end_block,
+    dumper: DUMP_node_end_block,
+    replacer: REPLACE_node_end_block,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_end_block_struct>>(),
+    children: CHILDREN_node_end_block,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_end_block_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_end_block_struct>>() <= 8);
+impl NodeStruct for node_end_block_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_end_block } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_ary_lit: NodeKind = NodeKind {
