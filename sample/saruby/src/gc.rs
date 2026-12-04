@@ -136,7 +136,7 @@ pub fn alloc_fixed(c: &mut Ctx, klass: Value, body: Body) -> Value {
 /// Not for kinds whose payload holds the object's own address (a Proc's block).
 /// The caller guarantees `v` is fresh: made by an allocation in the same function (str_new_enc, range_new,
 /// big_to_value, regexp_alloc, alloc), nothing but flag setting in between, not yet stored in a slot, frame,
-/// table or handed to Ruby code (rt.rs srb_fstr / srb_regex_lit / srb_dregex / srb_biglit / srb_range_lit /
+/// table or handed to Ruby code (rt.rs srb_fstr / srb_regex_lit / srb_dregex_once / srb_biglit / srb_range_lit /
 /// defined_str, String#-@, marshal interned_str, Symbol#name, Encoding init).  Under gc_check the husk left
 /// behind is poisoned like a dead slot: a stale use faults on its class.
 #[inline(always)]

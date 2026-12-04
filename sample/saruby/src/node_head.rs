@@ -378,10 +378,16 @@ pub struct node_regexp_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_dregex_struct {
-    pub s: NodePtr,
+pub struct node_regexp_dyn_struct {
+    pub src: NodePtr,
     pub opts: u32,
-    pub once: bool,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+pub struct node_regexp_once_struct {
+    pub src: NodePtr,
+    pub opts: u32,
     pub lc: LitCache,
 }
 
@@ -1189,8 +1195,13 @@ pub fn ALLOC_node_regexp(src: Str, opts: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_dregex(s: NodePtr, opts: u32, once: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_dregex, node_dregex_struct { s, opts, once, lc: Default::default() }, |_| { })
+pub fn ALLOC_node_regexp_dyn(src: NodePtr, opts: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_regexp_dyn, node_regexp_dyn_struct { src, opts }, |_| { })
+}
+
+#[allow(non_snake_case)]
+pub fn ALLOC_node_regexp_once(src: NodePtr, opts: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_regexp_once, node_regexp_once_struct { src, opts, lc: Default::default() }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1740,9 +1751,15 @@ fn CHILDREN_node_regexp(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) 
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_dregex(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_dregex_struct>(n);
-    f(&mut u.s);
+fn CHILDREN_node_regexp_dyn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_regexp_dyn_struct>(n);
+    f(&mut u.src);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_regexp_once(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_regexp_once_struct>(n);
+    f(&mut u.src);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -2554,21 +2571,38 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_regexp_struct>>() % 8 == 0
 impl NodeStruct for node_regexp_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_regexp } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_dregex: NodeKind = NodeKind {
-    name: "node_dregex",
-    default_dispatcher: DISPATCH_node_dregex,
-    hash_func: HASH_node_dregex,
-    profile: PROF_node_dregex,
+pub static KIND_node_regexp_dyn: NodeKind = NodeKind {
+    name: "node_regexp_dyn",
+    default_dispatcher: DISPATCH_node_regexp_dyn,
+    hash_func: HASH_node_regexp_dyn,
+    profile: PROF_node_regexp_dyn,
     holes: 0,
-    specializer: SPECIALIZE_node_dregex,
-    dumper: DUMP_node_dregex,
-    replacer: REPLACE_node_dregex,
+    specializer: SPECIALIZE_node_regexp_dyn,
+    dumper: DUMP_node_regexp_dyn,
+    replacer: REPLACE_node_regexp_dyn,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_dregex_struct>>(),
-    children: CHILDREN_node_dregex,
+    size: std::mem::size_of::<NodeOf<node_regexp_dyn_struct>>(),
+    children: CHILDREN_node_regexp_dyn,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_dregex_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_dregex_struct>>() <= 8);
-impl NodeStruct for node_dregex_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_dregex } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_regexp_dyn_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_regexp_dyn_struct>>() <= 8);
+impl NodeStruct for node_regexp_dyn_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_regexp_dyn } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_regexp_once: NodeKind = NodeKind {
+    name: "node_regexp_once",
+    default_dispatcher: DISPATCH_node_regexp_once,
+    hash_func: HASH_node_regexp_once,
+    profile: PROF_node_regexp_once,
+    holes: 0,
+    specializer: SPECIALIZE_node_regexp_once,
+    dumper: DUMP_node_regexp_once,
+    replacer: REPLACE_node_regexp_once,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_regexp_once_struct>>(),
+    children: CHILDREN_node_regexp_once,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_regexp_once_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_regexp_once_struct>>() <= 8);
+impl NodeStruct for node_regexp_once_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_regexp_once } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_bignum: NodeKind = NodeKind {

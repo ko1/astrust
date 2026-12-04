@@ -66,9 +66,15 @@ fn REPLACE_node_regexp(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_dregex(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_dregex_struct>(n);
-    if u.s == old { u.s = new; }
+fn REPLACE_node_regexp_dyn(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_regexp_dyn_struct>(n);
+    if u.src == old { u.src = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_regexp_once(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_regexp_once_struct>(n);
+    if u.src == old { u.src = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]

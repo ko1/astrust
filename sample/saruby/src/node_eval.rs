@@ -39,6 +39,8 @@ use crate::symbol::s;
 
 
 
+// /#{x}/o: src is lazy, evaluated only the first time
+
 
 
 // items with kinds: 0 = element, 1 = *splat
@@ -280,9 +282,17 @@ pub fn EVAL_node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s: Value, opts: u32, once: bool, lc: &LitCache) -> RV {
-    if once { if let Some(v) = lc.v.get() { return Ok(v); } }
-    srb_dregex(c, s, opts, once, lc)
+pub fn EVAL_node_regexp_dyn(c: &mut Ctx, n: NodePtr, fp: Fp, src: Value, opts: u32) -> RV {
+    crate::regexp::regexp_new_dyn(c, src, opts)
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_regexp_once<D_src: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, src: NodePtr, opts: u32, lc: &LitCache) -> RV {
+    if let Some(v) = lc.v.get() { return Ok(v); }
+    let s = <D_src as Disp>::call(c, src, fp)?;
+    srb_dregex_once(c, s, opts, lc)
 }
 
 

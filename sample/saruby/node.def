@@ -112,10 +112,18 @@ node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCac
 }
 
 NODE_DEF
-node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value, opts: u32, once: bool, lc@ref: LitCache)
+node_regexp_dyn(c: &mut Ctx, n: NodePtr, fp: Fp, src@child: Value, opts: u32)
 {
-    if once { if let Some(v) = lc.v.get() { return Ok(v); } }
-    srb_dregex(c, s, opts, once, lc)
+    crate::regexp::regexp_new_dyn(c, src, opts)
+}
+
+// /#{x}/o: src is lazy, evaluated only the first time
+NODE_DEF
+node_regexp_once(c: &mut Ctx, n: NodePtr, fp: Fp, src: NODE, opts: u32, lc@ref: LitCache)
+{
+    if let Some(v) = lc.v.get() { return Ok(v); }
+    let s = EVAL_ARG!(c, src)?;
+    srb_dregex_once(c, s, opts, lc)
 }
 
 NODE_DEF

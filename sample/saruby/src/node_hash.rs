@@ -184,19 +184,35 @@ fn PROF_node_regexp(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
-fn HASH_node_dregex(n: NodePtr) -> u64 {
-    let u = node_u::<node_dregex_struct>(n);
-    let mut h = hash_str("node_dregex");
-    h = hash_merge(h, hash_node(u.s));
+fn HASH_node_regexp_dyn(n: NodePtr) -> u64 {
+    let u = node_u::<node_regexp_dyn_struct>(n);
+    let mut h = hash_str("node_regexp_dyn");
+    h = hash_merge(h, hash_node(u.src));
     h = hash_merge(h, hash_u64(u.opts as u64));
-    h = hash_merge(h, hash_u64(u.once as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
-fn PROF_node_dregex(pc: &mut ProfCtx, n: NodePtr) -> u64 {
-    let u = node_u::<node_dregex_struct>(n);
-    let mut h = hash_str("node_dregex");
-    h = hash_merge(h, profile_node(pc, u.s));
+fn PROF_node_regexp_dyn(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_regexp_dyn_struct>(n);
+    let mut h = hash_str("node_regexp_dyn");
+    h = hash_merge(h, profile_node(pc, u.src));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_regexp_once(n: NodePtr) -> u64 {
+    let u = node_u::<node_regexp_once_struct>(n);
+    let mut h = hash_str("node_regexp_once");
+    h = hash_merge(h, hash_node(u.src));
+    h = hash_merge(h, hash_u64(u.opts as u64));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_regexp_once(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_regexp_once_struct>(n);
+    let mut h = hash_str("node_regexp_once");
+    h = hash_merge(h, profile_node(pc, u.src));
     h
 }
 

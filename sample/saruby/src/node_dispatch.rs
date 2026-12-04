@@ -88,11 +88,19 @@ pub fn DISPATCH_node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_dregex(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_dregex");
-    let u = node_u::<node_dregex_struct>(n);
-    let v_s = crate::child_keep!(c, <Dyn as Disp>::call(c, u.s, fp)?); crate::child_reread!(c, kept_, v_s);
-    crate::child_done!(c, kept_, EVAL_node_dregex(c, n, fp, v_s, u.opts, u.once, &u.lc))
+pub fn DISPATCH_node_regexp_dyn(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_regexp_dyn");
+    let u = node_u::<node_regexp_dyn_struct>(n);
+    let v_src = crate::child_keep!(c, <Dyn as Disp>::call(c, u.src, fp)?); crate::child_reread!(c, kept_, v_src);
+    crate::child_done!(c, kept_, EVAL_node_regexp_dyn(c, n, fp, v_src, u.opts))
+}
+
+#[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_regexp_once(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_regexp_once");
+    let u = node_u::<node_regexp_once_struct>(n);
+
+    EVAL_node_regexp_once::<Dyn>(c, n, fp, u.src, u.opts, &u.lc)
 }
 
 #[allow(non_snake_case, unused_variables)]

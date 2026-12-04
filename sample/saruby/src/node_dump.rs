@@ -99,12 +99,20 @@ fn DUMP_node_regexp(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_dregex(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_dregex_struct>(n);
-    out.push_str("(node_dregex");
-    out.push(' '); dump_node(out, u.s);
+fn DUMP_node_regexp_dyn(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_regexp_dyn_struct>(n);
+    out.push_str("(node_regexp_dyn");
+    out.push(' '); dump_node(out, u.src);
     out.push(' '); out.push_str(&format!("{:?}", u.opts));
-    out.push(' '); out.push_str(&format!("{:?}", u.once));
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_regexp_once(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_regexp_once_struct>(n);
+    out.push_str("(node_regexp_once");
+    out.push(' '); dump_node(out, u.src);
+    out.push(' '); out.push_str(&format!("{:?}", u.opts));
     out.push(' '); out.push_str("<lc>");
     out.push(')');
 }

@@ -740,7 +740,8 @@ impl<'a> Compiler<'a> {
             Kind::RegularExpressionNode { unescaped } => self.regex_lit(unescaped, n.flags, line),
             Kind::InterpolatedRegularExpressionNode { parts } => {
                 let d = self.dstr(parts);
-                ALLOC_node_dregex(d, regex_opts(n.flags, self.src_enc), n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0)
+                let o = regex_opts(n.flags, self.src_enc);
+                if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 { ALLOC_node_regexp_once(d, o) } else { ALLOC_node_regexp_dyn(d, o) }
             }
             Kind::MatchLastLineNode { unescaped } => {
                 let re = ALLOC_node_regexp(lstr(unescaped), regex_opts(n.flags, self.src_enc));
@@ -2594,7 +2595,7 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
 fn has_lit_cache(body: NodePtr) -> bool {
-    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_dregex" | "node_bignum" | "node_range_lit"))
+    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_regexp_dyn" | "node_regexp_once" | "node_bignum" | "node_range_lit"))
 }
 
 /// Is every node of a method body one that cannot call, raise, allocate or look at its frame?
