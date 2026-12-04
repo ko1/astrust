@@ -271,17 +271,17 @@ fn PROF_node_hash(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 fn HASH_node_range_new(n: NodePtr) -> u64 {
     let u = node_u::<node_range_new_struct>(n);
     let mut h = hash_str("node_range_new");
-    h = hash_merge(h, hash_node(u.b));
-    h = hash_merge(h, hash_node(u.e));
-    h = hash_merge(h, hash_u64(u.excl as u64));
+    h = hash_merge(h, hash_node(u.rbegin));
+    h = hash_merge(h, hash_node(u.rend));
+    h = hash_merge(h, hash_u64(u.exclude_end as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_range_new(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_range_new_struct>(n);
     let mut h = hash_str("node_range_new");
-    h = hash_merge(h, profile_node(pc, u.b));
-    h = hash_merge(h, profile_node(pc, u.e));
+    h = hash_merge(h, profile_node(pc, u.rbegin));
+    h = hash_merge(h, profile_node(pc, u.rend));
     h
 }
 
@@ -290,9 +290,9 @@ fn PROF_node_range_new(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 fn HASH_node_range_lit(n: NodePtr) -> u64 {
     let u = node_u::<node_range_lit_struct>(n);
     let mut h = hash_str("node_range_lit");
-    h = hash_merge(h, crate::compile::value_hash(u.b));
-    h = hash_merge(h, crate::compile::value_hash(u.e));
-    h = hash_merge(h, hash_u64(u.excl as u64));
+    h = hash_merge(h, crate::compile::value_hash(u.rbegin));
+    h = hash_merge(h, crate::compile::value_hash(u.rend));
+    h = hash_merge(h, hash_u64(u.exclude_end as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -393,14 +393,14 @@ fn HASH_node_ivar_set(n: NodePtr) -> u64 {
     let u = node_u::<node_ivar_set_struct>(n);
     let mut h = hash_str("node_ivar_set");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.val));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_ivar_set(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_ivar_set_struct>(n);
     let mut h = hash_str("node_ivar_set");
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.val));
     h = hash_merge(h, hash_u64(({ if u.ic.klass.get() != 0 { u.ic.idx.get() + 1 } else { 0 } }) as u64));
     h
 }
@@ -412,14 +412,14 @@ fn HASH_node_ivar_arith(n: NodePtr) -> u64 {
     let mut h = hash_str("node_ivar_arith");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
     h = hash_merge(h, hash_u64(u.sub as u64));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.rhs));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_ivar_arith(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_ivar_arith_struct>(n);
     let mut h = hash_str("node_ivar_arith");
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.rhs));
     h = hash_merge(h, hash_u64(({ if u.ic.klass.get() != 0 { u.ic.idx.get() + 1 } else { 0 } }) as u64));
     h
 }
@@ -446,14 +446,14 @@ fn HASH_node_gvar_set(n: NodePtr) -> u64 {
     let u = node_u::<node_gvar_set_struct>(n);
     let mut h = hash_str("node_gvar_set");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.val));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_gvar_set(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_gvar_set_struct>(n);
     let mut h = hash_str("node_gvar_set");
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.val));
     h
 }
 
@@ -479,14 +479,14 @@ fn HASH_node_cvar_set(n: NodePtr) -> u64 {
     let u = node_u::<node_cvar_set_struct>(n);
     let mut h = hash_str("node_cvar_set");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.val));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_cvar_set(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_cvar_set_struct>(n);
     let mut h = hash_str("node_cvar_set");
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.val));
     h
 }
 
@@ -545,14 +545,14 @@ fn HASH_node_const_set(n: NodePtr) -> u64 {
     let u = node_u::<node_const_set_struct>(n);
     let mut h = hash_str("node_const_set");
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.val));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
 fn PROF_node_const_set(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_const_set_struct>(n);
     let mut h = hash_str("node_const_set");
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.val));
     h
 }
 
@@ -563,7 +563,7 @@ fn HASH_node_const_set_on(n: NodePtr) -> u64 {
     let mut h = hash_str("node_const_set_on");
     h = hash_merge(h, hash_node(u.parent));
     h = hash_merge(h, hash_bytes(crate::symbol::sym_bytes(u.name)));
-    h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_node(u.val));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -571,7 +571,7 @@ fn PROF_node_const_set_on(pc: &mut ProfCtx, n: NodePtr) -> u64 {
     let u = node_u::<node_const_set_on_struct>(n);
     let mut h = hash_str("node_const_set_on");
     h = hash_merge(h, profile_node(pc, u.parent));
-    h = hash_merge(h, profile_node(pc, u.v));
+    h = hash_merge(h, profile_node(pc, u.val));
     h
 }
 
@@ -801,7 +801,7 @@ fn HASH_node_while(n: NodePtr) -> u64 {
     let mut h = hash_str("node_while");
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
-    h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.negate as u64));
     h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
@@ -821,7 +821,7 @@ fn HASH_node_post_while(n: NodePtr) -> u64 {
     let mut h = hash_str("node_post_while");
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
-    h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.negate as u64));
     h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
@@ -841,7 +841,7 @@ fn HASH_node_while_sp(n: NodePtr) -> u64 {
     let mut h = hash_str("node_while_sp");
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
-    h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.negate as u64));
     h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }
@@ -861,7 +861,7 @@ fn HASH_node_post_while_sp(n: NodePtr) -> u64 {
     let mut h = hash_str("node_post_while_sp");
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
-    h = hash_merge(h, hash_u64(u.until as u64));
+    h = hash_merge(h, hash_u64(u.negate as u64));
     h = hash_merge(h, hash_u64(u.poll as u64));
     h
 }

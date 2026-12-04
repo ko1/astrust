@@ -148,9 +148,9 @@ fn DUMP_node_hash(out: &mut String, n: NodePtr) {
 fn DUMP_node_range_new(out: &mut String, n: NodePtr) {
     let u = node_u::<node_range_new_struct>(n);
     out.push_str("(node_range_new");
-    out.push(' '); dump_node(out, u.b);
-    out.push(' '); dump_node(out, u.e);
-    out.push(' '); out.push_str(&format!("{:?}", u.excl));
+    out.push(' '); dump_node(out, u.rbegin);
+    out.push(' '); dump_node(out, u.rend);
+    out.push(' '); out.push_str(&format!("{:?}", u.exclude_end));
     out.push(')');
 }
 
@@ -158,9 +158,9 @@ fn DUMP_node_range_new(out: &mut String, n: NodePtr) {
 fn DUMP_node_range_lit(out: &mut String, n: NodePtr) {
     let u = node_u::<node_range_lit_struct>(n);
     out.push_str("(node_range_lit");
-    out.push(' '); out.push_str(&format!("{:?}", u.b));
-    out.push(' '); out.push_str(&format!("{:?}", u.e));
-    out.push(' '); out.push_str(&format!("{:?}", u.excl));
+    out.push(' '); out.push_str(&format!("{:?}", u.rbegin));
+    out.push(' '); out.push_str(&format!("{:?}", u.rend));
+    out.push(' '); out.push_str(&format!("{:?}", u.exclude_end));
     out.push(' '); out.push_str("<lc>");
     out.push(')');
 }
@@ -216,7 +216,7 @@ fn DUMP_node_ivar_set(out: &mut String, n: NodePtr) {
     let u = node_u::<node_ivar_set_struct>(n);
     out.push_str("(node_ivar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(' '); out.push_str("<ic>");
     out.push(' '); 
     out.push(')');
@@ -228,7 +228,7 @@ fn DUMP_node_ivar_arith(out: &mut String, n: NodePtr) {
     out.push_str("(node_ivar_arith");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
     out.push(' '); out.push_str(&format!("{:?}", u.sub));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.rhs);
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(' '); out.push_str("<ic>");
     out.push(' '); out.push_str("<cc>");
@@ -249,7 +249,7 @@ fn DUMP_node_gvar_set(out: &mut String, n: NodePtr) {
     let u = node_u::<node_gvar_set_struct>(n);
     out.push_str("(node_gvar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(')');
 }
 
@@ -266,7 +266,7 @@ fn DUMP_node_cvar_set(out: &mut String, n: NodePtr) {
     let u = node_u::<node_cvar_set_struct>(n);
     out.push_str("(node_cvar_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(')');
 }
 
@@ -304,7 +304,7 @@ fn DUMP_node_const_set(out: &mut String, n: NodePtr) {
     let u = node_u::<node_const_set_struct>(n);
     out.push_str("(node_const_set");
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
@@ -315,7 +315,7 @@ fn DUMP_node_const_set_on(out: &mut String, n: NodePtr) {
     out.push_str("(node_const_set_on");
     out.push(' '); dump_node(out, u.parent);
     out.push(' '); out.push(':'); out.push_str(&crate::symbol::sym_str(u.name));
-    out.push(' '); dump_node(out, u.v);
+    out.push(' '); dump_node(out, u.val);
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
 }
@@ -443,7 +443,7 @@ fn DUMP_node_while(out: &mut String, n: NodePtr) {
     out.push_str("(node_while");
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
-    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.negate));
     out.push(' '); out.push_str(&format!("{:?}", u.poll));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
@@ -455,7 +455,7 @@ fn DUMP_node_post_while(out: &mut String, n: NodePtr) {
     out.push_str("(node_post_while");
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
-    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.negate));
     out.push(' '); out.push_str(&format!("{:?}", u.poll));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
@@ -467,7 +467,7 @@ fn DUMP_node_while_sp(out: &mut String, n: NodePtr) {
     out.push_str("(node_while_sp");
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
-    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.negate));
     out.push(' '); out.push_str(&format!("{:?}", u.poll));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');
@@ -479,7 +479,7 @@ fn DUMP_node_post_while_sp(out: &mut String, n: NodePtr) {
     out.push_str("(node_post_while_sp");
     out.push(' '); dump_node(out, u.cond);
     out.push(' '); dump_node(out, u.body);
-    out.push(' '); out.push_str(&format!("{:?}", u.until));
+    out.push(' '); out.push_str(&format!("{:?}", u.negate));
     out.push(' '); out.push_str(&format!("{:?}", u.poll));
     out.push(' '); out.push_str(&format!("{:?}", (*node_head_line(n))));
     out.push(')');

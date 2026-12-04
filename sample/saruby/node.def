@@ -192,16 +192,16 @@ node_hash(c: &mut Ctx, n: NodePtr, fp: Fp, items: NODES, kinds: Str)
 }
 
 NODE_DEF
-node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b@child: Value, e@child: Value, excl: bool)
+node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin@child: Value, rend@child: Value, exclude_end: bool)
 {
-    srb_range_new(c, b, e, excl)
+    srb_range_new(c, rbegin, rend, exclude_end)
 }
 
 NODE_DEF
-node_range_lit(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool, lc@ref: LitCache)
+node_range_lit(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin: Value, rend: Value, exclude_end: bool, lc@ref: LitCache)
 {
     if let Some(v) = lc.v.get() { return Ok(v); }
-    Ok(srb_range_lit(c, b, e, excl, lc))
+    Ok(srb_range_lit(c, rbegin, rend, exclude_end, lc))
 }
 
 // ---- variables ----------------------------------------------------------------
@@ -258,38 +258,38 @@ node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slo
 }
 
 NODE_DEF
-node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
         if let Some(ivs) = c.obj_ivars_mut(slf) {
-            if slot == 0 { if ivs.set(ic.idx.get() as usize, v) { return Ok(v); } }
-            else if ic.idx.get() == slot - 1 && ivs.set((slot - 1) as usize, v) { return Ok(v); }
+            if slot == 0 { if ivs.set(ic.idx.get() as usize, val) { return Ok(val); } }
+            else if ic.idx.get() == slot - 1 && ivs.set((slot - 1) as usize, val) { return Ok(val); }
         }
     }
-    srb_ivar_set_out(c, slf, name, v, ic)
+    srb_ivar_set_out(c, slf, name, val, ic)
 }
 
 // `@x += v` / `@x -= v` with a v that cannot change @x (compile.rs): one self / class / slot test for the
 // read and the write, fixnums inline.
 NODE_DEF
-node_ivar_arith(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, v@child: Value, line@hole: u32, ic@ref: IvarCache, cc@ref: OpCc, slot@bake: u32)
+node_ivar_arith(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, rhs@child: Value, line@hole: u32, ic@ref: IvarCache, cc@ref: OpCc, slot@bake: u32)
 {
     let slf = fp[0].get();
-    if slf.is_heap() && v.is_fixnum() && !c.int_redef() {
+    if slf.is_heap() && rhs.is_fixnum() && !c.int_redef() {
         if obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 && (slot == 0 || ic.idx.get() == slot - 1) {
             if let Some(ivs) = c.obj_ivars_mut(slf) {
 
                 let i = (if slot == 0 { ic.idx.get() } else { slot - 1 }) as usize;
                 if let Some(cur) = ivs.get(i) {
                     if cur.is_fixnum() {
-                        if let Some(r) = if sub { cur.fix_sub(v) } else { cur.fix_add(v) } { ivs.set(i, r); return Ok(r); }
+                        if let Some(r) = if sub { cur.fix_sub(rhs) } else { cur.fix_add(rhs) } { ivs.set(i, r); return Ok(r); }
                     }
                 }
             }
         }
     }
-    srb_ivar_arith_out(c, slf, name, sub, v, line.pos(), ic, cc)
+    srb_ivar_arith_out(c, slf, name, sub, rhs, line.pos(), ic, cc)
 }
 
 NODE_DEF
@@ -299,9 +299,9 @@ node_gvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 }
 
 NODE_DEF
-node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
+node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value)
 {
-    srb_gvar_set(c, name, v)
+    srb_gvar_set(c, name, val)
 }
 
 NODE_DEF
@@ -311,9 +311,9 @@ node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 }
 
 NODE_DEF
-node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value)
+node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value)
 {
-    srb_cvar_set(c, name, v)
+    srb_cvar_set(c, name, val)
 }
 
 NODE_DEF
@@ -340,17 +340,17 @@ node_top_const(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, line@hole: u32)
 }
 
 NODE_DEF
-node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v@child: Value, line@hole: u32)
+node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
-    srb_cdecl(c, NIL, name, v)
+    srb_cdecl(c, NIL, name, val)
 }
 
 NODE_DEF
-node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, v@child: Value, line@hole: u32)
+node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, val@child: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
-    srb_cdecl_path(c, parent, name, v)
+    srb_cdecl_path(c, parent, name, val)
 }
 
 NODE_DEF
@@ -466,11 +466,11 @@ NODE_TEST
 }
 
 NODE_DEF
-node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, negate: bool, poll: bool, line@hole: u32)
 {
     loop {
         let t = EVAL_TEST!(c, cond)?;
-        if t == until { break; }
+        if t == negate { break; }
         loop {
             // the check point (compile.rs loop_needs_no_poll): CRuby's RUBY_VM_CHECK_INTS at the back edge, at the loop's line
             if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
@@ -489,7 +489,7 @@ node_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool,
 }
 
 NODE_DEF
-node_post_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_post_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, negate: bool, poll: bool, line@hole: u32)
 {
     loop {
         if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
@@ -504,20 +504,20 @@ node_post_while(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: 
             }
         }
         let t = EVAL_TEST!(c, cond)?;
-        if t == until { break; }
+        if t == negate { break; }
     }
     Ok(NIL)
 }
 
 NODE_DEF
-node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, negate: bool, poll: bool, line@hole: u32)
 {
     // node_while for a body with next / break / redo of this loop (compile.rs): they leave the slots the body had
     // staged (a call's arguments, a Hash literal's items).  Its own node: the mark cost other loops' baked code
     let m = c.sp_mark();
     loop {
         let t = EVAL_TEST!(c, cond)?;
-        if t == until { break; }
+        if t == negate { break; }
         loop {
             if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match EVAL_ARG!(c, body) {
@@ -535,7 +535,7 @@ node_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bo
 }
 
 NODE_DEF
-node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, until: bool, poll: bool, line@hole: u32)
+node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, negate: bool, poll: bool, line@hole: u32)
 {
     let m = c.sp_mark();
     loop {
@@ -551,7 +551,7 @@ node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, unti
             }
         }
         let t = EVAL_TEST!(c, cond)?;
-        if t == until { break; }
+        if t == negate { break; }
     }
     Ok(NIL)
 }

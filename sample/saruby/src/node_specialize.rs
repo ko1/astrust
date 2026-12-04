@@ -485,20 +485,20 @@ fn SPECIALIZE_node_range_new(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_range_new_struct>(n);
-    let t_b = specialize_node(sc, u.b);
-    let t_e = specialize_node(sc, u.e);
+    let t_rbegin = specialize_node(sc, u.rbegin);
+    let t_rend = specialize_node(sc, u.rend);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("v_b".to_string());
-    a.push("v_e".to_string());
-    a.push(format!("{}", u.excl));
+    a.push("v_rbegin".to_string());
+    a.push("v_rend".to_string());
+    a.push(format!("{}", u.exclude_end));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_range_new_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_b = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_b, child_ptr_expr(n, u.b)));
-    body.push_str(&format!("        let v_e = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_b, v_e);\n", t_e, child_ptr_expr(n, u.e)));
+    body.push_str(&format!("        let v_rbegin = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_rbegin, child_ptr_expr(n, u.rbegin)));
+    body.push_str(&format!("        let v_rend = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_rbegin, v_rend);\n", t_rend, child_ptr_expr(n, u.rend)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_range_new{}({}))\n    }}\n", "", a.join(", ")));
 
 
@@ -520,9 +520,9 @@ fn SPECIALIZE_node_range_lit(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_range_lit_struct>(n);
 
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(crate::compile::value_bake(u.b).unwrap_or_else(|| "u.b".to_string()));
-    a.push(crate::compile::value_bake(u.e).unwrap_or_else(|| "u.e".to_string()));
-    a.push(format!("{}", u.excl));
+    a.push(crate::compile::value_bake(u.rbegin).unwrap_or_else(|| "u.rbegin".to_string()));
+    a.push(crate::compile::value_bake(u.rend).unwrap_or_else(|| "u.rend".to_string()));
+    a.push(format!("{}", u.exclude_end));
     a.push("&u.lc".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -701,10 +701,10 @@ fn SPECIALIZE_node_ivar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_ivar_set_struct>(n);
-    let t_v = specialize_node(sc, u.v);
+    let t_val = specialize_node(sc, u.val);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.name".to_string());
-    a.push("v_v".to_string());
+    a.push("v_val".to_string());
     a.push("&u.ic".to_string());
     a.push(format!("{}u32", { if u.ic.klass.get() != 0 { u.ic.idx.get() + 1 } else { 0 } }));
     if !was_open { sc.open.remove(&own_hash); }
@@ -713,7 +713,7 @@ fn SPECIALIZE_node_ivar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_ivar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_ivar_set{}({}))\n    }}\n", "", a.join(", ")));
 
 
@@ -733,12 +733,12 @@ fn SPECIALIZE_node_ivar_arith(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_ivar_arith_struct>(n);
-    let t_v = specialize_node(sc, u.v);
+    let t_rhs = specialize_node(sc, u.rhs);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.name".to_string());
     a.push(format!("{}", u.sub));
-    a.push("v_v".to_string());
+    a.push("v_rhs".to_string());
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_ivar_arith_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_ivar_arith_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("&u.ic".to_string());
     a.push("&u.cc".to_string());
@@ -749,7 +749,7 @@ fn SPECIALIZE_node_ivar_arith(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_ivar_arith_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_rhs = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_rhs);\n", t_rhs, child_ptr_expr(n, u.rhs)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_ivar_arith{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
@@ -798,17 +798,17 @@ fn SPECIALIZE_node_gvar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_gvar_set_struct>(n);
-    let t_v = specialize_node(sc, u.v);
+    let t_val = specialize_node(sc, u.val);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.name".to_string());
-    a.push("v_v".to_string());
+    a.push("v_val".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_gvar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_gvar_set{}({}))\n    }}\n", "", a.join(", ")));
 
 
@@ -857,17 +857,17 @@ fn SPECIALIZE_node_cvar_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_cvar_set_struct>(n);
-    let t_v = specialize_node(sc, u.v);
+    let t_val = specialize_node(sc, u.val);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.name".to_string());
-    a.push("v_v".to_string());
+    a.push("v_val".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_cvar_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_cvar_set{}({}))\n    }}\n", "", a.join(", ")));
 
 
@@ -980,11 +980,11 @@ fn SPECIALIZE_node_const_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let own_hash = hash_node(n);
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_const_set_struct>(n);
-    let t_v = specialize_node(sc, u.v);
+    let t_val = specialize_node(sc, u.val);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("u.name".to_string());
-    a.push("v_v".to_string());
+    a.push("v_val".to_string());
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_const_set_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_const_set_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -992,7 +992,7 @@ fn SPECIALIZE_node_const_set(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut body = String::new();
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_const_set_struct>({});\n", "n"));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_val);\n", t_val, child_ptr_expr(n, u.val)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_const_set{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
@@ -1013,12 +1013,12 @@ fn SPECIALIZE_node_const_set_on(sc: &mut SpecCtx, n: NodePtr) -> String {
     let was_open = !sc.open.insert(own_hash);
     let u = node_u::<node_const_set_on_struct>(n);
     let t_parent = specialize_node(sc, u.parent);
-    let t_v = specialize_node(sc, u.v);
+    let t_val = specialize_node(sc, u.val);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("v_parent".to_string());
     a.push("u.name".to_string());
-    a.push("v_v".to_string());
+    a.push("v_val".to_string());
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_const_set_on_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_const_set_on_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -1027,7 +1027,7 @@ fn SPECIALIZE_node_const_set_on(sc: &mut SpecCtx, n: NodePtr) -> String {
     body.push_str(&format!("impl Disp for @SELF@ {{\n    #[inline(always)]\n    fn call(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {{\n"));
     body.push_str(&format!("        let u = node_u::<node_const_set_on_struct>({});\n", "n"));
     body.push_str(&format!("        let v_parent = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?);\n", t_parent, child_ptr_expr(n, u.parent)));
-    body.push_str(&format!("        let v_v = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_parent, v_v);\n", t_v, child_ptr_expr(n, u.v)));
+    body.push_str(&format!("        let v_val = crate::child_keep!(c, <{} as Disp>::call(c, {}, fp)?); crate::child_reread!(c, kept_, v_parent, v_val);\n", t_val, child_ptr_expr(n, u.val)));
     body.push_str(&format!("        crate::child_done!(c, kept_, EVAL_node_const_set_on{}({}))\n    }}\n", format!("::<{}>", t_line), a.join(", ")));
 
 
@@ -1460,7 +1460,7 @@ fn SPECIALIZE_node_while(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(child_ptr_expr(n, u.cond));
     a.push(child_ptr_expr(n, u.body));
-    a.push(format!("{}", u.until));
+    a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_while_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_while_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }
@@ -1495,7 +1495,7 @@ fn SPECIALIZE_node_post_while(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(child_ptr_expr(n, u.cond));
     a.push(child_ptr_expr(n, u.body));
-    a.push(format!("{}", u.until));
+    a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_post_while_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_post_while_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }
@@ -1530,7 +1530,7 @@ fn SPECIALIZE_node_while_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(child_ptr_expr(n, u.cond));
     a.push(child_ptr_expr(n, u.body));
-    a.push(format!("{}", u.until));
+    a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_while_sp_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_while_sp_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }
@@ -1565,7 +1565,7 @@ fn SPECIALIZE_node_post_while_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(child_ptr_expr(n, u.cond));
     a.push(child_ptr_expr(n, u.body));
-    a.push(format!("{}", u.until));
+    a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_post_while_sp_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_post_while_sp_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     if !was_open { sc.open.remove(&own_hash); }

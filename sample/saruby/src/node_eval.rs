@@ -363,16 +363,16 @@ pub fn EVAL_node_hash<D_items: DispList>(c: &mut Ctx, n: NodePtr, fp: Fp, items:
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool) -> RV {
-    srb_range_new(c, b, e, excl)
+pub fn EVAL_node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin: Value, rend: Value, exclude_end: bool) -> RV {
+    srb_range_new(c, rbegin, rend, exclude_end)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_range_lit(c: &mut Ctx, n: NodePtr, fp: Fp, b: Value, e: Value, excl: bool, lc: &LitCache) -> RV {
+pub fn EVAL_node_range_lit(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin: Value, rend: Value, exclude_end: bool, lc: &LitCache) -> RV {
     if let Some(v) = lc.v.get() { return Ok(v); }
-    Ok(srb_range_lit(c, b, e, excl, lc))
+    Ok(srb_range_lit(c, rbegin, rend, exclude_end, lc))
 }
 
 
@@ -431,36 +431,36 @@ pub fn EVAL_node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic: &IvarC
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, ic: &IvarCache, slot: u32) -> RV {
+pub fn EVAL_node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val: Value, ic: &IvarCache, slot: u32) -> RV {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
         if let Some(ivs) = c.obj_ivars_mut(slf) {
-            if slot == 0 { if ivs.set(ic.idx.get() as usize, v) { return Ok(v); } }
-            else if ic.idx.get() == slot - 1 && ivs.set((slot - 1) as usize, v) { return Ok(v); }
+            if slot == 0 { if ivs.set(ic.idx.get() as usize, val) { return Ok(val); } }
+            else if ic.idx.get() == slot - 1 && ivs.set((slot - 1) as usize, val) { return Ok(val); }
         }
     }
-    srb_ivar_set_out(c, slf, name, v, ic)
+    srb_ivar_set_out(c, slf, name, val, ic)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_ivar_arith<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, v: Value, line: H_line, ic: &IvarCache, cc: &OpCc, slot: u32) -> RV {
+pub fn EVAL_node_ivar_arith<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, rhs: Value, line: H_line, ic: &IvarCache, cc: &OpCc, slot: u32) -> RV {
     let slf = fp[0].get();
-    if slf.is_heap() && v.is_fixnum() && !c.int_redef() {
+    if slf.is_heap() && rhs.is_fixnum() && !c.int_redef() {
         if obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 && (slot == 0 || ic.idx.get() == slot - 1) {
             if let Some(ivs) = c.obj_ivars_mut(slf) {
 
                 let i = (if slot == 0 { ic.idx.get() } else { slot - 1 }) as usize;
                 if let Some(cur) = ivs.get(i) {
                     if cur.is_fixnum() {
-                        if let Some(r) = if sub { cur.fix_sub(v) } else { cur.fix_add(v) } { ivs.set(i, r); return Ok(r); }
+                        if let Some(r) = if sub { cur.fix_sub(rhs) } else { cur.fix_add(rhs) } { ivs.set(i, r); return Ok(r); }
                     }
                 }
             }
         }
     }
-    srb_ivar_arith_out(c, slf, name, sub, v, line.pos(), ic, cc)
+    srb_ivar_arith_out(c, slf, name, sub, rhs, line.pos(), ic, cc)
 }
 
 
@@ -473,8 +473,8 @@ pub fn EVAL_node_gvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
-    srb_gvar_set(c, name, v)
+pub fn EVAL_node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val: Value) -> RV {
+    srb_gvar_set(c, name, val)
 }
 
 
@@ -487,8 +487,8 @@ pub fn EVAL_node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value) -> RV {
-    srb_cvar_set(c, name, v)
+pub fn EVAL_node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val: Value) -> RV {
+    srb_cvar_set(c, name, val)
 }
 
 
@@ -520,17 +520,17 @@ pub fn EVAL_node_top_const<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr,
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_const_set<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
-    srb_cdecl(c, NIL, name, v)
+    srb_cdecl(c, NIL, name, val)
 }
 
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_const_set_on<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, v: Value, line: H_line) -> RV {
+pub fn EVAL_node_const_set_on<H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, parent: Value, name: Sym, val: Value, line: H_line) -> RV {
     line.store(c.frame_mut());
-    srb_cdecl_path(c, parent, name, v)
+    srb_cdecl_path(c, parent, name, val)
 }
 
 
@@ -655,10 +655,10 @@ pub fn EVAL_TEST_node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value, cc: &Op
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
+pub fn EVAL_node_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: H_line) -> RV {
     loop {
         let t = <D_cond as Disp>::test(c, cond, fp)?;
-        if t == until { break; }
+        if t == negate { break; }
         loop {
             // the check point (compile.rs loop_needs_no_poll): CRuby's RUBY_VM_CHECK_INTS at the back edge, at the loop's line
             if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
@@ -679,7 +679,7 @@ pub fn EVAL_node_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_post_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
+pub fn EVAL_node_post_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: H_line) -> RV {
     loop {
         if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
         match <D_body as Disp>::call(c, body, fp) {
@@ -693,7 +693,7 @@ pub fn EVAL_node_post_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineH
             }
         }
         let t = <D_cond as Disp>::test(c, cond, fp)?;
-        if t == until { break; }
+        if t == negate { break; }
     }
     Ok(NIL)
 }
@@ -701,13 +701,13 @@ pub fn EVAL_node_post_while<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineH
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
+pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: H_line) -> RV {
     // node_while for a body with next / break / redo of this loop (compile.rs): they leave the slots the body had
     // staged (a call's arguments, a Hash literal's items).  Its own node: the mark cost other loops' baked code
     let m = c.sp_mark();
     loop {
         let t = <D_cond as Disp>::test(c, cond, fp)?;
-        if t == until { break; }
+        if t == negate { break; }
         loop {
             if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
             match <D_body as Disp>::call(c, body, fp) {
@@ -727,7 +727,7 @@ pub fn EVAL_node_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHol
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_post_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: H_line) -> RV {
+pub fn EVAL_node_post_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::LineHole>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: H_line) -> RV {
     let m = c.sp_mark();
     loop {
         if poll && ints_pending() { line.store(c.frame_mut()); srb_poll(c)?; }
@@ -742,7 +742,7 @@ pub fn EVAL_node_post_while_sp<D_cond: Disp, D_body: Disp, H_line: crate::vm::Li
             }
         }
         let t = <D_cond as Disp>::test(c, cond, fp)?;
-        if t == until { break; }
+        if t == negate { break; }
     }
     Ok(NIL)
 }

@@ -98,8 +98,8 @@ fn REPLACE_node_hash(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_range_new(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_range_new_struct>(n);
-    if u.b == old { u.b = new; }
-    if u.e == old { u.e = new; }
+    if u.rbegin == old { u.rbegin = new; }
+    if u.rend == old { u.rend = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -141,13 +141,13 @@ fn REPLACE_node_ivar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_ivar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_ivar_set_struct>(n);
-    if u.v == old { u.v = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_ivar_arith(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_ivar_arith_struct>(n);
-    if u.v == old { u.v = new; }
+    if u.rhs == old { u.rhs = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -159,7 +159,7 @@ fn REPLACE_node_gvar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_gvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_gvar_set_struct>(n);
-    if u.v == old { u.v = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -171,7 +171,7 @@ fn REPLACE_node_cvar_get(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_cvar_set(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_cvar_set_struct>(n);
-    if u.v == old { u.v = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -195,14 +195,14 @@ fn REPLACE_node_top_const(n: NodePtr, old: NodePtr, new: NodePtr) {
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_const_set(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_const_set_struct>(n);
-    if u.v == old { u.v = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_const_set_on(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_const_set_on_struct>(n);
     if u.parent == old { u.parent = new; }
-    if u.v == old { u.v = new; }
+    if u.val == old { u.val = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]

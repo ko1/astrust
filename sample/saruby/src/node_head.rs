@@ -415,17 +415,17 @@ pub struct node_hash_struct {
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_range_new_struct {
-    pub b: NodePtr,
-    pub e: NodePtr,
-    pub excl: bool,
+    pub rbegin: NodePtr,
+    pub rend: NodePtr,
+    pub exclude_end: bool,
 }
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_range_lit_struct {
-    pub b: Value,
-    pub e: Value,
-    pub excl: bool,
+    pub rbegin: Value,
+    pub rend: Value,
+    pub exclude_end: bool,
     pub lc: LitCache,
 }
 
@@ -468,7 +468,7 @@ pub struct node_ivar_get_struct {
 #[repr(C)]
 pub struct node_ivar_set_struct {
     pub name: Sym,
-    pub v: NodePtr,
+    pub val: NodePtr,
     pub ic: IvarCache,
 }
 
@@ -477,7 +477,7 @@ pub struct node_ivar_set_struct {
 pub struct node_ivar_arith_struct {
     pub name: Sym,
     pub sub: bool,
-    pub v: NodePtr,
+    pub rhs: NodePtr,
     pub ic: IvarCache,
     pub cc: OpCc,
 }
@@ -492,7 +492,7 @@ pub struct node_gvar_get_struct {
 #[repr(C)]
 pub struct node_gvar_set_struct {
     pub name: Sym,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -505,7 +505,7 @@ pub struct node_cvar_get_struct {
 #[repr(C)]
 pub struct node_cvar_set_struct {
     pub name: Sym,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -532,7 +532,7 @@ pub struct node_top_const_struct {
 #[repr(C)]
 pub struct node_const_set_struct {
     pub name: Sym,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -540,7 +540,7 @@ pub struct node_const_set_struct {
 pub struct node_const_set_on_struct {
     pub parent: NodePtr,
     pub name: Sym,
-    pub v: NodePtr,
+    pub val: NodePtr,
 }
 
 #[allow(non_camel_case_types)]
@@ -635,7 +635,7 @@ pub struct node_opt_not_struct {
 pub struct node_while_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
-    pub until: bool,
+    pub negate: bool,
     pub poll: bool,
 }
 
@@ -644,7 +644,7 @@ pub struct node_while_struct {
 pub struct node_post_while_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
-    pub until: bool,
+    pub negate: bool,
     pub poll: bool,
 }
 
@@ -653,7 +653,7 @@ pub struct node_post_while_struct {
 pub struct node_while_sp_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
-    pub until: bool,
+    pub negate: bool,
     pub poll: bool,
 }
 
@@ -662,7 +662,7 @@ pub struct node_while_sp_struct {
 pub struct node_post_while_sp_struct {
     pub cond: NodePtr,
     pub body: NodePtr,
-    pub until: bool,
+    pub negate: bool,
     pub poll: bool,
 }
 
@@ -1214,13 +1214,13 @@ pub fn ALLOC_node_hash(items: NodeList, kinds: Str) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_range_new(b: NodePtr, e: NodePtr, excl: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_range_new, node_range_new_struct { b, e, excl }, |_| { })
+pub fn ALLOC_node_range_new(rbegin: NodePtr, rend: NodePtr, exclude_end: bool) -> NodePtr {
+    node_allocate_with(&KIND_node_range_new, node_range_new_struct { rbegin, rend, exclude_end }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_range_lit(b: Value, e: Value, excl: bool) -> NodePtr {
-    node_allocate_with(&KIND_node_range_lit, node_range_lit_struct { b, e, excl, lc: Default::default() }, |_| { })
+pub fn ALLOC_node_range_lit(rbegin: Value, rend: Value, exclude_end: bool) -> NodePtr {
+    node_allocate_with(&KIND_node_range_lit, node_range_lit_struct { rbegin, rend, exclude_end, lc: Default::default() }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1249,13 +1249,13 @@ pub fn ALLOC_node_ivar_get(name: Sym) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_ivar_set(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_ivar_set, node_ivar_set_struct { name, v, ic: Default::default() }, |_| { })
+pub fn ALLOC_node_ivar_set(name: Sym, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_ivar_set, node_ivar_set_struct { name, val, ic: Default::default() }, |_| { })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_ivar_arith(name: Sym, sub: bool, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_ivar_arith, node_ivar_arith_struct { name, sub, v, ic: Default::default(), cc: Default::default() }, |h| { h.line = line; })
+pub fn ALLOC_node_ivar_arith(name: Sym, sub: bool, rhs: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_ivar_arith, node_ivar_arith_struct { name, sub, rhs, ic: Default::default(), cc: Default::default() }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1264,8 +1264,8 @@ pub fn ALLOC_node_gvar_get(name: Sym) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_gvar_set(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_gvar_set, node_gvar_set_struct { name, v }, |_| { })
+pub fn ALLOC_node_gvar_set(name: Sym, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_gvar_set, node_gvar_set_struct { name, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1274,8 +1274,8 @@ pub fn ALLOC_node_cvar_get(name: Sym) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_cvar_set(name: Sym, v: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_cvar_set, node_cvar_set_struct { name, v }, |_| { })
+pub fn ALLOC_node_cvar_set(name: Sym, val: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_cvar_set, node_cvar_set_struct { name, val }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1294,13 +1294,13 @@ pub fn ALLOC_node_top_const(name: Sym, line: u32) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_const_set(name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_const_set, node_const_set_struct { name, v }, |h| { h.line = line; })
+pub fn ALLOC_node_const_set(name: Sym, val: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_const_set, node_const_set_struct { name, val }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_const_set_on(parent: NodePtr, name: Sym, v: NodePtr, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_const_set_on, node_const_set_on_struct { parent, name, v }, |h| { h.line = line; })
+pub fn ALLOC_node_const_set_on(parent: NodePtr, name: Sym, val: NodePtr, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_const_set_on, node_const_set_on_struct { parent, name, val }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1369,23 +1369,23 @@ pub fn ALLOC_node_opt_not(v: NodePtr) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_while(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_while, node_while_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_while(cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_while, node_while_struct { cond, body, negate, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_post_while(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_post_while, node_post_while_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_post_while(cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_post_while, node_post_while_struct { cond, body, negate, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_while_sp, node_while_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_while_sp(cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_while_sp, node_while_sp_struct { cond, body, negate, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_post_while_sp(cond: NodePtr, body: NodePtr, until: bool, poll: bool, line: u32) -> NodePtr {
-    node_allocate_with(&KIND_node_post_while_sp, node_post_while_sp_struct { cond, body, until, poll }, |h| { h.line = line; })
+pub fn ALLOC_node_post_while_sp(cond: NodePtr, body: NodePtr, negate: bool, poll: bool, line: u32) -> NodePtr {
+    node_allocate_with(&KIND_node_post_while_sp, node_post_while_sp_struct { cond, body, negate, poll }, |h| { h.line = line; })
 }
 
 #[allow(non_snake_case)]
@@ -1772,8 +1772,8 @@ fn CHILDREN_node_hash(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_range_new(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_range_new_struct>(n);
-    f(&mut u.b);
-    f(&mut u.e);
+    f(&mut u.rbegin);
+    f(&mut u.rend);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -1815,13 +1815,13 @@ fn CHILDREN_node_ivar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_ivar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_ivar_set_struct>(n);
-    f(&mut u.v);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_ivar_arith(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_ivar_arith_struct>(n);
-    f(&mut u.v);
+    f(&mut u.rhs);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -1833,7 +1833,7 @@ fn CHILDREN_node_gvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_gvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_gvar_set_struct>(n);
-    f(&mut u.v);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -1845,7 +1845,7 @@ fn CHILDREN_node_cvar_get(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_cvar_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_cvar_set_struct>(n);
-    f(&mut u.v);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -1869,14 +1869,14 @@ fn CHILDREN_node_top_const(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_const_set(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_const_set_struct>(n);
-    f(&mut u.v);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
 fn CHILDREN_node_const_set_on(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_const_set_on_struct>(n);
     f(&mut u.parent);
-    f(&mut u.v);
+    f(&mut u.val);
 }
 
 #[allow(non_snake_case, unused_variables)]
