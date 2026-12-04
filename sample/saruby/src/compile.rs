@@ -33,11 +33,11 @@ pub struct CallInfo { pub kinds: Vec<u8>, pub blk: Option<&'static Iseq>, pub kw
 // Merkle hashes of the opaque operands: by content, never by an address or an id of this process,
 // so the same code in another program (or at another place) gets the same SD (Reusable).
 
-/// An immediate by its bits (value_bake bakes it), a Symbol by its name, a heap literal by kind
-/// (compile.rs puts only immediates in Value operands; no payload is read: hashing has no context).
+/// An immediate by its bits (value_bake bakes it), a Symbol by kind only (never baked: read from the node, like
+/// koruby), a heap literal by kind (compile.rs puts only immediates in Value operands; hashing has no context).
 pub fn value_hash(v: Value) -> u64 {
-    use crate::astrust::{hash_bytes, hash_merge, hash_str, hash_u64};
-    if v.is_sym() { hash_merge(hash_str("sym"), hash_bytes(crate::symbol::sym_bytes(v.as_sym()))) }
+    use crate::astrust::{hash_merge, hash_str, hash_u64};
+    if v.is_sym() { hash_str("sym") }
     else if !v.is_heap() { hash_u64(v.raw()) }
     else if crate::heap::is_heap_float(v) { hash_merge(hash_str("float"), hash_u64(crate::heap::float_val(v).to_bits())) }
     else { hash_str("heap") }

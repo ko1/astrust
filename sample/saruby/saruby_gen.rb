@@ -5,8 +5,8 @@
 #   RV = Result<Value, Esc>; an eager (@child) operand propagates Err with `?`.
 #
 # Operand types beyond astrustgen's built-ins:
-#   Sym       symbol id: per-process, so read from the node at run time; hashed by name
-#   Value     immediate literal: fixnum/flonum/nil/true/false baked, symbols read at run time (hashed by name)
+#   Sym       symbol id: per-process, so read from the node at run time; not hashed (kind only)
+#   Value     immediate literal: fixnum/flonum/nil/true/false baked, symbols read at run time (hashed by kind only)
 #   Str       &'static [u8] literal bytes: read from the node; hashed by content
 #   IseqRef   &'static Iseq (method/block/class body): read from the node; hashed by its body and parameters
 #   CiRef     &'static CallInfo: read from the node; hashed by content
@@ -109,7 +109,7 @@ class SarubyNodeDef < ASTrustGen::NodeDef
 
     def opaque_hash_expr(op, f)
       case op.type
-      when 'Sym' then "hash_bytes(crate::symbol::sym_bytes(#{f}))"
+      when 'Sym' then "hash_str(\"sym\")"  # the id is read from the node at run time, never baked; the name stays out (as koruby)
       when 'Value' then "crate::compile::value_hash(#{f})"
       when 'Str' then "hash_bytes(#{f})"
       when 'IseqRef' then "crate::compile::iseq_hash(#{f})"
