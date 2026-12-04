@@ -1064,7 +1064,7 @@ impl<'a> Compiler<'a> {
                 let v = self.c(value);
                 let e = self.binop(rd, self.cst(*binary_operator), v, line);
                 let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![e]), self.cst(*write_name), flags, line);
-                self.safe_nav(n, sl, set, w)
+                self.safe_nav(n, set, w)
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let is_or = matches!(n.kind, Kind::CallOrWriteNode { .. });
@@ -1076,7 +1076,7 @@ impl<'a> Compiler<'a> {
                 let v = self.c(value);
                 let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![v]), self.cst(*write_name), flags, line);
                 let e = if is_or { ALLOC_node_or(rd, w) } else { ALLOC_node_and(rd, w) };
-                self.safe_nav(n, sl, set, e)
+                self.safe_nav(n, set, e)
             }
             Kind::IndexOperatorWriteNode { receiver, arguments, binary_operator, value, .. } => {
                 let (pre, rd, mk) = self.index_parts(receiver.as_deref(), arguments.as_deref(), line);
@@ -1462,10 +1462,9 @@ impl<'a> Compiler<'a> {
     }
 
     /// `set` stores the receiver into `sl`; `recv&.x op= v` skips `rest` for a nil receiver.
-    fn safe_nav(&mut self, n: &PNode, sl: u32, set: NodePtr, rest: NodePtr) -> NodePtr {
+    fn safe_nav(&mut self, n: &PNode, set: NodePtr, rest: NodePtr) -> NodePtr {
         if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
-            let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl));
-            return self.seq(vec![set, ALLOC_node_if(test, ALLOC_node_lit(NIL), rest)]);
+            return ALLOC_node_nil_guard(set, rest);
         }
         self.seq(vec![set, rest])
     }
@@ -1616,8 +1615,10 @@ impl<'a> Compiler<'a> {
         };
         match pre {
             Some(set) => {
-                let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl.unwrap()));
                 let (bb, p) = match qcall { Some((b, p)) => (Some(b), p), None => (None, [0; 4]) };
+                // measured branches need the two arms as nodes (btarget); otherwise one node_nil_guard
+                if bb.is_none() { return ALLOC_node_nil_guard(set, node); }
+                let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl.unwrap()));
                 let node = self.btarget(bb, "then", |_| p, node);
                 let nil = self.btarget(bb, "else", |_| p, ALLOC_node_lit(NIL));
                 let body = ALLOC_node_if(test, nil, node);
@@ -1782,8 +1783,7 @@ impl<'a> Compiler<'a> {
                     let sl = self.hidden_slot();
                     let set = ALLOC_node_lvar_set(sl, r);
                     let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![v]), self.cst(*name), fl, line);
-                    let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl));
-                    return self.seq(vec![set, ALLOC_node_if(test, ALLOC_node_lit(NIL), w)]);
+                    return ALLOC_node_nil_guard(set, w);
                 }
                 ALLOC_node_attrasgn(r, leak(vec![v]), self.cst(*name), fl, line)
             }

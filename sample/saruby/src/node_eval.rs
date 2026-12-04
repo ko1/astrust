@@ -94,6 +94,8 @@ use crate::symbol::s;
 // Only in code compiled while Coverage is set up: counts a line or a method call (counter `id`).
 
 
+// `recv&.m`: cond is the receiver (stored to a hidden slot, which body reads); nil skips body
+
 
 
 // [a, b, ...].max / .min of a literal built at run time: CRuby's opt_newarray_send (each element
@@ -644,6 +646,14 @@ pub fn EVAL_node_cov<D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, id: u32, bod
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
 pub fn EVAL_node_if<D_cond: Disp, D_then_b: Disp, D_else_b: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NodePtr, then_b: NodePtr, else_b: NodePtr) -> RV {
     if <D_cond as Disp>::test(c, cond, fp)? { <D_then_b as Disp>::call(c, then_b, fp) } else { <D_else_b as Disp>::call(c, else_b, fp) }
+}
+
+
+#[inline(always)]
+#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
+pub fn EVAL_node_nil_guard<D_body: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, cond: Value, body: NodePtr) -> RV {
+    if cond == NIL { return Ok(NIL); }
+    <D_body as Disp>::call(c, body, fp)
 }
 
 

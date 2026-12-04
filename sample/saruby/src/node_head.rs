@@ -628,6 +628,13 @@ pub struct node_if_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
+pub struct node_nil_guard_struct {
+    pub cond: NodePtr,
+    pub body: NodePtr,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
 pub struct node_and_struct {
     pub lhs: NodePtr,
     pub rhs: NodePtr,
@@ -1394,6 +1401,11 @@ pub fn ALLOC_node_if(cond: NodePtr, then_b: NodePtr, else_b: NodePtr) -> NodePtr
 }
 
 #[allow(non_snake_case)]
+pub fn ALLOC_node_nil_guard(cond: NodePtr, body: NodePtr) -> NodePtr {
+    node_allocate_with(&KIND_node_nil_guard, node_nil_guard_struct { cond, body }, |_| { })
+}
+
+#[allow(non_snake_case)]
 pub fn ALLOC_node_and(lhs: NodePtr, rhs: NodePtr) -> NodePtr {
     node_allocate_with(&KIND_node_and, node_and_struct { lhs, rhs }, |_| { })
 }
@@ -2003,6 +2015,13 @@ fn CHILDREN_node_if(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     f(&mut u.cond);
     f(&mut u.then_b);
     f(&mut u.else_b);
+}
+
+#[allow(non_snake_case, unused_variables)]
+fn CHILDREN_node_nil_guard(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_nil_guard_struct>(n);
+    f(&mut u.cond);
+    f(&mut u.body);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -3234,6 +3253,23 @@ pub static KIND_node_if: NodeKind = NodeKind {
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_if_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_if_struct>>() <= 8);
 impl NodeStruct for node_if_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_if } }
+
+#[allow(non_upper_case_globals)]
+pub static KIND_node_nil_guard: NodeKind = NodeKind {
+    name: "node_nil_guard",
+    default_dispatcher: DISPATCH_node_nil_guard,
+    hash_func: HASH_node_nil_guard,
+    profile: PROF_node_nil_guard,
+    holes: 0,
+    specializer: SPECIALIZE_node_nil_guard,
+    dumper: DUMP_node_nil_guard,
+    replacer: REPLACE_node_nil_guard,
+    no_inline: false,
+    size: std::mem::size_of::<NodeOf<node_nil_guard_struct>>(),
+    children: CHILDREN_node_nil_guard,
+};
+const _: () = assert!(std::mem::size_of::<NodeOf<node_nil_guard_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_nil_guard_struct>>() <= 8);
+impl NodeStruct for node_nil_guard_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_nil_guard } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_and: NodeKind = NodeKind {

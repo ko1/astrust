@@ -456,6 +456,14 @@ node_if(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, then_b: NODE, else_b: NODE)
     if EVAL_TEST!(c, cond)? { EVAL_ARG!(c, then_b) } else { EVAL_ARG!(c, else_b) }
 }
 
+// `recv&.m`: cond is the receiver (stored to a hidden slot, which body reads); nil skips body
+NODE_DEF
+node_nil_guard(c: &mut Ctx, n: NodePtr, fp: Fp, cond@child: Value, body: NODE)
+{
+    if cond == NIL { return Ok(NIL); }
+    EVAL_ARG!(c, body)
+}
+
 NODE_DEF
 node_and(c: &mut Ctx, n: NodePtr, fp: Fp, lhs: NODE, rhs: NODE)
 {

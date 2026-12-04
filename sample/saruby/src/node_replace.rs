@@ -287,6 +287,13 @@ fn REPLACE_node_if(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
+fn REPLACE_node_nil_guard(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_nil_guard_struct>(n);
+    if u.cond == old { u.cond = new; }
+    if u.body == old { u.body = new; }
+}
+
+#[allow(non_snake_case, unused_variables)]
 fn REPLACE_node_and(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_and_struct>(n);
     if u.lhs == old { u.lhs = new; }

@@ -379,6 +379,14 @@ pub fn DISPATCH_node_if(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
+pub fn DISPATCH_node_nil_guard(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_nil_guard");
+    let u = node_u::<node_nil_guard_struct>(n);
+    let v_cond = crate::child_keep!(c, <Dyn as Disp>::call(c, u.cond, fp)?); crate::child_reread!(c, kept_, v_cond);
+    crate::child_done!(c, kept_, EVAL_node_nil_guard::<Dyn>(c, n, fp, v_cond, u.body))
+}
+
+#[allow(non_snake_case, unused_variables)]
 pub fn DISPATCH_node_and(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_and");
     let u = node_u::<node_and_struct>(n);

@@ -793,6 +793,24 @@ fn PROF_node_if(pc: &mut ProfCtx, n: NodePtr) -> u64 {
 
 
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
+fn HASH_node_nil_guard(n: NodePtr) -> u64 {
+    let u = node_u::<node_nil_guard_struct>(n);
+    let mut h = hash_str("node_nil_guard");
+    h = hash_merge(h, hash_node(u.cond));
+    h = hash_merge(h, hash_node(u.body));
+    h
+}
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
+fn PROF_node_nil_guard(pc: &mut ProfCtx, n: NodePtr) -> u64 {
+    let u = node_u::<node_nil_guard_struct>(n);
+    let mut h = hash_str("node_nil_guard");
+    h = hash_merge(h, profile_node(pc, u.cond));
+    h = hash_merge(h, profile_node(pc, u.body));
+    h
+}
+
+
+#[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
 fn HASH_node_and(n: NodePtr) -> u64 {
     let u = node_u::<node_and_struct>(n);
     let mut h = hash_str("node_and");

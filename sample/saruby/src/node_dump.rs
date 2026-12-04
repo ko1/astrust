@@ -433,6 +433,15 @@ fn DUMP_node_if(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
+fn DUMP_node_nil_guard(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_nil_guard_struct>(n);
+    out.push_str("(node_nil_guard");
+    out.push(' '); dump_node(out, u.cond);
+    out.push(' '); dump_node(out, u.body);
+    out.push(')');
+}
+
+#[allow(non_snake_case, unused_unsafe, unused_variables)]
 fn DUMP_node_and(out: &mut String, n: NodePtr) {
     let u = node_u::<node_and_struct>(n);
     out.push_str("(node_and");
