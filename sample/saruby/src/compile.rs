@@ -33,11 +33,11 @@ pub struct CallInfo { pub kinds: Vec<u8>, pub blk: Option<&'static Iseq>, pub kw
 // Merkle hashes of the opaque operands: by content, never by an address or an id of this process,
 // so the same code in another program (or at another place) gets the same SD (Reusable).
 
-/// An immediate by its bits (value_bake bakes it), a Symbol by its name, a heap literal by kind
-/// (compile.rs puts only immediates in Value operands; no payload is read: hashing has no context).
+/// An immediate by its bits (value_bake bakes it), a Symbol by kind only (never baked: read from the node, like
+/// koruby), a heap literal by kind (compile.rs puts only immediates in Value operands; hashing has no context).
 pub fn value_hash(v: Value) -> u64 {
-    use crate::astrust::{hash_bytes, hash_merge, hash_str, hash_u64};
-    if v.is_sym() { hash_merge(hash_str("sym"), hash_bytes(crate::symbol::sym_bytes(v.as_sym()))) }
+    use crate::astrust::{hash_merge, hash_str, hash_u64};
+    if v.is_sym() { hash_str("sym") }
     else if !v.is_heap() { hash_u64(v.raw()) }
     else if crate::heap::is_heap_float(v) { hash_merge(hash_str("float"), hash_u64(crate::heap::float_val(v).to_bits())) }
     else { hash_str("heap") }
@@ -643,7 +643,7 @@ impl<'a> Compiler<'a> {
         if matches!(x.kind, Kind::IntegerNode { .. }) {
             let l = self.line(x.loc);
             let v = self.c(x);
-            return ALLOC_node_opt_eq(v, ALLOC_node_gvar(intern(b"$.")), l);
+            return ALLOC_node_opt_eq(v, ALLOC_node_gvar_get(intern(b"$.")), l);
         }
         self.cond(x)
     }
@@ -707,12 +707,11 @@ impl<'a> Compiler<'a> {
             }
             Kind::RationalNode { numerator, denominator } => {
                 let a = self.integer(numerator); let b = self.integer(denominator);
-                self.fcall("Rational", vec![a, b], line)
+                ALLOC_node_rational(a, b)
             }
             Kind::ImaginaryNode { numeric } => {
-                let z = ALLOC_node_lit(Value::fix(0));
                 let v = self.c(numeric);
-                self.fcall("Complex", vec![z, v], line)
+                ALLOC_node_imaginary(v)
             }
             Kind::StringNode { unescaped } => {
                 let enc = self.lit_enc(n.flags);
@@ -743,11 +742,12 @@ impl<'a> Compiler<'a> {
             Kind::RegularExpressionNode { unescaped } => self.regex_lit(unescaped, n.flags, line),
             Kind::InterpolatedRegularExpressionNode { parts } => {
                 let d = self.dstr(parts);
-                ALLOC_node_dregex(d, regex_opts(n.flags, self.src_enc), n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0)
+                let o = regex_opts(n.flags, self.src_enc);
+                if n.flags & pa::REGULAR_EXPRESSION_FLAGS_ONCE != 0 { ALLOC_node_regexp_once(d, o) } else { ALLOC_node_regexp_dyn(d, o) }
             }
             Kind::MatchLastLineNode { unescaped } => {
                 let re = ALLOC_node_regexp(lstr(unescaped), regex_opts(n.flags, self.src_enc));
-                let ll = ALLOC_node_gvar(intern(b"$_"));
+                let ll = ALLOC_node_gvar_get(intern(b"$_"));
                 self.call_node(re, s::match_op, vec![ll], 0, line)
             }
             Kind::ArrayNode { elements } => self.array(elements),
@@ -828,26 +828,26 @@ impl<'a> Compiler<'a> {
                 let nm = self.cst(*name); let v = self.c(value);
                 ALLOC_node_and(ALLOC_node_ivar_get(nm), ALLOC_node_ivar_set(nm, v))
             }
-            Kind::GlobalVariableReadNode { name } => { let nm = self.cst(*name); let r = ALLOC_node_gvar(nm); if gvar_warns(nm) { ALLOC_node_line(line, r) } else { r } }
+            Kind::GlobalVariableReadNode { name } => { let nm = self.cst(*name); let r = ALLOC_node_gvar_get(nm); if gvar_warns(nm) { ALLOC_node_line(line, r) } else { r } }
             Kind::GlobalVariableWriteNode { name, value } => {
-                let nm = self.cst(*name); let v = self.c(value); let r = ALLOC_node_gasgn(nm, v);
+                let nm = self.cst(*name); let v = self.c(value); let r = ALLOC_node_gvar_set(nm, v);
                 if gvar_warns(nm) { ALLOC_node_line(line, r) } else { r }
             }
             Kind::GlobalVariableOperatorWriteNode { name, value, binary_operator } => {
                 let nm = self.cst(*name);
-                let r = ALLOC_node_gvar(nm); let v = self.c(value);
+                let r = ALLOC_node_gvar_get(nm); let v = self.c(value);
                 let e = self.binop(r, self.cst(*binary_operator), v, line);
-                ALLOC_node_gasgn(nm, e)
+                ALLOC_node_gvar_set(nm, e)
             }
             Kind::GlobalVariableOrWriteNode { name, value } => {
                 // defined?($x) && $x || ($x = v): no "not initialized" warning
                 let nm = self.cst(*name); let v = self.c(value);
                 let d = ALLOC_node_defined(DEF_GVAR, nm, ALLOC_node_lit(NIL));
-                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_gvar(nm), ALLOC_node_lit(NIL)), ALLOC_node_gasgn(nm, v))
+                ALLOC_node_or(ALLOC_node_if(d, ALLOC_node_gvar_get(nm), ALLOC_node_lit(NIL)), ALLOC_node_gvar_set(nm, v))
             }
             Kind::GlobalVariableAndWriteNode { name, value } => {
                 let nm = self.cst(*name); let v = self.c(value);
-                ALLOC_node_and(ALLOC_node_gvar(nm), ALLOC_node_gasgn(nm, v))
+                ALLOC_node_and(ALLOC_node_gvar_get(nm), ALLOC_node_gvar_set(nm, v))
             }
             Kind::ClassVariableReadNode { name } => ALLOC_node_cvar_get(self.cst(*name)),
             Kind::ClassVariableWriteNode { name, value } => { let v = self.c(value); ALLOC_node_cvar_set(self.cst(*name), v) }
@@ -957,8 +957,8 @@ impl<'a> Compiler<'a> {
                 let poll = !loop_needs_no_poll(cnd, body);
                 let pl = self.line(predicate.loc);
                 match (n.flags & pa::LOOP_FLAGS_BEGIN_MODIFIER != 0, esc) {
-                    (true, false) => ALLOC_node_dowhile(cnd, body, until, poll, pl),
-                    (true, true) => ALLOC_node_dowhile_sp(cnd, body, until, poll, pl),
+                    (true, false) => ALLOC_node_post_while(cnd, body, until, poll, pl),
+                    (true, true) => ALLOC_node_post_while_sp(cnd, body, until, poll, pl),
                     (false, false) => ALLOC_node_while(cnd, body, until, poll, pl),
                     (false, true) => ALLOC_node_while_sp(cnd, body, until, poll, pl),
                 }
@@ -966,7 +966,7 @@ impl<'a> Compiler<'a> {
             Kind::ForNode { index, collection, statements } => self.for_loop(n, index, collection, statements.as_deref(), line),
             Kind::BreakNode { arguments } => {
                 let v = self.args_value(arguments.as_deref());
-                if self.cur().loop_depth > 0 { self.cur().loop_escs += 1; ALLOC_node_loop_break(v) } else { ALLOC_node_break(v) }
+                if self.cur().loop_depth > 0 { self.cur().loop_escs += 1; ALLOC_node_loop_break(v) } else { ALLOC_node_block_break(v) }
             }
             Kind::NextNode { arguments } => {
                 let v = self.args_value(arguments.as_deref());
@@ -1067,7 +1067,7 @@ impl<'a> Compiler<'a> {
                 let v = self.c(value);
                 let e = self.binop(rd, self.cst(*binary_operator), v, line);
                 let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![e]), self.cst(*write_name), flags, line);
-                self.safe_nav(n, sl, set, w)
+                self.safe_nav(n, set, w)
             }
             Kind::CallOrWriteNode { receiver, read_name, write_name, value } | Kind::CallAndWriteNode { receiver, read_name, write_name, value } => {
                 let is_or = matches!(n.kind, Kind::CallOrWriteNode { .. });
@@ -1079,7 +1079,7 @@ impl<'a> Compiler<'a> {
                 let v = self.c(value);
                 let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![v]), self.cst(*write_name), flags, line);
                 let e = if is_or { ALLOC_node_or(rd, w) } else { ALLOC_node_and(rd, w) };
-                self.safe_nav(n, sl, set, e)
+                self.safe_nav(n, set, e)
             }
             Kind::IndexOperatorWriteNode { receiver, arguments, binary_operator, value, .. } => {
                 let (pre, rd, mk) = self.index_parts(receiver.as_deref(), arguments.as_deref(), line);
@@ -1157,7 +1157,7 @@ impl<'a> Compiler<'a> {
                     Kind::BackReferenceReadNode { name } => s.cst(*name),
                     _ => intern(b"$_"),
                 };
-                ALLOC_node_valias(g(self, new_name), g(self, old_name))
+                ALLOC_node_gvar_alias(g(self, new_name), g(self, old_name))
             }
             Kind::UndefNode { names } => { let v: Vec<NodePtr> = names.iter().map(|x| self.c(x)).collect(); ALLOC_node_line(line, ALLOC_node_undef(leak(v))) }
             Kind::LambdaNode { locals, parameters, body } => {
@@ -1175,7 +1175,7 @@ impl<'a> Compiler<'a> {
                 let b = self.stmts(statements.as_deref());
                 let is = self.finish_iseq(b, Params::default(), IseqKind::Block, self.block_label(), line, Sym(0));
                 is.end_once.set(1);
-                ALLOC_node_call_blk(ALLOC_node_self(), leak(vec![]), intern(b"at_exit"), CF_FCALL, line, is)
+                ALLOC_node_end_block(is)
             }
             Kind::EmbeddedStatementsNode { statements } => self.stmts(statements.as_deref()),
             Kind::EmbeddedVariableNode { variable } => self.c(variable),
@@ -1199,7 +1199,7 @@ impl<'a> Compiler<'a> {
             Kind::FlipFlopNode { .. } => self.c(n),
             Kind::RegularExpressionNode { .. } | Kind::InterpolatedRegularExpressionNode { .. } => {
                 let re = self.c(n);
-                let ll = ALLOC_node_gvar(intern(b"$_"));
+                let ll = ALLOC_node_gvar_get(intern(b"$_"));
                 self.call_node(re, s::match_op, vec![ll], 0, self.line(n.loc))
             }
             _ => self.c(n),
@@ -1278,7 +1278,7 @@ impl<'a> Compiler<'a> {
             return ALLOC_node_ary_build(leak(v), lstr(&k));
         }
         let v: Vec<NodePtr> = elements.iter().map(|e| self.c(e)).collect();
-        ALLOC_node_ary(leak(v))
+        ALLOC_node_ary_lit(leak(v))
     }
     /// Index arguments with splats as one Array (a[*x] op= v, a[*x], b = ...).
     fn array_refs(&mut self, elements: &[&PNode]) -> NodePtr {
@@ -1465,10 +1465,9 @@ impl<'a> Compiler<'a> {
     }
 
     /// `set` stores the receiver into `sl`; `recv&.x op= v` skips `rest` for a nil receiver.
-    fn safe_nav(&mut self, n: &PNode, sl: u32, set: NodePtr, rest: NodePtr) -> NodePtr {
+    fn safe_nav(&mut self, n: &PNode, set: NodePtr, rest: NodePtr) -> NodePtr {
         if n.flags & pa::CALL_NODE_FLAGS_SAFE_NAVIGATION != 0 {
-            let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl));
-            return self.seq(vec![set, ALLOC_node_if(test, ALLOC_node_lit(NIL), rest)]);
+            return ALLOC_node_nil_guard(set, rest);
         }
         self.seq(vec![set, rest])
     }
@@ -1619,8 +1618,10 @@ impl<'a> Compiler<'a> {
         };
         match pre {
             Some(set) => {
-                let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl.unwrap()));
                 let (bb, p) = match qcall { Some((b, p)) => (Some(b), p), None => (None, [0; 4]) };
+                // measured branches need the two arms as nodes (btarget); otherwise one node_nil_guard
+                if bb.is_none() { return ALLOC_node_nil_guard(set, node); }
+                let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl.unwrap()));
                 let node = self.btarget(bb, "then", |_| p, node);
                 let nil = self.btarget(bb, "else", |_| p, ALLOC_node_lit(NIL));
                 let body = ALLOC_node_if(test, nil, node);
@@ -1769,7 +1770,7 @@ impl<'a> Compiler<'a> {
             Kind::LocalVariableReadNode { name, depth } => { let nm = self.cst(*name); self.var_write(nm, *depth, v) }
             Kind::RequiredParameterNode { name } => { let nm = self.cst(*name); self.var_write(nm, 0, v) }
             Kind::InstanceVariableTargetNode { name } => ALLOC_node_ivar_set(self.cst(*name), v),
-            Kind::GlobalVariableTargetNode { name } => ALLOC_node_gasgn(self.cst(*name), v),
+            Kind::GlobalVariableTargetNode { name } => ALLOC_node_gvar_set(self.cst(*name), v),
             Kind::ClassVariableTargetNode { name } => ALLOC_node_cvar_set(self.cst(*name), v),
             Kind::ConstantTargetNode { name } => ALLOC_node_const_set(self.cst(*name), v, line),
             Kind::ConstantPathTargetNode { parent: Some(p), name } => {
@@ -1785,8 +1786,7 @@ impl<'a> Compiler<'a> {
                     let sl = self.hidden_slot();
                     let set = ALLOC_node_lvar_set(sl, r);
                     let w = ALLOC_node_attrasgn(ALLOC_node_lvar_get(sl), leak(vec![v]), self.cst(*name), fl, line);
-                    let test = ALLOC_node_special(SP_IS_NIL, ALLOC_node_lvar_get(sl));
-                    return self.seq(vec![set, ALLOC_node_if(test, ALLOC_node_lit(NIL), w)]);
+                    return ALLOC_node_nil_guard(set, w);
                 }
                 ALLOC_node_attrasgn(r, leak(vec![v]), self.cst(*name), fl, line)
             }
@@ -1929,7 +1929,7 @@ impl<'a> Compiler<'a> {
         let p = self.pattern(pattern, sl);
         self.pm_err = saved;
         let test = self.seq(vec![ALLOC_node_lvar_set(esl, ALLOC_node_lit(NIL)), p]);
-        let fail = ALLOC_node_special(SP_NOMATCH_MSG, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(sl), ALLOC_node_lvar_get(esl)])));
+        let fail = ALLOC_node_special(SP_NOMATCH_MSG, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(sl), ALLOC_node_lvar_get(esl)])));
         (test, fail)
     }
 
@@ -1937,7 +1937,7 @@ impl<'a> Compiler<'a> {
     fn pm_fail(&mut self, test: NodePtr, kind: i64, mut args: Vec<NodePtr>) -> NodePtr {
         let Some(esl) = self.pm_err else { return test };
         args.insert(0, ALLOC_node_lit(Value::fix(kind)));
-        let rec = ALLOC_node_lvar_set(esl, ALLOC_node_special(SP_PM_MSG, ALLOC_node_ary(leak(args))));
+        let rec = ALLOC_node_lvar_set(esl, ALLOC_node_special(SP_PM_MSG, ALLOC_node_ary_lit(leak(args))));
         ALLOC_node_or(test, self.seq(vec![rec, ALLOC_node_lit(FALSE)]))
     }
 
@@ -1997,7 +1997,7 @@ impl<'a> Compiler<'a> {
                 let set = ALLOC_node_lvar_set(asl, dec);
                 let min = (requireds.len() + posts.len()) as i64;
                 let exact = rest.is_none();
-                let lenchk = ALLOC_node_special(if exact { SP_LEN_EQ } else { SP_LEN_GE }, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lit(Value::fix(min))])));
+                let lenchk = ALLOC_node_special(if exact { SP_LEN_EQ } else { SP_LEN_GE }, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lit(Value::fix(min))])));
                 let lenchk = self.pm_fail(lenchk, PM_ARY, vec![ALLOC_node_lvar_get(sl), ALLOC_node_lvar_get(asl), ALLOC_node_lit(Value::fix(min)), if exact { ALLOC_node_lit(TRUE) } else { ALLOC_node_lit(FALSE) }]);
                 tests.push(self.seq(vec![set, lenchk]));
                 let post = posts.len() as u32;
@@ -2032,7 +2032,7 @@ impl<'a> Compiler<'a> {
                 tests.push(dec);
                 if self.pm_err.is_some() {
                     let nreq = ALLOC_node_lit(Value::fix(requireds.len() as i64));
-                    let ge = ALLOC_node_special(SP_LEN_GE, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(asl), nreq])));
+                    let ge = ALLOC_node_special(SP_LEN_GE, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(asl), nreq])));
                     let nreq = ALLOC_node_lit(Value::fix(requireds.len() as i64));
                     tests.push(self.pm_fail(ge, PM_ARY, vec![ALLOC_node_lvar_get(sl), ALLOC_node_lvar_get(asl), nreq, ALLOC_node_lit(FALSE)]));
                 }
@@ -2041,7 +2041,7 @@ impl<'a> Compiler<'a> {
                 let mut sub = vec![];
                 let esls: Vec<u32> = requireds.iter().map(|_| self.hidden_slot()).collect();
                 for (j, r) in requireds.iter().enumerate() {
-                    let get = ALLOC_node_special(SP_FIND_ELEM, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl), ALLOC_node_lit(Value::fix(j as i64))])));
+                    let get = ALLOC_node_special(SP_FIND_ELEM, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl), ALLOC_node_lit(Value::fix(j as i64))])));
                     let e = ALLOC_node_lvar_set(esls[j], get);
                     let t = self.pattern(r, esls[j]);
                     sub.push(self.seq(vec![e, t]));
@@ -2062,11 +2062,11 @@ impl<'a> Compiler<'a> {
                 let reset = ALLOC_node_lvar_set(found_sl, ALLOC_node_lit(FALSE));
                 let mut binds = vec![];
                 if let Kind::SplatNode { expression: Some(x) } = &left.kind {
-                    let get = ALLOC_node_special(SP_FIND_PRE, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl)])));
+                    let get = ALLOC_node_special(SP_FIND_PRE, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl)])));
                     binds.push(self.target(x, get));
                 }
                 if let Kind::SplatNode { expression: Some(x) } = &right.kind {
-                    let get = ALLOC_node_special(SP_FIND_POST, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl), ALLOC_node_lit(Value::fix(n_req))])));
+                    let get = ALLOC_node_special(SP_FIND_POST, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(asl), ALLOC_node_lvar_get(isl), ALLOC_node_lit(Value::fix(n_req))])));
                     binds.push(self.target(x, get));
                 }
                 binds.push(ALLOC_node_lit(TRUE));
@@ -2090,8 +2090,8 @@ impl<'a> Compiler<'a> {
                     Some(_) => false,
                     None => elements.is_empty(),
                 };
-                let keyarr = if all_keys { ALLOC_node_lit(NIL) } else { ALLOC_node_ary(leak(keys)) };
-                let dec = ALLOC_node_special(SP_DECONSTRUCT_KEYS, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(sl), keyarr])));
+                let keyarr = if all_keys { ALLOC_node_lit(NIL) } else { ALLOC_node_ary_lit(leak(keys)) };
+                let dec = ALLOC_node_special(SP_DECONSTRUCT_KEYS, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(sl), keyarr])));
                 let dec = self.pm_fail(ALLOC_node_lvar_set(hsl, dec), PM_DECONK, vec![ALLOC_node_lvar_get(sl)]);
                 tests.push(dec);
                 let mut used = vec![];
@@ -2100,7 +2100,7 @@ impl<'a> Compiler<'a> {
                         if let Kind::SymbolNode { unescaped } = &key.kind {
                             let k = Value::sym(self.sym_lit(unescaped, key.flags));
                             used.push(ALLOC_node_lit(k));
-                            let has = ALLOC_node_special(SP_HASH_HAS, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_lit(k)])));
+                            let has = ALLOC_node_special(SP_HASH_HAS, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_lit(k)])));
                             let has = self.pm_fail(has, PM_KEY, vec![ALLOC_node_lvar_get(hsl), ALLOC_node_lit(k)]);
                             let esl = self.hidden_slot();
                             let get = ALLOC_node_lvar_set(esl, ALLOC_node_opt_aref(ALLOC_node_lvar_get(hsl), ALLOC_node_lit(k), 0));
@@ -2120,13 +2120,13 @@ impl<'a> Compiler<'a> {
                 }
                 match rest.as_deref().map(|r| &r.kind) {
                     Some(Kind::AssocSplatNode { value: Some(v) }) => {
-                        let restv = ALLOC_node_special(SP_HASH_EXCEPT, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_ary(leak(used))])));
+                        let restv = ALLOC_node_special(SP_HASH_EXCEPT, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_ary_lit(leak(used))])));
                         let w = self.target(v, restv);
                         tests.push(self.seq(vec![w, ALLOC_node_lit(TRUE)]));
                     }
                     Some(Kind::NoKeywordsParameterNode) => {
                         let rsl = self.hidden_slot();
-                        let restv = ALLOC_node_special(SP_HASH_EXCEPT, ALLOC_node_ary(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_ary(leak(used))])));
+                        let restv = ALLOC_node_special(SP_HASH_EXCEPT, ALLOC_node_ary_lit(leak(vec![ALLOC_node_lvar_get(hsl), ALLOC_node_ary_lit(leak(used))])));
                         let empty = ALLOC_node_special(SP_EMPTY_P, ALLOC_node_lvar_set(rsl, restv));
                         tests.push(self.pm_fail(empty, PM_REST, vec![ALLOC_node_lvar_get(rsl)]));
                     }
@@ -2597,7 +2597,7 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
 fn has_lit_cache(body: NodePtr) -> bool {
-    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_dregex" | "node_bignum" | "node_range_lit"))
+    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_regexp_dyn" | "node_regexp_once" | "node_bignum" | "node_range_lit"))
 }
 
 /// Give the nodes of an iseq's trees their kept-child slots (NodeKind.kslots): slot `nl0 + depth`, depth being the
@@ -2658,7 +2658,7 @@ fn always_calls(n: NodePtr) -> bool {
         _ if w.starts_with("node_opt_") || matches!(w, "node_block" | "node_line" | "node_poll" | "node_lvar_set" | "node_dvar_set" | "node_ivar_set") => {
             for k in node_children(n) {
                 if always_calls(k) { return true; }
-                if !all_kinds(k, &|w| !matches!(w, "node_loop_next" | "node_loop_break" | "node_redo" | "node_next" | "node_break" | "node_return" | "node_retry")) { return false; }
+                if !all_kinds(k, &|w| !matches!(w, "node_loop_next" | "node_loop_break" | "node_redo" | "node_next" | "node_block_break" | "node_return" | "node_retry")) { return false; }
             }
             false
         }

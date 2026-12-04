@@ -339,9 +339,11 @@ pub fn srb_regex_lit(c: &mut Ctx, src: Str, opts: u32, lc: &LitCache) -> RV {
     Ok(r)
 }
 
-pub fn srb_dregex(c: &mut Ctx, s: Value, opts: u32, once: bool, lc: &LitCache) -> RV {
+pub fn srb_dregex_once(c: &mut Ctx, s: Value, opts: u32, lc: &LitCache) -> RV {
     let r = crate::regexp::regexp_new_dyn(c, s, opts)?;
-    if once { let r = crate::gc::fixed(c, r); vm().node_values.borrow_mut().push(r); lc.v.set(Some(r)); return Ok(r); }
+    let r = crate::gc::fixed(c, r);
+    vm().node_values.borrow_mut().push(r);
+    lc.v.set(Some(r));
     Ok(r)
 }
 
