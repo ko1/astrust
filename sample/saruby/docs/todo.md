@@ -31,7 +31,7 @@
 - [ ] [P1][M] user 依頼（2026-12-05、原文「Saruby はまだ性能微妙だよねえ　Koruby との違いはなんだろう」→ 計測の提案に「よろしく」）: master a712dba（既定・終わりの形）と koruby_precise 263541039 を sp4 で同じ回に交互に 47 本測り直し、koruby が速いベンチ（ブロック・イテレータ・Enumerator・Proc の系統）の原因を perf とソースで調べる。agent に出した（2026-12-05）。記録 ~/ruby/src/trials/2026-12-05-saruby-vs-koruby-perf/
   - 結果（2026-12-05、sp4、`--plain`、5 周交互）: koruby が速い 24 本（ブロック・イテレータ系、mb_enum_next 0.17x、pm_acmp 0.37x、mb_times 0.59x）、saruby（終わりの形）が速い 14 本（pm_puts_obj / pm_json_gen / sort / hash など）、重なり 9 本。直し方の候補（未着手）:
   - [ ] [P2][M][実測あり] 素の解釈器で組み込みからブロックを呼ぶ費用（yield1_raw + node_block_entry、1 回あたり約 125 命令 vs koruby 約 36）。ループごとに 1 度だけ準備する形か、焼いた inline iterator の経路を `--plain` でも使う。mb_times / mb_each_* / mb_map_* / mb_ewi_* / mb_inject / mb_yield* / iterators / mapreduce。AOT でどれだけ縮むかは未計測
-  - [ ] [P2][S][実測あり] Array#<=> が要素ごとに funcall（array_methods.rs:846）。Integer / String / Symbol は直接比べる（pm_acmp: 1 回あたり 1851 vs 634 命令）
+  - [x] [P2][S][実測あり] Array#<=> が要素ごとに funcall（array_methods.rs:846）。Integer / String / Symbol は直接比べる（pm_acmp: 1 回あたり 1851 vs 634 命令） → 2026-12-05 b491850a（fixnum / flonum / String の組を `<=>` が再定義されていなければ直接比べる。Symbol・Bignum は今までどおり呼ぶ。pm_acmp の命令数は手元で 14.59G → 6.16G、親でない binary との比較なので目安。sp4 の実時間は未計測。t/hand array_cmp_fast_1205）
   - [ ] [P2][M][実測あり] Enumerator#next の Fiber を解放するたびに 64 KiB の slots を消して madvise（Enumerator 1 個あたり約 3 回、mb_enum_next の sys 141 ms）。koruby は配列にして読む（CRuby とは違う近道）ので、saruby は Fiber のまま解放の費用を減らす
   - [ ] [P3][M][実測あり] define_method の本体と Proc#call の呼び出し（invoke_bmethod → invoke_block_full_raw、1 回 776 vs 471 命令）
 
