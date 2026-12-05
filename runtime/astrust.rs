@@ -258,7 +258,7 @@ impl CodeStore {
         let mut cmd = std::process::Command::new(std::env::var("ASTRUST_RUSTC").unwrap_or_else(|_| "rustc".into()));
         cmd.args(["--edition", "2021", "--crate-type", "cdylib", "--crate-name", "astrust_sd"])
             .args(["-C", "prefer-dynamic", "-C", "debuginfo=0"]);
-        let opts = std::env::var("ASTRUST_BUILD_OPTS").unwrap_or_else(|_| "-C opt-level=3 -C target-cpu=native -C codegen-units=8".into());
+        let opts = std::env::var("ASTRUST_BUILD_OPTS").unwrap_or_else(|_| "-C opt-level=3 -C target-cpu=native -C codegen-units=8 -C no-vectorize-slp".into());
         let mut opts: Vec<&str> = opts.split_whitespace().collect();
         if patch {
             // one object: rustc emits one only with one codegen unit.  PIC as all.so: a hole is reached
