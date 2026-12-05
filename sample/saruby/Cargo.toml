@@ -18,7 +18,7 @@ astrogre = { path = "../astrogre" }
 raw_stack = []
 # count node executions per kind in the interpreter (SARUBY_NODEPROF=1 prints the table at exit)
 nodeprof = []
-# GC backend (runtime/gc): default is "marksweep"; `make GC=bitmap`
+# GC backend (runtime/gc): the Makefile default is copy_gen + precise + no_stack_scan; `make GC=marksweep`
 gc-marksweep = []
 gc-bitmap = []
 # Cheney copying with a non-moving space (docs/gc_moving.md 6): make GC=copy

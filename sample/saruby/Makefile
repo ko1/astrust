@@ -2,9 +2,13 @@
 GEN = src/node_head.rs src/node_eval.rs src/node_dispatch.rs src/node_hash.rs src/node_specialize.rs src/node_dump.rs src/node_replace.rs
 PROFILE ?= release
 # GC backend (../../runtime/gc, ../../docs/gc.md): marksweep | bitmap | copy | copy_gen
-GC ?= marksweep
+# Default: generational copying with precise roots and no machine-stack scan, as koruby (user 2026-12-05).
+# The old default is `make GC=marksweep` (ROOTS is empty for the non-moving backends).
+GC ?= copy_gen
+# root finding for the moving backends: precise value-stack roots, no conservative machine-stack scan
+ROOTS ?= $(if $(filter copy copy_gen,$(GC)),precise no_stack_scan)
 # the cargo feature: gc-marksweep, gc-copy-gen, ...
-GCFEAT = gc-$(subst _,-,$(GC))
+GCFEAT = gc-$(subst _,-,$(GC)) $(ROOTS)
 SHELL = /bin/bash
 
 # COVERAGE=branch adds llvm branch regions (unstable -Zcoverage-options=branch, enabled by RUSTC_BOOTSTRAP); own dirs
@@ -34,7 +38,7 @@ export SARUBY_REF_RUBY := $(REF_RUBY)
 # cargo features, e.g. FEATURES=raw_stack; a change of FEATURES rebuilds
 FEATURES ?=
 .features: FORCE
-	@echo '$(FEATURES)' | cmp -s - $@ || echo '$(FEATURES)' > $@
+	@echo '$(FEATURES) $(ROOTS)' | cmp -s - $@ || echo '$(FEATURES) $(ROOTS)' > $@
 FORCE:
 
 saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) target/.gc-$(GC) .features

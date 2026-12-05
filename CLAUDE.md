@@ -7,7 +7,7 @@
 - 目標と優先度: `docs/current_goals.md`（作業は todo から、この優先度で選ぶ）
 - 常時の agent 数: 下限 2 本（下回ったら起動する）。上限は資源と、触るサブシステムが重ならないかで決める（根拠のない上限は付けない）
 - 照合先（oracle）: CRuby master `~/ruby/install/master/bin/ruby`（koruby と同じ。nightly `~/.local/bin/ruby-master-nightly` が毎朝ビルドし、sp3 / sp4 にも配る）。二番目の確認は 4.0.10
-- ビルド構成: `make`（default）/ `make FEATURES=gc_check` / `make GC=bitmap` / `make FEATURES=raw_stack`（sample/saruby で）。release は codegen-units = 1
+- ビルド構成: `make`（default = `GC=copy_gen` + `ROOTS="precise no_stack_scan"`、user 2026-12-05 に koruby と揃えて切り替え）/ `make FEATURES=gc_check` / `make GC=marksweep`（旧既定、比較用）/ `make GC=bitmap` / `make FEATURES=raw_stack`（sample/saruby で）。release は codegen-units = 1
 - 関門（コマンド）:
   - GC・rooting を触るもの: CodeQL の ratchet `sh sample/saruby/codeql/gate.sh` を変更の前後で（exit 0。user 2026-11-29「CodeQL なり検査器が使えるようなら…活用してみてください（とくに sonnet とかで）」）
   - 警告: 各ビルドのログで `grep -c '^warning'` が 0
