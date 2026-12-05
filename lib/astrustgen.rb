@@ -288,6 +288,11 @@ module ASTrustGen
       #   ks: Rust expression of the node's kslot (the specializer passes the placeholder "@KSLOT@", a baked literal)
       def child_storage_stmt(op, value, ks: "u.kslot as u32") = "let v_#{op.name} = #{value};"
       def child_storage_expr(op) = "v_#{op.name}"
+      # Optional, for an embedder whose keep is a store: a Rust bool expression (at specialization time) that is true when
+      # the child `op` needs no keep (its value is never a heap reference).  The specializer then emits child_plain_stmt
+      # for it, child_keep_stmt (the keep alone, `i` = its number) otherwise, and child_reread_stmt(earlier child, its number)
+      # after the last child.  nil = every child goes through child_storage_stmt.
+      def child_skip_expr(op) = nil
       # Text around the EVAL call of DISPATCH and SD glue (no braces): what keeps the children stored by
       # child_storage_stmt until the body returns.  Default: nothing.
       def child_eval_pre = ""
@@ -641,14 +646,30 @@ module ASTrustGen
           end
         end.compact
         generic_names = @operands.select(&:generic_param).map { "t_#{it.name}" }
-        child_glue = @operands.select(&:child?).map do |op|
+        kids = @operands.select(&:child?)
+        child_glue = kids.map do |op|
           # \u0001 stands for the child's dispatcher type until the statement is escaped for format!
           # \u0002 stands for the child's node pointer (contiguous trees: an offset from this node)
           disp = "<\u0001 as Disp>::call(#{(prefix_names.take(1) + [contiguous? ? "\u0002" : "u.#{op.name}"] + extra_call_args).join(', ')})"
-          stmt = ASTrustGen.rust_str(child_storage_stmt(op, unwrap_expr(disp), ks: "@KSLOT@")).gsub('{', '{{').gsub('}', '}}').sub("\u0001", '{}').sub("\u0002", '{}')
+          esc = ->(t) { ASTrustGen.rust_str(t).gsub('{', '{{').gsub('}', '}}').sub("\u0001", '{}').sub("\u0002", '{}') }
+          args = "t_#{op.name}#{contiguous? ? ", child_ptr_expr(n, u.#{op.name})" : ""}"
           # the node's kslot is baked as a literal (build_hash has it, so equal names mean equal slots)
           ksub = kslot_field? ? ".replace(\"@KSLOT@\", &u.kslot.to_string())" : ""
-          "    body.push_str(&format!(\"        #{stmt}\\n\", t_#{op.name}#{contiguous? ? ", child_ptr_expr(n, u.#{op.name})" : ""})#{ksub});"
+          if (skip = child_skip_expr(op))
+            # a child that needs no keep (child_skip_expr: decided by the child node, which the hash covers) is a plain let;
+            # the last child rereads the earlier kept ones that a later, non-skipped child could have moved
+            j = kids.index(op)
+            value = unwrap_expr(disp)
+            rr = kids[0...j].each_with_index.map do |k, kj|
+              later = kids[(kj + 1)..].map { "sk_#{it.name}" }.join(' && ')
+              "if !sk_#{k.name} && !(#{later}) { st.push_str(\"        #{ASTrustGen.rust_str(child_reread_stmt(k, kj, '@KSLOT@'))}\\n\"); }"
+            end
+            rr = op == kids.last ? rr.join(' ') : ''
+            "    let sk_#{op.name} = #{skip};\n" \
+            "    { let mut st = if sk_#{op.name} { format!(\"        #{esc.(child_plain_stmt(op, value))}\\n\", #{args}) } else { format!(\"        #{esc.(child_keep_stmt(op, j, value, '@KSLOT@'))}\\n\", #{args}) }; #{rr} body.push_str(&st#{ksub}); }"
+          else
+            "    body.push_str(&format!(\"        #{esc.(child_storage_stmt(op, unwrap_expr(disp), ks: '@KSLOT@'))}\\n\", #{args})#{ksub});"
+          end
         end
         tf = generic_names.empty? ? '""'.dup : "format!(\"::<#{generic_names.map { '{}' }.join(', ')}>\", #{generic_names.join(', ')})"
         params = @prefix_params.join(', ')
