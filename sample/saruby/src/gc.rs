@@ -32,8 +32,8 @@ pub type Backend = rt::mark_sweep::MarkSweep<Saruby, true>;
 pub type Backend = rt::copy::Copy<Saruby>;
 #[cfg(all(feature = "gc-copy", not(feature = "gc-copy-gen"), feature = "gc_check"))]
 pub type Backend = rt::copy::Copy<Saruby, true>;
-// make GC=copy_gen (docs/gc_moving.md 14).  heap.rs's accessors run the write barrier (`wb`), but not every store
-// goes through them yet (GcLang::WRITE_BARRIERS is false), so every old object is a root of each minor collection.
+// make GC=copy_gen (docs/gc_moving.md 14).  heap.rs's accessors run the write barrier (`wb`) and the minor
+// collection roots only the remembered old objects (GcLang::WRITE_BARRIERS); ARO_GC_REMEMBER_ALL=1 is the stand-in.
 #[cfg(all(feature = "gc-copy-gen", not(feature = "gc_check")))]
 pub type Backend = rt::copy_gen::CopyGen<Saruby>;
 #[cfg(all(feature = "gc-copy-gen", feature = "gc_check"))]
@@ -472,6 +472,8 @@ unsafe impl GcLang for Saruby {
     type Obj = RObj;
     const HEADER_OFFSET: usize = std::mem::offset_of!(RObj, gc);
     const AMBIGUOUS_ROOTS: bool = !cfg!(feature = "no_stack_scan");
+    // every store of a reference into a heap object runs the barrier (heap.rs accessors, Member / Wb; B3 audit)
+    const WRITE_BARRIERS: bool = true;
 
     #[inline(always)]
     fn as_object(v: Value) -> Option<NonNull<RObj>> {
