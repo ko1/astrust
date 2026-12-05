@@ -155,6 +155,7 @@ fn HASH_node_dsym(n: NodePtr) -> u64 {
     let u = node_u::<node_dsym_struct>(n);
     let mut h = hash_str("node_dsym");
     h = hash_merge(h, hash_node(u.s));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -189,6 +190,7 @@ fn HASH_node_regexp_dyn(n: NodePtr) -> u64 {
     let mut h = hash_str("node_regexp_dyn");
     h = hash_merge(h, hash_node(u.src));
     h = hash_merge(h, hash_u64(u.opts as u64));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -239,6 +241,7 @@ fn HASH_node_rational(n: NodePtr) -> u64 {
     let mut h = hash_str("node_rational");
     h = hash_merge(h, hash_node(u.num));
     h = hash_merge(h, hash_node(u.den));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -256,6 +259,7 @@ fn HASH_node_imaginary(n: NodePtr) -> u64 {
     let u = node_u::<node_imaginary_struct>(n);
     let mut h = hash_str("node_imaginary");
     h = hash_merge(h, hash_node(u.im));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -340,6 +344,7 @@ fn HASH_node_range_new(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.rbegin));
     h = hash_merge(h, hash_node(u.rend));
     h = hash_merge(h, hash_u64(u.exclude_end as u64));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -392,6 +397,7 @@ fn HASH_node_lvar_set(n: NodePtr) -> u64 {
     let mut h = hash_str("node_lvar_set");
     h = hash_merge(h, hash_u64(u.idx as u64));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -427,6 +433,7 @@ fn HASH_node_dvar_set(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_u64(u.hops as u64));
     h = hash_merge(h, hash_u64(u.idx as u64));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -460,6 +467,7 @@ fn HASH_node_ivar_set(n: NodePtr) -> u64 {
     let mut h = hash_str("node_ivar_set");
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -479,6 +487,7 @@ fn HASH_node_ivar_arith(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_u64(u.sub as u64));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -513,6 +522,7 @@ fn HASH_node_gvar_set(n: NodePtr) -> u64 {
     let mut h = hash_str("node_gvar_set");
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -546,6 +556,7 @@ fn HASH_node_cvar_set(n: NodePtr) -> u64 {
     let mut h = hash_str("node_cvar_set");
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -579,6 +590,7 @@ fn HASH_node_const_path(n: NodePtr) -> u64 {
     let mut h = hash_str("node_const_path");
     h = hash_merge(h, hash_node(u.parent));
     h = hash_merge(h, hash_str("sym"));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -612,6 +624,7 @@ fn HASH_node_const_set(n: NodePtr) -> u64 {
     let mut h = hash_str("node_const_set");
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -630,6 +643,7 @@ fn HASH_node_const_set_on(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.parent));
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -798,6 +812,7 @@ fn HASH_node_nil_guard(n: NodePtr) -> u64 {
     let mut h = hash_str("node_nil_guard");
     h = hash_merge(h, hash_node(u.cond));
     h = hash_merge(h, hash_node(u.body));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -852,6 +867,7 @@ fn HASH_node_newarray_minmax(n: NodePtr) -> u64 {
     let mut h = hash_str("node_newarray_minmax");
     h = hash_merge(h, hash_node(u.a));
     h = hash_merge(h, hash_u64(u.mx as u64));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -868,6 +884,7 @@ fn HASH_node_opt_not(n: NodePtr) -> u64 {
     let u = node_u::<node_opt_not_struct>(n);
     let mut h = hash_str("node_opt_not");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -964,6 +981,7 @@ fn HASH_node_loop_break(n: NodePtr) -> u64 {
     let u = node_u::<node_loop_break_struct>(n);
     let mut h = hash_str("node_loop_break");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -980,6 +998,7 @@ fn HASH_node_loop_next(n: NodePtr) -> u64 {
     let u = node_u::<node_loop_next_struct>(n);
     let mut h = hash_str("node_loop_next");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -996,6 +1015,7 @@ fn HASH_node_block_break(n: NodePtr) -> u64 {
     let u = node_u::<node_block_break_struct>(n);
     let mut h = hash_str("node_block_break");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1012,6 +1032,7 @@ fn HASH_node_next(n: NodePtr) -> u64 {
     let u = node_u::<node_next_struct>(n);
     let mut h = hash_str("node_next");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1028,6 +1049,7 @@ fn HASH_node_return(n: NodePtr) -> u64 {
     let u = node_u::<node_return_struct>(n);
     let mut h = hash_str("node_return");
     h = hash_merge(h, hash_node(u.v));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1288,6 +1310,7 @@ fn HASH_node_send_sym(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, hash_node(u.call));
     h = hash_merge(h, hash_node(u.general));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1413,6 +1436,7 @@ fn HASH_node_opt_plus(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_plus");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1432,6 +1456,7 @@ fn HASH_node_opt_minus(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_minus");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1451,6 +1476,7 @@ fn HASH_node_opt_mul(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_mul");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1470,6 +1496,7 @@ fn HASH_node_opt_div(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_div");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1489,6 +1516,7 @@ fn HASH_node_opt_pow(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_pow");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1507,6 +1535,7 @@ fn HASH_node_opt_mod(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_mod");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1525,6 +1554,7 @@ fn HASH_node_opt_lt(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_lt");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1544,6 +1574,7 @@ fn HASH_node_opt_le(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_le");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1563,6 +1594,7 @@ fn HASH_node_opt_gt(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_gt");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1582,6 +1614,7 @@ fn HASH_node_opt_ge(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_ge");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1601,6 +1634,7 @@ fn HASH_node_opt_eq(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_eq");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1620,6 +1654,7 @@ fn HASH_node_opt_neq(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_neq");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1639,6 +1674,7 @@ fn HASH_node_opt_ltlt(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_ltlt");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1657,6 +1693,7 @@ fn HASH_node_opt_gtgt(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_gtgt");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1675,6 +1712,7 @@ fn HASH_node_opt_xor(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_xor");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1693,6 +1731,7 @@ fn HASH_node_opt_and(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_and");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1711,6 +1750,7 @@ fn HASH_node_opt_or(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_or");
     h = hash_merge(h, hash_node(u.lhs));
     h = hash_merge(h, hash_node(u.rhs));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1729,6 +1769,7 @@ fn HASH_node_opt_aref(n: NodePtr) -> u64 {
     let mut h = hash_str("node_opt_aref");
     h = hash_merge(h, hash_node(u.recv));
     h = hash_merge(h, hash_node(u.idx));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1749,6 +1790,7 @@ fn HASH_node_opt_aset(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.recv));
     h = hash_merge(h, hash_node(u.idx));
     h = hash_merge(h, hash_node(u.val));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1827,6 +1869,7 @@ fn HASH_node_singleton_def(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_node(u.recv));
     h = hash_merge(h, hash_str("sym"));
     h = hash_merge(h, crate::compile::iseq_hash(u.body));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1885,6 +1928,7 @@ fn HASH_node_sclass(n: NodePtr) -> u64 {
     let mut h = hash_str("node_sclass");
     h = hash_merge(h, hash_node(u.recv));
     h = hash_merge(h, crate::compile::iseq_hash(u.body));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1902,6 +1946,7 @@ fn HASH_node_alias(n: NodePtr) -> u64 {
     let mut h = hash_str("node_alias");
     h = hash_merge(h, hash_node(u.newname));
     h = hash_merge(h, hash_node(u.oldname));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
@@ -1956,6 +2001,7 @@ fn HASH_node_masgn(n: NodePtr) -> u64 {
     h = hash_merge(h, hash_u64(u.keep as u64));
     h = hash_merge(h, hash_node_list(u.targets));
     h = hash_merge(h, hash_u64(u.splat_rhs as u64));
+    h = hash_merge(h, hash_u64(u.kslot as u64));
     h
 }
 #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut, unused_braces, unused_parens)]
