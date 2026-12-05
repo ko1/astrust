@@ -104,6 +104,8 @@ pub fn bake_config() -> BakeConfig {
         lib_dirs: vec![dir.clone(), dir.join("deps"), dir.join("target/release/deps")], rpaths: vec![sys, dir],
         prelude: "extern crate saruby;\nuse saruby::*;\nuse saruby::node::*;\nuse saruby::value::*;\nuse saruby::vm::*;\n".into(),
         build_id: env!("SARUBY_BUILD_ID").into(), verbose: std::env::var_os("SARUBY_AOT_VERBOSE").is_some(),
+        // kept-slot builds only: SLP merges two kept slots into one 16-byte load that cannot be forwarded from two 8-byte stores
+        extra_opts: if cfg!(feature = "precise") { "-C no-vectorize-slp" } else { "" },
     }
 }
 

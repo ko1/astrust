@@ -19,6 +19,7 @@ fn bake_config() -> BakeConfig {
         prelude: "extern crate astrogre;\nuse astrogre::*;\n".into(),
         build_id: env!("ASTROGRE_BUILD_ID").into(),
         verbose: std::env::var_os("ASTROGRE_VERBOSE").is_some(),
+        extra_opts: "",
     }
 }
 

@@ -122,6 +122,7 @@ pub struct BakeConfig {
     pub prelude: String,          // `use` lines etc. at the top of the SD crate
     pub build_id: String,
     pub verbose: bool,
+    pub extra_opts: &'static str, // rustc options added to the defaults (ASTRUST_BUILD_OPTS replaces them all)
 }
 
 /// A directory holding specialized code: `items/<name>.rs` (one per emitted item,
@@ -258,7 +259,7 @@ impl CodeStore {
         let mut cmd = std::process::Command::new(std::env::var("ASTRUST_RUSTC").unwrap_or_else(|_| "rustc".into()));
         cmd.args(["--edition", "2021", "--crate-type", "cdylib", "--crate-name", "astrust_sd"])
             .args(["-C", "prefer-dynamic", "-C", "debuginfo=0"]);
-        let opts = std::env::var("ASTRUST_BUILD_OPTS").unwrap_or_else(|_| "-C opt-level=3 -C target-cpu=native -C codegen-units=8 -C no-vectorize-slp".into());
+        let opts = std::env::var("ASTRUST_BUILD_OPTS").unwrap_or_else(|_| format!("-C opt-level=3 -C target-cpu=native -C codegen-units=8 {}", cfg.extra_opts));
         let mut opts: Vec<&str> = opts.split_whitespace().collect();
         if patch {
             // one object: rustc emits one only with one codegen unit.  PIC as all.so: a hole is reached
