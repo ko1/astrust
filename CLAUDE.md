@@ -27,7 +27,7 @@
 - 上流の不具合の記録: `~/ruby/src/trials/2026-11-24-cruby-oddities/`（artifact あり）
 - 未マージの記録: `~/ruby/src/unmerged/astrust/yyyy-mm-dd-<slug>/`（git 管理。`~/ruby/src/agent-process/bin/wt-archive` で作る）。tag は ASTrust repo の `unmerged/<slug>`
 - worktree: すべて `.claude/worktrees/`（harness の既定）。harness は session の間 agent の worktree を lock するので、終わった agent の分は `wt-reap --apply --force-locked --keep <走っている agent>...` で消す
-- 比べたい兄弟の実装: koruby_precise（`~/ruby/astro/sample/koruby_precise`）。呼び名は「saruby (ASTrust)」「koruby (ASTro)」。GC の方針（閾値・倍率・昇格年齢・環境変数）は koruby に揃える
+- 比べたい兄弟の実装: koruby_precise（`~/ruby/astro/sample/koruby_precise`。user 2026-12-05: ASTro 側で `sample/koruby` に改名する予定。改名後はそちらを見る。パスを書き込んだスクリプトは両方を探すか、改名後に直す）。呼び名は「saruby (ASTrust)」「koruby (ASTro)」。GC の方針（閾値・倍率・昇格年齢・環境変数）は koruby に揃える
 - タイムゾーン: JST（マシンは UTC）
 - このプロジェクト特有の注意:
   - agent はなるべく Sonnet（user 2026-11-29「なるべく sonnet で agent 動かすようにしといて」「sonnet でも解決できるならいいんだけど。変なコード返して来たら leader が頑張る」）。GC・hot path も Sonnet に出してよい。品質は lead の監査で担保する（差分を全部読む・関門を自分で回す）。おかしな結果は lead が直すか、その部分だけ強いモデルに回す
