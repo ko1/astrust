@@ -293,6 +293,9 @@ module ASTrustGen
       # for it, child_keep_stmt (the keep alone, `i` = its number) otherwise, and child_reread_stmt(earlier child, its number)
       # after the last child.  nil = every child goes through child_storage_stmt.
       def child_skip_expr(op) = nil
+      # With child_skip_expr: a Rust bool expression, true when running child `op` cannot move a kept value (no GC point);
+      # an earlier kept child is read back after the last child only if some later child may.
+      def child_nomove_expr(op) = child_skip_expr(op)
       # Text around the EVAL call of DISPATCH and SD glue (no braces): what keeps the children stored by
       # child_storage_stmt until the body returns.  Default: nothing.
       def child_eval_pre = ""
@@ -661,11 +664,11 @@ module ASTrustGen
             j = kids.index(op)
             value = unwrap_expr(disp)
             rr = kids[0...j].each_with_index.map do |k, kj|
-              later = kids[(kj + 1)..].map { "sk_#{it.name}" }.join(' && ')
+              later = kids[(kj + 1)..].map { "nm_#{it.name}" }.join(' && ')
               "if !sk_#{k.name} && !(#{later}) { st.push_str(\"        #{ASTrustGen.rust_str(child_reread_stmt(k, kj, '@KSLOT@'))}\\n\"); }"
             end
             rr = op == kids.last ? rr.join(' ') : ''
-            "    let sk_#{op.name} = #{skip};\n" \
+            "    let sk_#{op.name} = #{skip};\n    let nm_#{op.name} = #{child_nomove_expr(op)};\n" \
             "    { let mut st = if sk_#{op.name} { format!(\"        #{esc.(child_plain_stmt(op, value))}\\n\", #{args}) } else { format!(\"        #{esc.(child_keep_stmt(op, j, value, '@KSLOT@'))}\\n\", #{args}) }; #{rr} body.push_str(&st#{ksub}); }"
           else
             "    body.push_str(&format!(\"        #{esc.(child_storage_stmt(op, unwrap_expr(disp), ks: '@KSLOT@'))}\\n\", #{args})#{ksub});"

@@ -46,6 +46,10 @@ pub fn value_hash(v: Value) -> u64 {
 /// Is `n` a literal that is never a heap reference (so a parent's baked code need not keep it)?  Decided by the node's
 /// kind and value hash (value_hash), so equal SD names mean the same answer.
 pub fn kept_imm(n: NodePtr) -> bool { !n.is_null() && node_kind(n).name == "node_lit" && !node_u::<node_lit_struct>(n).v.is_heap() }
+/// Is `n` a node whose evaluation reaches no GC point (so a value kept before it cannot move while it runs)?  By node kind.
+pub fn kept_nogc(n: NodePtr) -> bool {
+    !n.is_null() && matches!(node_kind(n).name, "node_lit" | "node_lvar_get" | "node_self" | "node_dvar_get")
+}
 pub fn value_bake(v: Value) -> Option<String> {
     if v.is_sym() || v.is_heap() { None } else { Some(format!("const {{ Value::imm({:#x}) }}", v.raw())) }
 }
