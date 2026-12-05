@@ -832,6 +832,28 @@ cfa!(a_eql, |c, a, blk| {
     Ok(Value::bool(r?))
 });
 cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix((h >> 2) as i64)) });
+/// `a <=> b` for fixnum / flonum / plain String pairs whose <=> is the builtin (None: call it).  No GC point.
+#[inline(always)]
+fn cmp_quick(c: &Ctx, a: Value, b: Value) -> Option<Value> {
+    use crate::rt::*;
+    let r = redef_word();
+    let ord = |o: std::cmp::Ordering| Value::fix(o as i64);
+    if a.is_fixnum() {
+        if r & R_INT_CMP != 0 { return None; }
+        if b.is_fixnum() { return Some(ord(a.as_fix().cmp(&b.as_fix()))); }
+        // a fixnum within 2^53 converts to f64 exactly
+        if b.is_flonum() && a.as_fix().unsigned_abs() < (1 << 53) { return Some((a.as_fix() as f64).partial_cmp(&b.flonum_val()).map(ord).unwrap_or(NIL)); }
+        None
+    } else if a.is_flonum() {
+        if r & R_FLO_CMP != 0 { return None; }
+        let x = a.flonum_val();
+        if b.is_flonum() { return Some(x.partial_cmp(&b.flonum_val()).map(ord).unwrap_or(NIL)); }
+        if b.is_fixnum() && b.as_fix().unsigned_abs() < (1 << 53) { return Some(x.partial_cmp(&(b.as_fix() as f64)).map(ord).unwrap_or(NIL)); }
+        None
+    } else if is_string(a) && is_string(b) && r & R_STR_CMP == 0 && obj_klass(a) == c.vm().c_string.get() && obj_klass(b) == c.vm().c_string.get() {
+        Some(ord(c.str_cmp(a, b)))
+    } else { None }
+}
 cfa!(a_cmp, |c, a, blk| {
     let o = if is_array(a.arg(0).v(c)) { a.arg(0).v(c) } else if a.arg(0).v(c).is_heap() { match check_array(c, a.arg(0).v(c))? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
     if a.recv().v(c) == o { return Ok(Value::fix(0)); }
@@ -843,7 +865,8 @@ cfa!(a_cmp, |c, a, blk| {
             let r = (|| -> RV {
                 let mut i = 0;
                 while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(crate::gc::kept(p, o)) {
-                    let r = funcall(c, c.ary_get(a.recv().v(c), i), s::cmp, &[c.ary_get(crate::gc::kept(p, o), i)], std::ptr::null())?;
+                    let (x, y) = (c.ary_get(a.recv().v(c), i), c.ary_get(crate::gc::kept(p, o), i));
+                    let r = match cmp_quick(c, x, y) { Some(r) => r, None => funcall(c, x, s::cmp, &[y], std::ptr::null())? };
                     if r != Value::fix(0) { return Ok(r); }
                     i += 1;
                 }
