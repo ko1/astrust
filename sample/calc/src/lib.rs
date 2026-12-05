@@ -83,6 +83,7 @@ fn bake_config() -> BakeConfig {
         lib_dirs: vec![dir.clone()], rpaths: vec![sys, dir],
         prelude: "extern crate calc;\nuse calc::*;\n".into(),
         build_id: env!("CALC_BUILD_ID").into(), verbose: std::env::var_os("CALC_VERBOSE").is_some(),
+        extra_opts: "",
     }
 }
 use std::path::PathBuf;

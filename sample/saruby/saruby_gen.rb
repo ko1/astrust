@@ -29,15 +29,34 @@ class SarubyNodeDef < ASTrustGen::NodeDef
     # after the last one child_reread! reads them back, and child_done! releases the slots when the body returns
     # (later children and the body may allocate: docs/gc_moving.md 12.7)
     def kept_slot? = true
+    # Bodies that root their operands themselves before any GC point (operators: the inline fast path reads them,
+    # every out-of-line path is srb_binop / srb_arith_out, which stage a and b into the value stack first or read them
+    # as flonum / fixnum only).  Their last @child needs no keep, and an earlier one none when every later @child is a
+    # node that cannot reach a GC point (compile.rs kept_nogc).  Not here: aref / aset / ltlt / eq (slow paths hold the
+    # operands in an unrooted slice or call str_eq).
+    SELF_ROOTING = %w[node_opt_plus node_opt_minus node_opt_mul node_opt_div node_opt_pow node_opt_mod node_opt_lt
+                      node_opt_le node_opt_gt node_opt_ge node_opt_neq node_opt_xor node_opt_and node_opt_or node_opt_gtgt].freeze
+    def self_rooting? = SELF_ROOTING.include?(@name)
+    # a body with no GC point at all (it stores and returns the value)
+    def no_gc_body? = @name == 'node_lvar_set'
     # baked code: a child that is an immediate literal is never a heap reference, so it is not kept (compile.rs kept_imm)
-    def child_skip_expr(op) = "crate::compile::kept_imm(u.#{op.name})"
+    def child_skip_expr(op)
+      kids = @operands.select(&:child?)
+      return "true" if no_gc_body?
+      imm = "crate::compile::kept_imm(u.#{op.name})"
+      return imm unless self_rooting?
+      later = kids[(kids.index(op) + 1)..].map { "crate::compile::kept_nogc(u.#{it.name})" }
+      later.empty? ? "true" : "#{imm} || (#{later.join(' && ')})"
+    end
+    # true when the child cannot move anything (no GC point while it runs): an earlier kept child need not be read back
+    def child_nomove_expr(op) = "crate::compile::kept_imm(u.#{op.name}) || crate::compile::kept_nogc(u.#{op.name})"
     def child_plain_stmt(op, value) = "let v_#{op.name} = #{value};"
     def child_keep_stmt(op, i, value, ks) = "let v_#{op.name} = crate::child_keep!(c, fp, #{ks}, #{i}, #{value});"
     def child_reread_stmt(op, i, ks) = "crate::child_reread!(fp, #{ks}, #{i} => v_#{op.name});"
     def child_storage_stmt(op, value, ks: "u.kslot as u32")
       kids = @operands.select(&:child?)
       i = kids.index(op)
-      st = child_keep_stmt(op, i, value, ks)
+      st = (no_gc_body? || (self_rooting? && op == kids.last)) ? child_plain_stmt(op, value) : child_keep_stmt(op, i, value, ks)
       return st if op != kids.last
       # the earlier ones are read back from their slots (a later child may have moved them); the last is still current
       rr = kids[0...-1].each_with_index.map { |k, j| "#{j} => v_#{k.name}" }.join(', ')
