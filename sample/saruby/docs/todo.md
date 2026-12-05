@@ -37,6 +37,8 @@
 
 - [ ] [P1][M][実測あり] 既定のビルドを終わりの形（copy・precise・no_stack_scan）にするかの判断材料（user 2026-12-05 承認で計測と修正）。sp4 47 本（~/ruby/src/trials/2026-12-05-saruby-default-vs-endstate/）: `--plain` で 36 本が 5% 超遅い（遅さの大半は precise、copy 単独は 14 本）。AOT は 41 本が遅く fannkuch 2.35x など → 8643644d（kslot を焼いたコードに定数で、即値リテラルの子は保持しない。~/ruby/src/trials/2026-12-05-saruby-aot-precise-cost/）で fannkuch 123 → 67 ms（既定 52）、pm_aset 223 → 128（105）、hash 1.05x、str 1.10x
   - [ ] 残り: AOT で mb_times 1.70x・gcchurn 1.70x・mb_yield1 1.27x・method_call 1.22x。fib は命令 +3.4% に対しサイクル +19%（保持スロットへの store → reread の依存が疑い、未確認）、gcchurn は copy と marksweep の GC の差の疑い（未確認）
+  - [ ] [P1][S][実測あり] 焼いたコードの rustc に `-C no-vectorize-slp`（koruby は gcc に `-fno-tree-slp-vectorize`、main.c:580）。終わりの形で LLVM の SLP が保持スロットの 8 バイト 2 つを 16 バイト 1 回の load にまとめ、前の反復の 8 バイト store から転送できず待つ（Zen3 `ls_bad_status2.stli_other` が p2 で 1 反復 2.71 回、既定 0.14）。手元で p2 31 → 9 サイクル、p6 51 → 43。sp4（Zen4）と 47 本では未確認。~/ruby/src/trials/2026-12-05-saruby-machine-code/
+  - [ ] [P2][M][推定] 機械語の分析（同 trial）からの候補: 呼び出しごとの Frame 構造体（約 10 store）を遅く作る、METHOD_SERIAL の検査をクラス検査に畳む、後ろに GC 点のない operand を保持しない、再定義の検査をループ単位に、直前に fixnum と分かった値の検査を省く。削減量はどれも asm からの見積り
   - [ ] 既存の差（master でも同じ、2026-12-05 aot-precise agent）: cov_proc102_1130 は `--plain` と AOT で出力が違う。dm_super_escaped_proc_1019 と for_each_block_1016 は saruby が exit 1（CRuby は 0）
 
 - [ ] [P1][M] user 依頼（2026-12-01、原文「その後三の分析を。Koruby は平気なわけで」）: 終わりの形（gc_check なし）が既定より遅い原因の分析は済み（slow-analysis agent、133e893、sp4、`--plain`、5 周のばらつき・perf stat は ~/ruby/src/trials/2026-12-01-saruby-endstate-sp4/README.md の後半）。原因の順位と、それぞれの直し方の候補（まだ誰も直していない）
