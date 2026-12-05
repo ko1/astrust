@@ -285,7 +285,8 @@ module ASTrustGen
       # A precise-GC embedder stages the value in a root-scanned slot instead, e.g.
       #   def child_storage_stmt(op, value) = "*fp.add(#{base + child_index(op)}) = #{value};"
       #   def child_storage_expr(op) = "*fp.add(#{base + child_index(op)})"
-      def child_storage_stmt(op, value) = "let v_#{op.name} = #{value};"
+      #   ks: Rust expression of the node's kslot (the specializer passes the placeholder "@KSLOT@", a baked literal)
+      def child_storage_stmt(op, value, ks: "u.kslot as u32") = "let v_#{op.name} = #{value};"
       def child_storage_expr(op) = "v_#{op.name}"
       # Text around the EVAL call of DISPATCH and SD glue (no braces): what keeps the children stored by
       # child_storage_stmt until the body returns.  Default: nothing.
@@ -525,6 +526,7 @@ module ASTrustGen
 
       def build_hash
         hs = @operands.filter_map(&:hash_expr).map { "    h = hash_merge(h, #{it});" }
+        hs << "    h = hash_merge(h, hash_u64(u.kslot as u64));" if kslot_field?
         <<~RS
         #[allow(non_snake_case, unused_unsafe, unused_variables, unused_mut)]
         fn HASH_#{@name}(n: NodePtr) -> u64 {
@@ -643,8 +645,10 @@ module ASTrustGen
           # \u0001 stands for the child's dispatcher type until the statement is escaped for format!
           # \u0002 stands for the child's node pointer (contiguous trees: an offset from this node)
           disp = "<\u0001 as Disp>::call(#{(prefix_names.take(1) + [contiguous? ? "\u0002" : "u.#{op.name}"] + extra_call_args).join(', ')})"
-          stmt = ASTrustGen.rust_str(child_storage_stmt(op, unwrap_expr(disp))).gsub('{', '{{').gsub('}', '}}').sub("\u0001", '{}').sub("\u0002", '{}')
-          "    body.push_str(&format!(\"        #{stmt}\\n\", t_#{op.name}#{contiguous? ? ", child_ptr_expr(n, u.#{op.name})" : ""}));"
+          stmt = ASTrustGen.rust_str(child_storage_stmt(op, unwrap_expr(disp), ks: "@KSLOT@")).gsub('{', '{{').gsub('}', '}}').sub("\u0001", '{}').sub("\u0002", '{}')
+          # the node's kslot is baked as a literal (build_hash has it, so equal names mean equal slots)
+          ksub = kslot_field? ? ".replace(\"@KSLOT@\", &u.kslot.to_string())" : ""
+          "    body.push_str(&format!(\"        #{stmt}\\n\", t_#{op.name}#{contiguous? ? ", child_ptr_expr(n, u.#{op.name})" : ""})#{ksub});"
         end
         tf = generic_names.empty? ? '""'.dup : "format!(\"::<#{generic_names.map { '{}' }.join(', ')}>\", #{generic_names.join(', ')})"
         params = @prefix_params.join(', ')

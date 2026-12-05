@@ -907,17 +907,17 @@ fn check_kept(c: &Ctx, s: &crate::slots::Slot) {
 /// Macros, so that the default build's code is the plain `let` (baked code expands them with libsaruby's features).
 #[cfg(feature = "precise")]
 #[macro_export]
-macro_rules! child_keep { ($c:ident, $fp:ident, $u:ident, $i:literal, $v:expr) => {{ let v = $v; $crate::gc::kept_set($c, $fp, $u.kslot as u32 + $i, v) }} }
+macro_rules! child_keep { ($c:ident, $fp:ident, $ks:expr, $i:literal, $v:expr) => {{ let v = $v; $crate::gc::kept_set($c, $fp, ($ks) + $i, v) }} }
 #[cfg(not(feature = "precise"))]
 #[macro_export]
-macro_rules! child_keep { ($c:ident, $fp:ident, $u:ident, $i:literal, $v:expr) => { $v } }
+macro_rules! child_keep { ($c:ident, $fp:ident, $ks:expr, $i:literal, $v:expr) => { $v } }
 /// After the last @child: the earlier ones read back from their slots.
 #[cfg(feature = "precise")]
 #[macro_export]
-macro_rules! child_reread { ($fp:ident, $u:ident $(, $i:literal => $x:ident)*) => { $(let $x = $crate::gc::kept_get($fp, $u.kslot as u32 + $i);)* } }
+macro_rules! child_reread { ($fp:ident, $ks:expr $(, $i:literal => $x:ident)*) => { $(let $x = $crate::gc::kept_get($fp, ($ks) + $i);)* } }
 #[cfg(not(feature = "precise"))]
 #[macro_export]
-macro_rules! child_reread { ($fp:ident, $u:ident $(, $i:literal => $x:ident)*) => {} }
+macro_rules! child_reread { ($fp:ident, $ks:expr $(, $i:literal => $x:ident)*) => {} }
 
 #[cold]
 #[inline(never)]

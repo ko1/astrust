@@ -2609,6 +2609,8 @@ fn assign_kslots(body: NodePtr, params: &Params, nl0: u32) -> u32 {
         if n.is_null() { return; }
         if let Some(&b) = seen.get(&(n as usize)) { if b >= base { return; } }
         seen.insert(n as usize, base);
+        // the kslot is in the node's hash (baked as a literal): drop one computed before the slots were known
+        node_set_flags(n, node_flags(n) & !NF_HAS_HASH);
         let k = node_kind(n);
         *mx = (*mx).max(base + k.nkept as u32);
         (k.kslots)(n, base, &mut |ch, b| walk(ch, b, seen, mx));

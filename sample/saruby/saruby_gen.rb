@@ -29,14 +29,14 @@ class SarubyNodeDef < ASTrustGen::NodeDef
     # after the last one child_reread! reads them back, and child_done! releases the slots when the body returns
     # (later children and the body may allocate: docs/gc_moving.md 12.7)
     def kept_slot? = true
-    def child_storage_stmt(op, value)
+    def child_storage_stmt(op, value, ks: "u.kslot as u32")
       kids = @operands.select(&:child?)
       i = kids.index(op)
-      st = "let v_#{op.name} = crate::child_keep!(c, fp, u, #{i}, #{value});"
+      st = "let v_#{op.name} = crate::child_keep!(c, fp, #{ks}, #{i}, #{value});"
       return st if op != kids.last
       # the earlier ones are read back from their slots (a later child may have moved them); the last is still current
       rr = kids[0...-1].each_with_index.map { |k, j| "#{j} => v_#{k.name}" }.join(', ')
-      rr.empty? ? st : "#{st} crate::child_reread!(fp, u, #{rr});"
+      rr.empty? ? st : "#{st} crate::child_reread!(fp, #{ks}, #{rr});"
     end
     def test_type = "Result<bool, Esc>"
     def test_default(e) = "Ok(#{e}?.truthy())"
