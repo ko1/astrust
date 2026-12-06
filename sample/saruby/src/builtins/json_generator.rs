@@ -65,6 +65,7 @@ impl RData for PState {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 fn cfg_of(c: &Ctx, v: Value) -> Cfg { c.data::<PState>(v).expect("a JSON::State").s }
+fn cfg_ref(c: &Ctx, v: Value) -> &Cfg { &c.data::<PState>(v).expect("a JSON::State").s }
 fn cfg_mut(c: &mut Ctx, v: Value) -> &mut Cfg { &mut c.data_mut::<PState>(v).expect("a JSON::State").s }
 fn is_state(c: &Ctx, v: Value) -> bool { c.data::<PState>(v).is_some() }
 fn new_state(c: &mut Ctx, s: Cfg) -> Value { let k = C_STATE.get(c); c.alloc(k, Body::Data(Box::new(PState { s }))) }
@@ -301,8 +302,10 @@ fn escape_ops(b: &[u8], ascii_only: bool, script_safe: bool, v2: bool) -> Vec<Op
 struct G<'a> { out: Out<'a>, s: Cfg, cs: &'a crate::slots::Slot, vs: &'a crate::slots::Slot, depth: i64, v2: bool }
 
 impl G<'_> {
-    /// The configuration as it is now: its Values are good until the next collection point.
-    fn cv(&self, c: &Ctx) -> Cfg { if crate::gc::PRECISE { cfg_of(c, self.cs.get()) } else { self.s } }
+    /// The configuration as it is now: its Values are good until the next collection point.  No configuration object
+    /// (cs nil: no options, so no Value in `s` is a heap object) reads `s`.
+    #[inline(always)]
+    fn cv<'a>(&'a self, c: &'a Ctx) -> &'a Cfg { let v = self.cs.get(); if !crate::gc::PRECISE || v == NIL { &self.s } else { cfg_ref(c, v) } }
     fn call_as_json(&self, c: &mut Ctx, ob: Value, is_key: bool) -> RV {
         let aj = self.cv(c).as_json;
         if self.v2 { call_proc(c, aj, &[ob], std::ptr::null()) } else { call_proc(c, aj, &[ob, Value::bool(is_key)], std::ptr::null()) }
@@ -326,7 +329,9 @@ impl G<'_> {
         // the object in a slot: the State is allocated and to_json runs Ruby code
         crate::gc::result_slot(c, |c, p| {
             p.set(ob);
-            if self.vs.get() == NIL { let s = self.cv(c); let st = new_state(c, s); self.vs.set(st); }
+            // to_json may reconfigure the State: the Values come back through a configuration object
+            if crate::gc::PRECISE && self.cs.get() == NIL { let st = new_state(c, self.s); self.cs.set(st); }
+            if self.vs.get() == NIL { let s = *self.cv(c); let st = new_state(c, s); self.vs.set(st); }
             cfg_mut(c, self.vs.get()).depth = self.depth;
             let r = funcall(c, crate::gc::kept(p, ob), intern(b"to_json"), &[self.vs.get()], std::ptr::null());
             // the callee may reconfigure the State; generation goes on with it
@@ -726,7 +731,7 @@ fn m_generate(c: &mut Ctx, ob: Value, opts: Value, io: Value, top: Top) -> RV {
         let two = v2(c);
         // the configuration object holds the Values for a moving collector, and is where configure writes: without options
         // (and under a non-moving collector) a plain Cfg does
-        let s = if crate::gc::PRECISE || opts.truthy() {
+        let s = if opts.truthy() {
             let cs = new_state(c, Cfg::new());
             p[2].set(cs);
             configure(c, &p[2], p[4].get())?;
