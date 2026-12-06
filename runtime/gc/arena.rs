@@ -43,6 +43,41 @@ mod sys {
     pub const MADV_DONTNEED: i32 = 4;
 }
 
+/// A zero-filled table of `n` entries from its own anonymous mapping: no entry is touched until it is
+/// used.  (`vec![0; n]` goes to a global allocator whose alloc_zeroed may memset: 17 MiB of the per-page
+/// tables of a 64 GiB arena, 4300 page faults at every start.)
+pub(super) struct Zeroed<T: Copy> { p: *mut T, n: usize }
+
+// SAFETY: the table is owned memory, like a Vec's
+unsafe impl<T: Copy + Send> Send for Zeroed<T> {}
+// SAFETY: as Send; shared access is read-only
+unsafe impl<T: Copy + Sync> Sync for Zeroed<T> {}
+
+impl<T: Copy> Zeroed<T> {
+    pub fn new(n: usize) -> Self {
+        // SAFETY: a fresh anonymous reservation; nothing else knows the range
+        let p = unsafe { sys::mmap(std::ptr::null_mut(), (n * std::mem::size_of::<T>()).max(1), sys::PROT_RW, sys::MAP_RESERVE, -1, 0) };
+        if p as usize == usize::MAX || p.is_null() { die("arena", "cannot reserve a page table"); }
+        Zeroed { p: p as *mut T, n }
+    }
+}
+
+impl<T: Copy> std::ops::Deref for Zeroed<T> {
+    type Target = [T];
+    #[inline(always)]
+    // SAFETY: n entries of an anonymous mapping, zero (a valid T for the integer types used) until written
+    fn deref(&self) -> &[T] { unsafe { std::slice::from_raw_parts(self.p, self.n) } }
+}
+impl<T: Copy> std::ops::DerefMut for Zeroed<T> {
+    #[inline(always)]
+    // SAFETY: as deref; the table is owned by `self`
+    fn deref_mut(&mut self) -> &mut [T] { unsafe { std::slice::from_raw_parts_mut(self.p, self.n) } }
+}
+impl<T: Copy> Drop for Zeroed<T> {
+    // SAFETY: the mapping made by new()
+    fn drop(&mut self) { unsafe { sys::munmap(self.p as *mut u8, (self.n * std::mem::size_of::<T>()).max(1)); } }
+}
+
 /// Set by the language: what it was visiting when the collector gives up (printed with the message).
 pub static DIE_NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
 
@@ -57,8 +92,8 @@ pub(super) struct Arena {
     pub name: &'static str,    // the backend, for messages
     pub base: usize,
     pub npages: usize,
-    pub state: Vec<u8>,
-    pub used: Vec<u16>,        // slots in use from the page's start (moving pages: the bump extent)
+    pub state: Zeroed<u8>,
+    pub used: Zeroed<u16>,       // slots in use from the page's start (moving pages: the bump extent)
     fresh: usize,              // the first page never handed out
     pub pool: Vec<u32>,
     quar: VecDeque<u32>,       // PURGE: released pages, PROT_NONE, oldest first
@@ -79,7 +114,7 @@ impl Arena {
         let map = unsafe { sys::mmap(std::ptr::null_mut(), map_len, sys::PROT_RW, sys::MAP_RESERVE, -1, 0) } as usize;
         if map == usize::MAX || map == 0 { die(name, "cannot reserve the heap arena"); }
         let base = (map + PAGE_BYTES - 1) & !(PAGE_BYTES - 1);
-        Arena { name, base, npages, state: vec![P_FREE; npages], used: vec![0; npages], fresh: 0, pool: vec![], quar: VecDeque::new(),
+        Arena { name, base, npages, state: Zeroed::new(npages), used: Zeroed::new(npages), fresh: 0, pool: vec![], quar: VecDeque::new(),
                 purge, release, map, map_len }
     }
 
@@ -150,10 +185,10 @@ impl Drop for Arena {
 // sweep walks only the pages where an object died, and each page keeps its own free list so that an empty
 // page can be released without unlinking its slots from a shared list.
 pub(super) struct Fixed<L: GcLang, const CHECK: bool> {
-    pub objs: Vec<u16>,        // slots holding an object (dead ones not finalized yet included)
-    pub marks: Vec<u16>,       // objects marked by the collection running; 0 outside a trace
-    flen: Vec<u16>,            // slots on the page's free list
-    head: Vec<usize>,          // the page's free list (0: empty)
+    pub objs: Zeroed<u16>,       // slots holding an object (dead ones not finalized yet included)
+    pub marks: Zeroed<u16>,      // objects marked by the collection running; 0 outside a trace
+    flen: Zeroed<u16>,           // slots on the page's free list
+    head: Zeroed<usize>,         // the page's free list (0: empty)
     avail: Vec<u32>,           // pages whose free list may be non-empty; take() serves from the last
     pub pages: Vec<u32>,
     pub mark: u32,             // the mark bit of this collection (MARK_A / MARK_B alternate: no pass clears them)
@@ -171,8 +206,7 @@ impl<L: GcLang, const CHECK: bool> Fixed<L, CHECK> {
     const LINK: usize = if L::HEADER_OFFSET >= 8 { 0 } else { 8 };
 
     pub fn new(npages: usize) -> Self {
-        // zeroed: calloc'd, a table's memory is taken only where pages are used
-        Fixed { objs: vec![0; npages], marks: vec![0; npages], flen: vec![0; npages], head: vec![0; npages], avail: vec![], pages: vec![],
+                Fixed { objs: Zeroed::new(npages), marks: Zeroed::new(npages), flen: Zeroed::new(npages), head: Zeroed::new(npages), avail: vec![], pages: vec![],
                 mark: MARK_A, slots_free: 0, quarantine: VecDeque::new() }
     }
 
