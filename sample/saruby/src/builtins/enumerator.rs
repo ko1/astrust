@@ -500,7 +500,7 @@ cfa!(e_inspect, |c, a, blk| {
         }
         return Ok(c.str_new(format!("(({}{}{}).step({}))", bs, if x { "..." } else { ".." }, es, ss).as_bytes()));
     }
-    if en.gen != NIL { return Ok(c.str_new(format!("#<Enumerator: #<Enumerator::Generator:{:#018x}>:each>", en.gen.raw()).as_bytes())); }
+    if en.gen != NIL { return Ok(c.str_new(format!("#<Enumerator: #<Enumerator::Generator:{:#018x}>:each>", crate::vm::inspect_addr(en.gen)).as_bytes())); }
     let cls = class_path(c, real_class_of(c, slf.v(c)));
     if !en.init { return Ok(c.str_new(format!("#<{}: uninitialized>", cls).as_bytes())); }
     // inspect_enumerator runs under rb_exec_recursive

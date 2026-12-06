@@ -393,7 +393,7 @@ fn inspect_body(c: &mut Ctx, slf: impl Rooted, cls: &str) -> RV {
     let mut out = Vec::new();
     if en.lz & LZ_DUP != 0 {
         // the copy's receiver is the chain's Generator
-        out.extend_from_slice(format!("#<{}: #<Enumerator::Generator:{:#018x}>:each", cls, en.procs.raw()).as_bytes());
+        out.extend_from_slice(format!("#<{}: #<Enumerator::Generator:{:#018x}>:each", cls, crate::vm::inspect_addr(en.procs)).as_bytes());
         append_args(c, &mut out, en.args)?;
         out.push(b'>');
         return Ok(c.str_new(&out));

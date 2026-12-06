@@ -1579,6 +1579,9 @@ pub fn object_id(v: Value) -> u64 {
     id
 }
 
+/// The address #inspect / #to_s print: derived from the object id, so a moving GC does not change it (as koruby).
+pub fn inspect_addr(v: Value) -> u64 { if v.is_heap() { 0x0000_7a00_0000_0000 + object_id(v) } else { v.raw() } }
+
 pub fn on_free_data(p: *mut RObj) {
     let vm = vm();
     let hooks = vm.data_free_hooks.borrow().clone();

@@ -219,7 +219,7 @@ cfa!(proc_inspect, |c, a, _b| {
     let (kind, lambda) = { let pd = c.proc_data(slf.v(c)); (pd.blk.kind, pd.is_lambda) };
     let loc = match kind { BlockKind::Iseq(is) => c.iseq_ref(is).map_or(String::new(), |is| format!(" {}:{}", is.info.file, is.info.line)), BlockKind::Sym(s) => { let i = crate::builtins::kernel::inspect_str(c, Value::sym(s))?; format!("(&{})", i) } _ => String::new() };
     let cls = class_path(c, real_class_of(c, slf.v(c)));
-    let t = format!("#<{}:{:#018x}{}{}>", cls, slf.v(c).raw(), loc, if lambda { " (lambda)" } else { "" });
+    let t = format!("#<{}:{:#018x}{}{}>", cls, crate::vm::inspect_addr(slf.v(c)), loc, if lambda { " (lambda)" } else { "" });
     // rb_sprintf gives ASCII-8BIT; a non-ASCII name or path brings its own encoding in
     let enc = if t.is_ascii() { crate::object::ENC_BINARY } else { crate::object::ENC_UTF8 };
     Ok(c.str_new_enc(t.as_bytes(), enc))

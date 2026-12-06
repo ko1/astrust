@@ -146,7 +146,7 @@ crate::cfa!(f_inspect, |c, a, _b| {
     let loc = if p != NIL && is_proc(p) {
         match c.proc_data(p).blk.kind { BlockKind::Iseq(is) => c.iseq_ref(is).map_or(String::new(), |is| format!(" {}:{}", is.info.file, is.info.line)), _ => String::new() }
     } else { String::new() };
-    let t = format!("#<{}:{:#018x}{} ({}{})>", class_path(c, real_class_of(c, a.recv().v(c))), a.recv().v(c).raw(), loc, st, if resuming { " by resuming" } else { "" });
+    let t = format!("#<{}:{:#018x}{} ({}{})>", class_path(c, real_class_of(c, a.recv().v(c))), crate::vm::inspect_addr(a.recv().v(c)), loc, st, if resuming { " by resuming" } else { "" });
     Ok(c.str_new(t.as_bytes()))
 });
 

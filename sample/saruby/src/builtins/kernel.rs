@@ -111,7 +111,7 @@ fn warning_write_cat(c: &mut Ctx, b: &[u8], cat: Value) -> Result<(), Esc> {
 
 pub fn any_to_s_str(c: &Ctx, v: Value) -> String {
     let k = real_class_of(c, v);
-    format!("#<{}:{:#018x}>", class_path(c, k), v.raw())
+    format!("#<{}:{:#018x}>", class_path(c, k), crate::vm::inspect_addr(v))
 }
 
 pub fn inspect_str(c: &mut Ctx, v: Value) -> Result<String, Esc> {
