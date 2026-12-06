@@ -41,6 +41,8 @@ mod sys {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     compile_error!("runtime/gc/arena.rs: no mmap flags for this target");
     pub const MADV_DONTNEED: i32 = 4;
+    #[cfg(target_os = "linux")]
+    pub const MADV_HUGEPAGE: i32 = 14;
 }
 
 /// A zero-filled table of `n` entries from its own anonymous mapping: no entry is touched until it is
@@ -113,6 +115,14 @@ impl Arena {
         // SAFETY: a fresh anonymous reservation; nothing else knows the range
         let map = unsafe { sys::mmap(std::ptr::null_mut(), map_len, sys::PROT_RW, sys::MAP_RESERVE, -1, 0) } as usize;
         if map == usize::MAX || map == 0 { die(name, "cannot reserve the heap arena"); }
+        // transparent huge pages (where the system allows them on request): the heap fills the arena from its start, so a
+        // 2 MiB page is soon all used, and a first touch is one fault instead of 512 (gc_wb: 6070 -> 1150).  Not with
+        // PURGE / RELEASE_FROM, which unmap in 64 KiB pieces.  ASTRO_GC_THP=0 turns it off.
+        #[cfg(target_os = "linux")]
+        if !purge && !release && std::env::var_os("ASTRO_GC_THP").is_none_or(|v| v != "0") {
+            // SAFETY: advice on our own reservation; a failure leaves ordinary pages
+            unsafe { sys::madvise(map as *mut u8, map_len, sys::MADV_HUGEPAGE); }
+        }
         let base = (map + PAGE_BYTES - 1) & !(PAGE_BYTES - 1);
         Arena { name, base, npages, state: Zeroed::new(npages), used: Zeroed::new(npages), fresh: 0, pool: vec![], quar: VecDeque::new(),
                 purge, release, map, map_len }
