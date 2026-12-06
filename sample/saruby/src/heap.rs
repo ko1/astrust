@@ -105,6 +105,22 @@ impl Ctx {
         match body_mut_wb(self, v) { Body::Data(d) => d.as_any_mut().downcast_mut::<T>(), _ => None }
     }
 
+    /// Array `a` for writing, to store `x` (and no other reference): an immediate needs no barrier (B5).
+    #[inline(always)]
+    pub fn ary_mut_for(&mut self, a: Value, x: Value) -> &mut crate::avec::AVec {
+        crate::gc::wb_for(a, x);
+        match body_mut(self, a) { Body::Array(v) => v, _ => wrong_kind(a, "an Array") }
+    }
+
+    /// Hash `h` for writing, to store the immediate key `k` and the value `x` (and no other reference): no barrier when
+    /// `x` is an immediate too (B5).
+    #[inline(always)]
+    pub fn hash_mut_imm_key(&mut self, h: Value, k: Value, x: Value) -> &mut RHash {
+        debug_assert!(!k.is_heap());
+        crate::gc::wb_for(h, x);
+        match body_mut(self, h) { Body::Hash(r) => r, _ => wrong_kind(h, "a Hash") }
+    }
+
     /// Array `v` for writing, and read access to every other object meanwhile.
     #[inline(always)]
     pub fn ary_mut_and(&mut self, v: Value) -> (&mut crate::avec::AVec, Others<'_>) {

@@ -259,6 +259,17 @@ pub fn wb(holder: Value) {
     let _ = holder;
 }
 
+/// `wb` for a store of `x` only: an immediate adds no old-to-young edge.  One branch (a `&`, not `&&`): two
+/// branches mispredicted twice as often in fannkuch (B5 trial).
+#[inline(always)]
+pub fn wb_for(holder: Value, x: Value) {
+    live(holder, "write barrier: the holder");
+    #[cfg(feature = "gc-copy-gen")]
+    if let Some(p) = <Saruby as GcLang>::as_object(holder) { if x.is_heap() & Heap::barrier_wanted(p) { wb_slow(p) } }
+    #[cfg(not(feature = "gc-copy-gen"))]
+    let _ = (holder, x);
+}
+
 /// `wb` for a holder known to be a heap object.
 #[inline(always)]
 pub fn wb_obj(holder: NonNull<RObj>) {

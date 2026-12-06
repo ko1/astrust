@@ -485,7 +485,7 @@ fn hash_insert_new(c: &mut Ctx, h: Value, k: Value, v: Value, hc: u64) -> Result
 /// Set an immediate key, under one borrow; false (nothing done) when it is new and the Hash is being iterated.
 #[inline(always)]
 fn set_imm(c: &mut Ctx, h: Value, k: Value, v: Value) -> bool {
-    let r = c.hash_mut(h);
+    let r = c.hash_mut_imm_key(h, k, v);
     if let Some(i) = r.find_imm(k) { crate::gc::live(v, "hash set_imm: the value"); r.entries[i].val = v; return true; }
     if r.iter_lev != 0 { return false; }
     if r.insert_new(k, v, mix(k.raw())) % 64 == 0 { c.malloc_increase(64 * 24); }

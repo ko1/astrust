@@ -216,7 +216,7 @@ fn ary_entry_neg(v: &[Value], i: i64) -> Value {
 #[inline]
 pub fn ary_set_in(c: &mut Ctx, slf: Value, i: i64, v: Value) -> bool {
     if obj_flags(slf) & FL_FROZEN != 0 { return false; }
-    match c.ary_mut(slf).get_mut(i as usize) { Some(x) => { *x = v; true } None => false }
+    match c.ary_mut_for(slf, v).get_mut(i as usize) { Some(x) => { *x = v; true } None => false }
 }
 
 /// Array#[]= of an Integer index (also the operator node's, which raises without a frame of its own, as CRuby).

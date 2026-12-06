@@ -63,7 +63,7 @@ impl Ctx {
     #[inline(always)]
     pub fn ary_push(&mut self, a: Value, v: Value) {
         crate::gc::live(a, "ary_push: the Array"); crate::gc::live(v, "ary_push: the element");
-        if !self.ary_mut(a).try_push(v) { self.ary_push_grow(a, v); }
+        if !self.ary_mut_for(a, v).try_push(v) { self.ary_push_grow(a, v); }
     }
     #[inline(never)]
     fn ary_push_grow(&mut self, a: Value, v: Value) {
