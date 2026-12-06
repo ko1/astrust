@@ -1,6 +1,5 @@
 # stale_store ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (a work item), FALSE = false positive.
 # Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
-src/builtins/enumerator.rs	y_s_new	stale param Value 'slf' stored by the payload given to alloc()	FALSE	slf is the receiver class Enumerator::Yielder; klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
 src/builtins/io_buffer.rs	new_instance	stale param Value 'klass' stored by the payload given to alloc()	FALSE	klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
 src/builtins/object.rs	alias_method	stale param Value 'klass' stored by a field assignment	FALSE	o.owner = klass: klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4); MethodEntry.owner is visited by visit_me, which asserts no class moved
 src/builtins/object.rs	alloc_instance	stale param Value 'klass' stored by obj_set_klass()	FALSE	obj_set_klass(.., klass): klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
