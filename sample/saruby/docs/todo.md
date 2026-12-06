@@ -297,6 +297,7 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 ## 3.5 coverage / test-suite findings（2026-11-26 第 3 弾、~/ruby/src/trials/2026-11-26-saruby-coverage-3/）
 
+- [ ] [P2][M] gem_w19_signal_replaces_raise_1028s が時々ぶれる（2026-12-06、movefix）。marksweep でも 155 回中 1 回 2 件目（raise_kill）で 120 s 以上止まる、copy_gen は fullgate で 1 回「KzSigX が begin の外に届く」。Process.kill と Thread#raise が同じ主スレッドに続けて届くときの競合で、moving GC 固有ではない。出力は CRuby master とも決定的に違う（kill_raise / raise_kill / usr1_raise の 2 件目が CRuby は :none、saruby は KzSigX）。未調査: 止まったときのスタック。
 - [ ] [P2][S] t/hand の ObjectSpace.dump_all（output: :file / 既定）が /tmp/rubyheap*.json（1 本 100〜170 MB）を消さずに残す（2026-12-06、tmpfs の /tmp が 98% になった原因の一つ。25 個・約 3.5 GB）。疑いのあるファイル: objspace_dump_output_type_1205、objspace_reachable、range_init_frozen_marshal_1127（dump_all を呼び、消していない）。テスト側で返った File を消す（CRuby でも同じく残るのでテストの問題）
 
 コーパス = rubyspec（language / core / library、wt-master-1123）+ CRuby master の test/ruby（`-Itool/lib -Itest/lib test/ruby/test_X.rb`、143 ファイル）+ t/hand + t/cov。2 GiB 上限・4 並列・1 ファイル 90 s。

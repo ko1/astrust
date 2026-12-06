@@ -896,7 +896,7 @@ fn inspect_thread(c: &Ctx, t: Value, status: &str) -> String {
     let r = th(c, t);
     let name = if r.name != NIL { format!("@{}", String::from_utf8_lossy(c.str_bytes(r.name))) } else { String::new() };
     let loc = if r.loc.is_empty() { String::new() } else { format!(" {}", r.loc) };
-    format!("#<{}:0x{:016x}{}{} {}>", class_path(c, real_class_of(c, t)), t.raw(), name, loc, status)
+    format!("#<{}:0x{:016x}{}{} {}>", class_path(c, real_class_of(c, t)), crate::vm::inspect_addr(t), name, loc, status)
 }
 // Thread.new: allocate, then #initialize (a subclass's must call super with the block).
 // the new Thread parked until it is returned (thread_setup puts it in LIST)

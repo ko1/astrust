@@ -148,9 +148,9 @@ cfa!(k_inspect, |c, _a, _b| {
     }
     let ivs: Vec<(Sym, Value)> = ivar_list(c, _a.recv().v(c)).into_iter().filter(|(n, _)| is_ivar(n) && want.as_ref().is_none_or(|w| w.contains(n))).collect();
     let k = real_class_of(c, _a.recv().v(c));
-    if ivs.is_empty() { return Ok(str_new_rb(c, &format!("#<{}:{:#018x}>", class_path(c, k), _a.recv().v(c).raw()))); }
-    if !rec_enter(c, _a.recv().v(c), s::inspect)? { return Ok(str_new_rb(c, &format!("#<{}:{:#018x} ...>", class_path(c, k), _a.recv().v(c).raw()))); }
-    let mut out = format!("#<{}:{:#018x}", class_path(c, k), _a.recv().v(c).raw());
+    if ivs.is_empty() { return Ok(str_new_rb(c, &format!("#<{}:{:#018x}>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
+    if !rec_enter(c, _a.recv().v(c), s::inspect)? { return Ok(str_new_rb(c, &format!("#<{}:{:#018x} ...>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
+    let mut out = format!("#<{}:{:#018x}", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c)));
     // the values as they are before the first #inspect (rb_ivar_foreach), in a parked Array: one an earlier
     // #inspect replaces was held only by a Vec copy, and freed under stress
     let names: Vec<Sym> = ivs.iter().map(|x| x.0).collect();
