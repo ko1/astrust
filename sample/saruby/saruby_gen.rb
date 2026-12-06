@@ -32,13 +32,16 @@ class SarubyNodeDef < ASTrustGen::NodeDef
     # Bodies that root their operands themselves before any GC point (operators: the inline fast path reads them,
     # every out-of-line path is srb_binop / srb_arith_out, which stage a and b into the value stack first or read them
     # as flonum / fixnum only).  Their last @child needs no keep, and an earlier one none when every later @child is a
-    # node that cannot reach a GC point (compile.rs kept_nogc).  Not here: aref / aset / ltlt / eq (slow paths hold the
-    # operands in an unrooted slice or call str_eq).
+    # node that cannot reach a GC point (compile.rs kept_nogc).  aref / aset / ltlt / eq: the inline paths and Array / Hash
+    # / String / Float cases read them with no GC point, and each out-of-line path hands them to a callee that stages them
+    # before its first GC point (call_cfunc / enter_v park, srb_binop / srb_aset stage, hash_* root2 / root3; str_eq,
+    # str_append_same_enc and ary_store have none; the results are re-read from roots).
     SELF_ROOTING = %w[node_opt_plus node_opt_minus node_opt_mul node_opt_div node_opt_pow node_opt_mod node_opt_lt
-                      node_opt_le node_opt_gt node_opt_ge node_opt_neq node_opt_xor node_opt_and node_opt_or node_opt_gtgt].freeze
+                      node_opt_le node_opt_gt node_opt_ge node_opt_neq node_opt_xor node_opt_and node_opt_or node_opt_gtgt
+                      node_opt_eq node_opt_ltlt node_opt_aref node_opt_aset].freeze
     def self_rooting? = SELF_ROOTING.include?(@name)
     # a body with no GC point at all (it stores and returns the value)
-    def no_gc_body? = @name == 'node_lvar_set'
+    def no_gc_body? = %w[node_lvar_set node_dvar_set node_loop_break node_loop_next node_next].include?(@name)
     # baked code: a child that is an immediate literal is never a heap reference, so it is not kept (compile.rs kept_imm)
     def child_skip_expr(op)
       kids = @operands.select(&:child?)
