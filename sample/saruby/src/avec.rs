@@ -30,8 +30,8 @@ pub enum AVec { Inline(Len, [Value; INLINE]), Heap(Vec<Value>) }
 
 const _: () = assert!(std::mem::size_of::<AVec>() == 32);
 
-/// One slot read as its own 8-byte load: the slots were just stored one by one, and LLVM's merge of two reads into a
-/// 16-byte load cannot be forwarded from those stores (gcchurn under copy_gen: ~45 % of the cycles stalled on it).
+/// One slot read as its own 8-byte load: the slots were just stored one by one, and a merged 16-byte read of two of them
+/// cannot be forwarded from those stores (gcchurn under copy_gen: ~45 % of the cycles stalled on it).  Hiding the middle slot from the optimiser keeps its neighbours apart, and is cheaper than hiding all.
 #[inline(always)]
 fn slot(a: &std::cell::Cell<Value>) -> Value { std::hint::black_box(a.get()) }
 
@@ -59,8 +59,8 @@ impl AVec {
         match s {
             [] => AVec::new(),
             [a] => AVec::Inline(Len::L1, [a.get(), NIL, NIL]),
-            [a, b] => AVec::Inline(Len::L2, [slot(a), slot(b), NIL]),
-            [a, b, c] => AVec::Inline(Len::L3, [slot(a), slot(b), slot(c)]),
+            [a, b] => AVec::Inline(Len::L2, [a.get(), slot(b), NIL]),
+            [a, b, c] => AVec::Inline(Len::L3, [a.get(), slot(b), c.get()]),
             _ => AVec::Heap(s.iter().map(|x| x.get()).collect()),
         }
     }
