@@ -216,7 +216,8 @@ impl<L: GcLang, const CHECK: bool> Fixed<L, CHECK> {
     const LINK: usize = if L::HEADER_OFFSET >= 8 { 0 } else { 8 };
 
     pub fn new(npages: usize) -> Self {
-                Fixed { objs: Zeroed::new(npages), marks: Zeroed::new(npages), flen: Zeroed::new(npages), head: Zeroed::new(npages), avail: vec![], pages: vec![],
+        // zeroed tables from their own mappings: a table's memory is taken only where pages are used
+        Fixed { objs: Zeroed::new(npages), marks: Zeroed::new(npages), flen: Zeroed::new(npages), head: Zeroed::new(npages), avail: vec![], pages: vec![],
                 mark: MARK_A, slots_free: 0, quarantine: VecDeque::new() }
     }
 
