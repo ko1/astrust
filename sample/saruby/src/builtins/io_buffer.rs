@@ -100,7 +100,7 @@ fn at_depth(c: &Ctx, v: Value, depth: u32) -> At {
     // the source's visible range [sb, sb+sl) and where it lies in the owner
     let (sb, sl, owner, ooff) = if is_string(src) {
         let s = c.str_bytes(src);
-        (s.as_ptr() as usize, s.len(), Owner::Str(src), 0)
+        (str_base(c, src), s.len(), Owner::Str(src), 0)
     } else {
         if depth > 4 { return At::Invalid; }
         let Some(r) = c.data::<RBuf>(src) else { return At::Invalid };
@@ -110,6 +110,8 @@ fn at_depth(c: &Ctx, v: Value, depth: u32) -> At {
     if base < sb || base.checked_add(size).is_none_or(|e| e > sb + sl) { return At::Invalid; }
     At::Bytes(owner, ooff + (base - sb))
 }
+/// A String's "address": its heap buffer's, or one fixed token for inline bytes, which live in the object and move with it.
+fn str_base(c: &Ctx, s: Value) -> usize { if c.rstring(s).b.is_heap() { c.str_bytes(s).as_ptr() as usize } else { 0x0000_7b00_0000_0000 } }
 fn valid(c: &Ctx, v: Value) -> bool { !matches!(at(c, v), At::Invalid) }
 /// The `size` bytes at `a`; None if the owner no longer has them (treated as invalid).
 fn bytes_at(c: &Ctx, a: At, size: usize) -> Option<&[u8]> {
@@ -534,7 +536,7 @@ fn for_instance(c: &mut Ctx, klass: Value, s: Value, mut flags: u32) -> RV {
         flags |= EXTERNAL;
         if is_frozen(s) { flags |= READONLY; }
         if flags & READONLY == 0 { c.str_modify(s)?; }
-        let (base, size) = { let b = c.str_bytes(s); (b.as_ptr() as usize, b.len()) };
+        let (base, size) = { let b = c.str_bytes(s); (str_base(c, s), b.len()) };
         let b = buf_mut(c, inst);
         b.base = base; b.size = size; b.flags = flags; b.source = s;
         Ok(inst)
