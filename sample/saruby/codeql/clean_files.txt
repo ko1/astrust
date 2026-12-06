@@ -93,3 +93,7 @@ src/stack.rs
 src/stack_raw.rs
 src/symbol.rs
 src/value.rs
+src/builtins/json.rs
+src/builtins/objspace.rs
+src/builtins/process.rs
+src/builtins/strscan.rs

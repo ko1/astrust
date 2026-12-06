@@ -13,6 +13,7 @@
 #       2 harness broken (CLI missing, DB build / query failed, fixture self-test differs, no result file)
 #       3 the extraction / call graph is below the floor (it would otherwise read as "0 findings")
 # Env: CODEQL_DBDIR (default codeql/.db); GATE_DB=<db> reuse a finished crate DB (skips the ~2 min build);
+#      GATE_RAM=<MB> codeql --ram (needed under a cgroup limit: the default heap was 699 MB and the queries ran out);
 #      GATE_VEC_ONLY=1 skip ratchet 2 (value / param queries cost ~5 min more).
 # GATE_VEC_ONLY=1 still runs the three baselined queries (about 1 min), not value / param.
 # Baseline lines: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason  (line numbers are not part of the key).
@@ -44,7 +45,7 @@ mkdb() {  # <source root> <db>
 runqs() {  # <db> <q>...
   db=$1; shift
   rm -rf "${db:?}/results"   # never read a result left by an earlier run
-  "$CQ" database run-queries --threads=0 "$db" $(for q in "$@"; do echo "$HERE/$q.ql"; done) >"$db.run.log" 2>&1 \
+  "$CQ" database run-queries --threads=0 ${GATE_RAM:+--ram=$GATE_RAM} "$db" $(for q in "$@"; do echo "$HERE/$q.ql"; done) >"$db.run.log" 2>&1 \
     || { tail -20 "$db.run.log"; die "query run failed on $db"; }
   for q in "$@"; do
     b=$(find "$db/results" -name "$q.bqrs" 2>/dev/null | head -1 || true)
@@ -74,10 +75,20 @@ done
 
 # 2. the crate
 DB=${GATE_DB:-$DBDIR/saruby}
-[ -n "${GATE_DB:-}" ] || mkdb "$SRC" "$DB"
+# Extract a copy without build outputs / AOT code stores: they hold thousands of generated .rs files (preload_store,
+# target), which doubled the function count and dropped resolved% to 53.6 % in the 2026-12-06 full gate (a tree
+# that had been built and baked in).  The extraction does not depend on GC= / FEATURES (build-mode none, no cargo cfg).
+if [ -z "${GATE_DB:-}" ]; then
+  CLEANSRC="$DBDIR/src"
+  rm -rf "${CLEANSRC:?}"; mkdir -p "$CLEANSRC"
+  ( cd "$SRC" && tar -c --exclude=./target --exclude='./target-*' --exclude=./preload_store --exclude=./code_store \
+      --exclude=./work --exclude=./cov --exclude=./cov-branch --exclude=./codeql/.db --exclude='*/target' . ) | tar -x -C "$CLEANSRC"
+  mkdb "$CLEANSRC" "$DB"
+fi
 runqs "$DB" sanity sanity2 $ALLQ
 
-# 3. floors (measured on master 2026-11-27: fns 8293, resolved 68 %, gcfns 3600, gccalls 12478; ~80 % of that)
+# 3. floors (measured on master 2026-11-27: fns 8293, resolved 68 %, gcfns 3600, gccalls 12478; ~80 % of that;
+#    on a clean extraction of cdd64f50 2026-12-06: fns 11272, resolved 73.6 %, gcfns 6250, gccalls 16401)
 s=$(grep '^sanity ' "$DB.sanity.rows" | head -1 || true)
 [ -n "$s" ] || die "sanity query returned no row"
 get() { echo "$s" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
