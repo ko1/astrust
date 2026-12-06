@@ -298,6 +298,10 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 ## 3.5 coverage / test-suite findings（2026-11-26 第 3 弾、~/ruby/src/trials/2026-11-26-saruby-coverage-3/）
 
+- [ ] [P1][M] 2026-12-06 全件 stress（master 9c2954bf、`make FEATURES=gc_check`、`SARUBY_GC_STRESS=1 SARUBY_GC_PRECISE_ALL=1 ARO_GC_VERIFY_WB=report`、`--plain`、2812 本、~/ruby/src/trials/2026-12-06-saruby-stress1-full/）: same 2713、crash 0、VERIFY_WB 0、differs 24（GC の不具合なし: stress なしでも揺れる 14、syntax_suggest の 1 秒制限 5、fd 番号の再利用 2、GC の時機に依る 3）、timeout 43（stuck 0。35 本は既存の分類、14 本は stress=64 で出力一致、29 本は未実行）。残り: AOT の stress（50 本まで same で止めた。機械が空いているときに）、timeout 43 本の stress=1 完走
+- [ ] [P2][S] cov_fn279_1130 が stress なしでも 100 s を超える（2026-12-06 stress1 agent、新顔、原因未調査）
+- [ ] [P2][S] cov_fn253_1130: `IO.new(fd, path: 1)` が失敗した途中の IO が finalize されて fd を閉じ、次の `IO.for_fd(fd)` が TypeError でなく EBADF になる（marksweep でも。CRuby は fd を閉じない）
+
 - [ ] [P2][S] 全部の関門の AOT の t/hand（2026-12-06 gatefix agent、~/ruby/src/trials/2026-12-06-saruby-gatefix/）: bake 失敗 12 本の内訳は 構文エラー 1（block_params_dup_underscore_trailing_comma_1025）、`--plain` でも終わらない 2（cov_fn86_1129、encode_newline_xml_broken_1124）、runner が `--code-store cs` を相対パスで渡しスクリプトの chdir 後に mkdir が EACCES（cov_argc48_1129 ほか、絶対パスなら成功）、本当に遅い 1（cov_flow67_1129: bake 383 s、生成 77.5 万行、patch.rs 11.6 MB）。直す: runner は絶対パス・bake の上限 900 s・並列を減らす・構文エラーとハングを別の類に。製品側の候補（未着手）: 1 ファイルあたりの SD に上限か unit の分割（reuse_test / aot_fork_test が要る）
 
 - [ ] [P2][M] gem_w19_signal_replaces_raise_1028s が時々ぶれる（2026-12-06、movefix）。marksweep でも 155 回中 1 回 2 件目（raise_kill）で 120 s 以上止まる、copy_gen は fullgate で 1 回「KzSigX が begin の外に届く」。Process.kill と Thread#raise が同じ主スレッドに続けて届くときの競合で、moving GC 固有ではない。出力は CRuby master とも決定的に違う（kill_raise / raise_kill / usr1_raise の 2 件目が CRuby は :none、saruby は KzSigX）。未調査: 止まったときのスタック。
