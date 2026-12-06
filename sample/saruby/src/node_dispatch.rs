@@ -205,7 +205,7 @@ pub fn DISPATCH_node_dvar_get(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 pub fn DISPATCH_node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_dvar_set");
     let u = node_u::<node_dvar_set_struct>(n);
-    let v_val = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.val, fp)?);
+    let v_val = <Dyn as Disp>::call(c, u.val, fp)?;
     EVAL_node_dvar_set(c, n, fp, u.hops, u.idx, v_val)
 }
 
@@ -454,7 +454,7 @@ pub fn DISPATCH_node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 pub fn DISPATCH_node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_loop_break");
     let u = node_u::<node_loop_break_struct>(n);
-    let v_v = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.v, fp)?);
+    let v_v = <Dyn as Disp>::call(c, u.v, fp)?;
     EVAL_node_loop_break(c, n, fp, v_v)
 }
 
@@ -462,7 +462,7 @@ pub fn DISPATCH_node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 pub fn DISPATCH_node_loop_next(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_loop_next");
     let u = node_u::<node_loop_next_struct>(n);
-    let v_v = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.v, fp)?);
+    let v_v = <Dyn as Disp>::call(c, u.v, fp)?;
     EVAL_node_loop_next(c, n, fp, v_v)
 }
 
@@ -478,7 +478,7 @@ pub fn DISPATCH_node_block_break(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 pub fn DISPATCH_node_next(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_next");
     let u = node_u::<node_next_struct>(n);
-    let v_v = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.v, fp)?);
+    let v_v = <Dyn as Disp>::call(c, u.v, fp)?;
     EVAL_node_next(c, n, fp, v_v)
 }
 
@@ -737,7 +737,7 @@ pub fn DISPATCH_node_opt_eq(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_eq");
     let u = node_u::<node_opt_eq_struct>(n);
     let v_lhs = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.lhs, fp)?);
-    let v_rhs = crate::child_keep!(c, fp, u.kslot as u32, 1, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(fp, u.kslot as u32, 0 => v_lhs);
+    let v_rhs = <Dyn as Disp>::call(c, u.rhs, fp)?; crate::child_reread!(fp, u.kslot as u32, 0 => v_lhs);
     EVAL_node_opt_eq::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0)
 }
 
@@ -755,7 +755,7 @@ pub fn DISPATCH_node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_ltlt");
     let u = node_u::<node_opt_ltlt_struct>(n);
     let v_lhs = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.lhs, fp)?);
-    let v_rhs = crate::child_keep!(c, fp, u.kslot as u32, 1, <Dyn as Disp>::call(c, u.rhs, fp)?); crate::child_reread!(fp, u.kslot as u32, 0 => v_lhs);
+    let v_rhs = <Dyn as Disp>::call(c, u.rhs, fp)?; crate::child_reread!(fp, u.kslot as u32, 0 => v_lhs);
     EVAL_node_opt_ltlt::<crate::vm::LineAt>(c, n, fp, v_lhs, v_rhs, crate::vm::LineAt(&(*node_head_line(n))), &u.cc)
 }
 
@@ -800,7 +800,7 @@ pub fn DISPATCH_node_opt_aref(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_opt_aref");
     let u = node_u::<node_opt_aref_struct>(n);
     let v_recv = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.recv, fp)?);
-    let v_idx = crate::child_keep!(c, fp, u.kslot as u32, 1, <Dyn as Disp>::call(c, u.idx, fp)?); crate::child_reread!(fp, u.kslot as u32, 0 => v_recv);
+    let v_idx = <Dyn as Disp>::call(c, u.idx, fp)?; crate::child_reread!(fp, u.kslot as u32, 0 => v_recv);
     EVAL_node_opt_aref::<crate::vm::LineAt>(c, n, fp, v_recv, v_idx, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0)
 }
 
@@ -810,7 +810,7 @@ pub fn DISPATCH_node_opt_aset(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     let u = node_u::<node_opt_aset_struct>(n);
     let v_recv = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.recv, fp)?);
     let v_idx = crate::child_keep!(c, fp, u.kslot as u32, 1, <Dyn as Disp>::call(c, u.idx, fp)?);
-    let v_val = crate::child_keep!(c, fp, u.kslot as u32, 2, <Dyn as Disp>::call(c, u.val, fp)?); crate::child_reread!(fp, u.kslot as u32, 0 => v_recv, 1 => v_idx);
+    let v_val = <Dyn as Disp>::call(c, u.val, fp)?; crate::child_reread!(fp, u.kslot as u32, 0 => v_recv, 1 => v_idx);
     EVAL_node_opt_aset::<crate::vm::LineAt>(c, n, fp, v_recv, v_idx, v_val, crate::vm::LineAt(&(*node_head_line(n))), &u.cc, &u.tf, 0)
 }
 
