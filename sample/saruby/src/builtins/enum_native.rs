@@ -354,6 +354,14 @@ fn en_to_a_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> RV {
 #[inline(never)]
 fn en_each_with_index_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf.v(c), "each_with_index", a); }
+    // an Integer Range: the counter is a Rust local (the Array of run_each cost a write barrier and a call per element)
+    if a.is_empty() {
+        if let Some((lo, hi)) = int_range(c, slf.v(c)) {
+            let mut i = lo;
+            while i <= hi { yield_block(c, blk, &[Value::fix(i), Value::fix(i - lo)])?; i += 1; }
+            return Ok(slf.v(c));
+        }
+    }
     let d = c.ary_new_from(&[Value::fix(0)]);
     with_slot(c, d, |c, ds| run_each(c, slf, |c, ba, _, o| ba.with_vals(c, |c, d, args| {
         let i = c.ary_get(d, 0);
