@@ -37,7 +37,10 @@ fn lit_ticket(i: usize) -> Value { Value::imm(((i as u64) << 8) | LIT_TICKET_TAG
 fn lit_ticket_of(v: Value) -> Option<usize> { if v.raw() & 0xff == LIT_TICKET_TAG { Some((v.raw() >> 8) as usize) } else { None } }
 fn lit_obj_node(bytes: Vec<u8>) -> NodePtr {
     let t = LIT_PEND.with(|p| { let mut p = p.borrow_mut(); p.push(LitPend { bytes, nodes: vec![] }); p.len() - 1 });
-    ALLOC_node_lit_obj(lit_ticket(t))
+    let n = ALLOC_node_lit_obj(lit_ticket(t));
+    // the original too: a tree that layout_tree never copies (a parameter's default) runs from it
+    LIT_PEND.with(|p| p.borrow_mut()[t].nodes.push(n));
+    n
 }
 /// layout_tree made `d` (a node_lit_obj) from an original: remember it for lit_fill.
 pub fn lit_laid(d: NodePtr) {
@@ -48,7 +51,6 @@ pub fn lit_laid(d: NodePtr) {
 pub fn lit_fill(c: &mut Ctx) {
     let pend = LIT_PEND.with(|p| std::mem::take(&mut *p.borrow_mut()));
     for p in pend {
-        if p.nodes.is_empty() { continue; }
         let v = crate::rt::srb_lit_load(c, &p.bytes);
         vm().node_values.borrow_mut().push(v);
         for n in p.nodes { node_u_mut::<node_lit_obj_struct>(n).v = v; }
