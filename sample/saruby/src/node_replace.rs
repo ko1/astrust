@@ -18,8 +18,8 @@ fn REPLACE_node_lit(n: NodePtr, old: NodePtr, new: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_float(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_float_struct>(n);
+fn REPLACE_node_lit_obj(n: NodePtr, old: NodePtr, new: NodePtr) {
+    let u = node_u_mut::<node_lit_obj_struct>(n);
 
 }
 
@@ -75,25 +75,6 @@ fn REPLACE_node_regexp_dyn(n: NodePtr, old: NodePtr, new: NodePtr) {
 fn REPLACE_node_regexp_once(n: NodePtr, old: NodePtr, new: NodePtr) {
     let u = node_u_mut::<node_regexp_once_struct>(n);
     if u.src == old { u.src = new; }
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_bignum(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_bignum_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_rational(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_rational_struct>(n);
-    if u.num == old { u.num = new; }
-    if u.den == old { u.den = new; }
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn REPLACE_node_imaginary(n: NodePtr, old: NodePtr, new: NodePtr) {
-    let u = node_u_mut::<node_imaginary_struct>(n);
-    if u.im == old { u.im = new; }
 }
 
 #[allow(non_snake_case, unused_variables)]

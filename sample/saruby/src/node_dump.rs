@@ -24,10 +24,10 @@ fn DUMP_node_lit(out: &mut String, n: NodePtr) {
 }
 
 #[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_float(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_float_struct>(n);
-    out.push_str("(node_float");
-    out.push(' '); out.push_str(&format!("{:?}", u.v));
+fn DUMP_node_lit_obj(out: &mut String, n: NodePtr) {
+    let u = node_u::<node_lit_obj_struct>(n);
+    out.push_str("(node_lit_obj");
+    out.push(' '); out.push_str("<lit_obj>");
     out.push(')');
 }
 
@@ -114,32 +114,6 @@ fn DUMP_node_regexp_once(out: &mut String, n: NodePtr) {
     out.push(' '); dump_node(out, u.src);
     out.push(' '); out.push_str(&format!("{:?}", u.opts));
     out.push(' '); out.push_str("<lc>");
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_bignum(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_bignum_struct>(n);
-    out.push_str("(node_bignum");
-    out.push(' '); out.push_str(&format!("{:?}", String::from_utf8_lossy(u.digits)));
-    out.push(' '); out.push_str("<lc>");
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_rational(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_rational_struct>(n);
-    out.push_str("(node_rational");
-    out.push(' '); dump_node(out, u.num);
-    out.push(' '); dump_node(out, u.den);
-    out.push(')');
-}
-
-#[allow(non_snake_case, unused_unsafe, unused_variables)]
-fn DUMP_node_imaginary(out: &mut String, n: NodePtr) {
-    let u = node_u::<node_imaginary_struct>(n);
-    out.push_str("(node_imaginary");
-    out.push(' '); dump_node(out, u.im);
     out.push(')');
 }
 

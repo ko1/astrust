@@ -20,6 +20,7 @@ pub fn load_prelude(c: &mut Ctx) -> RV {
         Ok(is) => is,
         Err(m) => return err(c, c.vm().c_syntax_error.get(), m.text()),
     };
+    crate::compile::lit_fill(c);
     crate::run_top_iseq(c, is, c.vm().main_obj.get())
 }
 

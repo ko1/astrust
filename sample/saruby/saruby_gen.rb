@@ -7,6 +7,9 @@
 # Operand types beyond astrustgen's built-ins:
 #   Sym       symbol id: per-process, so read from the node at run time; not hashed (kind only)
 #   Value     immediate literal: fixnum/flonum/nil/true/false baked, symbols read at run time (hashed by kind only)
+#   LitObj    a literal object made at load time (Bignum, boxed Float, Rational, Complex): the node holds the Value (a
+#             pinned, rooted object, filled right after the parse: compile.rs lit_fill), read at run time, never baked;
+#             not hashed (kind only), so `3r` and `4r` share code (the type decides: koruby's `korb_lit`)
 #   Str       &'static [u8] literal bytes: read from the node; hashed by content
 #   IseqRef   &'static Iseq (method/block/class body): read from the node; hashed by its body and parameters
 #   CiRef     &'static CallInfo: read from the node; hashed by content
@@ -141,6 +144,7 @@ class SarubyNodeDef < ASTrustGen::NodeDef
       case op.type
       when 'Sym' then "hash_str(\"sym\")"  # the id is read from the node at run time, never baked; the name stays out (as koruby)
       when 'Value' then "crate::compile::value_hash(#{f})"
+      when 'LitObj' then "hash_str(\"lit_obj\")"
       when 'Str' then "hash_bytes(#{f})"
       when 'IseqRef' then "crate::compile::iseq_hash(#{f})"
       when 'CiRef' then "crate::compile::ci_hash(#{f})"
@@ -161,6 +165,7 @@ class SarubyNodeDef < ASTrustGen::NodeDef
       case op.type
       when 'Sym' then "out.push(':'); out.push_str(&crate::symbol::sym_str(#{f}));"
       when 'Value' then "out.push_str(&format!(\"{:?}\", #{f}));"
+      when 'LitObj' then "out.push_str(\"<lit_obj>\");"
       when 'Str' then "out.push_str(&format!(\"{:?}\", String::from_utf8_lossy(#{f})));"
       else "out.push_str(\"<#{op.name}>\");"
       end
@@ -169,6 +174,8 @@ class SarubyNodeDef < ASTrustGen::NodeDef
 
   # a node's line (@hole `line`), at offset 0: a frame's Pos to a node is the node's address
   def head_lead_fields = "    pub line: u32,"
+  # each laid lit_obj node is registered to be filled after the parse (compile.rs lit_laid)
+  def laid_stmt = "if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); }"
   def head_extra_inits = "line: 0,"
 end
 

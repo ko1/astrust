@@ -19,7 +19,7 @@ use crate::opt::*;
 use crate::inline_builtin::*;
 use crate::inline_iter::*;
 use crate::node::*;
-use crate::compile::{IseqRef, CiRef, Str, LitCache, CallInfo};
+use crate::compile::{IseqRef, CiRef, Str, LitCache, LitObj, CallInfo};
 use crate::symbol::s;
 
 // ---- literals ---------------------------------------------------------------
@@ -28,6 +28,8 @@ use crate::symbol::s;
 
 // nil / true / false and every other literal held as one Value (koruby has only this node)
 
+// A literal object made at load time (boxed Float, Bignum, Rational, Complex): the node holds the pinned, rooted
+// object (compile.rs lit_fill, after the parse); the operand's type keeps it out of the code hash (as koruby's node_lit_obj)
 
 
 // a string literal without a frozen_string_literal comment: chilled (4.0)
@@ -40,11 +42,6 @@ use crate::symbol::s;
 
 
 // /#{x}/o: src is lazy, evaluated only the first time
-
-
-// `2r` / `1.5r`: a fresh Rational per evaluation; never calls a redefined Kernel#Rational (as CRuby)
-
-// `3i` / `1.5ri`: Complex(0, im) without calling a redefined Kernel#Complex
 
 // END { }: the block becomes an at_exit proc the first time only; never calls a redefined at_exit
 
@@ -215,8 +212,8 @@ pub fn EVAL_node_lit(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value) -> RV {
 
 #[inline(always)]
 #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_float(c: &mut Ctx, n: NodePtr, fp: Fp, v: f64) -> RV {
-    Ok(c.float_new(v))
+pub fn EVAL_node_lit_obj(c: &mut Ctx, n: NodePtr, fp: Fp, v: LitObj) -> RV {
+    Ok(v)
 }
 
 
@@ -301,28 +298,6 @@ pub fn EVAL_node_regexp_once<D_src: Disp>(c: &mut Ctx, n: NodePtr, fp: Fp, src: 
     if let Some(v) = lc.v.get() { return Ok(v); }
     let s = EVAL_ARG!(c, src)?;
     srb_dregex_once(c, s, opts, lc)
-}
-
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc: &LitCache) -> RV {
-    if let Some(v) = lc.v.get() { return Ok(v); }
-    Ok(srb_biglit(c, digits, lc))
-}
-
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num: Value, den: Value) -> RV {
-    Ok(crate::builtins::rational::rat_new(c, num, den))
-}
-
-
-#[inline(always)]
-#[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
-pub fn EVAL_node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im: Value) -> RV {
-    Ok(crate::builtins::complex::cpx_raw(c, Value::fix(0), im))
 }
 
 

@@ -739,6 +739,8 @@ module ASTrustGen
     def head_extra_inits = ""
     # head fields placed first (offset 0: see @hole); their initializers go in head_extra_inits
     def head_lead_fields = ""
+    # a statement run on each node layout_tree has just copied (`d` the copy, `k` its kind); default none
+    def laid_stmt = ""
     # a head hole's place: a field written only by ALLOC (node_allocate_with), so a borrow of it may live long
     def head_lead_accessors
       head_lead_fields.scan(/pub (\w+): ([^,]+),/).map { |f, t| "#[inline(always)] pub fn node_head_#{f}<'a>(n: NodePtr) -> &'a #{t.strip} { unsafe { &(*n).head.#{f} } }" }.join("\n")
@@ -860,7 +862,7 @@ module ASTrustGen
               unsafe { std::ptr::copy_nonoverlapping(n as *const u8, d, k.size); }
               *at = d.wrapping_add(k.size);
               let d = d as NodePtr;
-              node_set_flags(d, node_flags(d) | NF_LAID);
+              node_set_flags(d, node_flags(d) | NF_LAID);#{laid_stmt.empty? ? '' : ' ' + laid_stmt}
               (k.children)(d, true, &mut |c| if !c.is_null() { *c = copy(*c, at); });
               d
           }

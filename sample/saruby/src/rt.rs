@@ -347,13 +347,33 @@ pub fn srb_dregex_once(c: &mut Ctx, s: Value, opts: u32, lc: &LitCache) -> RV {
     Ok(r)
 }
 
-pub fn srb_biglit(c: &mut Ctx, digits: Str, lc: &LitCache) -> Value {
-    let b = crate::bignum::BigInt::parse(std::str::from_utf8(digits).unwrap(), 10).unwrap();
-    let v = c.big_to_value(b);
-    let v = crate::gc::fixed(c, v);
-    vm().node_values.borrow_mut().push(v);
-    lc.v.set(Some(v));
-    v
+/// The object of a literal's bytes (compile.rs lit_put_num): Integer, Float, Rational, Complex(0, x).
+pub fn srb_lit_load(c: &mut Ctx, b: &[u8]) -> Value {
+    fn u32_at(b: &[u8], i: &mut usize) -> u32 { let v = u32::from_le_bytes(b[*i..*i + 4].try_into().unwrap()); *i += 4; v }
+    fn load(c: &mut Ctx, b: &[u8], i: &mut usize) -> Value {
+        let t = b[*i]; *i += 1;
+        match t {
+            b'i' => {
+                let neg = b[*i] != 0; *i += 1;
+                let n = u32_at(b, i) as usize;
+                let words: Vec<u32> = (0..n).map(|_| u32_at(b, i)).collect();
+                let big = crate::bignum::BigInt::from_words(neg, &words);
+                c.big_to_value(big)
+            }
+            b'f' => { let bits = u64::from_le_bytes(b[*i..*i + 8].try_into().unwrap()); *i += 8; c.float_new(f64::from_bits(bits)) }
+            b'r' => {
+                let num = load(c, b, i);
+                c.park_low(1, |c, p| { p.set(0, num); let den = load(c, b, i); crate::builtins::rational::rat_new(c, p.get(0), den) })
+            }
+            b'c' => {
+                let re = load(c, b, i);
+                c.park_low(1, |c, p| { p.set(0, re); let im = load(c, b, i); crate::builtins::complex::cpx_raw(c, p.get(0), im) })
+            }
+            _ => unreachable!("literal bytes"),
+        }
+    }
+    let mut i = 0;
+    load(c, b, &mut i)
 }
 
 /// `a`: the slot of the Array being built (read after #to_a, which may collect).

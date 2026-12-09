@@ -21,6 +21,45 @@ pub type Str = &'static [u8];
 #[derive(Default)]
 pub struct LitCache { pub v: std::cell::Cell<Option<Value>> }
 
+/// The operand type of node_lit_obj (saruby_gen.rb): a literal object made at load time.  The node holds the Value
+/// itself, a pinned object that vm().node_values roots; it is not hashed and not baked, so baked code reads it from
+/// the node.  Until lit_fill runs (right after the parse, where a GC is allowed) it holds a ticket (lit_ticket).
+pub type LitObj = Value;
+
+// ---- literal objects (docs: ~/ruby/astro/docs/literal_serialize.md) ----
+// A literal is carried as bytes (tag 'i' int: neg, nwords, u32 words | 'f' f64 bits | 'r' int int | 'c' value value),
+// never as a pointer.  The parse cannot allocate, so compile_* registers the bytes under a ticket; layout_tree's hook
+// (lit_laid) records each laid copy of the node; lit_fill makes ONE object per ticket and stores it in every copy.
+struct LitPend { bytes: Vec<u8>, nodes: Vec<NodePtr> }
+thread_local! { static LIT_PEND: std::cell::RefCell<Vec<LitPend>> = const { std::cell::RefCell::new(Vec::new()) }; }
+const LIT_TICKET_TAG: u64 = 0x3c;   // a special-constant word no Ruby value has: running an unfilled node is a loud error
+fn lit_ticket(i: usize) -> Value { Value::imm(((i as u64) << 8) | LIT_TICKET_TAG) }
+fn lit_ticket_of(v: Value) -> Option<usize> { if v.raw() & 0xff == LIT_TICKET_TAG { Some((v.raw() >> 8) as usize) } else { None } }
+fn lit_obj_node(bytes: Vec<u8>) -> NodePtr {
+    let t = LIT_PEND.with(|p| { let mut p = p.borrow_mut(); p.push(LitPend { bytes, nodes: vec![] }); p.len() - 1 });
+    ALLOC_node_lit_obj(lit_ticket(t))
+}
+/// layout_tree made `d` (a node_lit_obj) from an original: remember it for lit_fill.
+pub fn lit_laid(d: NodePtr) {
+    let Some(t) = lit_ticket_of(node_u::<node_lit_obj_struct>(d).v) else { return };
+    LIT_PEND.with(|p| p.borrow_mut()[t].nodes.push(d));
+}
+/// Make the objects of the literals compiled since the last call (after every parse, before anything runs).
+pub fn lit_fill(c: &mut Ctx) {
+    let pend = LIT_PEND.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    for p in pend {
+        if p.nodes.is_empty() { continue; }
+        let v = crate::rt::srb_lit_load(c, &p.bytes);
+        let v = crate::gc::fixed(c, v);
+        vm().node_values.borrow_mut().push(v);
+        for n in p.nodes { node_u_mut::<node_lit_obj_struct>(n).v = v; }
+    }
+}
+fn lit_put_int(b: &mut Vec<u8>, neg: bool, words: &[u32]) {
+    b.push(b'i'); b.push(neg as u8); b.extend((words.len() as u32).to_le_bytes());
+    for w in words { b.extend(w.to_le_bytes()); }
+}
+
 /// Argument kinds of a general call (node_call_x / node_super / node_yield_x).
 pub const AK_ARG: u8 = 0;
 pub const AK_SPLAT: u8 = 1;
@@ -48,7 +87,7 @@ pub fn value_hash(v: Value) -> u64 {
 pub fn kept_imm(n: NodePtr) -> bool { !n.is_null() && node_kind(n).name == "node_lit" && !node_u::<node_lit_struct>(n).v.is_heap() }
 /// Is `n` a node whose evaluation reaches no GC point (so a value kept before it cannot move while it runs)?  By node kind.
 pub fn kept_nogc(n: NodePtr) -> bool {
-    !n.is_null() && matches!(node_kind(n).name, "node_lit" | "node_lvar_get" | "node_self" | "node_dvar_get")
+    !n.is_null() && matches!(node_kind(n).name, "node_lit" | "node_lit_obj" | "node_lvar_get" | "node_self" | "node_dvar_get")
 }
 pub fn value_bake(v: Value) -> Option<String> {
     if v.is_sym() || v.is_heap() { None } else { Some(format!("const {{ Value::imm({:#x}) }}", v.raw())) }
@@ -710,16 +749,10 @@ impl<'a> Compiler<'a> {
             Kind::SelfNode => ALLOC_node_self(),
             Kind::IntegerNode { value } => self.integer(value),
             Kind::FloatNode { value } => {
-                match Value::flonum(*value) { Some(v) => ALLOC_node_lit(v), None => ALLOC_node_float(*value) }
+                match Value::flonum(*value) { Some(v) => ALLOC_node_lit(v), None => { let mut b = vec![]; lit_put_num(&mut b, n); lit_obj_node(b) } }
             }
-            Kind::RationalNode { numerator, denominator } => {
-                let a = self.integer(numerator); let b = self.integer(denominator);
-                ALLOC_node_rational(a, b)
-            }
-            Kind::ImaginaryNode { numeric } => {
-                let v = self.c(numeric);
-                ALLOC_node_imaginary(v)
-            }
+            // `2r`, `3i`, `1.5ri`: one frozen object per site (never calls a redefined Kernel#Rational / Complex)
+            Kind::RationalNode { .. } | Kind::ImaginaryNode { .. } => { let mut b = vec![]; lit_put_num(&mut b, n); lit_obj_node(b) }
             Kind::StringNode { unescaped } => {
                 let enc = self.lit_enc(n.flags);
                 if n.flags & pa::STRING_FLAGS_FROZEN != 0 { ALLOC_node_str_frozen(lstr(unescaped), enc) }
@@ -1223,8 +1256,8 @@ impl<'a> Compiler<'a> {
             }
             if v.neg && x == (1u64 << 62) { return ALLOC_node_lit(Value::fix(FIXNUM_MIN)); }
         }
-        let s = crate::bignum::BigInt::from_words(v.neg, &v.words).to_string_radix(10);
-        ALLOC_node_bignum(lstr(s.as_bytes()))
+        let mut b = vec![]; lit_put_int(&mut b, v.neg, &v.words);
+        lit_obj_node(b)
     }
 
     fn dstr(&mut self, parts: &[PNode]) -> NodePtr {
@@ -2603,8 +2636,21 @@ fn all_kinds(n: NodePtr, ok: &dyn Fn(&str) -> bool) -> bool {
 }
 
 /// Does the tree hold a node that caches a literal object (whose identity a second copy would change)?
+/// A numeric literal node's bytes (Integer, Float, Rational, Imaginary = Complex(0, numeric)).
+fn lit_put_num(b: &mut Vec<u8>, n: &PNode) {
+    match &n.kind {
+        Kind::IntegerNode { value } => lit_put_int(b, value.neg, &value.words),
+        Kind::FloatNode { value } => { b.push(b'f'); b.extend(value.to_bits().to_le_bytes()); }
+        Kind::RationalNode { numerator, denominator } => {
+            b.push(b'r'); lit_put_int(b, numerator.neg, &numerator.words); lit_put_int(b, denominator.neg, &denominator.words);
+        }
+        Kind::ImaginaryNode { numeric } => { b.push(b'c'); lit_put_int(b, false, &[]); lit_put_num(b, numeric); }
+        _ => unreachable!("not a numeric literal"),
+    }
+}
+
 fn has_lit_cache(body: NodePtr) -> bool {
-    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_regexp_dyn" | "node_regexp_once" | "node_bignum" | "node_range_lit"))
+    !all_kinds(body, &|w| !matches!(w, "node_str_frozen" | "node_str_freeze_lit" | "node_regexp" | "node_regexp_dyn" | "node_regexp_once" | "node_range_lit"))
 }
 
 /// Give the nodes of an iseq's trees their kept-child slots (NodeKind.kslots): slot `nl0 + depth`, depth being the
@@ -2786,6 +2832,7 @@ thread_local! {
 pub static CHECK_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// pm_warning_emit_callback: default-level warnings unless $VERBOSE is nil, verbose-level ones under $VERBOSE = true.
 pub fn flush_parse_warnings(c: &mut Ctx) -> Result<(), Esc> {
+    lit_fill(c);   // the parse is over and a GC is allowed: the literal objects exist before anything runs
     let ws = PARSE_WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()));
     for (m, verbose_only) in ws {
         let v = c.vm().verbose.get();
