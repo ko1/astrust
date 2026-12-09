@@ -18,6 +18,12 @@ require 'optparse'
 # child's own zero-sized SD type, so the static call (and inlining) is guaranteed by
 # monomorphization rather than hoped for.
 #
+# Bodies are copied as written (ASTro's rule: the generator never rewrites an EVAL body, idea.md 2.3).  A lazy child
+# reaches the body as a handle built by the glue from the NODE_DEF signature: Lazy<D> (x: NODE), LazyList<L> (xs: NODES),
+# LazySpec<D> (x@spec: NODE), in node_head.rs; EVAL_ARG! / EVAL_NTH! / EVAL_EACH! / EVAL_LEN! / EVAL_TEST! / EVAL_SPEC! /
+# SPEC_HASH! there are plain macro_rules! calling the handle's methods.  x.node() gives the node pointer to an
+# out-of-line helper that dispatches it its own way.
+#
 # node.def syntax:
 #
 #   <Rust lines, copied to node_eval.rs>
