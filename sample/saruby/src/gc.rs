@@ -523,9 +523,6 @@ unsafe impl GcLang for Saruby {
     /// Weak tables (WeakMap, WeakKeyMap) lose the entries whose weak key or value died.
     fn sweep_weak<W: WeakVisitor<Self>>(&mut self, w: &mut W) {
         COLLECTING.set(false);
-        // ConstCache.val holds any object by address: every constant cache refills after a move
-        #[cfg(feature = "gc-copy")]
-        { let vm = crate::vm::vm(); vm.const_serial.set(vm.const_serial.get() + 1); }
         let seen = WEAK_SEEN.take();
         for t in seen {
             if t == crate::builtins::misc::fin_table_value(self) { sweep_finalizers(self, t, w); continue; }

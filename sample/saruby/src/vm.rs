@@ -324,6 +324,10 @@ impl YieldCache {
 }
 #[derive(Default)]
 pub struct ConstCache { pub serial: Cell<u64>, pub cref: Cell<usize>, pub val: Cell<u64> }
+impl ConstCache {
+    /// Unfilled and unregistered (serial 0 is never a live const_serial).
+    pub fn reset(&self) { self.serial.set(0); }
+}
 #[derive(Default)]
 pub struct IvarCache { pub klass: Cell<u64>, pub idx: Cell<u32> }
 /// `when Klass` site: the class tested (pat), kind_serial then, and subject classes asked with the answer in bit 0
@@ -627,6 +631,8 @@ pub struct Vm {
     pub mcache: RefCell<HashMap<(u64, Sym), *const MethodEntry>>,
     pub gen_ivars: RefCell<HashMap<usize, Vec<(Sym, Value)>>>,
     pub node_values: RefCell<Vec<Value>>,
+    /// Filled ConstCaches (nodes are never freed): `val` is a root slot under gc-copy (visit_roots).
+    pub const_caches: RefCell<Vec<*const ConstCache>>,
     pub crefs: RefCell<Vec<*const Cref>>,
     pub top_cref: Cell<*const Cref>,
     pub loaded_features: Cell<Value>,
@@ -3547,6 +3553,19 @@ pub fn visit_roots<V: RootVisitor<Saruby>>(m: &mut V, cur: &mut Ctx) {
     // a mutator holding one of these borrows across an allocation panics here instead of aliasing
     for v in vm.globals.borrow_mut().values_mut() { m.visit(v); }
     for v in vm.node_values.borrow_mut().iter_mut() { m.visit(v); }
+    // a cache of an older const_serial is dead (never read): not a root, and it registers again on refill.
+    // Minor collections visit this list like every root, so an old node's cache of a young object is updated.
+    #[cfg(feature = "gc-copy")]
+    vm.const_caches.borrow_mut().retain(|&p| {
+        // SAFETY: nodes are never freed (Box::into_raw / leaked layout_tree blocks), so every registered pointer stays valid;
+        // val was set from a Value (non-zero) by srb_const_get
+        unsafe {
+            let cc = &*p;
+            if cc.serial.get() != vm.const_serial.get() { cc.reset(); return false; }
+            let mut v = Value::from_raw(cc.val.get()); m.visit(&mut v); cc.val.set(v.raw());
+        }
+        true
+    });
     for v in vm.pinned.borrow_mut().iter_mut() { m.visit(v); }
     for v in vm.fiber_roots.borrow_mut().iter_mut() { m.visit(v); }
     for v in vm.frozen_lits.borrow_mut().values_mut() { m.visit(v); }

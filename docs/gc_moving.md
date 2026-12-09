@@ -618,7 +618,7 @@ die; its holes serve only fixed allocations.
   Procs move: only that cache holds them, and a Proc's block holds its own address (`proc_val`), which a copy
   outside a collection would leave stale.  (Until LF, `gc::visit_held_by_address` passed all five tables as
   ambiguous words at each collection, pinning their pages.)
-* `ConstCache.val`: `const_serial` is bumped by each collection of a `GC=copy` build, so every cache refills.
+* `ConstCache.val`: (done 2026-12-10) filled caches are listed in `vm.const_caches`, visited by `visit_roots`; no `const_serial` bump per collection.
 * Address-keyed tables that live across a GC point (Ractor `seen`, marshal tables...): the builtins audit; the hook
   on the collector's side is `sweep_weak` — `w.alive(&mut slot)` gives a weak slot's new address, and a strong table
   keeps its keys in visited slots and rehashes there (it runs after tracing and before anything is finalized).

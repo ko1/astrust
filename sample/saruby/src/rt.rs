@@ -597,6 +597,9 @@ pub fn srb_const_get(c: &mut Ctx, cref: *const Cref, name: Sym, cc: &ConstCache)
         }
         return Ok(v);
     }
+    // gc-copy: a visited slot (vm.const_caches), registered once per fill epoch (serial 0 = not in the list)
+    #[cfg(feature = "gc-copy")]
+    if cc.serial.get() == 0 { vm().const_caches.borrow_mut().push(cc as *const ConstCache); }
     cc.serial.set(vm().const_serial.get());
     cc.cref.set(cref as usize);
     cc.val.set(v.raw());
