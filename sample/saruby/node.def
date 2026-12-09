@@ -18,7 +18,7 @@ use crate::opt::*;
 use crate::inline_builtin::*;
 use crate::inline_iter::*;
 use crate::node::*;
-use crate::compile::{IseqRef, CiRef, Str, LitCache, CallInfo};
+use crate::compile::{IseqRef, CiRef, Str, LitCache, LitObj, CallInfo};
 use crate::symbol::s;
 
 // ---- literals ---------------------------------------------------------------
@@ -42,10 +42,12 @@ node_lit(c: &mut Ctx, n: NodePtr, fp: Fp, v: Value)
     Ok(v)
 }
 
+// A literal object made at load time (boxed Float, Bignum, Rational, Complex): the node holds the pinned, rooted
+// object (compile.rs lit_fill, after the parse); the operand's type keeps it out of the code hash (as koruby's node_lit_obj)
 NODE_DEF
-node_float(c: &mut Ctx, n: NodePtr, fp: Fp, v: f64)
+node_lit_obj(c: &mut Ctx, n: NodePtr, fp: Fp, v: LitObj)
 {
-    Ok(c.float_new(v))
+    Ok(v)
 }
 
 NODE_DEF
@@ -124,27 +126,6 @@ node_regexp_once(c: &mut Ctx, n: NodePtr, fp: Fp, src: NODE, opts: u32, lc@ref: 
     if let Some(v) = lc.v.get() { return Ok(v); }
     let s = EVAL_ARG!(c, src)?;
     srb_dregex_once(c, s, opts, lc)
-}
-
-NODE_DEF
-node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
-{
-    if let Some(v) = lc.v.get() { return Ok(v); }
-    Ok(srb_biglit(c, digits, lc))
-}
-
-// `2r` / `1.5r`: a fresh Rational per evaluation; never calls a redefined Kernel#Rational (as CRuby)
-NODE_DEF
-node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num@eval: Value, den@eval: Value)
-{
-    Ok(crate::builtins::rational::rat_new(c, num, den))
-}
-
-// `3i` / `1.5ri`: Complex(0, im) without calling a redefined Kernel#Complex
-NODE_DEF
-node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im@eval: Value)
-{
-    Ok(crate::builtins::complex::cpx_raw(c, Value::fix(0), im))
 }
 
 // END { }: the block becomes an at_exit proc the first time only; never calls a redefined at_exit

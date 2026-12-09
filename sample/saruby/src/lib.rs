@@ -58,7 +58,7 @@ pub mod builtins;
 #[allow(unused_imports)]
 pub mod node {
     use crate::astrust::*;
-    use crate::compile::{IseqRef, CiRef, Str, LitCache};
+    use crate::compile::{IseqRef, CiRef, Str, LitCache, LitObj};
     use crate::value::*;
     use crate::vm::*;
     use crate::opt::TyFb;

@@ -24,11 +24,11 @@ pub fn DISPATCH_node_lit(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
 }
 
 #[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_float(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_float");
-    let u = node_u::<node_float_struct>(n);
+pub fn DISPATCH_node_lit_obj(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
+    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_lit_obj");
+    let u = node_u::<node_lit_obj_struct>(n);
 
-    EVAL_node_float(c, n, fp, u.v)
+    EVAL_node_lit_obj(c, n, fp, u.v)
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -101,31 +101,6 @@ pub fn DISPATCH_node_regexp_once(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
     let u = node_u::<node_regexp_once_struct>(n);
 
     EVAL_node_regexp_once::<Dyn>(c, n, fp, Lazy::new(u.src, fp), u.opts, &u.lc)
-}
-
-#[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_bignum");
-    let u = node_u::<node_bignum_struct>(n);
-
-    EVAL_node_bignum(c, n, fp, u.digits, &u.lc)
-}
-
-#[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_rational(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_rational");
-    let u = node_u::<node_rational_struct>(n);
-    let v_num = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.num, fp)?);
-    let v_den = crate::child_keep!(c, fp, u.kslot as u32, 1, <Dyn as Disp>::call(c, u.den, fp)?); crate::child_reread!(fp, u.kslot as u32, 0 => v_num);
-    EVAL_node_rational(c, n, fp, v_num, v_den)
-}
-
-#[allow(non_snake_case, unused_variables)]
-pub fn DISPATCH_node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp) -> RV {
-    #[cfg(feature = "nodeprof")] crate::nodeprof::hit("node_imaginary");
-    let u = node_u::<node_imaginary_struct>(n);
-    let v_im = crate::child_keep!(c, fp, u.kslot as u32, 0, <Dyn as Disp>::call(c, u.im, fp)?);
-    EVAL_node_imaginary(c, n, fp, v_im)
 }
 
 #[allow(non_snake_case, unused_variables)]

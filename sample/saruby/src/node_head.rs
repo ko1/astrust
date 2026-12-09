@@ -99,7 +99,7 @@ pub fn layout_tree(root: NodePtr) -> NodePtr {
         unsafe { std::ptr::copy_nonoverlapping(n as *const u8, d, k.size); }
         *at = d.wrapping_add(k.size);
         let d = d as NodePtr;
-        node_set_flags(d, node_flags(d) | NF_LAID);
+        node_set_flags(d, node_flags(d) | NF_LAID); if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); }
         (k.children)(d, true, &mut |c| if !c.is_null() { *c = copy(*c, at); });
         d
     }
@@ -383,8 +383,8 @@ pub struct node_lit_struct {
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
-pub struct node_float_struct {
-    pub v: f64,
+pub struct node_lit_obj_struct {
+    pub v: LitObj,
 }
 
 #[allow(non_camel_case_types)]
@@ -455,28 +455,6 @@ pub struct node_regexp_once_struct {
     pub src: NodePtr,
     pub opts: u32,
     pub lc: LitCache,
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct node_bignum_struct {
-    pub digits: Str,
-    pub lc: LitCache,
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct node_rational_struct {
-    pub num: NodePtr,
-    pub den: NodePtr,
-    pub kslot: u16,
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct node_imaginary_struct {
-    pub im: NodePtr,
-    pub kslot: u16,
 }
 
 #[allow(non_camel_case_types)]
@@ -1293,8 +1271,8 @@ pub fn ALLOC_node_lit(v: Value) -> NodePtr {
 }
 
 #[allow(non_snake_case)]
-pub fn ALLOC_node_float(v: f64) -> NodePtr {
-    node_allocate_with(&KIND_node_float, node_float_struct { v }, |_| { })
+pub fn ALLOC_node_lit_obj(v: LitObj) -> NodePtr {
+    node_allocate_with(&KIND_node_lit_obj, node_lit_obj_struct { v }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1340,21 +1318,6 @@ pub fn ALLOC_node_regexp_dyn(src: NodePtr, opts: u32) -> NodePtr {
 #[allow(non_snake_case)]
 pub fn ALLOC_node_regexp_once(src: NodePtr, opts: u32) -> NodePtr {
     node_allocate_with(&KIND_node_regexp_once, node_regexp_once_struct { src, opts, lc: Default::default() }, |_| { })
-}
-
-#[allow(non_snake_case)]
-pub fn ALLOC_node_bignum(digits: Str) -> NodePtr {
-    node_allocate_with(&KIND_node_bignum, node_bignum_struct { digits, lc: Default::default() }, |_| { })
-}
-
-#[allow(non_snake_case)]
-pub fn ALLOC_node_rational(num: NodePtr, den: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_rational, node_rational_struct { num, den, kslot: 0 }, |_| { })
-}
-
-#[allow(non_snake_case)]
-pub fn ALLOC_node_imaginary(im: NodePtr) -> NodePtr {
-    node_allocate_with(&KIND_node_imaginary, node_imaginary_struct { im, kslot: 0 }, |_| { })
 }
 
 #[allow(non_snake_case)]
@@ -1861,8 +1824,8 @@ fn CHILDREN_node_lit(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_float(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_float_struct>(n);
+fn CHILDREN_node_lit_obj(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
+    let u = node_u_mut::<node_lit_obj_struct>(n);
 
 }
 
@@ -1918,25 +1881,6 @@ fn CHILDREN_node_regexp_dyn(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePt
 fn CHILDREN_node_regexp_once(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
     let u = node_u_mut::<node_regexp_once_struct>(n);
     f(&mut u.src);
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_bignum(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_bignum_struct>(n);
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_rational(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_rational_struct>(n);
-    f(&mut u.num);
-    f(&mut u.den);
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn CHILDREN_node_imaginary(n: NodePtr, own: bool, f: &mut dyn FnMut(&mut NodePtr)) {
-    let u = node_u_mut::<node_imaginary_struct>(n);
-    f(&mut u.im);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -2589,8 +2533,8 @@ fn KSLOTS_node_lit(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
 }
 
 #[allow(non_snake_case, unused_variables)]
-fn KSLOTS_node_float(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
-    let u = node_u_mut::<node_float_struct>(n);
+fn KSLOTS_node_lit_obj(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
+    let u = node_u_mut::<node_lit_obj_struct>(n);
 
 
 }
@@ -2656,28 +2600,6 @@ fn KSLOTS_node_regexp_once(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32
     let u = node_u_mut::<node_regexp_once_struct>(n);
 
     f(u.src, base + 0);
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn KSLOTS_node_bignum(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
-    let u = node_u_mut::<node_bignum_struct>(n);
-
-
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn KSLOTS_node_rational(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
-    let u = node_u_mut::<node_rational_struct>(n);
-    u.kslot = base as u16;
-    f(u.num, base + 0);
-    f(u.den, base + 1);
-}
-
-#[allow(non_snake_case, unused_variables)]
-fn KSLOTS_node_imaginary(n: NodePtr, base: u32, f: &mut dyn FnMut(NodePtr, u32)) {
-    let u = node_u_mut::<node_imaginary_struct>(n);
-    u.kslot = base as u16;
-    f(u.im, base + 0);
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -3463,23 +3385,23 @@ const _: () = assert!(std::mem::size_of::<NodeOf<node_lit_struct>>() % 8 == 0 &&
 impl NodeStruct for node_lit_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lit } }
 
 #[allow(non_upper_case_globals)]
-pub static KIND_node_float: NodeKind = NodeKind {
-    name: "node_float",
-    default_dispatcher: DISPATCH_node_float,
-    hash_func: HASH_node_float,
-    profile: PROF_node_float,
+pub static KIND_node_lit_obj: NodeKind = NodeKind {
+    name: "node_lit_obj",
+    default_dispatcher: DISPATCH_node_lit_obj,
+    hash_func: HASH_node_lit_obj,
+    profile: PROF_node_lit_obj,
     holes: 0,
-    specializer: SPECIALIZE_node_float,
-    dumper: DUMP_node_float,
-    replacer: REPLACE_node_float,
+    specializer: SPECIALIZE_node_lit_obj,
+    dumper: DUMP_node_lit_obj,
+    replacer: REPLACE_node_lit_obj,
     no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_float_struct>>(),
-    children: CHILDREN_node_float,
+    size: std::mem::size_of::<NodeOf<node_lit_obj_struct>>(),
+    children: CHILDREN_node_lit_obj,
     nkept: 0,
-    kslots: KSLOTS_node_float,
+    kslots: KSLOTS_node_lit_obj,
 };
-const _: () = assert!(std::mem::size_of::<NodeOf<node_float_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_float_struct>>() <= 8);
-impl NodeStruct for node_float_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_float } }
+const _: () = assert!(std::mem::size_of::<NodeOf<node_lit_obj_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_lit_obj_struct>>() <= 8);
+impl NodeStruct for node_lit_obj_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_lit_obj } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_str: NodeKind = NodeKind {
@@ -3651,63 +3573,6 @@ pub static KIND_node_regexp_once: NodeKind = NodeKind {
 };
 const _: () = assert!(std::mem::size_of::<NodeOf<node_regexp_once_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_regexp_once_struct>>() <= 8);
 impl NodeStruct for node_regexp_once_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_regexp_once } }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_bignum: NodeKind = NodeKind {
-    name: "node_bignum",
-    default_dispatcher: DISPATCH_node_bignum,
-    hash_func: HASH_node_bignum,
-    profile: PROF_node_bignum,
-    holes: 0,
-    specializer: SPECIALIZE_node_bignum,
-    dumper: DUMP_node_bignum,
-    replacer: REPLACE_node_bignum,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_bignum_struct>>(),
-    children: CHILDREN_node_bignum,
-    nkept: 0,
-    kslots: KSLOTS_node_bignum,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_bignum_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_bignum_struct>>() <= 8);
-impl NodeStruct for node_bignum_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_bignum } }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_rational: NodeKind = NodeKind {
-    name: "node_rational",
-    default_dispatcher: DISPATCH_node_rational,
-    hash_func: HASH_node_rational,
-    profile: PROF_node_rational,
-    holes: 0,
-    specializer: SPECIALIZE_node_rational,
-    dumper: DUMP_node_rational,
-    replacer: REPLACE_node_rational,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_rational_struct>>(),
-    children: CHILDREN_node_rational,
-    nkept: 2,
-    kslots: KSLOTS_node_rational,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_rational_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_rational_struct>>() <= 8);
-impl NodeStruct for node_rational_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_rational } }
-
-#[allow(non_upper_case_globals)]
-pub static KIND_node_imaginary: NodeKind = NodeKind {
-    name: "node_imaginary",
-    default_dispatcher: DISPATCH_node_imaginary,
-    hash_func: HASH_node_imaginary,
-    profile: PROF_node_imaginary,
-    holes: 0,
-    specializer: SPECIALIZE_node_imaginary,
-    dumper: DUMP_node_imaginary,
-    replacer: REPLACE_node_imaginary,
-    no_inline: false,
-    size: std::mem::size_of::<NodeOf<node_imaginary_struct>>(),
-    children: CHILDREN_node_imaginary,
-    nkept: 1,
-    kslots: KSLOTS_node_imaginary,
-};
-const _: () = assert!(std::mem::size_of::<NodeOf<node_imaginary_struct>>() % 8 == 0 && std::mem::align_of::<NodeOf<node_imaginary_struct>>() <= 8);
-impl NodeStruct for node_imaginary_struct { #[inline(always)] fn kind() -> &'static NodeKind { &KIND_node_imaginary } }
 
 #[allow(non_upper_case_globals)]
 pub static KIND_node_end_block: NodeKind = NodeKind {
