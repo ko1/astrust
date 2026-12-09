@@ -43,7 +43,7 @@ fn blank_vm() -> Box<Vm> {
         globals: HashMap::default(), global_aliases: HashMap::default(),
         const_serial: 1, hierarchy_serial: 1,
         mcache: HashMap::default(), gen_ivars: HashMap::default(),
-        node_values: vec![], crefs: vec![], top_cref: std::ptr::null::<Cref>(),
+        node_values: vec![], const_caches: vec![], crefs: vec![], top_cref: std::ptr::null::<Cref>(),
         script_name: String::new(),
         object_ids: HashMap::default(), next_object_id: 0,
         sources: vec![], debug_flag: false, raise_hooks: false,
