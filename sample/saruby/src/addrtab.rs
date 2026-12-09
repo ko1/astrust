@@ -35,8 +35,11 @@ impl<'s, T: Copy> AddrTable<'s, T> {
     pub fn insert(&mut self, c: &mut Ctx, v: Value, t: T) -> bool {
         self.fresh(c);
         if let Some(&i) = self.map.get(&v.raw()) { self.vals[i] = t; return false; }
-        c.ary_push(self.keys.get(), v);
-        self.map.insert(v.raw(), self.vals.len());
+        let k = self.keys.get();
+        c.ary_push(k, v);
+        // key from the parked Array's element, not the local v: right even if the push collected and moved v
+        self.fresh(c);
+        self.map.insert(c.ary_get(k, c.ary_len(k) - 1).raw(), self.vals.len());
         self.vals.push(t);
         true
     }

@@ -74,8 +74,8 @@ impl<'s> Args<'s> {
     /// machine stack.  Not to be kept across a GC point (docs/gc_moving.md 2.4).
     #[inline] pub fn vals(self, _: &Ctx) -> ArgVals {
         let n = self.rest.len();
-        if n <= 8 { let mut a = [NIL; 8]; for (d, s) in a.iter_mut().zip(self.rest) { *d = s.get(); } ArgVals { inl: a, n, heap: Vec::new() } }
-        else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(std::cell::Cell::get).collect() } }
+        if n <= 8 { let mut a = [NIL; 8]; for (d, s) in a.iter_mut().zip(self.rest) { *d = s.get(); } ArgVals { inl: a, n, heap: Vec::new(), #[cfg(feature = "gc_check")] epoch: 0 } }
+        else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(std::cell::Cell::get).collect(), #[cfg(feature = "gc_check")] epoch: crate::gc::collections() } }
     }
     /// A Cfunc block's by-value shim: its data (the receiver slot) and arguments as `Value`s, for a body not yet
     /// converted to slots.  Not to be kept across a GC point (docs/gc_moving.md 2.4).
@@ -108,10 +108,17 @@ impl<'s> Args<'s> {
 }
 
 /// A transient copy of a call's argument values (Args::vals).
-pub struct ArgVals { inl: [Value; 8], n: usize, heap: Vec<Value> }
+/// More than 8 arguments live in an unscanned Vec: a collection after the copy leaves them stale (moving backends),
+/// so under gc_check a read after one panics.  The inline (<= 8) copy has the same contract but is not checked.
+pub struct ArgVals { inl: [Value; 8], n: usize, heap: Vec<Value>, #[cfg(feature = "gc_check")] epoch: usize }
 impl std::ops::Deref for ArgVals {
     type Target = [Value];
-    #[inline(always)] fn deref(&self) -> &[Value] { if self.n <= 8 { &self.inl[..self.n] } else { &self.heap } }
+    #[inline(always)] fn deref(&self) -> &[Value] {
+        if self.n <= 8 { return &self.inl[..self.n]; }
+        #[cfg(feature = "gc_check")]
+        assert!(self.epoch == crate::gc::collections(), "ArgVals: {} arguments read after a collection (copied before it)", self.n);
+        &self.heap
+    }
 }
 
 /// A builtin's entry (the slots convention).
