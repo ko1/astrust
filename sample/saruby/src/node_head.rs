@@ -16,7 +16,7 @@ pub struct NodeKind {
     pub no_inline: bool,
     pub size: usize,
     pub children: fn(NodePtr, bool, &mut dyn FnMut(&mut NodePtr)),
-    pub nkept: usize,   // @child operands
+    pub nkept: usize,   // @eval operands
     pub kslots: fn(NodePtr, u32, &mut dyn FnMut(NodePtr, u32)),
 }
 
