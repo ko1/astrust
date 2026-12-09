@@ -285,7 +285,9 @@ cfa!(proc_eq, |c, a, _b| {
 cfa!(proc_hash, |c, a, _b| {
     let slf = a.recv();
     let x = c.proc_data(slf.v(c));
-    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ x.blk.env.get().raw(), _ => slf.v(c).raw() };
+    // ids, not addresses: a moving GC must not change the hash (Iseqs are not moved)
+    let id = |v: Value| if v.is_heap() { crate::vm::object_id(v) } else { v.raw() };
+    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ id(x.blk.env.get()), _ => id(slf.v(c)) };
     Ok(Value::fix((crate::astrust::hash_u64(h) >> 2) as i64))
 });
 /// [file, line] of an iseq, or nil.

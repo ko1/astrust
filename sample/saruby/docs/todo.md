@@ -32,7 +32,8 @@
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
-- [ ] [P2][S] Proc#hash が major GC をまたぐと `x.hash == x.dup.hash` が false になる（2026-12-09、copy_gen gc_check、`SARUBY_GC_STRESS=64 ARO_GC_MAJOR_EVERY=1`、t/hand `cov_mp89_1129.rb` の `p3:eq` 8 番目。master e0a53bcc でも 5/5 回同じ、stress なしは true）。hash が動く物の番地から作られている疑い（未調査）
+- [x] [P2][S] Proc#hash が major GC をまたぐと `x.hash == x.dup.hash` が false になる（2026-12-09、copy_gen gc_check、`SARUBY_GC_STRESS=64 ARO_GC_MAJOR_EVERY=1`、t/hand `cov_mp89_1129.rb` の `p3:eq` 8 番目。master e0a53bcc でも 5/5 回同じ、stress なしは true）。hash が動く物の番地から作られている疑い（未調査）
+  済み（2026-12-09）: 原因は proc_hash が env の番地を混ぜていたこと。env を object_id で混ぜるよう直した（Method#hash は直済み）。cov_mp89 の p3:eq は stress で true、t/hand proc_hash_gc_1209.rb を追加（rubyharness、未 commit）。他の #hash は番地を使っていない（grep 済み）。
 
 - [x] [P1][M] user 依頼（2026-12-01、原文「2は直そうか　遅くていいよ」）: by-value の cfunc ABI の残り（exc_initialize / exc_s_exception / k_loop / k_catch / f_resume / s_length / s_bytesize / s_empty ほか）を slots にし、by-value の ABI そのもの（CFunc の型・登録・pair table）を消す。遅くなってよい
   済み（abi-remove agent）: `CFunc` が slots の型（`fn(&mut Ctx, &Slot, &[Slot], Blk)`）になり、cfa! が定数 `$name`（登録用）と `$name::slots` / `$name::call`（Value しか持たない Rust 側の呼び出し用の helper、登録されない）を作る。pair table・cfa_pairs!・BI_SLOTS・with_args・cfn! を消した。残る by-value: CBlockFn の shim（Args::with_vals）と ArgVals（別の項目）、`call_cfunc`（Rust からの呼び出し）
