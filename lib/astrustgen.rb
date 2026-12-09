@@ -144,10 +144,10 @@ module ASTrustGen
         def eval_param
           if ref? then "#{@name}: &#{@type}"
           elsif hole? then @owner.hole_trait(self) ? "#{@name}: H_#{@name}" : "#{@name}: #{@owner.hole_param_type(self)}"
-          elsif spec? then "#{@name}_hash: u64"
+          elsif spec? then "#{@name}: LazySpec<D_#{@name}>"
           elsif child? then "#{@name}: #{@type}"
-          elsif node? then "#{@name}: NodePtr"
-          elsif nodes? then "#{@name}: NodeList"
+          elsif node? then "#{@name}: Lazy<D_#{@name}>"
+          elsif nodes? then "#{@name}: LazyList<D_#{@name}>"
           else "#{@name}: #{@type}"
           end
         end
@@ -187,12 +187,12 @@ module ASTrustGen
             ty = @owner.hole_trait(self) ? "t_#{@name} = \"H_%SYM%\".replace(\"%SYM%\", &s); " : ""
             # patch binding: inside an entry's own tree the argument names the hole's symbol
             pe ? push + "if let Some(s) = sc.hole_sym(\"#{@name}\", #{at}, \"#{item}\") { #{ty}a.push(\"#{ASTrustGen.rust_str(pe)}\".replace(\"%SYM%\", &s)); } else { #{read} }" : push + read
-          elsif spec? then "a.push(format!(\"{}u64\", h_#{@name}));"
+          elsif spec? then "a.push(format!(\"LazySpec::new({}u64)\", h_#{@name}));"
           elsif bake? then "a.push(format!(\"#{SCALARS[@type]}\", #{@owner.bake_value_expr(self)}));"
           elsif specin? then "a.push(\"#{ASTrustGen.rust_str(@owner.spec_in_load_expr(self))}\".to_string());"
           elsif child? then "a.push(\"#{ASTrustGen.rust_str(@owner.child_storage_expr(self))}\".to_string());"
-          elsif node? then @owner.contiguous? ? "a.push(child_ptr_expr(n, u.#{@name}));" : "a.push(\"u.#{@name}\".to_string());"
-          elsif nodes? then @owner.contiguous? ? "a.push(\"list_base(#{@owner.prefix_names[1]})\".to_string());" : "a.push(\"u.#{@name}\".to_string());"
+          elsif node? then @owner.contiguous? ? "a.push(format!(\"#{@owner.lazy_new('Lazy', '{}')}\", child_ptr_expr(n, u.#{@name})));" : "a.push(\"#{@owner.lazy_new('Lazy', "u.#{@name}")}\".to_string());"
+          elsif nodes? then "a.push(\"#{@owner.lazy_new('LazyList', @owner.contiguous? ? "list_base(#{@owner.prefix_names[1]})" : "u.#{@name}")}\".to_string());"
           elsif scalar? then "a.push(format!(\"#{SCALARS[@type]}\", #{f}));"
           elsif f64? then "a.push(format!(\"f64::from_bits({}u64)\", #{f}.to_bits()));"
           else @owner.opaque_specialize_arg(self, f)
@@ -358,23 +358,9 @@ module ASTrustGen
         @test_body, @body = @body, main
       end
 
-      # EVAL_ARG!(c, x) / EVAL_ARG!(c, x, extra...) / EVAL_NTH!(c, xs, i) / EVAL_LEN!(xs)
-      def substitute_body(body)
-        extra = extra_call_args
-        body.gsub(/EVAL_ARG!\(\s*(\w+)\s*,\s*(\w+)\s*(,[^()]*(?:\([^()]*\)[^()]*)*)?\)/) {
-          c, x, rest = $1, $2, $3
-          args = rest ? rest.sub(/\A,/, '').strip : extra.join(', ')
-          "<D_#{x} as Disp>::call(#{c}, #{x}#{args.empty? ? '' : ", #{args}"})"
-        }.gsub(/EVAL_NTH!\(\s*(\w+)\s*,\s*(\w+)\s*,\s*([^,()]+(?:\([^()]*\))?)\s*(,[^()]*)?\)/) {
-          c, xs, i, rest = $1, $2, $3, $4
-          args = rest ? rest.sub(/\A,/, '').strip : extra.join(', ')
-          "<D_#{xs} as DispList>::nth(#{c}, #{xs}, #{i}#{args.empty? ? '' : ", #{args}"})"
-        }.gsub(/SPEC_HASH!\(\s*(\w+)\s*\)/) { "#{$1}_hash" }
-         .gsub(/EVAL_SPEC!\(\s*(\w+)\s*,\s*(\w+)\s*,/) { "<D_#{$2} as Disp>::spec(#{$1}," }
-         .gsub(/EVAL_EACH!\(\s*(\w+)\s*,\s*(\w+)\s*,/) { "<D_#{$2} as DispList>::each(#{$1}, #{$2}, #{extra.map { "#{it}, " }.join}" }
-         .gsub(/EVAL_LEN!\(\s*(\w+)\s*\)/) { "<D_#{$1} as DispList>::len(#{$1})" }
-         .gsub(/EVAL_TEST!\(\s*(\w+)\s*,\s*(\w+)\s*\)/) { "<D_#{$2} as Disp>::test(#{$1}, #{$2}#{extra.empty? ? '' : ", #{extra.join(', ')}"})" }
-      end
+      # The handle of a lazy child given to the body: `Kind::new(first, <the glue's common args>)` (the head's Lazy /
+      # LazyList / LazySpec).  Bodies are copied as written; EVAL_ARG! etc. are macro_rules! of node_head.rs.
+      def lazy_new(kind, first) = "#{kind}::new(#{([first] + extra_call_args).join(', ')})"
 
       def generics
         g = @operands.filter_map(&:generic_param)
@@ -387,7 +373,7 @@ module ASTrustGen
         #[inline(always)]
         #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
         pub fn EVAL_#{@name}#{generics}(#{params}) -> #{result_type} {
-        #{substitute_body(@body)}}
+        #{@body}}
         #{build_eval_test(params)}
         RS
       end
@@ -398,7 +384,7 @@ module ASTrustGen
         #[inline(always)]
         #[allow(unused_variables, unused_mut, non_snake_case, unused_unsafe)]
         pub fn EVAL_TEST_#{@name}#{generics}(#{params}) -> #{test_type} {
-        #{substitute_body(@test_body)}}
+        #{@test_body}}
         RS
       end
 
@@ -502,10 +488,12 @@ module ASTrustGen
         @operands.each do |op|
           if op.ref? then args << "&u.#{op.name}"
           elsif op.hole? then args << hole_arg_expr(op, op.hole_place_expr)
-          elsif op.spec? then args << "0u64"
+          elsif op.spec? then args << "LazySpec::new(0u64)"
           elsif op.bake? then args << "0"
           elsif op.specin? then args << spec_in_load_expr(op)
           elsif op.child? then args << child_storage_expr(op)
+          elsif op.node? then args << lazy_new('Lazy', "u.#{op.name}")
+          elsif op.nodes? then args << lazy_new('LazyList', "u.#{op.name}")
           else args << "u.#{op.name}"
           end
         end
@@ -1058,6 +1046,67 @@ module ASTrustGen
               #{n.each_ok}
           }
       }
+
+      // ---- what a body gets for a lazy child ----------------------------------------------------------------------
+      // The body is copied from node.def as written; a lazy child reaches it as a handle (the node, or the list, and the
+      // glue's common args) over the dispatcher type, and EVAL_ARG! etc. are plain macros calling the handle's methods.
+      /// A lazy child (x: NODE).
+      pub struct Lazy<D: Disp> { pub n: NodePtr#{params.drop(2).map { |p| ", pub #{p}" }.join}, _d: std::marker::PhantomData<D> }
+      impl<D: Disp> Clone for Lazy<D> { #[inline(always)] fn clone(&self) -> Self { *self } }
+      impl<D: Disp> Copy for Lazy<D> {}
+      impl<D: Disp> Lazy<D> {
+          #[inline(always)]
+          pub fn new(n: NodePtr#{params.drop(2).map { |p| ", #{p}" }.join}) -> Self { Lazy { n#{pnames.drop(2).map { |x| ", #{x}" }.join}, _d: std::marker::PhantomData } }
+          /// The node itself, for an out-of-line helper that dispatches it its own way.
+          #[inline(always)]
+          pub fn node(&self) -> NodePtr { self.n }
+          /// With the common args of the glue.
+          #[inline(always)]
+          pub fn call(&self, #{params[0]}) -> #{n.result_type} { D::call(#{pnames[0]}, self.n#{pnames.drop(2).map { |x| ", self.#{x}" }.join}) }
+          /// With common args of the body's own.
+          #[inline(always)]
+          pub fn call_with(&self, #{[params[0]].concat(params.drop(2)).join(', ')}) -> #{n.result_type} { D::call(#{pnames[0]}, self.n#{pnames.drop(2).map { |x| ", #{x}" }.join}) }
+          #[inline(always)]
+          pub fn spec(&self, #{params.join(', ')}#{spec_in ? ", a: #{spec_in}" : ''}) -> #{n.result_type} { D::spec(#{pnames.join(', ')}#{spec_in ? ', a' : ''}) }
+      #{n.test_type ? "    #[inline(always)]\n    pub fn test(&self, #{params[0]}) -> #{n.test_type} { D::test(#{pnames[0]}, self.n#{pnames.drop(2).map { |x| ", self.#{x}" }.join}) }" : ""}
+      }
+      /// A speculated callee (x@spec: NODE): its hash, 0 in the interpreter; the node is given to spec().
+      pub struct LazySpec<D: Disp> { pub hash: u64, _d: std::marker::PhantomData<D> }
+      impl<D: Disp> Clone for LazySpec<D> { #[inline(always)] fn clone(&self) -> Self { *self } }
+      impl<D: Disp> Copy for LazySpec<D> {}
+      impl<D: Disp> LazySpec<D> {
+          #[inline(always)]
+          pub fn new(hash: u64) -> Self { LazySpec { hash, _d: std::marker::PhantomData } }
+          #[inline(always)]
+          pub fn spec_hash(&self) -> u64 { self.hash }
+          #[inline(always)]
+          pub fn spec(&self, #{params.join(', ')}#{spec_in ? ", a: #{spec_in}" : ''}) -> #{n.result_type} { D::spec(#{pnames.join(', ')}#{spec_in ? ', a' : ''}) }
+      }
+      /// A list of lazy children (xs: NODES).
+      pub struct LazyList<L: DispList> { pub ns: NodeList#{params.drop(2).map { |p| ", pub #{p}" }.join}, _l: std::marker::PhantomData<L> }
+      impl<L: DispList> Clone for LazyList<L> { #[inline(always)] fn clone(&self) -> Self { *self } }
+      impl<L: DispList> Copy for LazyList<L> {}
+      impl<L: DispList> LazyList<L> {
+          #[inline(always)]
+          pub fn new(ns: NodeList#{params.drop(2).map { |p| ", #{p}" }.join}) -> Self { LazyList { ns#{pnames.drop(2).map { |x| ", #{x}" }.join}, _l: std::marker::PhantomData } }
+          #[inline(always)]
+          pub fn len(&self) -> usize { L::len(self.ns) }
+          #[inline(always)]
+          pub fn nth(&self, #{params[0]}, i: usize) -> #{n.result_type} { L::nth(#{pnames[0]}, self.ns, i#{pnames.drop(2).map { |x| ", self.#{x}" }.join}) }
+          #[inline(always)]
+          pub fn nth_with(&self, #{params[0]}, i: usize#{params.drop(2).map { |p| ", #{p}" }.join}) -> #{n.result_type} { L::nth(#{pnames[0]}, self.ns, i#{pnames.drop(2).map { |x| ", #{x}" }.join}) }
+          /// Every child in order, its result to f.
+          #[inline(always)]
+          pub fn each<F: FnMut(#{ptypes[0]}, usize, #{n.each_arg_type}) -> #{n.each_type}>(&self, #{params[0]}, f: F) -> #{n.each_type} { L::each(#{pnames[0]}, self.ns#{pnames.drop(2).map { |x| ", self.#{x}" }.join}, f) }
+      }
+      #[allow(unused_macros)] macro_rules! EVAL_ARG { ($c:expr, $x:expr) => { $x.call($c) }; ($c:expr, $x:expr, $($e:expr),+) => { $x.call_with($c, $($e),+) }; }
+      #[allow(unused_macros)] macro_rules! EVAL_NTH { ($c:expr, $xs:expr, $i:expr) => { $xs.nth($c, $i) }; ($c:expr, $xs:expr, $i:expr, $($e:expr),+) => { $xs.nth_with($c, $i, $($e),+) }; }
+      #[allow(unused_macros)] macro_rules! EVAL_LEN { ($xs:expr) => { $xs.len() }; }
+      #[allow(unused_macros)] macro_rules! EVAL_EACH { ($c:expr, $xs:expr, $f:expr) => { $xs.each($c, $f) }; }
+      #[allow(unused_macros)] macro_rules! EVAL_TEST { ($c:expr, $x:expr) => { $x.test($c) }; }
+      #[allow(unused_macros)] macro_rules! EVAL_SPEC { ($c:expr, $x:expr, $($e:expr),+) => { $x.spec($c, $($e),+) }; }
+      #[allow(unused_macros)] macro_rules! SPEC_HASH { ($x:expr) => { $x.spec_hash() }; }
+      #[allow(unused_imports)] pub(crate) use {EVAL_ARG, EVAL_NTH, EVAL_LEN, EVAL_EACH, EVAL_TEST, EVAL_SPEC, SPEC_HASH};
 
       #{@nodes.values.map(&:build_struct).join("\n")}
       #{@nodes.values.map(&:build_alloc).join("\n")}

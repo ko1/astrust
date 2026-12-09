@@ -301,6 +301,68 @@ impl DispList for DynList {
     }
 }
 
+// ---- what a body gets for a lazy child ----------------------------------------------------------------------
+// The body is copied from node.def as written; a lazy child reaches it as a handle (the node, or the list, and the
+// glue's common args) over the dispatcher type, and EVAL_ARG! etc. are plain macros calling the handle's methods.
+/// A lazy child (x: NODE).
+pub struct Lazy<D: Disp> { pub n: NodePtr, pub fp: Fp, _d: std::marker::PhantomData<D> }
+impl<D: Disp> Clone for Lazy<D> { #[inline(always)] fn clone(&self) -> Self { *self } }
+impl<D: Disp> Copy for Lazy<D> {}
+impl<D: Disp> Lazy<D> {
+    #[inline(always)]
+    pub fn new(n: NodePtr, fp: Fp) -> Self { Lazy { n, fp, _d: std::marker::PhantomData } }
+    /// The node itself, for an out-of-line helper that dispatches it its own way.
+    #[inline(always)]
+    pub fn node(&self) -> NodePtr { self.n }
+    /// With the common args of the glue.
+    #[inline(always)]
+    pub fn call(&self, c: &mut Ctx) -> RV { D::call(c, self.n, self.fp) }
+    /// With common args of the body's own.
+    #[inline(always)]
+    pub fn call_with(&self, c: &mut Ctx, fp: Fp) -> RV { D::call(c, self.n, fp) }
+    #[inline(always)]
+    pub fn spec(&self, c: &mut Ctx, n: NodePtr, fp: Fp, a: CallArgs) -> RV { D::spec(c, n, fp, a) }
+    #[inline(always)]
+    pub fn test(&self, c: &mut Ctx) -> Result<bool, Esc> { D::test(c, self.n, self.fp) }
+}
+/// A speculated callee (x@spec: NODE): its hash, 0 in the interpreter; the node is given to spec().
+pub struct LazySpec<D: Disp> { pub hash: u64, _d: std::marker::PhantomData<D> }
+impl<D: Disp> Clone for LazySpec<D> { #[inline(always)] fn clone(&self) -> Self { *self } }
+impl<D: Disp> Copy for LazySpec<D> {}
+impl<D: Disp> LazySpec<D> {
+    #[inline(always)]
+    pub fn new(hash: u64) -> Self { LazySpec { hash, _d: std::marker::PhantomData } }
+    #[inline(always)]
+    pub fn spec_hash(&self) -> u64 { self.hash }
+    #[inline(always)]
+    pub fn spec(&self, c: &mut Ctx, n: NodePtr, fp: Fp, a: CallArgs) -> RV { D::spec(c, n, fp, a) }
+}
+/// A list of lazy children (xs: NODES).
+pub struct LazyList<L: DispList> { pub ns: NodeList, pub fp: Fp, _l: std::marker::PhantomData<L> }
+impl<L: DispList> Clone for LazyList<L> { #[inline(always)] fn clone(&self) -> Self { *self } }
+impl<L: DispList> Copy for LazyList<L> {}
+impl<L: DispList> LazyList<L> {
+    #[inline(always)]
+    pub fn new(ns: NodeList, fp: Fp) -> Self { LazyList { ns, fp, _l: std::marker::PhantomData } }
+    #[inline(always)]
+    pub fn len(&self) -> usize { L::len(self.ns) }
+    #[inline(always)]
+    pub fn nth(&self, c: &mut Ctx, i: usize) -> RV { L::nth(c, self.ns, i, self.fp) }
+    #[inline(always)]
+    pub fn nth_with(&self, c: &mut Ctx, i: usize, fp: Fp) -> RV { L::nth(c, self.ns, i, fp) }
+    /// Every child in order, its result to f.
+    #[inline(always)]
+    pub fn each<F: FnMut(&mut Ctx, usize, Value) -> Result<(), Esc>>(&self, c: &mut Ctx, f: F) -> Result<(), Esc> { L::each(c, self.ns, self.fp, f) }
+}
+#[allow(unused_macros)] macro_rules! EVAL_ARG { ($c:expr, $x:expr) => { $x.call($c) }; ($c:expr, $x:expr, $($e:expr),+) => { $x.call_with($c, $($e),+) }; }
+#[allow(unused_macros)] macro_rules! EVAL_NTH { ($c:expr, $xs:expr, $i:expr) => { $xs.nth($c, $i) }; ($c:expr, $xs:expr, $i:expr, $($e:expr),+) => { $xs.nth_with($c, $i, $($e),+) }; }
+#[allow(unused_macros)] macro_rules! EVAL_LEN { ($xs:expr) => { $xs.len() }; }
+#[allow(unused_macros)] macro_rules! EVAL_EACH { ($c:expr, $xs:expr, $f:expr) => { $xs.each($c, $f) }; }
+#[allow(unused_macros)] macro_rules! EVAL_TEST { ($c:expr, $x:expr) => { $x.test($c) }; }
+#[allow(unused_macros)] macro_rules! EVAL_SPEC { ($c:expr, $x:expr, $($e:expr),+) => { $x.spec($c, $($e),+) }; }
+#[allow(unused_macros)] macro_rules! SPEC_HASH { ($x:expr) => { $x.spec_hash() }; }
+#[allow(unused_imports)] pub(crate) use {EVAL_ARG, EVAL_NTH, EVAL_LEN, EVAL_EACH, EVAL_TEST, EVAL_SPEC, SPEC_HASH};
+
 #[allow(non_camel_case_types)]
 #[repr(C)]
 pub struct node_internal_struct {

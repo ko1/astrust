@@ -898,7 +898,7 @@ fn defined_str(c: &mut Ctx, s: &[u8]) -> Value {
     v
 }
 
-pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: Sym, recv: NodePtr) -> RV {
+pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: Sym, recv: Lazy<D>) -> RV {
     let yes = |c: &mut Ctx, s: &[u8]| -> RV { Ok(defined_str(c, s)) };
     match kind {
         DEF_LOCALVAR => yes(c, b"local-variable"),
@@ -919,7 +919,7 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
             match crate::vm::with_esc_saved(c, |c, sv| { let d = const_defined_lex(c, cref, name); if !d { sv.restore(c); } d }) { true => yes(c, b"constant"), false => Ok(NIL) }
         }
         DEF_CPATH => {
-            let p = match D::call(c, recv, fp) { Ok(v) => v, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
+            let p = match recv.call(c) { Ok(v) => v, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
             // UNDEF: the scope itself is undefined
             if p == UNDEF || !is_class_or_module(p) { return Ok(NIL); }
             match const_owner_scoped(c, p, name) {
@@ -938,7 +938,7 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
             Ok(NIL)
         }
         DEF_METHOD => {
-            let r = match D::call(c, recv, fp) { Ok(v) => v, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
+            let r = match recv.call(c) { Ok(v) => v, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
             if r == UNDEF { return Ok(NIL); }
             let me = lookup_method(c, class_of(r), name);
             if me.is_null() {
@@ -1723,8 +1723,8 @@ fn special_deconstruct_keys(c: &mut Ctx, v: Value) -> RV {
     })
 }
 
-pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, arg: NodePtr) -> RV {
-    let v = D::call(c, arg, fp)?;
+pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, _fp: Fp, kind: u32, arg: Lazy<D>) -> RV {
+    let v = arg.call(c)?;
     match kind {
         SP_IS_NIL => Ok(Value::bool(v == NIL)),
         SP_NOMATCH => {

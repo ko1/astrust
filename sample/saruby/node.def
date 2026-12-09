@@ -1417,7 +1417,7 @@ node_block_entry(c: &mut Ctx, n: NodePtr, fp: Fp, nlocals: u32, nfill: u32, npar
     if !shared { c.frame = &mut fr.h; }
     let mut r = EVAL_ARG!(c, body);
     // redo runs the body again out of line (a second inline copy would double the block's code)
-    if r.is_err() && c.esc == EscKind::Redo { r = srb_block_redo(c, body, fp); }
+    if r.is_err() && c.esc == EscKind::Redo { r = srb_block_redo(c, body.node(), fp); }
     if !shared { c.frame = fr.prev; }
     match r {
         Ok(v) => Ok(v),
