@@ -323,9 +323,10 @@ impl Replace<'_> {
             }
             crate::builtins::object::obj_dup(c, v, true, None)?
         };
-        let v = q.get(R_CUR);
         let i = c.ary_len(q.get(R_COPIES));
         c.ary_push(q.get(R_COPIES), n);
+        // re-read from the parked slots: do not rely on ary_push never collecting
+        let (n, v) = (c.ary_get(q.get(R_COPIES), i), q.get(R_CUR));
         self.rec.insert(c, v, i);
         // a copy's references are fixed in the clone, a move's in the original (its body moves at leave)
         let at = if self.mv { v } else { n };

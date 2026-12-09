@@ -36,7 +36,10 @@ impl<'s, T: Copy> AddrTable<'s, T> {
         self.fresh(c);
         if let Some(&i) = self.map.get(&v.raw()) { self.vals[i] = t; return false; }
         c.ary_push(self.keys.get(), v);
-        self.map.insert(v.raw(), self.vals.len());
+        // key from the parked Array's last element, not the local v (or keys): right even if the push collected
+        self.fresh(c);
+        let k = self.keys.get();
+        self.map.insert(c.ary_get(k, c.ary_len(k) - 1).raw(), self.vals.len());
         self.vals.push(t);
         true
     }
