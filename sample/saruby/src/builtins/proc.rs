@@ -279,7 +279,7 @@ cfa!(proc_eq, |c, a, _b| {
     if slf.v(c) == o.v(c) { return Ok(TRUE); }
     if !is_proc(o.v(c)) { return Ok(FALSE); }
     let (x, y) = (c.proc_data(slf.v(c)), c.proc_data(o.v(c)));
-    let same = match (x.blk.kind, y.blk.kind) { (BlockKind::Iseq(p), BlockKind::Iseq(q)) => p == q && x.blk.env == y.blk.env && x.blk.self_ == y.blk.self_ && x.blk.home_id == y.blk.home_id, _ => false };
+    let same = match (x.blk.kind, y.blk.kind) { (BlockKind::Iseq(p), BlockKind::Iseq(q)) => p == q && x.blk.env == y.blk.env && x.blk.self_ == y.blk.self_ && x.blk.home_id == y.blk.home_id, (BlockKind::Sym(p), BlockKind::Sym(q)) => p == q, (BlockKind::Method, BlockKind::Method) | (BlockKind::Proc, BlockKind::Proc) => x.blk.data.get() == y.blk.data.get(), (BlockKind::Cfunc(p), BlockKind::Cfunc(q)) => p as usize == q as usize && x.blk.data.get() == y.blk.data.get(), _ => false };
     Ok(Value::bool(same && x.is_lambda == y.is_lambda))
 });
 cfa!(proc_hash, |c, a, _b| {
@@ -287,7 +287,7 @@ cfa!(proc_hash, |c, a, _b| {
     let x = c.proc_data(slf.v(c));
     // ids, not addresses: a moving GC must not change the hash (Iseqs are not moved)
     let id = |v: Value| if v.is_heap() { crate::vm::object_id(v) } else { v.raw() };
-    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ id(x.blk.env.get()), _ => id(slf.v(c)) };
+    let h = match x.blk.kind { BlockKind::Iseq(p) => p as u64 ^ id(x.blk.env.get()), BlockKind::Sym(sy) => sy.0 as u64, BlockKind::Method | BlockKind::Proc => id(x.blk.data.get()), BlockKind::Cfunc(f) => f as usize as u64 ^ id(x.blk.data.get()) };
     Ok(Value::fix((crate::astrust::hash_u64(h) >> 2) as i64))
 });
 /// [file, line] of an iseq, or nil.
