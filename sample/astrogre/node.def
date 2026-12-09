@@ -218,7 +218,7 @@ node_re_close_rec(c: &mut Ctx, n: NodePtr, pos: usize, g: u32, next: NODE) -> u3
 NODE_DEF
 node_re_call(c: &mut Ctx, n: NodePtr, pos: usize, g: u32, next: NODE) -> u32
 {
-    call_k(c, g as usize, next, pos)
+    call_k(c, g as usize, next.node(), pos)
 }
 
 NODE_DEF
@@ -271,7 +271,7 @@ node_re_opt(c: &mut Ctx, n: NodePtr, pos: usize, body: NODE, skip: NODE, greedy:
 NODE_DEF
 node_re_rep(c: &mut Ctx, n: NodePtr, pos: usize, body: NODE, outer: NODE, min: u32, max: u32, greedy: bool, mem: bool, shape: u32, cost: u32) -> u32
 {
-    rep_enter(c, body, outer, min, max, greedy, mem, shape, cost, pos)
+    rep_enter(c, body.node(), outer.node(), min, max, greedy, mem, shape, cost, pos)
 }
 
 NODE_DEF
@@ -334,7 +334,7 @@ node_re_look(c: &mut Ctx, n: NodePtr, pos: usize, kind: u32, body: NODE, next: N
 NODE_DEF
 node_re_absent(c: &mut Ctx, n: NodePtr, pos: usize, body: NODE, next: NODE, minlen: u32, maxlen: u32) -> u32
 {
-    absent_k(c, body, next, minlen, maxlen, pos)
+    absent_k(c, body.node(), next.node(), minlen, maxlen, pos)
 }
 
 // ---- scanners: the search loop as a node, so it fuses with the pattern under AOT -----------
