@@ -94,7 +94,7 @@ fn SPECIALIZE_node_re_byte(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u8", u.b));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -124,7 +124,7 @@ fn SPECIALIZE_node_re_lit(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(bytes_lit(u.bytes));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -156,7 +156,7 @@ fn SPECIALIZE_node_re_one(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push(format!("{}u32", u.kind));
     a.push(format!("{}u32", u.ch));
     a.push("u.cls".to_string());
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -185,7 +185,7 @@ fn SPECIALIZE_node_re_grapheme(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_re_grapheme_struct>(n);
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -221,7 +221,7 @@ fn SPECIALIZE_node_re_rep1(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push(format!("{}u32", u.max));
     a.push(format!("{}", u.greedy));
     a.push(format!("{}i32", u.nb));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -251,7 +251,7 @@ fn SPECIALIZE_node_re_assert(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.kind));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -280,7 +280,7 @@ fn SPECIALIZE_node_re_keep(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_re_keep_struct>(n);
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -310,7 +310,7 @@ fn SPECIALIZE_node_re_open(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -340,7 +340,7 @@ fn SPECIALIZE_node_re_open_nr(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -370,7 +370,7 @@ fn SPECIALIZE_node_re_close(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -401,7 +401,7 @@ fn SPECIALIZE_node_re_backref(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push("u.groups".to_string());
     a.push(format!("{}", u.icase));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -431,7 +431,7 @@ fn SPECIALIZE_node_re_open_rec(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -461,7 +461,7 @@ fn SPECIALIZE_node_re_close_rec(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -491,7 +491,7 @@ fn SPECIALIZE_node_re_call(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.g));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -552,7 +552,7 @@ fn SPECIALIZE_node_re_backref_lv(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push("u.groups".to_string());
     a.push(format!("{}", u.icase));
     a.push(format!("{}i32", u.nest));
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -583,8 +583,8 @@ fn SPECIALIZE_node_re_cond(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_no = specialize_node(sc, u.no);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push("u.groups".to_string());
-    a.push("u.yes".to_string());
-    a.push("u.no".to_string());
+    a.push("Lazy::new(u.yes, pos)".to_string());
+    a.push("Lazy::new(u.no, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -614,8 +614,8 @@ fn SPECIALIZE_node_re_alt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_a = specialize_node(sc, u.a);
     let t_b = specialize_node(sc, u.b);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.a".to_string());
-    a.push("u.b".to_string());
+    a.push("Lazy::new(u.a, pos)".to_string());
+    a.push("Lazy::new(u.b, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -645,8 +645,8 @@ fn SPECIALIZE_node_re_opt(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let t_skip = specialize_node(sc, u.skip);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
-    a.push("u.skip".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
+    a.push("Lazy::new(u.skip, pos)".to_string());
     a.push(format!("{}", u.greedy));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -677,8 +677,8 @@ fn SPECIALIZE_node_re_rep(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let t_outer = specialize_node(sc, u.outer);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
-    a.push("u.outer".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
+    a.push("Lazy::new(u.outer, pos)".to_string());
     a.push(format!("{}u32", u.min));
     a.push(format!("{}u32", u.max));
     a.push(format!("{}", u.greedy));
@@ -744,8 +744,8 @@ fn SPECIALIZE_node_re_look(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
     a.push(format!("{}u32", u.kind));
-    a.push("u.body".to_string());
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     a.push(format!("{}u32", u.minlen));
     a.push(format!("{}u32", u.maxlen));
     if !was_open { sc.open.remove(&own_hash); }
@@ -777,8 +777,8 @@ fn SPECIALIZE_node_re_absent(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let t_next = specialize_node(sc, u.next);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
-    a.push("u.next".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
+    a.push("Lazy::new(u.next, pos)".to_string());
     a.push(format!("{}u32", u.minlen));
     a.push(format!("{}u32", u.maxlen));
     if !was_open { sc.open.remove(&own_hash); }
@@ -809,7 +809,7 @@ fn SPECIALIZE_node_search(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_search_struct>(n);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
     a.push(format!("{}u32", u.anchor));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -839,7 +839,7 @@ fn SPECIALIZE_node_search_memchr(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_search_memchr_struct>(n);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
     a.push(format!("{}u8", u.b));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -869,7 +869,7 @@ fn SPECIALIZE_node_search_memmem(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_search_memmem_struct>(n);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
     a.push(bytes_lit(u.needle));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -899,7 +899,7 @@ fn SPECIALIZE_node_search_byteset(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_search_byteset_struct>(n);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
     a.push("u.set".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -929,7 +929,7 @@ fn SPECIALIZE_node_match_at(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_match_at_struct>(n);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "pos".to_string()];
-    a.push("u.body".to_string());
+    a.push("Lazy::new(u.body, pos)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from

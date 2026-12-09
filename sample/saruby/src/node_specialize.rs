@@ -245,7 +245,7 @@ fn SPECIALIZE_node_dstr(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_dstr_struct>(n);
     let t_parts = specialize_list(sc, &u.parts, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push(format!("{}u32", u.enc));
     a.push(format!("{}u32", u.cap));
     if !was_open { sc.open.remove(&own_hash); }
@@ -370,7 +370,7 @@ fn SPECIALIZE_node_regexp_once(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_regexp_once_struct>(n);
     let t_src = specialize_node(sc, u.src);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.src));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.src)));
     a.push(format!("{}u32", u.opts));
     a.push("&u.lc".to_string());
     if !was_open { sc.open.remove(&own_hash); }
@@ -527,7 +527,7 @@ fn SPECIALIZE_node_ary_lit(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_ary_lit_struct>(n);
     let t_elems = specialize_list(sc, &u.elems, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -556,7 +556,7 @@ fn SPECIALIZE_node_ary_build(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_ary_build_struct>(n);
     let t_elems = specialize_list(sc, &u.elems, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.kinds".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -586,7 +586,7 @@ fn SPECIALIZE_node_hash(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_hash_struct>(n);
     let t_items = specialize_list(sc, &u.items, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.kinds".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -1289,7 +1289,7 @@ fn SPECIALIZE_node_block(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_block_struct>(n);
     let t_stmts = specialize_list(sc, &u.stmts, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1320,7 +1320,7 @@ fn SPECIALIZE_node_line(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_line_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_line_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1352,7 +1352,7 @@ fn SPECIALIZE_node_trace(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.ev));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_trace_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_trace_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1383,7 +1383,7 @@ fn SPECIALIZE_node_poll(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_poll_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_poll_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1413,7 +1413,7 @@ fn SPECIALIZE_node_cov(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.id));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1444,9 +1444,9 @@ fn SPECIALIZE_node_if(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_then_b = specialize_node(sc, u.then_b);
     let t_else_b = specialize_node(sc, u.else_b);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cond));
-    a.push(child_ptr_expr(n, u.then_b));
-    a.push(child_ptr_expr(n, u.else_b));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cond)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.then_b)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.else_b)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1477,7 +1477,7 @@ fn SPECIALIZE_node_nil_guard(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("v_cond".to_string());
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1509,8 +1509,8 @@ fn SPECIALIZE_node_and(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_lhs = specialize_node(sc, u.lhs);
     let t_rhs = specialize_node(sc, u.rhs);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.lhs));
-    a.push(child_ptr_expr(n, u.rhs));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.lhs)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.rhs)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1543,8 +1543,8 @@ fn SPECIALIZE_node_or(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_lhs = specialize_node(sc, u.lhs);
     let t_rhs = specialize_node(sc, u.rhs);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.lhs));
-    a.push(child_ptr_expr(n, u.rhs));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.lhs)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.rhs)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -1650,8 +1650,8 @@ fn SPECIALIZE_node_while(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cond));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cond)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_while_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_while_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -1685,8 +1685,8 @@ fn SPECIALIZE_node_post_while(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cond));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cond)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_post_while_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_post_while_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -1720,8 +1720,8 @@ fn SPECIALIZE_node_while_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cond));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cond)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_while_sp_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_while_sp_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -1755,8 +1755,8 @@ fn SPECIALIZE_node_post_while_sp(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cond));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cond)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push(format!("{}", u.negate));
     a.push(format!("{}", u.poll));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_post_while_sp_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_post_while_sp_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -2003,9 +2003,9 @@ fn SPECIALIZE_node_rescue(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_clauses = specialize_list(sc, &u.clauses, n);
     let t_else_b = specialize_node(sc, u.else_b);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.body));
-    a.push("list_base(n)".to_string());
-    a.push(child_ptr_expr(n, u.else_b));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.else_b)));
     a.push(format!("{}", u.has_else));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -2037,10 +2037,10 @@ fn SPECIALIZE_node_resbody(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_assign = specialize_node(sc, u.assign);
     let t_body = specialize_node(sc, u.body);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.kinds".to_string());
-    a.push(child_ptr_expr(n, u.assign));
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.assign)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -2070,8 +2070,8 @@ fn SPECIALIZE_node_ensure(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_body = specialize_node(sc, u.body);
     let t_ens = specialize_node(sc, u.ens);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.body));
-    a.push(child_ptr_expr(n, u.ens));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.ens)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -2102,7 +2102,7 @@ fn SPECIALIZE_node_when(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.subj_slot));
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.kinds".to_string());
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_when_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_when_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("&u.cc".to_string());
@@ -2172,7 +2172,7 @@ fn SPECIALIZE_node_defined(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.kind));
     a.push("u.name".to_string());
-    a.push(child_ptr_expr(n, u.recv));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -2204,13 +2204,13 @@ fn SPECIALIZE_node_call(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut t_line = "crate::vm::LineAt".to_string();
     let (t_callee, h_callee) = { let p: NodePtr = { crate::vm::spec_callee(&u.cc, u.args.len(), u.flags) }; if p.is_null() || sc.spec_depth >= sc.spec_max_depth { { let q: NodePtr = { crate::vm::spec_callee_rec(&u.cc, u.args.len(), u.flags) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else if sc.open.contains(&hash_node(p)) { if sc.rec_unroll && sc.unrolled.insert(hash_node(p)) { sc.spec_depth += 1; let t = specialize_open(sc, p); sc.spec_depth -= 1; sc.unrolled.remove(&hash_node(p)); (t, hash_node(p)) } else { let q: NodePtr = { crate::vm::spec_callee_rec(&u.cc, u.args.len(), u.flags) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else { sc.spec_depth += 1; let t = specialize_node(sc, p); sc.spec_depth -= 1; (t, hash_node(p)) } };
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.recv));
-    a.push("list_base(n)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.mid".to_string());
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_call_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_call_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("&u.cc".to_string());
-    a.push(format!("{}u64", h_callee));
+    a.push(format!("LazySpec::new({}u64)", h_callee));
     a.push(format!("{}u32", { crate::vm::site_kind(&u.cc, u.args.len(), u.flags) }));
     a.push(format!("{}u32", { crate::vm::spec_shared(u.recv, u.args.len(), crate::vm::spec_callee(&u.cc, u.args.len(), u.flags)) }));
     a.push(format!("{}u32", { crate::inline_builtin::site_builtin(u.args.len(), crate::vm::site_kind(&u.cc, u.args.len(), u.flags), u.mid) }));
@@ -2246,16 +2246,16 @@ fn SPECIALIZE_node_call_blk(sc: &mut SpecCtx, n: NodePtr) -> String {
     let (t_callee, h_callee) = { let p: NodePtr = { crate::vm::spec_callee(&u.cc, u.args.len(), u.flags) }; if p.is_null() || sc.spec_depth >= sc.spec_max_depth { { let q: NodePtr = { crate::vm::spec_callee_rec(&u.cc, u.args.len(), u.flags) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else if sc.open.contains(&hash_node(p)) { if sc.rec_unroll && sc.unrolled.insert(hash_node(p)) { sc.spec_depth += 1; let t = specialize_open(sc, p); sc.spec_depth -= 1; sc.unrolled.remove(&hash_node(p)); (t, hash_node(p)) } else { let q: NodePtr = { crate::vm::spec_callee_rec(&u.cc, u.args.len(), u.flags) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else { sc.spec_depth += 1; let t = specialize_node(sc, p); sc.spec_depth -= 1; (t, hash_node(p)) } };
     let (t_body, h_body) = { let p: NodePtr = { crate::inline_iter::spec_iter_block(&u.cc, u.args.len(), crate::vm::site_kind(&u.cc, u.args.len(), u.flags), u.blk) }; if p.is_null() || sc.spec_depth >= sc.spec_max_depth { ("Dyn".to_string(), 0u64) } else if sc.open.contains(&hash_node(p)) { ("Dyn".to_string(), 0u64) } else { sc.spec_depth += 1; let t = specialize_node(sc, p); sc.spec_depth -= 1; (t, hash_node(p)) } };
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.recv));
-    a.push("list_base(n)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.mid".to_string());
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_call_blk_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_call_blk_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("u.blk".to_string());
     a.push("&u.cc".to_string());
-    a.push(format!("{}u64", h_callee));
+    a.push(format!("LazySpec::new({}u64)", h_callee));
     a.push(format!("{}u32", { crate::vm::site_kind(&u.cc, u.args.len(), u.flags) }));
-    a.push(format!("{}u64", h_body));
+    a.push(format!("LazySpec::new({}u64)", h_body));
     a.push(format!("{}u32", { crate::inline_iter::site_iter(&u.cc, u.args.len(), crate::vm::site_kind(&u.cc, u.args.len(), u.flags), u.blk) }));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -2288,14 +2288,14 @@ fn SPECIALIZE_node_call_kw(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut t_line = "crate::vm::LineAt".to_string();
     let (t_callee, h_callee) = { let p: NodePtr = { crate::vm::spec_callee_kw(&u.cc, u.args.len(), u.ci) }; if p.is_null() || sc.spec_depth >= sc.spec_max_depth { { let q: NodePtr = { crate::vm::spec_callee_kw_rec(&u.cc, u.args.len(), u.ci) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else if sc.open.contains(&hash_node(p)) { if sc.rec_unroll && sc.unrolled.insert(hash_node(p)) { sc.spec_depth += 1; let t = specialize_open(sc, p); sc.spec_depth -= 1; sc.unrolled.remove(&hash_node(p)); (t, hash_node(p)) } else { let q: NodePtr = { crate::vm::spec_callee_kw_rec(&u.cc, u.args.len(), u.ci) }; if sc.spec_max_depth > 0 && !q.is_null() && sc.open.contains(&hash_node(q)) { (specialize_rec(sc, q), hash_node(q)) } else { ("Dyn".to_string(), 0u64) } } } else { sc.spec_depth += 1; let t = specialize_node(sc, p); sc.spec_depth -= 1; (t, hash_node(p)) } };
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.recv));
-    a.push("list_base(n)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.mid".to_string());
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_call_kw_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_call_kw_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("u.ci".to_string());
     a.push("&u.cc".to_string());
-    a.push(format!("{}u64", h_callee));
+    a.push(format!("LazySpec::new({}u64)", h_callee));
     a.push(format!("{}u32", { crate::vm::site_kind_kw(&u.cc, u.args.len(), u.ci) }));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -2327,8 +2327,8 @@ fn SPECIALIZE_node_call_x(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_args = specialize_list(sc, &u.args, n);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.recv));
-    a.push("list_base(n)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.mid".to_string());
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_call_x_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_call_x_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -2366,8 +2366,8 @@ fn SPECIALIZE_node_send_sym(sc: &mut SpecCtx, n: NodePtr) -> String {
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push("v_recv".to_string());
     a.push("u.smid".to_string());
-    a.push(child_ptr_expr(n, u.call));
-    a.push(child_ptr_expr(n, u.general));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.call)));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.general)));
     a.push("&u.g".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -2401,8 +2401,8 @@ fn SPECIALIZE_node_attrasgn(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_args = specialize_list(sc, &u.args, n);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.recv));
-    a.push("list_base(n)".to_string());
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.recv)));
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.mid".to_string());
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_attrasgn_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_attrasgn_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
@@ -2437,7 +2437,7 @@ fn SPECIALIZE_node_super(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_args = specialize_list(sc, &u.args, n);
     let mut t_line = "crate::vm::LineAt".to_string();
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_super_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_super_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
     a.push("u.ci".to_string());
     a.push(format!("{}", u.zsuper));
@@ -2470,9 +2470,9 @@ fn SPECIALIZE_node_yield(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_args = specialize_list(sc, &u.args, n);
     let (t_callee, h_callee) = { let p: NodePtr = { crate::vm::spec_block(&u.yc, u.args.len()) }; if p.is_null() || sc.spec_depth >= sc.spec_max_depth { ("Dyn".to_string(), 0u64) } else if sc.open.contains(&hash_node(p)) { ("Dyn".to_string(), 0u64) } else { sc.spec_depth += 1; let t = specialize_node(sc, p); sc.spec_depth -= 1; (t, hash_node(p)) } };
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("&u.yc".to_string());
-    a.push(format!("{}u64", h_callee));
+    a.push(format!("LazySpec::new({}u64)", h_callee));
     a.push(format!("{}u32", { crate::vm::spec_block_np(&u.yc, u.args.len()) }));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -2502,7 +2502,7 @@ fn SPECIALIZE_node_yield_x(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_yield_x_struct>(n);
     let t_args = specialize_list(sc, &u.args, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push("u.ci".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -3414,7 +3414,7 @@ fn SPECIALIZE_node_method_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push(format!("{}u32", u.nparams));
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_method_entry_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_method_entry_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push("crate::vm::CallArgs::load(c)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -3454,7 +3454,7 @@ fn SPECIALIZE_node_block_entry(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push(format!("{}u32", u.nparams));
     a.push(format!("{}u32", u.flags));
     if sc.spec_depth == 0 { sc.holes.push((n as usize + std::mem::offset_of!(NodeOf<node_block_entry_struct>, head.line), std::mem::size_of::<u32>())); } if let Some(s) = sc.hole_sym("line", n as usize + std::mem::offset_of!(NodeOf<node_block_entry_struct>, head.line), "impl Clone for H_%SYM% { #[inline(always)] fn clone(&self) -> Self { *self } } impl Copy for H_%SYM% {} impl crate::vm::LineHole for H_%SYM% {   #[inline(always)] fn pos(self) -> crate::vm::Pos { unsafe { crate::vm::Pos::bound(&raw const %SYM%) } }   #[inline(always)] fn store(self, f: &mut crate::vm::Frame) { unsafe {     std::arch::asm!(\"mov qword ptr [{0} + {1}], offset {2}\", in(reg) f, const std::mem::offset_of!(crate::vm::Frame, pos), sym %SYM%, options(nostack, preserves_flags)) } } } ") { t_line = "H_%SYM%".replace("%SYM%", &s); a.push("H_%SYM%".replace("%SYM%", &s)); } else { a.push("crate::vm::LineAt(&(*node_head_line(n)))".to_string()); }
-    a.push(child_ptr_expr(n, u.body));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.body)));
     a.push("crate::vm::CallArgs::load(c)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -3552,9 +3552,9 @@ fn SPECIALIZE_node_class(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_cpath = specialize_node(sc, u.cpath);
     let t_superclass = specialize_node(sc, u.superclass);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cpath));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cpath)));
     a.push("u.name".to_string());
-    a.push(child_ptr_expr(n, u.superclass));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.superclass)));
     a.push("u.body".to_string());
     a.push(format!("{}", u.has_cpath));
     a.push(format!("{}", u.has_super));
@@ -3586,7 +3586,7 @@ fn SPECIALIZE_node_module(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_module_struct>(n);
     let t_cpath = specialize_node(sc, u.cpath);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push(child_ptr_expr(n, u.cpath));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.cpath)));
     a.push("u.name".to_string());
     a.push("u.body".to_string());
     a.push(format!("{}", u.has_cpath));
@@ -3716,7 +3716,7 @@ fn SPECIALIZE_node_undef(sc: &mut SpecCtx, n: NodePtr) -> String {
     let u = node_u::<node_undef_struct>(n);
     let t_names = specialize_list(sc, &u.names, n);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
@@ -3749,7 +3749,7 @@ fn SPECIALIZE_node_masgn(sc: &mut SpecCtx, n: NodePtr) -> String {
     a.push("v_rhs".to_string());
     a.push(format!("{}u32", u.tmp));
     a.push(format!("{}u32", u.keep));
-    a.push("list_base(n)".to_string());
+    a.push("LazyList::new(list_base(n), fp)".to_string());
     a.push(format!("{}", u.splat_rhs));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
@@ -3843,7 +3843,7 @@ fn SPECIALIZE_node_special(sc: &mut SpecCtx, n: NodePtr) -> String {
     let t_arg = specialize_node(sc, u.arg);
     let mut a: Vec<String> = vec!["c".to_string(), "n".to_string(), "fp".to_string()];
     a.push(format!("{}u32", u.kind));
-    a.push(child_ptr_expr(n, u.arg));
+    a.push(format!("Lazy::new({}, fp)", child_ptr_expr(n, u.arg)));
     if !was_open { sc.open.remove(&own_hash); }
     // named by its code (children's names, baked operands, bound holes are in it): equal code is
     // one item, whichever entry or position it was reached from
