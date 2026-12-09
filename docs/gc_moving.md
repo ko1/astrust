@@ -882,7 +882,7 @@ Every fixed-space allocation (`gc::fixed` copies a just-made object once; `alloc
 | `rt.rs srb_fstr` | frozen String literal (`-"x"`, `"x".freeze`) | immutable literal | yes |
 | `rt.rs srb_regex_lit` | frozen Regexp literal (body holds source bytes and a compiled regex, no Values) | immutable literal | yes |
 | `rt.rs srb_dregex` (`//o`) | Regexp built once from an interpolation, frozen | literal evaluated once (content decided at run time) | yes, flag: not known at compile time |
-| `rt.rs srb_biglit` | Bignum literal | immutable literal | yes |
+| `rt.rs srb_lit_load` | boxed Float / Bignum / Rational / Complex literal (node_lit_obj, made after the parse by `compile.rs lit_fill`; only the literal is fixed; a Rational / Complex may refer to movable Bignum components, as any old object does) | immutable literal | yes |
 | `rt.rs srb_range_lit` | frozen Range whose ends are Fixnum / nil (`compile.rs` `lit`), so it holds no heap Value | immutable literal | yes |
 | `rt.rs defined_str` | pooled frozen US-ASCII String for `defined?` | immutable | yes |
 | `symbol_methods.rs sym_name_str` | `Symbol#name` frozen String (`vm.sym_names`) | Symbol name string | yes |

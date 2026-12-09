@@ -373,7 +373,10 @@ pub fn srb_lit_load(c: &mut Ctx, b: &[u8]) -> Value {
         }
     }
     let mut i = 0;
-    load(c, b, &mut i)
+    let v = load(c, b, &mut i);
+    // the literal itself is pinned (a node holds its address); a Rational / Complex may refer to movable components
+    // (a fixed object is old at birth and remembered: runtime/gc/copy_gen.rs alloc_fixed)
+    crate::gc::fixed(c, v)
 }
 
 /// `a`: the slot of the Array being built (read after #to_a, which may collect).

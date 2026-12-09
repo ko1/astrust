@@ -50,7 +50,6 @@ pub fn lit_fill(c: &mut Ctx) {
     for p in pend {
         if p.nodes.is_empty() { continue; }
         let v = crate::rt::srb_lit_load(c, &p.bytes);
-        let v = crate::gc::fixed(c, v);
         vm().node_values.borrow_mut().push(v);
         for n in p.nodes { node_u_mut::<node_lit_obj_struct>(n).v = v; }
     }
