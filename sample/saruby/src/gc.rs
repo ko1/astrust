@@ -894,7 +894,7 @@ impl Held {
     }
 }
 
-/// Feature `precise`: an @child value of generated node code, kept while later children and the node's body run, in
+/// Feature `precise`: an @eval value of generated node code, kept while later children and the node's body run, in
 /// its own slot of the frame: index `u.kslot + i` (the node's first kept slot + the child's number), assigned by
 /// the compiler (compile.rs assign_kslots) from the node's depth in the tree, and counted in the frame's size.  The
 /// frame is a `[Slot; FRAME]`, so the index needs no check; no sp traffic, nothing to release.
@@ -916,7 +916,7 @@ fn check_kept(c: &Ctx, s: &crate::slots::Slot) {
     let a = s as *const crate::slots::Slot as usize;
     assert!(a < c.top_addr(), "gc_check: a kept child's slot is above sp (the frame is smaller than its tree's kept depth)");
 }
-/// An @child evaluated by generated code: kept in its slot (feature `precise`), else the value as it was.
+/// An @eval evaluated by generated code: kept in its slot (feature `precise`), else the value as it was.
 /// Macros, so that the default build's code is the plain `let` (baked code expands them with libsaruby's features).
 #[cfg(feature = "precise")]
 #[macro_export]
@@ -924,7 +924,7 @@ macro_rules! child_keep { ($c:ident, $fp:ident, $ks:expr, $i:literal, $v:expr) =
 #[cfg(not(feature = "precise"))]
 #[macro_export]
 macro_rules! child_keep { ($c:ident, $fp:ident, $ks:expr, $i:literal, $v:expr) => { $v } }
-/// After the last @child: the earlier ones read back from their slots.
+/// After the last @eval: the earlier ones read back from their slots.
 #[cfg(feature = "precise")]
 #[macro_export]
 macro_rules! child_reread { ($fp:ident, $ks:expr $(, $i:literal => $x:ident)*) => { $(let $x = $crate::gc::kept_get($fp, ($ks) + $i);)* } }

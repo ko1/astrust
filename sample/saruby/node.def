@@ -99,7 +99,7 @@ node_dstr(c: &mut Ctx, n: NodePtr, fp: Fp, parts: NODES, enc: u32, cap: u32)
 }
 
 NODE_DEF
-node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s@child: Value)
+node_dsym(c: &mut Ctx, n: NodePtr, fp: Fp, s@eval: Value)
 {
     srb_dsym(c, s)
 }
@@ -112,7 +112,7 @@ node_regexp(c: &mut Ctx, n: NodePtr, fp: Fp, src: Str, opts: u32, lc@ref: LitCac
 }
 
 NODE_DEF
-node_regexp_dyn(c: &mut Ctx, n: NodePtr, fp: Fp, src@child: Value, opts: u32)
+node_regexp_dyn(c: &mut Ctx, n: NodePtr, fp: Fp, src@eval: Value, opts: u32)
 {
     crate::regexp::regexp_new_dyn(c, src, opts)
 }
@@ -135,14 +135,14 @@ node_bignum(c: &mut Ctx, n: NodePtr, fp: Fp, digits: Str, lc@ref: LitCache)
 
 // `2r` / `1.5r`: a fresh Rational per evaluation; never calls a redefined Kernel#Rational (as CRuby)
 NODE_DEF
-node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num@child: Value, den@child: Value)
+node_rational(c: &mut Ctx, n: NodePtr, fp: Fp, num@eval: Value, den@eval: Value)
 {
     Ok(crate::builtins::rational::rat_new(c, num, den))
 }
 
 // `3i` / `1.5ri`: Complex(0, im) without calling a redefined Kernel#Complex
 NODE_DEF
-node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im@child: Value)
+node_imaginary(c: &mut Ctx, n: NodePtr, fp: Fp, im@eval: Value)
 {
     Ok(crate::builtins::complex::cpx_raw(c, Value::fix(0), im))
 }
@@ -226,7 +226,7 @@ node_hash(c: &mut Ctx, n: NodePtr, fp: Fp, items: NODES, kinds: Str)
 }
 
 NODE_DEF
-node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin@child: Value, rend@child: Value, exclude_end: bool)
+node_range_new(c: &mut Ctx, n: NodePtr, fp: Fp, rbegin@eval: Value, rend@eval: Value, exclude_end: bool)
 {
     srb_range_new(c, rbegin, rend, exclude_end)
 }
@@ -247,7 +247,7 @@ node_lvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32)
 }
 
 NODE_DEF
-node_lvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32, val@child: Value)
+node_lvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, idx: u32, val@eval: Value)
 {
     slot(fp, idx).set(val);
     Ok(val)
@@ -262,7 +262,7 @@ node_dvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32)
 }
 
 NODE_DEF
-node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, val@child: Value)
+node_dvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, hops: u32, idx: u32, val@eval: Value)
 {
     // SAFETY: H6 (heap.rs)
     let env = unsafe { c.env_up_unchecked(fp[1].get(), hops) };
@@ -292,7 +292,7 @@ node_ivar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, ic@ref: IvarCache, slo
 }
 
 NODE_DEF
-node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value, ic@ref: IvarCache, slot@bake: u32)
+node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@eval: Value, ic@ref: IvarCache, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && obj_klass(slf).raw() == ic.klass.get() && obj_flags(slf) & FL_FROZEN == 0 {
@@ -307,7 +307,7 @@ node_ivar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value, ic@r
 // `@x += v` / `@x -= v` with a v that cannot change @x (compile.rs): one self / class / slot test for the
 // read and the write, fixnums inline.
 NODE_DEF
-node_ivar_arith(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, rhs@child: Value, line@hole: u32, ic@ref: IvarCache, cc@ref: OpCc, slot@bake: u32)
+node_ivar_arith(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, sub: bool, rhs@eval: Value, line@hole: u32, ic@ref: IvarCache, cc@ref: OpCc, slot@bake: u32)
 {
     let slf = fp[0].get();
     if slf.is_heap() && rhs.is_fixnum() && !c.int_redef() {
@@ -333,7 +333,7 @@ node_gvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 }
 
 NODE_DEF
-node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value)
+node_gvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@eval: Value)
 {
     srb_gvar_set(c, name, val)
 }
@@ -345,7 +345,7 @@ node_cvar_get(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym)
 }
 
 NODE_DEF
-node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value)
+node_cvar_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@eval: Value)
 {
     srb_cvar_set(c, name, val)
 }
@@ -360,7 +360,7 @@ node_const(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, line@hole: u32, cc@ref: C
 }
 
 NODE_DEF
-node_const_path(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, line@hole: u32)
+node_const_path(c: &mut Ctx, n: NodePtr, fp: Fp, parent@eval: Value, name: Sym, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_const_path(c, parent, name)
@@ -374,14 +374,14 @@ node_top_const(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, line@hole: u32)
 }
 
 NODE_DEF
-node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@child: Value, line@hole: u32)
+node_const_set(c: &mut Ctx, n: NodePtr, fp: Fp, name: Sym, val@eval: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl(c, NIL, name, val)
 }
 
 NODE_DEF
-node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@child: Value, name: Sym, val@child: Value, line@hole: u32)
+node_const_set_on(c: &mut Ctx, n: NodePtr, fp: Fp, parent@eval: Value, name: Sym, val@eval: Value, line@hole: u32)
 {
     line.store(c.frame_mut());
     srb_cdecl_path(c, parent, name, val)
@@ -458,7 +458,7 @@ node_if(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, then_b: NODE, else_b: NODE)
 
 // `recv&.m`: cond is the receiver (stored to a hidden slot, which body reads); nil skips body
 NODE_DEF
-node_nil_guard(c: &mut Ctx, n: NodePtr, fp: Fp, cond@child: Value, body: NODE)
+node_nil_guard(c: &mut Ctx, n: NodePtr, fp: Fp, cond@eval: Value, body: NODE)
 {
     if cond == NIL { return Ok(NIL); }
     EVAL_ARG!(c, body)
@@ -489,14 +489,14 @@ NODE_TEST
 // [a, b, ...].max / .min of a literal built at run time: CRuby's opt_newarray_send (each element
 // receives <=> against the best so far, and no Array#max frame)
 NODE_DEF
-node_newarray_minmax(c: &mut Ctx, n: NodePtr, fp: Fp, a@child: Value, mx: u32, line@hole: u32, cc@ref: OpCc)
+node_newarray_minmax(c: &mut Ctx, n: NodePtr, fp: Fp, a@eval: Value, mx: u32, line@hole: u32, cc@ref: OpCc)
 {
     line.store(c.frame_mut());
     srb_newarray_minmax(c, a, mx != 0, cc)
 }
 
 NODE_DEF
-node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value, cc@ref: OpCc)
+node_opt_not(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value, cc@ref: OpCc)
 {
     if (v.is_heap() || c.redef_any(R_IMM_NOT)) && srb_has_custom_not(c, v) { return srb_call0(c, v, s::not, cc); }
     Ok(Value::bool(v.falsy()))
@@ -599,7 +599,7 @@ node_post_while_sp(c: &mut Ctx, n: NodePtr, fp: Fp, cond: NODE, body: NODE, nega
 }
 
 NODE_DEF
-node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value)
 {
     c.esc = EscKind::LoopBreak;
     c.esc_val = v;
@@ -607,7 +607,7 @@ node_loop_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
 }
 
 NODE_DEF
-node_loop_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_loop_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value)
 {
     c.esc = EscKind::LoopNext;
     c.esc_val = v;
@@ -615,13 +615,13 @@ node_loop_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
 }
 
 NODE_DEF
-node_block_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_block_break(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value)
 {
     srb_break(c, v)
 }
 
 NODE_DEF
-node_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value)
 {
     c.esc = EscKind::Next;
     c.esc_val = v;
@@ -629,7 +629,7 @@ node_next(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
 }
 
 NODE_DEF
-node_return(c: &mut Ctx, n: NodePtr, fp: Fp, v@child: Value)
+node_return(c: &mut Ctx, n: NodePtr, fp: Fp, v@eval: Value)
 {
     if unsafe { (*c.frame).kind } == FK_BLOCK { return srb_block_return(c, v); }
     c.esc = EscKind::Return;
@@ -972,7 +972,7 @@ node_call_x(c: &mut Ctx, n: NodePtr, fp: Fp, recv: NODE, args: NODES, mid: Sym, 
 // recv.send(:m, args...) (or __send__) from compile.rs: `call` is recv.m(args...) allowing private methods, `general`
 // the call of send itself; recv and the arguments are evaluated before (CRuby's order), so both read them
 NODE_DEF
-node_send_sym(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, smid: Sym, call: NODE, general: NODE, g@ref: SendGuard)
+node_send_sym(c: &mut Ctx, n: NodePtr, fp: Fp, recv@eval: Value, smid: Sym, call: NODE, general: NODE, g@ref: SendGuard)
 {
     if send_guard(c, g, recv, smid) { EVAL_ARG!(c, call) } else { EVAL_ARG!(c, general) }
 }
@@ -1079,7 +1079,7 @@ node_lambda(c: &mut Ctx, n: NodePtr, fp: Fp, blk: IseqRef)
 // ty (baked): 1 + what the site's operands were besides fixnums (TyFb, recorded by the interpreter), 0 in the
 // interpreter.  Baked code keeps the Float paths inline only where Floats were seen; the rest is srb_arith_out.
 NODE_DEF
-node_opt_plus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_plus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = lhs.fix_add(rhs) { return Ok(r); } }
     if tf_flo(ty) {
@@ -1090,7 +1090,7 @@ node_opt_plus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Valu
 }
 
 NODE_DEF
-node_opt_minus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_minus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = lhs.fix_sub(rhs) { return Ok(r); } }
     if tf_flo(ty) {
@@ -1101,7 +1101,7 @@ node_opt_minus(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Val
 }
 
 NODE_DEF
-node_opt_mul(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_mul(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { if let Some(r) = lhs.fix_mul(rhs) { return Ok(r); } }
     if tf_flo(ty) {
@@ -1112,7 +1112,7 @@ node_opt_mul(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value
 }
 
 NODE_DEF
-node_opt_div(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_div(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && rhs.as_fix() != 0 && !c.int_redef() {
         let (x, y) = (lhs.as_fix(), rhs.as_fix());
@@ -1128,7 +1128,7 @@ node_opt_div(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value
 
 // Float ** Float with a non-negative base (a negative one may give a Complex)
 NODE_DEF
-node_opt_pow(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_pow(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_flonum() && rhs.is_flonum() && !redef(R_FLO_POW) {
         let (x, y) = (lhs.flonum_val(), rhs.flonum_val());
@@ -1138,7 +1138,7 @@ node_opt_pow(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value
 }
 
 NODE_DEF
-node_opt_mod(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_mod(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && rhs.as_fix() != 0 && !c.int_redef() {
         let (x, y) = (lhs.as_fix(), rhs.as_fix());
@@ -1150,7 +1150,7 @@ node_opt_mod(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value
 }
 
 NODE_DEF
-node_opt_lt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_lt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() < rhs.fix_ord())); }
     if tf_flo(ty) {
@@ -1170,7 +1170,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_le(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_le(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() <= rhs.fix_ord())); }
     if tf_flo(ty) {
@@ -1190,7 +1190,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_gt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_gt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() > rhs.fix_ord())); }
     if tf_flo(ty) {
@@ -1210,7 +1210,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_ge(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_ge(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs.fix_ord() >= rhs.fix_ord())); }
     if tf_flo(ty) {
@@ -1230,7 +1230,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_eq(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_eq(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs == rhs)); }
     if tf_flo(ty) { if let Some((x, y)) = flo2_cmp(lhs, rhs, R_FLO_EQ, R_INT_EQ) { if ty == 0 { tf.add(TF_FLO); } return Ok(Value::bool(x == y)); } }
@@ -1249,7 +1249,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_neq(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_neq(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     if lhs.both_fix(rhs) && !c.int_redef() { return Ok(Value::bool(lhs != rhs)); }
     if tf_flo(ty) {
@@ -1269,7 +1269,7 @@ NODE_TEST
 }
 
 NODE_DEF
-node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() {
         if let Some(r) = lhs.fix_shl(rhs.as_fix()) { return Ok(r); }
@@ -1294,7 +1294,7 @@ node_opt_ltlt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Valu
 }
 
 NODE_DEF
-node_opt_gtgt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_gtgt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() {
         let k = rhs.as_fix();
@@ -1304,21 +1304,21 @@ node_opt_gtgt(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Valu
 }
 
 NODE_DEF
-node_opt_xor(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_xor(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() ^ rhs.raw()) { return Ok(r); } }
     srb_binop(c, lhs, rhs, s::xor, line.pos(), cc)
 }
 
 NODE_DEF
-node_opt_and(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_and(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() & rhs.raw()) { return Ok(r); } }
     srb_binop(c, lhs, rhs, s::and, line.pos(), cc)
 }
 
 NODE_DEF
-node_opt_or(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value, line@hole: u32, cc@ref: OpCc)
+node_opt_or(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@eval: Value, rhs@eval: Value, line@hole: u32, cc@ref: OpCc)
 {
     if lhs.is_fixnum() && rhs.is_fixnum() && !c.int_redef() { if let Some(r) = Value::odd(lhs.raw() | rhs.raw()) { return Ok(r); } }
     srb_binop(c, lhs, rhs, s::or, line.pos(), cc)
@@ -1327,7 +1327,7 @@ node_opt_or(c: &mut Ctx, n: NodePtr, fp: Fp, lhs@child: Value, rhs@child: Value,
 // An Array indexed by an Integer in range is inline (fast_ary_*: the class and the redefinition in one
 // compare).  A Hash stays inline in the interpreter and at baked sites that saw one (TF_HASH).
 NODE_DEF
-node_opt_aref(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, idx@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_aref(c: &mut Ctx, n: NodePtr, fp: Fp, recv@eval: Value, idx@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     // the class load sits between the two tag tests, or they are merged into setcc / or
     // Array#[] / Hash#[] themselves
@@ -1341,7 +1341,7 @@ node_opt_aref(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, idx@child: Val
 }
 
 NODE_DEF
-node_opt_aset(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, idx@child: Value, val@child: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
+node_opt_aset(c: &mut Ctx, n: NodePtr, fp: Fp, recv@eval: Value, idx@eval: Value, val@eval: Value, line@hole: u32, cc@ref: OpCc, tf@ref: TyFb, ty@bake: u32)
 {
     // Array#[]= (its in-place case here, the rest in srb_aset_out) / Hash#[]= themselves
     if recv.is_heap() && obj_klass(recv).raw() == fast_ary_aset() && idx.is_fixnum() {
@@ -1434,7 +1434,7 @@ node_def(c: &mut Ctx, n: NodePtr, fp: Fp, mid: Sym, body: IseqRef)
 }
 
 NODE_DEF
-node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, mid: Sym, body: IseqRef)
+node_singleton_def(c: &mut Ctx, n: NodePtr, fp: Fp, recv@eval: Value, mid: Sym, body: IseqRef)
 {
     srb_sdef(c, recv, mid, body)
 }
@@ -1455,13 +1455,13 @@ node_module(c: &mut Ctx, n: NodePtr, fp: Fp, cpath: NODE, name: Sym, body: IseqR
 }
 
 NODE_DEF
-node_sclass(c: &mut Ctx, n: NodePtr, fp: Fp, recv@child: Value, body: IseqRef)
+node_sclass(c: &mut Ctx, n: NodePtr, fp: Fp, recv@eval: Value, body: IseqRef)
 {
     srb_sclass(c, recv, body, fp)
 }
 
 NODE_DEF
-node_alias(c: &mut Ctx, n: NodePtr, fp: Fp, newname@child: Value, oldname@child: Value)
+node_alias(c: &mut Ctx, n: NodePtr, fp: Fp, newname@eval: Value, oldname@eval: Value)
 {
     srb_alias(c, newname, oldname)
 }
@@ -1487,7 +1487,7 @@ node_undef(c: &mut Ctx, n: NodePtr, fp: Fp, names: NODES)
 
 // rhs → Array stored in tmp slot; targets read it through node_masgn_elem
 NODE_DEF
-node_masgn(c: &mut Ctx, n: NodePtr, fp: Fp, rhs@child: Value, tmp: u32, keep: u32, targets: NODES, splat_rhs: bool)
+node_masgn(c: &mut Ctx, n: NodePtr, fp: Fp, rhs@eval: Value, tmp: u32, keep: u32, targets: NODES, splat_rhs: bool)
 {
     // precise: rhs (the value of the whole assignment) waits in its own slot across the targets
     if crate::gc::PRECISE { slot(fp, keep).set(rhs); }

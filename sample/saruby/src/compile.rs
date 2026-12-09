@@ -532,7 +532,7 @@ impl<'a> Compiler<'a> {
         // is a check point, as a loop body (CRuby checks at the block's leave)
         let body = if kind == IseqKind::Block && !always_calls(body) { ALLOC_node_poll(line, body) } else { body };
         let mut sc = self.scopes.pop().unwrap();
-        // kept @children live in frame slots after the locals (gc.rs kept_set): the frame is that much larger
+        // kept @eval children live in frame slots after the locals (gc.rs kept_set): the frame is that much larger
         let nl0 = sc.nslots;
         sc.nslots = assign_kslots(body, &params, nl0);
         // traced code is run by invoke_iseq / run_block_iseq, which report its call events

@@ -2,7 +2,7 @@
 #
 # Dispatcher signature: (c: &mut Ctx, n: NodePtr, fp: Fp) -> RV
 #   fp: the current frame on the VM value stack, a window of Cell slots (fp[0] = self, fp[1] = env).
-#   RV = Result<Value, Esc>; an eager (@child) operand propagates Err with `?`.
+#   RV = Result<Value, Esc>; an eager (@eval) operand propagates Err with `?`.
 #
 # Operand types beyond astrustgen's built-ins:
 #   Sym       symbol id: per-process, so read from the node at run time; not hashed (kind only)
@@ -25,13 +25,13 @@ class SarubyNodeDef < ASTrustGen::NodeDef
     def each_ok = "Ok(())"
     # cargo feature `nodeprof`: count executions per node kind (interpreter only; SARUBY_NODEPROF=1 prints them)
     def dispatch_prologue = "    #[cfg(feature = \"nodeprof\")] crate::nodeprof::hit(\"#{@name}\");\n"
-    # each @child is kept (child_keep!: a value-stack slot under feature `precise`, the plain value otherwise);
+    # each @eval is kept (child_keep!: a value-stack slot under feature `precise`, the plain value otherwise);
     # after the last one child_reread! reads them back, and child_done! releases the slots when the body returns
     # (later children and the body may allocate: docs/gc_moving.md 12.7)
     def kept_slot? = true
     # Bodies that root their operands themselves before any GC point (operators: the inline fast path reads them,
     # every out-of-line path is srb_binop / srb_arith_out, which stage a and b into the value stack first or read them
-    # as flonum / fixnum only).  Their last @child needs no keep, and an earlier one none when every later @child is a
+    # as flonum / fixnum only).  Their last @eval needs no keep, and an earlier one none when every later @eval is a
     # node that cannot reach a GC point (compile.rs kept_nogc).  aref / aset / ltlt / eq: the inline paths and Array / Hash
     # / String / Float cases read them with no GC point, and each out-of-line path hands them to a callee that stages them
     # before its first GC point (call_cfunc / enter_v park, srb_binop / srb_aset stage, hash_* root2 / root3; str_eq,

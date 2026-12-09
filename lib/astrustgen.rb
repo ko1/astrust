@@ -50,7 +50,7 @@ require 'optparse'
 #
 # Operand forms:
 #   x: NODE           lazy child; evaluate with EVAL_ARG!(c, x) (optionally EVAL_ARG!(c, x, <common args...>))
-#   x@child: VALUE    eager child: evaluated by the generated glue, the body receives the value
+#   x@eval:  VALUE    eager child: evaluated by the generated glue, the body receives the value
 #   xs: NODES         a list of lazy children: EVAL_LEN!(xs), EVAL_NTH!(c, xs, i), and
 #                     EVAL_EACH!(c, xs, |c, i, r| ...): every child in order, its result r to the closure.  A
 #                     specialized list (its length known) makes the calls in a row (ASTroGen's FOR_EACH_NODE_ARG):
@@ -113,11 +113,11 @@ module ASTrustGen
         def initialize name, type
           @ref = name.end_with?('@ref')
           @hole = name.end_with?('@hole')
-          @child = name.end_with?('@child')
+          @child = name.end_with?('@eval')
           @spec = name.end_with?('@spec')
           @bake = name.end_with?('@bake')
           @specin = name.end_with?('@specin')
-          @name = name.sub(/@(ref|hole|child|specin|spec|bake)$/, '')
+          @name = name.sub(/@(ref|hole|eval|specin|spec|bake)$/, '')
           @type = type.strip
         end
 
@@ -282,10 +282,10 @@ module ASTrustGen
       # Trees are laid out by layout_tree and specialized code reaches children at constant offsets.
       def contiguous? = false
       def dispatch_prologue = ""
-      # @child storage: where an eager child's value lives between its evaluation and the
+      # @eval storage: where an eager child's value lives between its evaluation and the
       # node body (the counterpart of ASTroGen's child_storage_decl / child_storage_expr).
       #   child_storage_stmt(op, value)  the statement that evaluates and keeps it; emitted once
-      #                                  per @child, in operand order, in DISPATCH and SD glue
+      #                                  per @eval, in operand order, in DISPATCH and SD glue
       #   child_storage_expr(op)         the argument passed to EVAL
       # Default: a Rust local — right with no GC, or with one that scans the machine stack.
       # A precise-GC embedder stages the value in a root-scanned slot instead, e.g.
@@ -306,7 +306,7 @@ module ASTrustGen
       # child_storage_stmt until the body returns.  Default: nothing.
       def child_eval_pre = ""
       def child_eval_post = ""
-      # Position of `op` among this node's @child operands.
+      # Position of `op` among this node's @eval operands.
       def child_index(op) = @operands.select(&:child?).index(op)
 
       def no_inline? = @option.include?('@noinline')
@@ -334,7 +334,7 @@ module ASTrustGen
         ps = split_params(str)
         @prefix_params = ps.shift(common_param_count)
         @operands = ps.map do |p|
-          raise "ill-formed operand: #{p}" unless /\A([a-zA-Z_][a-zA-Z0-9_]*(?:@ref|@hole|@child|@specin|@spec|@bake)?)\s*:\s*(.+)\z/ =~ p
+          raise "ill-formed operand: #{p}" unless /\A([a-zA-Z_][a-zA-Z0-9_]*(?:@ref|@hole|@eval|@specin|@spec|@bake)?)\s*:\s*(.+)\z/ =~ p
           op = self.class::Operand.new($1, $2)
           op.owner = self
           op
@@ -394,7 +394,7 @@ module ASTrustGen
         RS
       end
 
-      # Embedder hook: a node with @child operands carries `kslot`, the index in its frame of its first kept child's
+      # Embedder hook: a node with @eval operands carries `kslot`, the index in its frame of its first kept child's
       # slot (the embedder's compiler sets it through KindKslots, assign_kslots).
       def kept_slot? = false
       def kslot_field? = kept_slot? && @operands.any?(&:child?)
@@ -466,7 +466,7 @@ module ASTrustGen
       end
 
       # KSLOTS_<name>(n, base, f): this node's kept children use the frame slots base, base+1, ...; f(child, base of the
-      # child) for every child: @child number i is evaluated while i earlier ones are kept, a lazy one (NODE / NODES)
+      # child) for every child: @eval number i is evaluated while i earlier ones are kept, a lazy one (NODE / NODES)
       # while all of them are.
       def build_kslots
         k = @operands.count(&:child?)
@@ -777,7 +777,7 @@ module ASTrustGen
           pub no_inline: bool,
           pub size: usize,
           pub children: fn(NodePtr, bool, &mut dyn FnMut(&mut NodePtr)),
-          pub nkept: usize,   // @child operands
+          pub nkept: usize,   // @eval operands
           pub kslots: fn(NodePtr, u32, &mut dyn FnMut(NodePtr, u32)),
       }
 
