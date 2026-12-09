@@ -308,6 +308,8 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 ## 3.5 coverage / test-suite findings（2026-11-26 第 3 弾、~/ruby/src/trials/2026-11-26-saruby-coverage-3/）
 
+- [ ] [P2][M] t/hand fiber_deep_nest_1206 が SIGSEGV（rc 139、CRuby は 0）。既定と marksweep の両方で 3/3 回、GC に依らない。2026-12-10 の全部の関門（master 616876f7、~/ruby/src/trials/2026-12-10-saruby-fullgate/）で検出、stress の除外一覧に入っていたので以前の stress では見えていなかった。深い Fiber の入れ子で機械スタックが溢れる疑い（未確認。CRuby は FiberError / SystemStackError か）
+- [ ] [P3][S] t/hand coverage_branches_1024: CRuby master（12-08）が seq_dynamic_array / seq_array_self の branch coverage で `[]` を出す（4.0.10 は saruby と同じ）。照合先の変化、saruby の不具合ではない。master 側の変化か不具合かを確かめて、cruby-oddities に記録するか t/hand の期待を直す（2026-12-10 全部の関門）
 - [ ] [P2][S] Method#to_proc / Symbol 由来など iseq でない Proc で `x == x.dup` / `x == x.clone` / `x.hash == x.dup.hash` が false（CRuby master は true）。t/hand cov_mp89_1129.rb の p26〜p33:eq の 3・4・8 番目、plain でも同じ（2026-12-10 lead、proc-hash merge ea9a44a7 の後に確認）。proc.rs proc_eq / proc_hash の非 iseq の分岐が Proc 自身の id を使う（dup で変わる）。ブロックの中身（Method・Symbol）で比べる形に
 - [ ] [P1][M] 2026-12-06 全件 stress（master 9c2954bf、`make FEATURES=gc_check`、`SARUBY_GC_STRESS=1 SARUBY_GC_PRECISE_ALL=1 ARO_GC_VERIFY_WB=report`、`--plain`、2812 本、~/ruby/src/trials/2026-12-06-saruby-stress1-full/）: same 2713、crash 0、VERIFY_WB 0、differs 24（GC の不具合なし: stress なしでも揺れる 14、syntax_suggest の 1 秒制限 5、fd 番号の再利用 2、GC の時機に依る 3）、timeout 43（stuck 0。35 本は既存の分類、14 本は stress=64 で出力一致、29 本は未実行）。残り: AOT の stress（50 本まで same で止めた。機械が空いているときに）、timeout 43 本の stress=1 完走
 - [ ] [P2][S] cov_fn279_1130 が stress なしでも 100 s を超える（2026-12-06 stress1 agent、新顔、原因未調査）
