@@ -151,26 +151,50 @@ cfa!(k_inspect, |c, _a, _b| {
     let k = real_class_of(c, _a.recv().v(c));
     if names.is_empty() { return Ok(str_new_rb(c, &format!("#<{}:{:#018x}>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
     if !rec_enter(c, _a.recv().v(c), s::inspect)? { return Ok(str_new_rb(c, &format!("#<{}:{:#018x} ...>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
-    let mut out = format!("#<{}:{:#018x}", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c)));
+    let head = format!("#<{}:{:#018x}", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c)));
     // the values as they are before the first #inspect (rb_ivar_foreach), in a parked Array: one an earlier
     // #inspect replaces was held only by a Vec copy, and freed under stress
     let vals: Vec<Value> = ivar_list(c, _a.recv().v(c)).into_iter().filter(|(n, _)| names.contains(n)).map(|(_, v)| v).collect();
-    let r = c.park(1, |c, q| {
+    // slot 0: the values, 1: the result (appended with encoding negotiation, as rb_str_buf_append), 2: the piece being appended
+    let r = c.park(3, |c, q| {
         let a = c.ary_from_vec(vals);
         q.set(0, a);
+        let h = str_new_rb(c, &head);
+        q.set(1, h);
         for (i, n) in names.iter().enumerate() {
+            let sep = c.str_new_enc(if i == 0 { b" " } else { b", " }, ENC_ASCII);
+            q.set(2, sep);
+            crate::string::str_append_str(c, q.get(1), q.get(2))?;
+            ivar_inspect_name(c, &q, *n)?;
+            let eq = c.str_new_enc(b"=", ENC_ASCII);
+            q.set(2, eq);
+            crate::string::str_append_str(c, q.get(1), q.get(2))?;
             let v = c.ary_get(q.get(0), i);
-            let r = inspect_str(c, v)?;
-            out.push_str(if i == 0 { " " } else { ", " });
-            out.push_str(&sym_str(*n)); out.push('='); out.push_str(&r);
+            let r = inspect_value(c, v)?;
+            q.set(2, r);
+            crate::string::str_append_str(c, q.get(1), q.get(2))?;
         }
-        Ok(())
+        let gt = c.str_new_enc(b">", ENC_ASCII);
+        q.set(2, gt);
+        crate::string::str_append_str(c, q.get(1), q.get(2))?;
+        Ok(q.get(1))
     });
     rec_leave(c, _a.recv().v(c), s::inspect);
-    r?;
-    out.push('>');
-    Ok(str_new_rb(c, &out))
+    r
 });
+/// Append an ivar name to the Kernel#inspect result in slot 1; one the result cannot take is transcoded into the result's encoding.
+fn ivar_inspect_name(c: &mut Ctx, q: &crate::gc::Park<'_>, n: Sym) -> Result<(), Esc> {
+    let ne = crate::builtins::symbol_methods::sym_encoding(n);
+    let nv = c.str_new_enc(sym_bytes(n), ne);
+    q.set(2, nv);
+    if crate::builtins::encoding::compatible(c, q.get(1), q.get(2)).is_none() {
+        let ae = c.str_enc(q.get(1));
+        let bytes = crate::builtins::encoding::transcode(c, sym_bytes(n), ne, ae, &crate::builtins::encoding::TcOpts::default())?;
+        let t = c.str_new_enc(&bytes, ae);
+        q.set(2, t);
+    }
+    crate::string::str_append_str(c, q.get(1), q.get(2))
+}
 cfa!(k_is_a, |c, a, _b| {
     if !is_class_or_module(a.arg(0).v(c)) { return type_err(c, "class or module required"); }
     Ok(Value::bool(is_kind_of(c, a.recv().v(c), a.arg(0).v(c))))
