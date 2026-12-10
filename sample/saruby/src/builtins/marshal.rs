@@ -137,14 +137,14 @@ pub fn path_to_class(c: &mut Ctx, path: &[u8]) -> RV {
             if path.len() - p < 2 || path[p + 1] != b':' { return undefined(c, end); }
             p += 2;
         }
-        if id.is_empty() { return undefined(c, end); }
+        if id.is_empty() { return undefined(c, p); }
         let name = intern(id);
         let v = match const_get_at(c, k, name) {
             Some(v) => Some(v),
             None if c.class(k).autoload.contains_key(&name) => do_autoload(c, k, name)?,
             None => None,
         };
-        let Some(v) = v else { return undefined(c, end) };
+        let Some(v) = v else { return undefined(c, p) };
         if !is_class_or_module(v) { return type_err(c, format!("{} does not refer to class/module", ps(path))); }
         k = v;
     }
@@ -429,9 +429,12 @@ impl Dumper<'_> {
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64 + 3);
                 for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
-                self.sym(c, intern(b"excl"))?; self.obj(c, Value::bool(excl), limit)?;
-                self.sym(c, intern(b"begin"))?;
+                self.sym(c, intern(b"excl"))?;
                 let b = { let Body::Range(b, _, _) = c.body_of(vs.get()) else { unreachable!() }; *b };
+                // an allocated, never initialized Range has a nil excl
+                let uninit = b == NIL && c.range_parts(vs.get()).1 == NIL && obj_flags(vs.get()) & (crate::object::FL_PRIVATE_CALL | FL_FROZEN) == 0;
+                self.obj(c, if uninit { NIL } else { Value::bool(excl) }, limit)?;
+                self.sym(c, intern(b"begin"))?;
                 self.obj(c, b, limit)?;
                 self.sym(c, intern(b"end"))?;
                 let e = { let Body::Range(_, e, _) = c.body_of(vs.get()) else { unreachable!() }; *e };
@@ -571,7 +574,7 @@ cfa!(m_dump, |c, a, _b| {
 
 // `data`: the source String's bytes, copied once (hooks run while reading may change the String)
 // src / objs / partial (nil: none) / proc_ live in slots the caller parked: read each time (a moving collector updates them)
-struct Loader<'s> { src: &'s Slot, data: Vec<u8>, io: bool, pos: usize, syms: Vec<Sym>, objs: &'s Slot, partial: &'s Slot, proc_: &'s Slot, freeze: bool }
+struct Loader<'s> { src: &'s Slot, data: Vec<u8>, io: bool, readable: i64, buf: Vec<u8>, boff: usize, pos: usize, syms: Vec<Sym>, objs: &'s Slot, partial: &'s Slot, proc_: &'s Slot, freeze: bool }
 const TOO_SHORT: &str = "marshal data too short";
 
 fn ps(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
@@ -580,15 +583,48 @@ impl Loader<'_> {
     fn partial(&self) -> Option<Value> { let p = self.partial.get(); if p == NIL { None } else { Some(p) } }
     fn byte(&mut self, c: &mut Ctx) -> Result<u8, Esc> {
         if self.io {
+            if self.readable > 0 || self.boff < self.buf.len() { return self.byte_buffered(c); }
             let v = funcall(c, self.src.get(), intern(b"getbyte"), &[], std::ptr::null())?;
             if v == NIL { return err(c, c.vm().c_eof_error.get(), "end of file reached"); }
             return Ok(num_to_long(c, v)? as u8);
         }
         match self.data.get(self.pos) { Some(&b) => { self.pos += 1; Ok(b) } None => arg_err(c, TOO_SHORT) }
     }
+    /// r_byte1_buffered: once a container promised `readable` more objects, read that many bytes ahead (at most BUFSIZ) in one call.
+    fn byte_buffered(&mut self, c: &mut Ctx) -> Result<u8, Esc> {
+        if self.boff >= self.buf.len() {
+            let want = (self.readable.max(0) as usize).min(8192);
+            let v = funcall(c, self.src.get(), intern(b"read"), &[Value::fix(want as i64)], std::ptr::null())?;
+            if v == NIL { return arg_err(c, TOO_SHORT); }
+            let v = expect_str(c, v)?;
+            if c.str_bytes(v).len() < want || c.str_bytes(v).is_empty() { return arg_err(c, TOO_SHORT); }
+            self.buf = c.str_bytes(v).to_vec();
+            self.boff = 0;
+        }
+        self.boff += 1;
+        Ok(self.buf[self.boff - 1])
+    }
+    /// r_bytes1_buffered
+    fn bytes_buffered(&mut self, c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> {
+        let buflen = self.buf.len() - self.boff;
+        if n <= buflen { self.boff += n; return Ok(self.buf[self.boff - n..self.boff].to_vec()); }
+        let need = n - buflen;
+        let read_len = need.max(((self.readable.max(0) as usize).saturating_add(1)).min(8192));
+        let v = funcall(c, self.src.get(), intern(b"read"), &[Value::fix(read_len as i64)], std::ptr::null())?;
+        if v == NIL { return arg_err(c, TOO_SHORT); }
+        let v = expect_str(c, v)?;
+        let tmp = c.str_bytes(v);
+        if tmp.len() < need { return arg_err(c, TOO_SHORT); }
+        let mut out = self.buf[self.boff..].to_vec();
+        out.extend_from_slice(&tmp[..need]);
+        self.buf = tmp[need..].to_vec();
+        self.boff = 0;
+        Ok(out)
+    }
     fn bytes(&mut self, c: &mut Ctx, n: usize) -> Result<Vec<u8>, Esc> {
         if n == 0 { return Ok(vec![]); }
         if self.io {
+            if self.readable > 0 || self.boff < self.buf.len() { return self.bytes_buffered(c, n); }
             let v = funcall(c, self.src.get(), intern(b"read"), &[Value::fix(n as i64)], std::ptr::null())?;
             if v == NIL { return arg_err(c, TOO_SHORT); }
             let v = expect_str(c, v)?;
@@ -874,9 +910,12 @@ impl Loader<'_> {
                 // the Array from its entry in the object table (its root) after each element is read
                 let at = c.ary_len(self.objs.get());
                 self.entry(c, v);
-                for _ in 0..n { let x = self.object(c)?; let v = c.ary_get(self.objs.get(), at); c.ary_push(v, x); }
+                self.readable += n as i64 - 1;
+                for _ in 0..n { let x = self.object(c)?; let v = c.ary_get(self.objs.get(), at); c.ary_push(v, x); self.readable -= 1; }
                 let v = c.ary_get(self.objs.get(), at);
-                self.leave(c, v, partial)?
+                let r = self.leave(c, v, partial)?;
+                self.readable += 1;
+                r
             }
             b'{' | b'}' => return self.hash(c, partial, t, false),
             b'S' => {
@@ -892,6 +931,7 @@ impl Loader<'_> {
                     let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
                     ms.set(mem);
                     if !is_array(ms.get()) || c.ary_len(ms.get()) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    self.readable += (n as i64 - 1) * 2;
                     for i in 0..n {
                         let want = c.ary_get(ms.get(), i);
                         let slot = self.symbol(c)?;
@@ -902,13 +942,16 @@ impl Loader<'_> {
                         let x = self.object(c)?;
                         let v = self.at(c, idx);
                         ivar_set_raw(c, v, want.as_sym(), x);
+                        self.readable -= 2;
                     }
                     Ok(())
                 })?;
                 let v = self.at(c, idx);
                 let d = data_class(c);
                 if d != NIL && crate::builtins::inherits(c, k, d) { obj_set_flags(v, FL_FROZEN); }
-                self.leave(c, v, partial)?
+                let r = self.leave(c, v, partial)?;
+                self.readable += 2;
+                r
             }
             b'u' => {
                 let name = self.unique(c)?;
@@ -976,16 +1019,20 @@ impl Loader<'_> {
                     let n = self.long(c)?;
                     // slots: begin, end (the object is re-read from the table)
                     let (b, e, excl) = c.park(2, |c, p| {
-                        let mut excl = false;
+                        let mut excl = NIL;
                         for _ in 0..n.max(0) {
                             let name = self.symbol(c)?; let x = self.object(c)?;
-                            match sym_bytes(name) { b"begin" => p.set(0, x), b"end" => p.set(1, x), b"excl" => excl = x.truthy(), _ => { let v = self.at(c, idx); ivar_set_raw(c, v, name, x) } }
+                            match sym_bytes(name) { b"begin" => p.set(0, x), b"end" => p.set(1, x), b"excl" => excl = x, _ => { let v = self.at(c, idx); ivar_set_raw(c, v, name, x) } }
                         }
                         Ok((p.get(0), p.get(1), excl))
                     })?;
                     let v = self.at(c, idx);
-                    c.range_set(v, b, e, excl);
-                    obj_set_flags(v, FL_FROZEN);
+                    // range_init only for a non-nil excl; only a plain Range is frozen by it
+                    if excl != NIL {
+                        c.range_set(v, b, e, excl.truthy());
+                        obj_set_flags(v, crate::object::FL_PRIVATE_CALL);
+                        if obj_klass(v) == c.vm().c_range.get() { obj_set_flags(v, FL_FROZEN); }
+                    }
                     self.leave(c, v, partial)?
                 } else {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
@@ -1057,6 +1104,7 @@ impl Loader<'_> {
         let at = c.ary_len(self.objs.get());
         self.entry(c, v);
         // the Hash is re-read from the table, the key from a slot
+        self.readable += (n as i64 - 1) * 2;
         for _ in 0..n {
             let k = self.object(c)?;
             c.park(1, |c, p| {
@@ -1066,7 +1114,9 @@ impl Loader<'_> {
                 hash_aset(c, v, p.get(0), x)?;
                 Ok(())
             })?;
+            self.readable -= 2;
         }
+        self.readable += 2;
         if t == b'}' { let d = self.object(c)?; let v = self.at(c, at); c.hash_mut(v).default = d; }
         let v = self.at(c, at);
         self.leave(c, v, partial)
@@ -1125,7 +1175,7 @@ cfa!(m_load, |c, a, _b| {
     q.set(1, pos.arg(0).v(c)); q.set(3, pos.get(1).map_or(NIL, |x| x.v(c))); q.set(4, opts.map_or(NIL, |x| x.v(c)));
     let objs = c.ary_new();
     q.set(0, objs);
-    let mut l = Loader { src: q.slot(1), data: vec![], io: false, pos: 0, syms: vec![], objs: q.slot(0), partial: q.slot(2), proc_: q.slot(3), freeze: false };
+    let mut l = Loader { src: q.slot(1), data: vec![], io: false, readable: 0, buf: vec![], boff: 0, pos: 0, syms: vec![], objs: q.slot(0), partial: q.slot(2), proc_: q.slot(3), freeze: false };
     if opts.is_some() {
         // the unknown keys as their inspect text (a Value list would go stale)
         let mut names: Vec<String> = vec![];
@@ -1253,7 +1303,7 @@ fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
         if b.len() > 8 {
             // only reads bytes: the slots stay nil
             let nils = [Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted()]; // slot-audit: only read, never stored to
-            let mut l = Loader { src: &nils[0], data: b[8..].to_vec(), io: false, pos: 0, syms: vec![], objs: &nils[1], partial: &nils[2], proc_: &nils[3], freeze: false };
+            let mut l = Loader { src: &nils[0], data: b[8..].to_vec(), io: false, readable: 0, buf: vec![], boff: 0, pos: 0, syms: vec![], objs: &nils[1], partial: &nils[2], proc_: &nils[3], freeze: false };
             let ys = l.long(c)?;
             if ys < 0 || ys as usize > l.data.len() - l.pos { return type_err(c, "marshaled time format differ"); }
             let mut ext: i64 = 0;
