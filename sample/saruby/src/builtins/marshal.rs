@@ -451,11 +451,12 @@ impl Dumper<'_> {
             K::Obj => {
                 // a Set with ivars of its own: CRuby's compat object holds only @hash, the ivars follow it under an `I`
                 let set_iv = is_set(c, real_class_of(c, vs.get())) && crate::heap::is_hash(ivar_get(c, vs.get(), intern(b"__h")));
+                // the ivar values go into `keep` before w_class, which may allocate (GC)
                 let ivs = dump_ivars(c, vs.get());
-                let extra = set_iv && ivs.len() > 1;
+                let (names, base) = self.keep_ivars(c, ivs);
+                let extra = set_iv && names.len() > 1;
                 if extra { self.out.push(b'I'); }
                 self.w_class(c, b'o', vs.get(), true)?;
-                let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, if extra { 1 } else { names.len() } as i64);
                 let first = if extra { 1 } else { names.len() };
                 for (i, &n) in names.iter().enumerate().take(first) { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
