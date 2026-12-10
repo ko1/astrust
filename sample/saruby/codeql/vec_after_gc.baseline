@@ -1,9 +1,2 @@
 # vec_after_gc ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (listed in docs/todo.md), FALSE = false positive.
 # Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
-src/builtins/array_methods.rs	slots	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	sort_values parks the elements while comparators run and writes v back after the last GC point (comment at the site; msort read)
-src/builtins/array_methods.rs	slots	Value buffer 'v' read after a GC point: its Values are no roots	FALSE	same as a_sort
-src/builtins/array_methods.rs	finish	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (indices)
-src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
-src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
-src/builtins/array_methods.rs	sort_by_body	Value buffer 'idx' read after a GC point: its Values are no roots	FALSE	idx holds Fixnums (sort keys' indices)
-src/builtins/marshal.rs	extended	for over a Value buffer whose body has a GC point: the elements not yet visited are no roots	FALSE	elements are modules (non-moving); new with the call-return-type rule
