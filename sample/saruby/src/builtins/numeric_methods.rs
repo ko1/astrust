@@ -770,11 +770,16 @@ pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
     match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
 }
 fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
-    let got = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))?;
-    // any other key is an error, so the walk below never returns Ok and `got` is not read after it
-    if c.hash_len(h) > got.is_some() as usize {
-        crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
-    }
+    // the hash parked: the unknown-key walk may run inspect; `half` is read after it
+    let got = c.park(1, |c, p| {
+        p.set(0, h);
+        let half = crate::vm::sym_value("half");
+        let has = crate::hash::hash_get_opt(c, p.get(0), half)?.is_some();
+        if c.hash_len(p.get(0)) > has as usize {
+            crate::hash::hash_each(c, p.get(0), |c, k, _| { if k != half { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+        }
+        crate::hash::hash_get_opt(c, p.get(0), half)
+    })?;
     if let Some(v) = got {
         if v == NIL { return Ok(0); }
         // the mode value parked: to_str / to_s may collect
