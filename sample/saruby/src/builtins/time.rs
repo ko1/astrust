@@ -601,7 +601,7 @@ fn init_parse_in(c: &mut Ctx, slf: impl Rooted, sv: impl Rooted, zone: impl Root
     let ds = i; while i < b.len() && b[i].is_ascii_digit() { i += 1; }
     if i == ds { return parse_err(c, sv.v(c)); }
     let nd = i - ds;
-    if nd < 4 { let t = String::from_utf8_lossy(&b[ds..i]).into_owned(); return arg_err(c, format!("year must be 4 or more digits: {}", t)); }
+    if nd < 4 { let t = String::from_utf8_lossy(&b[..i]).into_owned(); return arg_err(c, format!("year must be 4 or more digits: {}", t)); }
     let yv: i128 = String::from_utf8_lossy(&b[ds..i]).parse().unwrap_or(0);
     let year = if neg { -yv } else { yv };
     let (mut mon, mut mday, mut hour, mut min, mut sec) = (-1i64, -1i64, -1i64, -1i64, -1i64);
