@@ -308,9 +308,13 @@ fn expand_buffer(c: &mut Ctx, z: &mut ZStream, blk: Blk, reuse: Value) -> Result
 /// The Ruby String for a detached buffer: a new binary String, or the reused one.
 fn detach_value(c: &mut Ctx, z: &ZStream, data: Vec<u8>, reuse: Value) -> RV {
     if z.flags & FLAG_REUSE_BUFFER != 0 && reuse != NIL {
-        let s = c.str_modify(reuse)?;
-        s.set_bytes(crate::sbuf::SBuf::from_vec(data));
-        return Ok(reuse);
+        // parked: str_modify can warn (chilled String)
+        return c.park(1, |c, p| {
+            p.set(0, reuse);
+            let s = c.str_modify(p.get(0))?;
+            s.set_bytes(crate::sbuf::SBuf::from_vec(data));
+            Ok(p.get(0))
+        });
     }
     Ok(bin(c, data))
 }
@@ -1101,9 +1105,9 @@ cfa!(gzw_set_mtime, |c, a, _b| {
     Ok(a.arg(0).v(c))
 });
 /// orig_name= / comment=: a copy cut at the first NUL.
-fn header_str(c: &mut Ctx, s: Value, v: Value) -> RV {
-    header_check(c, s)?;
-    let sv = expect_str(c, v)?;
+fn header_str(c: &mut Ctx, s: impl crate::args::Rooted, v: impl crate::args::Rooted) -> RV {
+    header_check(c, s.v(c))?;
+    let sv = expect_str(c, v.v(c))?;
     let d = c.str_dup(sv);
     if let Some(p) = c.str_bytes(d).iter().position(|&b| b == 0) { c.rstring_mut(d).b.truncate(p); }
     Ok(d)
@@ -1112,7 +1116,7 @@ cfa!(gzw_set_orig_name, |c, a, _b| {
     // the receiver and the argument are parked: the copy allocates
     c.park(2, |c, p| {
         p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c));
-        let d = header_str(c, p.get(0), p.get(1))?;
+        let d = header_str(c, p.slot(0), p.slot(1))?;
         if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.orig_name = d; }
         Ok(p.get(1))
     })
@@ -1120,7 +1124,7 @@ cfa!(gzw_set_orig_name, |c, a, _b| {
 cfa!(gzw_set_comment, |c, a, _b| {
     c.park(2, |c, p| {
         p.set(0, a.recv().v(c)); p.set(1, a.arg(0).v(c));
-        let d = header_str(c, p.get(0), p.get(1))?;
+        let d = header_str(c, p.slot(0), p.slot(1))?;
         if let Some(r) = c.data_mut::<RGz>(p.get(0)) { r.comment = d; }
         Ok(p.get(1))
     })
@@ -1389,19 +1393,24 @@ cfa!(gzr_each_byte, |c, a, blk| {
 cfa!(gzr_ungetc, |c, a, b| {
     if a.arg(0).v(c).is_fixnum() { return gzr_ungetbyte::call(c, a.recv().v(c), &a.vals(c), b); }
     with_gz(c, a.recv().v(c), true, |_c, _g| Ok(NIL))?;
-    let mut sv = expect_str(c, a.arg(0).v(c))?;
-    let enc2 = with_gz(c, a.recv().v(c), true, |_c, g| Ok(g.enc2.map(|e| Value::fix(e as i64)).unwrap_or(NIL)))?;
-    if enc2 != NIL && enc2.as_fix() as u8 != ENC_BINARY {
-        let to = enc2.as_fix() as u8;
-        let from = c.str_enc(sv);
-        if from != to && crate::builtins::encoding::can_convert(from, to) {
-            let o = crate::builtins::encoding::parse_tc_opts(c, NIL)?;
-            let bb = c.str_bytes(sv).to_vec();
-            let out = crate::builtins::encoding::transcode(c, &bb, from, to, &o)?;
-            sv = c.str_from_vec_enc(out, to);
+    // the String (the argument, or its transcoded copy) is parked
+    let bytes = c.park(1, |c, p| {
+        let sv0 = expect_str(c, a.arg(0).v(c))?;
+        p.set(0, sv0);
+        let enc2 = with_gz(c, a.recv().v(c), true, |_c, g| Ok(g.enc2.map(|e| Value::fix(e as i64)).unwrap_or(NIL)))?;
+        if enc2 != NIL && enc2.as_fix() as u8 != ENC_BINARY {
+            let to = enc2.as_fix() as u8;
+            let from = c.str_enc(p.get(0));
+            if from != to && crate::builtins::encoding::can_convert(from, to) {
+                let o = crate::builtins::encoding::parse_tc_opts(c, NIL)?;
+                let bb = c.str_bytes(p.get(0)).to_vec();
+                let out = crate::builtins::encoding::transcode(c, &bb, from, to, &o)?;
+                let n = c.str_from_vec_enc(out, to);
+                p.set(0, n);
+            }
         }
-    }
-    let bytes = c.str_bytes(sv).to_vec();
+        Ok(c.str_bytes(p.get(0)).to_vec())
+    })?;
     with_gz(c, a.recv().v(c), true, |_c, g| { g.z.ungets(&bytes); g.ungetc += bytes.len() as i64; Ok(NIL) })
 });
 cfa!(gzr_ungetbyte, |c, a, _b| {
