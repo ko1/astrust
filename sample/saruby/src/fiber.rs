@@ -128,6 +128,17 @@ pub fn current_stack_top() -> usize {
     match CUR_TOP.load(Relaxed) { 0 => crate::gc::stack_base(), t => t }
 }
 
+pub fn on_fiber_stack() -> bool { CUR_TOP.load(Relaxed) != 0 }
+
+/// The address below which the compiler stops recursing (the stack it may use is what the call checks leave).
+pub fn compile_stack_floor() -> usize {
+    let (top, size, keep) = match CUR_TOP.load(Relaxed) {
+        0 => (crate::gc::stack_base(), crate::STACK_BYTES, 8 << 20),
+        t => (t, os::NATIVE_BYTES, NATIVE_MARGIN + (512 << 10)),
+    };
+    top.saturating_sub(size) + keep
+}
+
 fn new_fiber(c: &mut Ctx, klass: Value, proc_: Value) -> Value { new_fiber_with(c, klass, proc_, false, NIL) }
 /// storage goes into the payload before the allocation: a Value held across it would be stale.
 fn new_fiber_with(c: &mut Ctx, klass: Value, proc_: Value, blocking: bool, storage: Value) -> Value {

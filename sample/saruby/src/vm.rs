@@ -1780,7 +1780,7 @@ pub fn syntax_err<T>(c: &mut Ctx, ce: crate::compile::CompileError, path: &str) 
 pub fn compile_error_exc(c: &mut Ctx, ce: crate::compile::CompileError, path: &str) -> Value {
     use crate::builtins::encoding as en;
     let vmr = vm();
-    let klass = match ce.level { 1 => vmr.c_argument_error.get(), 2 => vmr.c_load_error.get(), _ => vmr.c_syntax_error.get() };
+    let klass = match ce.level { 1 => vmr.c_argument_error.get(), 2 => vmr.c_load_error.get(), 3 => vmr.c_system_stack_error.get(), _ => vmr.c_syntax_error.get() };
     let enc = if ce.level == 2 { en::locale_enc() } else { en::find_enc(ce.enc.as_bytes()).unwrap_or(crate::object::ENC_UTF8) };
     let m = c.str_new_enc(&ce.msg, enc);
     let e = make_exception_with(c, klass, m);

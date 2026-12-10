@@ -190,6 +190,8 @@ pub struct Compiler<'a> {
     ractor_src: std::cell::OnceCell<bool>,   // the source names `Ractor` (only then are outer variables collected)
     pub eval_outer: Vec<Vec<(Sym, u32, u32)>>,  // eval: outer scopes' (name, hops, idx), innermost first
     in_def: u32,
+    stack_floor: usize,           // the native stack address below which compiling stops (SystemStackError)
+    stack_hit: bool,
     pm_err: Option<u32>,          // single-pattern match: slot receiving the failure description
     yields: bool,                 // a yield in the iseq being compiled (a block's includes its inner blocks')
     pm_dcache: Option<(u32, u32)>, // case/in: (subject slot, slot caching its #deconstruct)
@@ -231,7 +233,7 @@ pub const DEF_BACKREF: u32 = 16;
 
 impl<'a> Compiler<'a> {
     pub fn new(pr: &'a ParseResult, file: &'static str) -> Self {
-        let c = Compiler { pr, file, src: &[], src_key: std::cell::OnceCell::new(), scopes: vec![], captures: HashMap::default(), outer: HashMap::default(), pending_outer: vec![], ractor_src: std::cell::OnceCell::new(), eval_outer: vec![], in_def: 0, pm_err: None, yields: false, pm_dcache: None, tl_binding: false, required: false, cov: None, cov_popped: false, trace: false, flat_stmts: false, tag: !file.starts_with("<internal:") && pr.root.id < 1 << (32 - NF_TAG_SHIFT), errors: vec![], rx_error: false, internal: INTERNAL.with(|i| i.get()),
+        let c = Compiler { pr, file, src: &[], src_key: std::cell::OnceCell::new(), scopes: vec![], captures: HashMap::default(), outer: HashMap::default(), pending_outer: vec![], ractor_src: std::cell::OnceCell::new(), eval_outer: vec![], in_def: 0, stack_floor: crate::fiber::compile_stack_floor(), stack_hit: false, pm_err: None, yields: false, pm_dcache: None, tl_binding: false, required: false, cov: None, cov_popped: false, trace: false, flat_stmts: false, tag: !file.starts_with("<internal:") && pr.root.id < 1 << (32 - NF_TAG_SHIFT), errors: vec![], rx_error: false, internal: INTERNAL.with(|i| i.get()),
                    csyms: vec![std::cell::Cell::new(NOSYM); pr.constants.len()],
                    src_enc: crate::builtins::encoding::find_enc(pr.encoding.as_bytes()).unwrap_or(crate::object::ENC_UTF8) as u32 };
         // identifiers of a non-UTF-8 source are symbols in its encoding (as its symbol literals)
@@ -712,6 +714,9 @@ impl<'a> Compiler<'a> {
     /// n's nodes, tagged with its prism node id (CRuby's node id of an instruction: error_highlight)
     #[inline(always)]
     pub fn c(&mut self, n: &PNode) -> NodePtr {
+        // nesting deeper than the machine stack holds (a fiber's is 16 MB): stop, compile_parsed raises
+        let probe = 0u8;
+        if (std::hint::black_box(&probe) as *const u8 as usize) < self.stack_floor { self.stack_hit = true; return ALLOC_node_lit(NIL); }
         if self.cov.is_some() { return self.c_cov(n); }
         self.c_tagged(n)
     }
@@ -2874,6 +2879,10 @@ pub fn compile_source_enc(src: &[u8], enc: u8, file: &'static str, line: i32, ki
     let po = prism::ParseOpts { filepath: file.as_bytes(), line, scopes, main_script: kind == IseqKind::Main, frozen_string_literal: 0, encoding: ename.as_bytes() };
     let pr = prism::parse(src, &po);
     if !pr.errors.is_empty() {
+        // prism's 10000 depth limit: on a fiber / thread stack CRuby's smaller machine stack runs out first (SystemStackError)
+        if crate::fiber::on_fiber_stack() && pr.errors.iter().any(|e| e.msg == "nesting too deep") {
+            return Err(CompileError { level: 3, msg: b"stack level too deep".to_vec(), enc: String::new(), compile: false });
+        }
         push_parse_warnings(&pr, file);
         // highlighted as CRuby's: when stderr is a tty at parse time (bold only under NO_COLOR)
         let fmt = if crate::builtins::sys::isatty(2) != 1 { 1 } else if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) { 2 } else { 3 };
@@ -2911,6 +2920,7 @@ pub fn compile_parsed(pr: &ParseResult, src: &[u8], file: &'static str, kind: Is
         cm.captures.entry(key(&pr.root)).or_default().insert(Sym(u32::MAX));
     }
     let is = cm.compile_program(&pr.root, kind);
+    if cm.stack_hit { return Err(CompileError { level: 3, msg: b"stack level too deep".to_vec(), enc: String::new(), compile: false }); }
     // a regexp literal's error has the requirer's frame in its backtrace (the compiler's others the path alone)
     if cm.errors.is_empty() { Ok(is) } else { Err(CompileError { compile: !cm.rx_error, ..CompileError::syntax(cm.errors.join("\n")) }) }
 }
