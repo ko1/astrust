@@ -389,7 +389,9 @@ fn pairs_kept(c: &mut Ctx, h: Value, keep: Value) -> usize {
     ps.len()
 }
 /// Build the child description from (env, cmd..., opts) as Kernel#spawn takes them.
-pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>) -> Result<Spec, Esc> {
+pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>) -> Result<Spec, Esc> { spawn_spec_sh(c, env, args, opts, true) }
+/// `shell_ok` false: a lone String is the program itself (IO.popen with an Array never uses the shell).
+pub fn spawn_spec_sh(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>, shell_ok: bool) -> Result<Spec, Esc> {
     let mut sp = Spec { argv: vec![], prog: CString::new("").unwrap(), env: vec![], clear_env: false, chdir: None, redirect: vec![], close: vec![], opened: vec![], pgroup: None, umask: None, close_others: vec![], rlimits: vec![], path: None, pty: None };
     if args.is_empty() { return argc_err(c, 0, 1, -1); }
     // q0: the words, q1: what was read from the Hashes, q2 / q3: env / opts; read by index after each
@@ -412,7 +414,8 @@ pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<
         if n == 1 && !is_array(arg(c, 0)) {
             let cmd = cstring(c, arg(c, 0))?;
             let s = cmd.to_string_lossy().into_owned();
-            if needs_shell(&s) { sp.prog = CString::new("/bin/sh").unwrap(); sp.argv = vec![CString::new("sh").unwrap(), CString::new("-c").unwrap(), cmd]; }
+            if !shell_ok { sp.prog = cmd.clone(); sp.argv = vec![cmd]; }
+            else if needs_shell(&s) { sp.prog = CString::new("/bin/sh").unwrap(); sp.argv = vec![CString::new("sh").unwrap(), CString::new("-c").unwrap(), cmd]; }
             else {
                 sp.argv = s.split_ascii_whitespace().map(|w| CString::new(w).unwrap()).collect();
                 if sp.argv.is_empty() { return Err(raise_errno_plain(c, 2, &s)); }

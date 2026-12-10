@@ -2235,7 +2235,7 @@ cfa!(io_s_popen, |c, a, blk| {
             let words: Vec<Value> = if is_array(cmd.v(c)) { c.ary(cmd.v(c)).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd.v(c)] };
             let env = if q.get(0) != NIL { Some(q.get(0)) } else { None };
             let opts = if q.get(1) != NIL { Some(q.get(1)) } else { None };
-            let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
+            let mut spec = crate::builtins::process::spawn_spec_sh(c, env, &words, opts, !is_array(cmd.v(c)))?;
             // the pipe goes first so err: [:child, :out] refers to it
             if rd { spec.redirect.insert(0, (1, pr[1])); }
             if wr { spec.redirect.insert(0, (0, pw[0])); }
