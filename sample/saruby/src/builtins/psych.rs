@@ -71,13 +71,13 @@ fn opt_str(c: &mut Ctx, v: Value) -> Result<Option<Vec<u8>>, Esc> {
 }
 /// PSYCH_TRANSCODE: a UTF-8 String, exported to Encoding.default_internal when set.
 fn ystr(c: &mut Ctx, b: &[u8]) -> Value {
-    let s = c.str_new(b);
+    // no String is held across the transcode: the fallbacks make theirs after it
     match default_internal() {
         Some(e) if e != ENC_UTF8 && crate::builtins::encoding::can_convert(ENC_UTF8, e) && !(crate::builtins::encoding::ascii_compat(e) && b.is_ascii()) => {
-            match crate::builtins::encoding::transcode(c, b, ENC_UTF8, e, &Default::default()) { Ok(o) => c.str_new_enc(&o, e), Err(_) => { c.esc = EscKind::None; s } }
+            match crate::builtins::encoding::transcode(c, b, ENC_UTF8, e, &Default::default()) { Ok(o) => c.str_new_enc(&o, e), Err(_) => { c.esc = EscKind::None; c.str_new(b) } }
         }
         Some(e) if e != ENC_UTF8 && crate::builtins::encoding::ascii_compat(e) && b.is_ascii() => c.str_new_enc(b, e),
-        _ => s,
+        _ => c.str_new(b),
     }
 }
 /// rb_str_new2: up to the first NUL.
