@@ -662,7 +662,7 @@ fn read_real(c: &mut Ctx, b: &[u8], i: &mut usize, cut: &mut bool) -> Result<Opt
     if exp(b, &mut j) { flo = true; }
     // "1e+" / "1e-": the dangling exponent is eaten, the value is a Float, and nothing after it is read
     else if j + 1 < b.len() && matches!(b[j], b'e' | b'E') && matches!(b[j + 1], b'+' | b'-') { j += 2; flo = true; *cut = true; }
-    if j < b.len() && b[j] == b'/' && j + 1 < b.len() && b[j + 1].is_ascii_digit() {
+    if !*cut && j < b.len() && b[j] == b'/' && j + 1 < b.len() && b[j + 1].is_ascii_digit() {
         j += 1; digits(b, &mut j); rat = true; flo = false;   // "1.5/2" is Rational(3, 4)
     }
     let _ = body;
