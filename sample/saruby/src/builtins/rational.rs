@@ -627,14 +627,13 @@ fn read_num(b: &[u8], i: &mut usize) -> Option<(BigInt, i128)> {
     // an `r` suffix ends the operand (no exponent after it)
     if *i < b.len() && (b[*i] == b'r' || b[*i] == b'R') { *i += 1; return Some((n, nexp)); }
     if *i + 1 < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
-        let save = *i;
         *i += 1;
         let mut neg = false;
         let signed = b[*i] == b'-' || b[*i] == b'+';
         if signed { neg = b[*i] == b'-'; *i += 1; }
         match read_digits(b, i) {
-            // CRuby keeps a consumed "e+" / "e-" even without digits (Rational("1e+") is 1)
-            None => { if !signed { *i = save; } return Some((n, nexp)); }
+            // CRuby keeps a consumed "e" / "e+" / "e-" even without digits (Rational("1e+") is 1, "1e/2" is 1/2)
+            None => return Some((n, nexp)),
             Some((e, _)) => {
                 let e: i128 = e.to_i64().map(|x| x as i128).unwrap_or(1i128 << 100);
                 nexp += if neg { -e } else { e };
