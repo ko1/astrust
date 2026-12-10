@@ -1,3 +1,2 @@
 # stale_store ratchet baseline: path<TAB>fn<TAB>message<TAB>TRUE|FALSE<TAB>reason.  TRUE = a real hazard (a work item), FALSE = false positive.
 # Keys have no line numbers.  Rows only come off this list (fix the code), they are never added without triage.
-src/vm.rs	name_class_in	stale param Value 'outer' stored by a field assignment	FALSE	cd.lexical_parent = outer: klass / outer / slf is a class or module: non-moving (docs/gc_moving.md 4)
