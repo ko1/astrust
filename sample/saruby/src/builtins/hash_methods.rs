@@ -445,7 +445,11 @@ cfa!(h_merge, |c, a, blk| c.park(1, |c, p| {
     obj_set_klass(p.get(0), c.vm().c_hash.get());
     if obj_klass(a.recv().v(c)) != c.vm().c_hash.get() { obj_set_klass(p.get(0), real_class_of(c, a.recv().v(c))); }
     // rb_hash_dup copies the receiver's ivars
-    if obj_flags(a.recv().v(c)) & FL_EXIVAR != 0 { for (k, v) in ivar_list(c, a.recv().v(c)) { ivar_set_raw(c, p.get(0), k, v); } }
+    if obj_flags(a.recv().v(c)) & FL_EXIVAR != 0 {
+        // re-read each step: ivar_set_raw may allocate (no Rust Vec of Values across it)
+        let n = ivar_list(c, a.recv().v(c)).len();
+        for j in 0..n { let (k, v) = ivar_list(c, a.recv().v(c))[j]; ivar_set_raw(c, p.get(0), k, v); }
+    }
     update_into(c, p.slot(0), a, blk)?;
     Ok(p.get(0))
 }));

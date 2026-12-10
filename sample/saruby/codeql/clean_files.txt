@@ -100,3 +100,4 @@ src/builtins/strscan.rs
 src/builtins/misc.rs
 src/builtins/psych.rs
 src/builtins/exception.rs
+src/builtins/hash_methods.rs
