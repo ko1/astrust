@@ -299,7 +299,7 @@ cfa!(r_include, |c, a, blk| {
             if bb.len() == 1 && eb.len() == 1 {
                 if vb.len() != 1 { return Ok(false); }
                 let (x, y, z) = (bb[0], eb[0], vb[0]);
-                if x.is_ascii() && y.is_ascii() && z.is_ascii() { return Ok((x <= z && z < y) || (!excl && z == y)); }
+                if x.is_ascii() && y.is_ascii() && z.is_ascii() { return Ok(x <= y && ((x <= z && z < y) || (!excl && z == y))); }
             }
             let mut found = false;
             range_each_r(c, slf, |c, x| { if crate::builtins::array_methods::rb_eq(c, x, p.get(0))? { found = true; return Ok(false); } Ok(true) })?;
