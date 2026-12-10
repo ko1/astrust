@@ -143,6 +143,7 @@ pub fn params_list(c: &mut Ctx, is: *const Iseq, lambda: bool) -> Value {
         for &l in &p.post { rows.push(row(req, Some(l))); }
         for k in &p.kw { rows.push(vec![sym_value(if k.required { "keyreq" } else { "key" }), Value::sym(k.name)]); }
         if let Some(r) = p.kwrest { rows.push(row("keyrest", if p.anon_kwrest { None } else { Some(r) })); }
+        else if is.ruby2_keywords.get() { rows.push(vec![sym_value("keyrest"), sym_value("**")]); }   // the flag shows as an anonymous **
         if p.no_kw { rows.push(vec![sym_value("nokey")]); }
         if let Some(b) = p.block { rows.push(row("block", if p.anon_block { None } else { Some(b) })); }
     }
