@@ -463,7 +463,8 @@ fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Resu
         let (slf, keep) = (p.get(0), q.get(0));
         if r.is_err() { let n = c.ary_len(slf); for j in i.min(n)..n { let x = c.ary_get(slf, j); c.ary_push(keep, x); } }
         let v = c.ary(keep).to_vec();
-        *c.ary_mut(slf) = v.into();
+        // nothing removed: CRuby does not touch (or re-check) the Array
+        if changed || r.is_err() { *c.ary_modify(slf)? = v.into(); }
         r.map(|_| changed)
     }))
 }
@@ -645,7 +646,7 @@ fn uniq_ary(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     }))
 }
 cfa!(a_uniq, |c, a, blk| uniq_ary(c, a.recv().v(c), blk));
-cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a.recv().v(c), blk)?; let v = c.ary(r).to_vec(); let ch = v.len() != c.ary_len(a.recv().v(c)); *c.ary_mut(a.recv().v(c)) = v.into(); Ok(if ch { a.recv().v(c) } else { NIL }) });
+cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a.recv().v(c), blk)?; let v = c.ary(r).to_vec(); let ch = v.len() != c.ary_len(a.recv().v(c)); *c.ary_modify(a.recv().v(c))? = v.into(); Ok(if ch { a.recv().v(c) } else { NIL }) });
 // sort_values roots the values while comparators run; `v` is written back after the last GC point
 cfa!(a_sort, |c, a, blk| { let mut v = c.ary(a.recv().v(c)).to_vec(); sort_array(c, &mut v, blk)?; Ok(c.ary_from_vec(v)) });
 cfa!(a_sort_b, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| {
@@ -1582,7 +1583,9 @@ cfa!(a_values_at, |c, a, blk| c.park(1, |c, q| {
                 let prev = c.ary_len(q.get(0)) as i64;
                 for i in beg..(beg + len).min(n) { c.ary_push(q.get(0), c.ary_get(a.recv().v(c), i as usize)); }
                 if beg + len > n {
-                    let last = prev + len - 1;
+                    let last = prev.wrapping_add(len - 1);
+                    // rb_ary_store sees the wrapped negative index
+                    if last < 0 { return err(c, c.vm().c_index_error.get(), format!("index {} too small for array; minimum: -{}", last, c.ary_len(q.get(0)))); }
                     if last >= ARY_MAX { return err(c, c.vm().c_index_error.get(), format!("index {} too big", last)); }
                     while (c.ary_len(q.get(0)) as i64) <= last { c.ary_push(q.get(0), NIL); }
                 }
@@ -1834,8 +1837,8 @@ cfa!(a_one, |c, a, blk| {
     Ok(Value::bool(n == 1))
 });
 cfa!(a_find, |c, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"find"), &a.vals(c), NIL); }
     a.check_argc(c, 0, 1)?;
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"find"), &a.vals(c), NIL); }
     // the element in a slot while the block runs (it is the result)
     let found = c.park(1, |c, p| {
         let mut i = 0;
