@@ -195,7 +195,7 @@ cfa!(proc_curry, |c, a, _b| {
     a.check_argc(c, 0, 1)?;
     let slf = a.recv();
     // nil counts as omitted; anything else goes through to_int (not as_fix: a heap pointer is no count)
-    let given = if a.is_empty() || a.arg(0).v(c) == NIL { None } else { Some(crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?) };
+    let given = if a.is_empty() || a.arg(0).v(c) == NIL { None } else { Some(crate::builtins::numeric_methods::num_to_int32(c, a.arg(0).v(c))?) };
     let arity = if let Some(n) = given { n } else { let ar = proc_arity(c, slf.v(c)); if ar < 0 { -ar - 1 } else { ar } };
     if c.proc_data(slf.v(c)).is_lambda && given.is_some() {
         // rb_check_arity(sarity, min, max)

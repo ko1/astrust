@@ -412,9 +412,13 @@ cfa!(b_eval, |c, a, _b| {
     // read before eval_file_line allocates (src may be a #to_str result)
     let bytes = c.str_bytes(src).to_vec();
     let enc = c.str_enc(src);
+    if a.get(1).is_some_and(|f| f.v(c) == NIL) { return nil_file_err(c); }
     let (f, line) = eval_file_line_r(c, a.get(1), a.get(2))?;
     eval_in_binding(c, a.recv().v(c), &bytes, enc, f, line)
 });
+/// Binding#eval and Kernel#eval take an explicit nil file as a type error (instance_eval takes it as omitted).
+#[cold]
+pub fn nil_file_err<T>(c: &mut Ctx) -> Result<T, Esc> { type_err(c, "no implicit conversion of nil into String") }
 /// eval's file and line arguments (StringValue / NUM2INT); no file or nil: "(eval at FILE:LINE)".
 pub fn eval_file_line(c: &mut Ctx, file: Option<Value>, line: Option<Value>) -> Result<(&'static str, i32), Esc> {
     c.park(2, |c, p| {
