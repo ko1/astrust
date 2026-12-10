@@ -127,6 +127,7 @@ pub fn signo_arg(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
             Ok(String::from_utf8_lossy(c.str_bytes(s)).into_owned())
         })?
     };
+    if name.contains('\0') { return arg_err(c, "signal name with null byte"); }
     let (neg, n) = match name.strip_prefix('-') { Some(r) => (true, r), None => (false, name.as_str()) };
     let n = n.strip_prefix("SIG").unwrap_or(n);
     match SIGNALS.iter().find(|s| s.0 == n) {
@@ -183,21 +184,31 @@ fn signal_trap_in(c: &mut Ctx, p: crate::gc::Park<'_>, alen: usize, blk: Blk) ->
             "EXIT" => (c.str_new(b"EXIT"), sys::SigAction::Catch(on_signal), F_RUBY),
             // another String is Ruby code the handler evals (rb_eval_cmd_kw)
             _ if is_string(cmd) => { let d = c.str_dup(cmd); (d, sys::SigAction::Catch(on_signal), F_RUBY) }
-            _ => return arg_err(c, format!("wrong trap - {}", sname)),
+            // a Symbol is taken as its String
+            _ => { let d = c.str_new(sname.as_bytes()); (d, sys::SigAction::Catch(on_signal), F_RUBY) }
         }
     } else { (cmd, sys::SigAction::Catch(on_signal), F_RUBY) };
     let h = HANDLERS.get(c);
     while c.ary_len(h) <= sig as usize { c.ary_push(h, UNDEF); }
     let old = c.ary_get(h, sig as usize);
     c.ary_mut(h)[sig as usize] = store;
-    if sig == 0 { return Ok(if old == UNDEF { NIL } else { old }); }
+    // EXIT has no OS handler: CRuby reports nil for an unset or IGNOREd one
+    if sig == 0 { return Ok(if old == UNDEF || (is_string(old) && c.str_bytes(old) == b"IGNORE") { NIL } else { old }); }
     let os_old = sys::signal(sig, action);
     let oldf = swap_func(sig, func, os_old);
     // a command other than these strings is returned as it is (nil too)
     if old != UNDEF && !(is_string(old) && matches!(c.str_bytes(old), b"IGNORE" | b"SYSTEM_DEFAULT")) { return Ok(old); }
     Ok(match oldf { F_DFL => c.str_new(b"SYSTEM_DEFAULT"), F_IGN => c.str_new(b"IGNORE"), F_RUBY => c.str_new(b"DEFAULT"), _ => NIL })
 }
+/// A trap handler is running (CRuby's trap context: Mutex#lock raises ThreadError).
+pub static IN_TRAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn run_handler(c: &mut Ctx, sig: i32) -> Result<(), Esc> {
+    let was = IN_TRAP.swap(true, Ordering::Relaxed);
+    let r = run_handler_in(c, sig);
+    IN_TRAP.store(was, Ordering::Relaxed);
+    r
+}
+fn run_handler_in(c: &mut Ctx, sig: i32) -> Result<(), Esc> {
     let h = c.ary_get(HANDLERS.get(c), sig as usize);
     if is_string(h) {
         if c.str_bytes(h) == b"EXIT" { let e = make_exception(c, c.vm().c_system_exit.get(), "exit"); ivar_set_raw(c, e, crate::symbol::s::status, Value::fix(0)); return Err(raise_exc(c, e)); }
@@ -378,7 +389,9 @@ fn pairs_kept(c: &mut Ctx, h: Value, keep: Value) -> usize {
     ps.len()
 }
 /// Build the child description from (env, cmd..., opts) as Kernel#spawn takes them.
-pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>) -> Result<Spec, Esc> {
+pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>) -> Result<Spec, Esc> { spawn_spec_sh(c, env, args, opts, true) }
+/// `shell_ok` false: a lone String is the program itself (IO.popen with an Array never uses the shell).
+pub fn spawn_spec_sh(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<Value>, shell_ok: bool) -> Result<Spec, Esc> {
     let mut sp = Spec { argv: vec![], prog: CString::new("").unwrap(), env: vec![], clear_env: false, chdir: None, redirect: vec![], close: vec![], opened: vec![], pgroup: None, umask: None, close_others: vec![], rlimits: vec![], path: None, pty: None };
     if args.is_empty() { return argc_err(c, 0, 1, -1); }
     // q0: the words, q1: what was read from the Hashes, q2 / q3: env / opts; read by index after each
@@ -401,7 +414,8 @@ pub fn spawn_spec(c: &mut Ctx, env: Option<Value>, args: &[Value], opts: Option<
         if n == 1 && !is_array(arg(c, 0)) {
             let cmd = cstring(c, arg(c, 0))?;
             let s = cmd.to_string_lossy().into_owned();
-            if needs_shell(&s) { sp.prog = CString::new("/bin/sh").unwrap(); sp.argv = vec![CString::new("sh").unwrap(), CString::new("-c").unwrap(), cmd]; }
+            if !shell_ok { sp.prog = cmd.clone(); sp.argv = vec![cmd]; }
+            else if needs_shell(&s) { sp.prog = CString::new("/bin/sh").unwrap(); sp.argv = vec![CString::new("sh").unwrap(), CString::new("-c").unwrap(), cmd]; }
             else {
                 sp.argv = s.split_ascii_whitespace().map(|w| CString::new(w).unwrap()).collect();
                 if sp.argv.is_empty() { return Err(raise_errno_plain(c, 2, &s)); }

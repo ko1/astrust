@@ -110,6 +110,8 @@ fn thr(c: &mut Ctx, v: Value) -> Result<(), Esc> { if c.data::<RThread>(v).is_so
 fn cur(c: &Ctx) -> Value { CURRENT.get(c) }
 /// Thread.current
 pub fn current_thread(c: &Ctx) -> Value { cur(c) }
+/// The creation serial of the current thread (a stable identity: the Thread object may move).
+pub fn current_serial(c: &Ctx) -> u64 { th(c, cur(c)).serial }
 /// The Ractor of the current thread (nil: the main Ractor).
 pub fn current_ractor(c: &Ctx) -> Value { th(c, cur(c)).ractor }
 /// (started, parked, dead) of a thread, for Ractor#inspect.
@@ -1288,6 +1290,7 @@ fn release_locks_of(c: &mut Ctx, t: Value) -> Result<(), Esc> {
     Ok(())
 }
 fn acquire(c: &mut Ctx, m: Value) -> Result<(), Esc> {
+    if crate::builtins::process::IN_TRAP.load(std::sync::atomic::Ordering::Relaxed) { return trap_lock_err(c); }
     let me = cur_fiber(c);
     let l = lk(c, m);
     if l.owner == me {
@@ -1298,6 +1301,8 @@ fn acquire(c: &mut Ctx, m: Value) -> Result<(), Esc> {
     take_lock(c, m);
     Ok(())
 }
+#[cold]
+fn trap_lock_err(c: &mut Ctx) -> Result<(), Esc> { err(c, c.vm().c_thread_error.get(), "can't be called from trap context") }
 fn take_lock(c: &mut Ctx, m: Value) {
     let me = cur_fiber(c);
     let l = lk_mut(c, m);

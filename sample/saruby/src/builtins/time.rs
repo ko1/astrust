@@ -476,7 +476,8 @@ fn get_scale(c: &mut Ctx, unit: Value) -> Result<i64, Esc> {
             "millisecond" => return Ok(1000), "usec" | "microsecond" => return Ok(1_000_000), "nsec" | "nanosecond" => return Ok(NS), _ => {}
         }
     }
-    let ins = inspect_str(c, unit)?;
+    let ts = to_s_value(c, unit)?;
+    let ins = String::from_utf8_lossy(c.str_bytes(ts)).into_owned();
     arg_err(c, format!("unexpected unit: {}", ins))
 }
 cfa!(t_at, |c, a, _b| {

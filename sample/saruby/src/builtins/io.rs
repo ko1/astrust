@@ -2235,7 +2235,7 @@ cfa!(io_s_popen, |c, a, blk| {
             let words: Vec<Value> = if is_array(cmd.v(c)) { c.ary(cmd.v(c)).get(lo..hi).unwrap_or(&[]).to_vec() } else { vec![cmd.v(c)] };
             let env = if q.get(0) != NIL { Some(q.get(0)) } else { None };
             let opts = if q.get(1) != NIL { Some(q.get(1)) } else { None };
-            let mut spec = crate::builtins::process::spawn_spec(c, env, &words, opts)?;
+            let mut spec = crate::builtins::process::spawn_spec_sh(c, env, &words, opts, !is_array(cmd.v(c)))?;
             // the pipe goes first so err: [:child, :out] refers to it
             if rd { spec.redirect.insert(0, (1, pr[1])); }
             if wr { spec.redirect.insert(0, (0, pw[0])); }
@@ -2666,10 +2666,12 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 
 pub fn init(c: &mut Ctx) {
     let vmr = c.vm();
-    // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
-    // gives a program the same fd numbers (IO.pipe is [5, 6] in both)
+    // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): the wake eventfd
+    // and one held descriptor give a program the same fd numbers (IO.pipe is [5, 6] in both)
+    crate::builtins::blop::boot(c);
     let mut held = [0; 2];
     sys::pipe2(&mut held, sys::O_CLOEXEC);
+    sys::close(held[1]);
     let io = define_class(c, "IO", vmr.c_object.get());
     class_set_alloc(c, io, AllocKind::None);
     include_module(c, io, vmr.m_enumerable.get());
