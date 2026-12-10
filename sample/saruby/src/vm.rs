@@ -3430,6 +3430,9 @@ impl BlockLoop {
             h: Frame { prev: std::ptr::null_mut(), fp: head(c.bottom()), me: std::ptr::null(), blk: std::ptr::null(), id: 0, pos: Pos::info(&0), kind: FK_BLOCK, visi: VISI_PUBLIC, lite: false, pad: Cell::new(0) },
             cref: std::ptr::null(), iseq: std::ptr::null(), self_blk: blk, defined_class: NIL } };
         if blk.is_null() { return bl; }
+        // the native stack check, once: a step's native frame is this one's (a deeper one fails its own check); body null: every step yields
+        let probe = 0u8;
+        if (&probe as *const u8 as usize) < c.native_limit { return bl; }
         let b = blk_ref(blk);
         if let Some(is) = block_fast(c, b, argc) {
             let e = crate::node::node_u::<crate::node::node_block_entry_struct>(is.bentry);
@@ -3448,7 +3451,7 @@ impl BlockLoop {
         debug_assert!(args.len() == self.argc as usize);
         let b = blk_ref(self.b);
         let base = c.top();
-        stack_check(c, self.nlocals as usize + args.len() + 16)?;
+        if !c.has_room(self.nlocals as usize + args.len() + 16) { return Err(raise_stack_overflow(c)); }
         put(base, 2, args);
         let fp = frame(c, base)?;
         fp[0].set(b.self_.get());

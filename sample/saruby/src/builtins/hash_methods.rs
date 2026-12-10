@@ -246,12 +246,13 @@ pub fn h_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &
     r?;
     Ok(slf.v(c))
 }
-cfa!(h_each, |c, a, blk| enum_or(c, a.recv().v(c), "each", &a.vals(c), blk, |c| { let two = wants_two(c, blk) && !is_lambda_block(c, blk); each_entry(c, a.recv(), |c, k, v| { yield_kv(c, blk, two, k.get(), v.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
-cfa!(h_each_key, |c, a, blk| enum_or(c, a.recv().v(c), "each_key", &a.vals(c), blk, |c| { each_entry(c, a.recv(), |c, k, _v| { yield1(c, blk, k.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
-cfa!(h_each_value, |c, a, blk| enum_or(c, a.recv().v(c), "each_value", &a.vals(c), blk, |c| { each_entry(c, a.recv(), |c, _k, v| { yield1(c, blk, v.get())?; Ok(true) })?; Ok(a.recv().v(c)) }));
+cfa!(h_each, |c, a, blk| enum_or(c, a.recv().v(c), "each", &a.vals(c), blk, |c| { let two = wants_two(c, blk) && !is_lambda_block(c, blk); let mut bl = BlockLoop::new(c, blk, if two { 2 } else { 1 }); each_entry(c, a.recv(), |c, k, v| { if two { bl.step(c, &[k.get(), v.get()])?; } else { let p = c.ary_new_from(&[k.get(), v.get()]); bl.step(c, &[p])?; } Ok(true) })?; Ok(a.recv().v(c)) }));
+cfa!(h_each_key, |c, a, blk| enum_or(c, a.recv().v(c), "each_key", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); each_entry(c, a.recv(), |c, k, _v| { bl.step(c, &[k.get()])?; Ok(true) })?; Ok(a.recv().v(c)) }));
+cfa!(h_each_value, |c, a, blk| enum_or(c, a.recv().v(c), "each_value", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); each_entry(c, a.recv(), |c, _k, v| { bl.step(c, &[v.get()])?; Ok(true) })?; Ok(a.recv().v(c)) }));
 cfa!(h_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| {
+    let mut bl = BlockLoop::new(c, blk, 2);
     let mut i = 0;
-    each_entry(c, a.recv(), |c, k, v| { let p = c.ary_new_from(&[k.get(), v.get()]); yield_block(c, blk, &[p, Value::fix(i)])?; i += 1; Ok(true) })?; Ok(a.recv().v(c))
+    each_entry(c, a.recv(), |c, k, v| { let p = c.ary_new_from(&[k.get(), v.get()]); bl.step(c, &[p, Value::fix(i)])?; i += 1; Ok(true) })?; Ok(a.recv().v(c))
 }));
 cfa!(h_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| c.park(1, |c, p| {
     p.set(0, c.ary_new());
