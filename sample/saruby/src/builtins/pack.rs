@@ -238,6 +238,8 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
     let mut p = 0;
     macro_rules! nextfrom { () => {{ if idx >= c.ary_len(ary.v(c)) { return arg_err(c, TOO_FEW); } let v = c.ary_get(ary.v(c), idx); idx += 1; v }}; }
     while let Some(d) = next_dir(c, &fmt, &mut p)? {
+        // the template String changed length while an element's to_int / to_str ran
+        { let fs = a.arg(0).v(c); if is_string(fs) && c.str_bytes(fs).len() != fmt.len() { return err(c, c.vm().c_runtime_error.get(), "format string modified"); } }
         let ty = d.ty;
         let mut len = if d.star {
             if b"@Xxu".contains(&ty) { 0 } else if b"PMm".contains(&ty) { 1 } else { c.ary_len(ary.v(c)).saturating_sub(idx) }
