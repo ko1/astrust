@@ -502,8 +502,10 @@ cfa!(meth_inspect, |c, a, _b| {
         // method_inspect's mklass: a class / module receiver is shown by its singleton class
         let rc = if is_class_or_module(c.method_obj(slf.v(c)).recv) { singleton_class(c, c.method_obj(slf.v(c)).recv) } else { real_class_of(c, c.method_obj(slf.v(c)).recv) };
         // super_method found in an included / prepended module: CRuby labels it by the module alone
-        if rc == owner || (m.via_super && c.class(owner).is_module) { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
-        else { format!("#<Method: {}({})#{}{}>", class_path(c, rc), class_path(c, owner), nm, sig) }
+        // the receiver's class goes through its #inspect (a class may override it), a differing owner by name
+        if rc == owner { format!("#<Method: {}#{}{}>", inspect_str(c, owner)?, nm, sig) }
+        else if m.via_super && c.class(owner).is_module { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
+        else { format!("#<Method: {}({})#{}{}>", inspect_str(c, rc)?, class_path(c, owner), nm, sig) }
     };
     Ok(str_new_rb(c, &s))
 });
@@ -541,10 +543,8 @@ cfa!(meth_super_method, |c, a, _b| {
     let slf = a.recv();
     let m = mo(c, slf.v(c));
     let klass = if m.unbound { m.recv } else { class_of(m.recv) };
-    // CRuby: an alias of a class's method is a copy defined in the aliasing class (unlike `super` itself)
-    let (owner, orig) = c.me_ref(m.me).map_or((NIL, NIL), |e| (e.owner, e.orig_owner));
-    let is_alias = c.vm().alias_names.borrow().contains_key(&(m.me as usize));
-    let from = if is_alias && is_class_or_module(orig) && !c.class(orig).is_module { owner } else { orig };
+    // an alias searches past the class that defined the original method (CRuby: P4 `alias m2 m` of P1#m has no super_method)
+    let from = c.me_ref(m.me).map_or(NIL, |e| e.orig_owner);
     let mid = c.me_ref(m.me).map_or(m.name, |e| e.name);   // an alias searches for the original name
     let sm = super_method(c, klass, from, mid);
     if sm.is_null() { return Ok(NIL); }
