@@ -1249,9 +1249,18 @@ fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<(Vec<u8>, bool), E
 /// pairs are copied into an Array so the to_str conversions can run Ruby code.
 fn tr_hash_impl(c: &mut Ctx, a: Args<'_>) -> Result<(Vec<u8>, bool), Esc> {
     let table: std::collections::HashMap<u32, Vec<u8>> = c.park(2, |c, q| {
-        let arr = c.ary_new();
+        let arr = c.ary_new_capa(2 * c.hash_len(a.arg(0).v(c)));
         q.set(0, arr);
-        for (k, v) in c.hash_pairs(a.arg(0).v(c)) { c.ary_push(q.get(0), k); c.ary_push(q.get(0), v); }
+        // walked by index, each value re-read after the key's push (a push may collect)
+        let mut i = 0;
+        while let Some((k, _)) = c.hash_entry_at(a.arg(0).v(c), i) {
+            if k != UNDEF {
+                c.ary_push(q.get(0), k);
+                let v = c.hash_entry_at(a.arg(0).v(c), i).map_or(NIL, |e| e.1);
+                c.ary_push(q.get(0), v);
+            }
+            i += 1;
+        }
         let mut t = std::collections::HashMap::new();
         for i in 0..c.ary_len(q.get(0)) / 2 {
             let k = c.ary_get(q.get(0), 2 * i);
