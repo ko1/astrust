@@ -182,6 +182,12 @@ impl Ctx {
         let r = self.hash_mut(h);
         if i < r.entries.len() && r.entries[i].key != UNDEF { r.remove_slot(i); }
     }
+    /// Replace the value of the live entry in slot i (no hashing: a stale key stays where it is).
+    pub fn hash_set_val_at(&mut self, h: Value, i: usize, v: Value) {
+        crate::gc::live(v, "hash_set_val_at: the value");
+        let r = self.hash_mut(h);
+        if i < r.entries.len() && r.entries[i].key != UNDEF { r.entries[i].val = v; }
+    }
     // CRuby's iter_lev: while a hash is iterated, adding a key or rehashing raises
     pub fn hash_iter_enter(&mut self, h: Value) { self.hash_mut(h).iter_lev += 1; }
     pub fn hash_iter_leave(&mut self, h: Value) { let r = self.hash_mut(h); r.iter_lev = r.iter_lev.saturating_sub(1); }
