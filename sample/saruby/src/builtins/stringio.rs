@@ -837,7 +837,8 @@ fn ends_with_newline(c: &Ctx, s2: Value) -> bool {
 }
 fn puts_one(c: &mut Ctx, io: impl Rooted, x: impl Rooted) -> Result<(), Esc> {
     use crate::args::rooted;
-    let line = check_string_type(c, x.v(c))?;
+    // rb_io_puts: only a String is written as is; #to_str is not consulted (#to_ary and then #to_s are)
+    let line = if is_string(x.v(c)) { x.v(c) } else { NIL };
     if line == NIL {
         if let Some(ary) = crate::array::check_array(c, x.v(c))? {
             return rooted(c, ary, |c, ar| {
