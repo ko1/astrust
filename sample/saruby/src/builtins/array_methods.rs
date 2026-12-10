@@ -733,7 +733,7 @@ fn join_1(c: &mut Ctx, obj: &Slot, ary: &Slot, sep: &Slot, mut i: usize, out: &S
 }
 /// rb_ary_join: the leading Strings as they are, the rest by join_1.
 pub fn ary_join_value(c: &mut Ctx, ary: Value, sep: Value) -> RV {
-    if c.ary_len(ary) == 0 { return Ok(c.str_new_enc(b"", ENC_ASCII)); }
+    if c.ary_len(ary) == 0 { if sep != NIL { expect_str(c, sep)?; } return Ok(c.str_new_enc(b"", ENC_ASCII)); }
     // slot 0: the result, 1: sep (#to_str's), 2: the Array.  #to_str of sep and of the elements runs Ruby code
     c.park(3, |c, p| {
         p.set(2, ary); p.set(1, sep);
