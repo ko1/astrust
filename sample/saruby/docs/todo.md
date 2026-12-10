@@ -36,8 +36,12 @@ user 2026-11-25「full moving 頑張ってほしい」「クラスなどを non-
   - [ ] [P2][M][実測あり] Enumerator#next が Fiber を解放するたびに 64 KiB の slots を消して madvise する費用を下げる
     Enumerator#next の Fiber を解放するたびに 64 KiB の slots を消して madvise（Enumerator 1 個あたり約 3 回、mb_enum_next の sys 141 ms）。koruby は配列にして読む（CRuby とは違う近道）ので、saruby は Fiber のまま解放の費用を減らす
     2026-12-10 の試作 2 本（どちらも master に未マージ。2026-12-10 時点で `git log master` に無い）: ① fiber-pool（~/ruby/var/fiber-pool/）: 解放のたびの madvise を 1 回減らす、wall 約 15 % 減。② enum-next（~/ruby/var/enum-next/）: Array / Range の `each` は Fiber を使わず cursor で #next、mb_enum_next 437〜453 ms → 26.7〜27.2 ms（koruby 122〜126 ms）。Hash#each は対象外（enum-next の記録に理由の明記なし。cursor が Array / Range に限った作りで、Hash の挿入順の位置を持つ cursor は未実装とみられる。要確認）。両方 merge されたら [x] にする。
+    2026-12-11: 一部済み（b9035383 enum-next: plain な Array / Range の each は cursor で #next / peek、Fiber stack の再利用は先頭 NEAR スロットだけ消す）、残り: Hash#each の外部 Enumerator（Fiber のまま）、他の受け手
   - [ ] [P3][M][実測あり] define_method の本体と Proc#call の呼び出しが koruby より遅い（1 回 776 vs 471 命令）
     define_method の本体と Proc#call の呼び出し（invoke_bmethod → invoke_block_full_raw、1 回 776 vs 471 命令）
+    2026-12-11: 一部済み（553ced50 bmethod: lead params のみ・arity 一致・keyword なし・heap env なしの define_method 本体は呼び出し元の slots で走る、Proc#call は引数を 1 回だけコピー）、残り: mb_define_method（呼び出し位置のキャッシュに bmethod の速い入口が無い。node.def / compile.rs が要る。~/ruby/var/bmethod/HANDOFF.md）、Proc#call（call_proc_kw_raw / invoke_block_full_raw で約 190 命令）
+  - [ ] [P2][M][実測あり] koruby との残りの差（sp4 2026-12-11、~/ruby/src/trials/2026-12-11-saruby-vs-koruby-perf2/README.md）
+    mb_yield0 / mb_yield1 / pm_catch（命令数は少ないが cycles が約 8〜10% 多い。node_yield の経路が BlockLoop を使わない。メモ ~/ruby/var/yield/）、Symbol#to_proc の Block ごとのキャッシュ（約 2%、~/ruby/var/symproc/HANDOFF.md）、funcall_flags_raw 12.6%、map! 3.98G vs koruby 3.07G、each_slice 6.74G vs 6.48G。mb_define_method と Proc#call は上の項目
 - [ ] [P1][M] 終わりの形（gc_check なし）が既定より遅い原因の直し方（候補 a / b / c）を進める
   user 依頼（2026-12-01、原文「その後三の分析を。Koruby は平気なわけで」）: 終わりの形（gc_check なし）が既定より遅い原因の分析は済み（slow-analysis agent、133e893、sp4、`--plain`、5 周のばらつき・perf stat は ~/ruby/src/trials/2026-12-01-saruby-endstate-sp4/README.md の後半）。原因の順位と、それぞれの直し方の候補（まだ誰も直していない）
   1. **`precise` のコード生成（@child の保持）が支配的**: 多子のノードで先に評価した子ごとに値スタックの slot へ置き（child_keep! / child_reread! / child_done!）、`copy` なしの marksweep + precise だけで終わりの形と同じ時間（mb_*、pm_aset、fib、method_call、gcchurn、hash の 12 本中 9 本。既定比 1.07〜1.41）。命令数 +13〜53 %（mb_yield1 +23 %、pm_aset +53 %）で IPC は変わらず。増えた命令は opt_plus / opt_lt などの 2 子ノードと block_entry / yield。**直し方の候補 (a)**: 後ろの子が GC しないと分かるとき（lvar / dvar get・リテラル・定数・self）や、保持する値が即値（fixnum 特化の opt_*）のときは保持しない。mb_yield1 の 3 つの 2 子ノードは全部これに当たる。
@@ -272,6 +276,10 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 - [ ] [P3][M][推定] メソッドの見える面の残り（第 2 弾: 固定 arity の cfunc の ArgumentError のフレーム、prelude / lib の Ruby フレームの畳み込みなど）（元の親項目: メソッドの見える面を CRuby 4.0.10 に（~/ruby/src/trials/2026-11-25-sarub…）
   残り（2026-11-25 第 2 弾 ~/ruby/src/trials/2026-11-25-saruby-method-surface-2/ で、固定 arity の cfunc の ArgumentError は自分のフレームで（以前は呼び出し元の 'block in <main>'）、prelude / lib の Ruby フレームの連なりは外側のメソッド 1 枚に畳んで呼び出し元の file:line（Set / Enumerable#grep・zip / Enumerator::Chain ほか。CRuby の C メソッドと同じ）、ArithmeticSequence の each / inspect / size は自前・to_a / entries は Enumerable、Chain / Product / Generator の状態は隠しスロット（instance_variables に出ない）、Etc / ErrorHighlight / SyntaxSuggest の補助は `__saruby__`（etc_* / eh_* / ss_*）、Range / Regexp / MatchData / Enumerator / Chain / Generator の private initialize_copy、Mutex / ConditionVariable / UncaughtThrowError の private initialize（UncaughtThrowError.new(tag, value, ...) と message が tag を受ける format）が済）: Fiber.new / Enumerator::Yielder.new が singleton（Fiber / Yielder の allocate + initialize 化: 確保を Data の allocator に載せる設計判断が要る）、Data.define のクラスの new / initialize フレーム（CRuby は 'new' と 'Data#initialize' が呼び出し元の行に出る。saruby は define_method のブロックなので畳まれて消える）、別名のラベル（Hash#store / Symbol#id2name / Integer#magnitude が CRuby は元のメソッド名: 'Hash#[]=' ではなく 'Hash#store'、'Symbol#to_s'、'Integer#abs' ...）、引数検査の順序（Array#flatten(obj) の TypeError / ArgumentError ほか約 80 件、bt_survey の差）、File::Stat / ARGF / Ractor::Port / Ruby::Box の initialize、Kernel#iterator? / syscall / instance_variables_to_inspect、Binding#irb
 
+- [ ] [P3][M][推定] 互換の残り（2026-12-10〜11 の compat 各回の持ち越し）
+  `\K` の match start、Rational / Complex の subclass、range_overlap_time_1024、time_wide_1121、range_init_frozen_marshal_1127（range_methods.rs の r_initialize で singleton class が要る）、hash_str_key_dedup_1026（CRuby は String の Hash キーを凍結した 1 個に dedup する。runtime/gc/ 以下に弱い intern 表が要る）、str_append_nonascii_enc_1024（gsub / sub の結果が ASCII 互換でない encoding のとき）、range_str_hash_enum_misc_1020、inspect_hidden_ivars_ractor_copy_1020（Ractor の警告の出る位置）、refine_scope_node_reuse_1120.rb が終わりの形 + SARUBY_GC_STRESS=17 で 30 秒の時間切れ（以前からかは未確認）
+- [ ] [P3][S][推定] `blk_ref`（vm.rs）は safe な fn で、ブロックのポインタに `unsafe &*p` をかけている。全ての呼び出し元で Block の寿命について安全の根拠が成り立つかを見直す
+
 ### カバレッジ（2026-11-25、trials/2026-11-25-saruby-coverage/、docs/coverage.md）
 
 `make COVERAGE=1` + `tools/coverage.sh`。baseline は README。穴を埋めるテストは rubyharness の `t/cov/*_1125c.rb`（.out は CRuby 4.0.10）。
@@ -488,8 +496,19 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] [P3][M][推定] ブランチカバレッジの基準値の次の手: rubyspec と CRuby test/ を branch build で流して基準に合わせる（json.rs が 0 行の理由も未確認）
   ブランチカバレッジ（CV-1、2026-11-27 merge）: 基準値は t/hand + t/cov で行 50384 / 54004、ブランチ 26843 / 33609（通っていない 6766）。`json.rs` は 0 行（使われていないのか届いていないのか未確認）。次は rubyspec と CRuby test/ を branch build で流して基準に合わせる（user の方針: 既存のテスト群 → 上流 → 自前）。その後に自前のテスト
 
+- [ ] [P3][S][実測あり] ブロック本体の中の素の `private`（`[1].each { private }`、クラス本体の `take_while { private; false }`）が、後の `def` を private にしない
+  CRuby は後続の反復とブロックの後の `def` を private にする。saruby は public のまま。再現 ~/ruby/var/merge-c22/visi_svar.rb。以前からの挙動（2026-12-10 発見）
+- [ ] [P3][L][推定] instance_variables の順が、オブジェクトごとの代入順でなくクラス共通のスロット表の順になる
+  `@y` の次に `@x` を代入しても [:@x, :@y]（CRuby は [:@y, :@x]）。設計に関わる。compat-1210z が 2026-12-10 に発見
+- [ ] [P3][S][実測あり] agent はインタープリタの実行すべてに上限を付ける（`diff <(...)` の中も含む）
+  プロセス運用の注意。上限なしの saruby で int_floor_hugendig_1205.rb を走らせて CPU 2 時間を使った（2026-12-11）
+
 ## 性能（上 3 つの後。新規には起こさない）
 
+- [ ] [P3][M][推定] bench_bd の命令数がスクリプトのパスに依存する（BigDecimal 1 演算あたり +27 命令、パス名の長さ 19〜34 文字）
+  bench_bd の命令数がスクリプトのパスの長さで変わる（BigDecimal 1 演算あたり +27 命令、パス名の長さ 19〜34 文字の範囲）。原因は未特定。ゲートは bench を ~/ruby/var/gate-bench/ から走らせる形にした。記録 ~/ruby/var/sym-cache/、~/ruby/var/bd-perf/
+- [ ] [P3][S][推定] `require "bigdecimal"` が 50aae07e 以降 +1.2M 命令
+  `require "bigdecimal"` の費用が 50aae07e 以降 +1.2M 命令（2026-12-10 時点）。原因は未調査
 - [ ] [P3][M] mb_ewi_range と Enumerator#next などに残る 2〜4 % の遅れ（2026-11-30 sp4）
   2026-11-30 sp4（trials/2026-11-30-saruby-hc-perf/ round 2、master d1085af vs 5b189f8）で残った遅れ: `(1..n).each_with_index`（mb_ewi_range）plain 1.038 / AOT 1.032（命令数 0.997 / 0.995、手元の cycles では同じだった）、Enumerator#next plain 1.022（命令 +4%、invoke_cblock の 77 命令）。同じ命令数で回ごとに入れ替わる遅れ（object plain 1.039、pm_aset 1.046、gcchurn 1.039 など）はコード配置と見ている（推定、alignment は未調査）
 - [ ] [P3][L][推定] rclass 除去（a1217f5）の代償を取り戻す: poly +0.85%（interp）/ +1.17%（AOT）、object +0.3%、optcarrot +0.36%/フレーム（命令数）。原因は call_slow のキャッシュ hit 経路で c を引き回すレジスタ移動 ~2.7 命令/呼び出し、ivar 読みの miss 呼び出しに c を渡す 1 命令、new_object のクラスの ivar 数読み 1 命令（user 2026-11-22「高速化は別途考えましょう」）
