@@ -66,7 +66,6 @@ pub fn rb_cmp(c: &mut Ctx, a: Value, b: Value) -> Result<std::cmp::Ordering, Esc
     if a.is_flonum() && b.is_flonum() && r & R_FLO_CMP == 0 { if let Some(o) = a.flonum_val().partial_cmp(&b.flonum_val()) { return Ok(o); } }
     // a and b are read again for cmp_result's messages (the call may collect)
     let to_ord = |x: i64| if x < 0 { Ordering::Less } else if x > 0 { Ordering::Greater } else { Ordering::Equal };
-    if !crate::gc::PRECISE { let r = funcall(c, a, s::cmp, &[b], std::ptr::null())?; return cmp_result(c, r, a, b).map(to_ord); }
     c.park(2, |c, p| {
         p.set(0, a); p.set(1, b);
         let r = funcall(c, p.get(0), s::cmp, &[p.get(1)], std::ptr::null())?;
@@ -75,7 +74,6 @@ pub fn rb_cmp(c: &mut Ctx, a: Value, b: Value) -> Result<std::cmp::Ordering, Esc
 }
 /// `a <=> b` through a block, as an integer (rb_cmpint): a and b are re-read for the messages.
 pub fn yield_cmp(c: &mut Ctx, blk: Blk, a: Value, b: Value) -> Result<i64, Esc> {
-    if !crate::gc::PRECISE { let r = yield_block(c, blk, &[a, b])?; return cmp_result(c, r, a, b); }
     c.park(2, |c, p| {
         p.set(0, a); p.set(1, b);
         let r = yield_block(c, blk, &[a, b])?;
@@ -141,6 +139,16 @@ pub fn sort_values(c: &mut Ctx, v: &mut Vec<Value>, cmp: &mut dyn FnMut(&mut Ctx
     })
 }
 
+/// sort_array on a Vec handed over (no caller-side binding is read after the GC points inside).
+pub fn sorted_vec(c: &mut Ctx, mut v: Vec<Value>, blk: Blk) -> Result<Vec<Value>, Esc> { sort_array(c, &mut v, blk)?; Ok(v) }
+/// The order of 0..n by `cmp` on indices (sort_values over Fixnums: immediates never move, so the Vec needs no root).
+pub fn sort_idx(c: &mut Ctx, n: usize, cmp: &mut dyn FnMut(&mut Ctx, usize, usize) -> Result<std::cmp::Ordering, Esc>) -> Result<Vec<usize>, Esc> {
+    fn go(c: &mut Ctx, mut v: Vec<Value>, cmp: &mut dyn FnMut(&mut Ctx, Value, Value) -> Result<std::cmp::Ordering, Esc>) -> Result<Vec<usize>, Esc> {
+        sort_values(c, &mut v, cmp)?;
+        Ok(v.iter().map(|x| x.as_fix() as usize).collect())
+    }
+    go(c, (0..n).map(|i| Value::fix(i as i64)).collect(), &mut |c, x, y| cmp(c, x.as_fix() as usize, y.as_fix() as usize))
+}
 pub fn sort_array(c: &mut Ctx, v: &mut Vec<Value>, blk: Blk) -> Result<(), Esc> {
     if blk.is_null() {
         use crate::rt::*;
@@ -390,28 +398,26 @@ pub fn a_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &
 /// Array#map; the result is kept in `st` (a slot of the caller's: the block may collect)
 #[inline(always)]
 pub fn a_map_loop(c: &mut Ctx, slf: impl Rooted, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
-    let out = c.ary_new_capa(c.ary_len(slf.v(c)));
-    st.set(out);
+    st.set(c.ary_new_capa(c.ary_len(slf.v(c))));
     let mut i = 0;
-    while let Some(&x) = c.ary(slf.v(c)).get(i) { let r = y(c, &[x])?; c.ary_push(crate::gc::kept(st, out), r); i += 1; }
-    Ok(crate::gc::kept(st, out))
+    while let Some(&x) = c.ary(slf.v(c)).get(i) { let r = y(c, &[x])?; c.ary_push(st.get(), r); i += 1; }
+    Ok(st.get())
 }
 /// Array#select (keep: true) / #reject (false); the result is kept in `st`
 #[inline(always)]
 pub fn a_select_loop(c: &mut Ctx, slf: impl Rooted, keep: bool, st: &Slot, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> RV {
-    let out = c.ary_new();
-    st.set(out);
+    st.set(c.ary_new());
     let mut i = 0;
     while let Some(&x) = c.ary(slf.v(c)).get(i) {
         // reject keeps x: in a slot of the step's frame?  no: read it again by index after the block (it may have moved)
         if y(c, &[x])?.truthy() == keep {
             // as CRuby: select reads the element again after the block (rb_ary_elt), nil if it is gone
             let v = c.ary(slf.v(c)).get(i).copied().unwrap_or(if keep { NIL } else { x });
-            c.ary_push(crate::gc::kept(st, out), v);
+            c.ary_push(st.get(), v);
         }
         i += 1;
     }
-    Ok(crate::gc::kept(st, out))
+    Ok(st.get())
 }
 /// Array#each_with_index
 #[inline(always)]
@@ -644,11 +650,10 @@ fn uniq_ary(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
 cfa!(a_uniq, |c, a, blk| uniq_ary(c, a.recv().v(c), blk));
 cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a.recv().v(c), blk)?; let v = c.ary(r).to_vec(); let ch = v.len() != c.ary_len(a.recv().v(c)); *c.ary_mut(a.recv().v(c)) = v.into(); Ok(if ch { a.recv().v(c) } else { NIL }) });
 // sort_values roots the values while comparators run; `v` is written back after the last GC point
-cfa!(a_sort, |c, a, blk| { let mut v = c.ary(a.recv().v(c)).to_vec(); sort_array(c, &mut v, blk)?; Ok(c.ary_from_vec(v)) });
+cfa!(a_sort, |c, a, blk| { let v = sorted_vec(c, c.ary(a.recv().v(c)).to_vec(), blk)?; Ok(c.ary_from_vec(v)) });
 cfa!(a_sort_b, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| {
     c.ary_modify(p.get(0))?;
-    let mut v = c.ary(p.get(0)).to_vec();
-    sort_array(c, &mut v, blk)?;
+    let v = sorted_vec(c, c.ary(p.get(0)).to_vec(), blk)?;
     *c.ary_modify(p.get(0))? = v.into();
     Ok(p.get(0))
 }));
@@ -1299,14 +1304,14 @@ impl<'a, 'p> Nmin<'a, 'p> {
     pub fn finish(&self, c: &mut Ctx) -> RV {
         self.filter(c)?;
         let (w, st) = (self.w(), self.st);
-        let mut idx: Vec<Value> = (0..c.ary_len(self.buf(c)) / w).map(|i| Value::fix(i as i64)).collect();
-        sort_values(c, &mut idx, &mut |c, x, y| {
+        let n = c.ary_len(self.buf(c)) / w;
+        let idx = sort_idx(c, n, &mut |c, x, y| {
             let buf = c.ary_get(st.get(), 0);
-            let (a, b) = (c.ary_get(buf, x.as_fix() as usize * w), c.ary_get(buf, y.as_fix() as usize * w));
+            let (a, b) = (c.ary_get(buf, x * w), c.ary_get(buf, y * w));
             Ok(self.cmp(c, a, b)?.cmp(&0))
         })?;
         let buf = self.buf(c);
-        let mut out: Vec<Value> = idx.iter().map(|i| c.ary_get(buf, i.as_fix() as usize * w + w - 1)).collect();
+        let mut out: Vec<Value> = idx.iter().map(|&i| c.ary_get(buf, i * w + w - 1)).collect();
         if self.rev { out.reverse(); }
         Ok(c.ary_from_vec(out))
     }
@@ -1371,11 +1376,10 @@ cfa!(a_take, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { re
 cfa!(a_drop, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().skip(n as usize).copied().collect())) });
 cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, po| crate::gc::result_slot(c, |c, px| {
     // po the result, px the element the block has just seen (slots under feature precise only)
-    let out = c.ary_new();
-    po.set(out);
+    po.set(c.ary_new());
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(crate::gc::kept(po, out), crate::gc::kept(px, x)); i += 1; }
-    Ok(crate::gc::kept(po, out))
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(po.get(), px.get()); i += 1; }
+    Ok(po.get())
 }))));
 cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
 // Precise: p = self and the arguments, each replaced by its converted Array (a fresh #to_ary or
@@ -1792,7 +1796,7 @@ cfa!(a_frozen_dup, |c, a, blk| Ok(a.recv().v(c)));
 cfa!(a_flat_map, |c, a, blk| enum_or(c, a.recv().v(c), "flat_map", &a.vals(c), blk, |c| c.park(2, |c, q| {
     q.set(0, c.ary_new()); let mut i = 0;
     // slot 1: the block's result across check_array (to_ary runs Ruby code); only a precise build reads it back
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; if crate::gc::PRECISE { q.set(1, y); } if is_array(y) { c.ary_concat(q.get(0), y); } else if let Some(arr) = check_array(c, y)? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), crate::gc::kept(q.slot(1), y)); } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; q.set(1, y); if is_array(q.get(1)) { c.ary_concat(q.get(0), q.get(1)); } else if let Some(arr) = check_array(c, q.get(1))? { c.ary_concat(q.get(0), arr); } else { c.ary_push(q.get(0), q.get(1)); } i += 1; }
     Ok(q.get(0))
 })));
 cfa!(a_any, |c, a, blk| {
@@ -1891,12 +1895,12 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         p.set(1, keys);
         let mut i = 0;
         while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| yield1(c, blk, x))?; c.ary_push(p.get(1), k); i += 1; }
-        let mut idx: Vec<Value> = (0..c.ary_len(p.get(1)).min(c.ary_len(p.get(0)))).map(|i| Value::fix(i as i64)).collect();
+        let n = c.ary_len(p.get(1)).min(c.ary_len(p.get(0)));
         let src = c.ary_from_vec(c.ary(p.get(0)).to_vec());
         p.set(2, src);
-        if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(1)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(1)); idx.sort_by_key(|i| ks[i.as_fix() as usize].as_fix()); }
-        else { sort_values(c, &mut idx, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(1), x.as_fix() as usize), c.ary_get(p.get(1), y.as_fix() as usize)))?; }
-        let out: Vec<Value> = idx.iter().map(|i| c.ary_get(p.get(2), i.as_fix() as usize)).collect();
+        let idx: Vec<usize> = if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(1)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(1)); let mut idx: Vec<usize> = (0..n).collect(); idx.sort_by_key(|&i| ks[i].as_fix()); idx }
+        else { sort_idx(c, n, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(1), x), c.ary_get(p.get(1), y)))? };
+        let out: Vec<Value> = idx.iter().map(|&i| c.ary_get(p.get(2), i)).collect();
         Ok(c.ary_from_vec(out))
     })
 }
@@ -1917,10 +1921,9 @@ cfa!(a_minmax, |c, a, blk| {
         // rb_assoc_new(rb_ary_min(..), rb_ary_max(..)): CRuby's build runs the max first
         // the max is parked across the min (it runs <=>)
         return crate::gc::result_slot(c, |c, os| {
-            let mx = minmax_impl(c, a.recv().v(c), &[], blk, true)?;
-            os.set(mx);
+            os.set(minmax_impl(c, a.recv().v(c), &[], blk, true)?);
             let mn = minmax_impl(c, a.recv().v(c), &[], blk, false)?;
-            Ok(c.ary_new_from(&[mn, crate::gc::kept(os, mx)]))
+            Ok(c.ary_new_from(&[mn, os.get()]))
         });
     }
     minmax_pairs(c, a.recv().v(c), blk)
