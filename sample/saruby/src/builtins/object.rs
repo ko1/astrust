@@ -639,7 +639,9 @@ cfa!(m_remove_method, |c, a, _b| {
         let m = to_sym_arg(c, a.arg(i).v(c))?;
         check_frozen(c, a.recv().v(c))?;
         if crate::builtins::misc::warning_category_enabled(2) { warn_opt_redefinition(c, a.recv().v(c), m, std::ptr::null())?; }
-        if c.class_mut(a.recv().v(c)).mtbl.remove(&m).is_none() {
+        // an `undef`ed name is not a method of the class to remove (CRuby: "not defined", the undef stays)
+        let undefd = c.class(a.recv().v(c)).mtbl.get(&m).is_some_and(|&me| matches!(me_kind(c, me), Some(MKind::Undef)));
+        if undefd || c.class_mut(a.recv().v(c)).mtbl.remove(&m).is_none() {
             let msg = format!("method '{}' not defined in {}", sym_str(m), class_path(c, a.recv().v(c)));
             let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(m), a.recv().v(c))?;
             return Err(raise_exc(c, e));
@@ -1802,6 +1804,9 @@ pub fn init(c: &mut Ctx) -> InitIds {
     define_private_cfunc(c, vmr.c_module.get(), "initialize", m_initialize, -1);
     // Class.new / Module.new are Class#new: allocate, then #initialize (rb_class_initialize / rb_mod_initialize)
     define_singleton_cfunc(c, kc, "allocate", c_allocate, 0);
+    // Module.allocate (and a Module subclass's): undefined, as rb_undef_alloc_func + rb_undef_method(Module singleton)
+    let msk = singleton_class(c, vmr.c_module.get());
+    define_method_me(c, msk, intern(b"allocate"), new_me(intern(b"allocate"), msk, VISI_PUBLIC, MKind::Undef));
 
     let main = vmr.main_obj.get();
     define_singleton_cfunc(c, main, "to_s", main_to_s, 0);
