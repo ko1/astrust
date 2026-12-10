@@ -2239,7 +2239,7 @@ pub fn funcall_flags_raw(c: &mut Ctx, recv: Value, mid: Sym, args: &[Value], blk
     } else {
         unsafe {
             if (*me).visi != VISI_PUBLIC && flags & CF_FCALL == 0 {
-                visibility_error(c, me, recv, base, args.len() as u32, blk, flags)
+                visibility_error(c, me, mid, recv, base, args.len() as u32, blk, flags)
             } else {
                 invoke(c, me, recv, base, args.len() as u32, blk, flags)
             }
@@ -2604,7 +2604,7 @@ pub fn call_slow(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, argc: u32, bl
     }
     unsafe {
         if (*me).visi != VISI_PUBLIC && flags & CF_FCALL == 0 {
-            let r = visibility_error(c, me, recv, base, argc, blk, flags);
+            let r = visibility_error(c, me, mid, recv, base, argc, blk, flags);
             c.set_sp(base, 0);
             return r;
         }
@@ -2837,7 +2837,7 @@ pub fn invoke_iseq_simple_raw(c: &mut Ctx, me: *const MethodEntry, is: &'static 
 
 #[cold]
 #[inline(never)]
-fn visibility_error(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
+fn visibility_error(c: &mut Ctx, me: *const MethodEntry, mid: Sym, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
     let me_r = unsafe { &*me };
     if me_r.visi == VISI_PROTECTED && flags & CF_PUBLIC_SEND == 0 {
         let slf = c.self_val();
@@ -2848,8 +2848,8 @@ fn visibility_error(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk,
     if me_r.visi == VISI_PRIVATE && flags & CF_SUPER != 0 { return invoke(c, me, recv, base, argc, blk, flags); }
     // a user method_missing gets the call (vm_call_method's MISSING_PRIVATE / PROTECTED); its `super` reports the visibility
     let mm = lookup_method(c, class_of(recv), s::method_missing);
-    if c.me_ref(mm).is_some_and(|m| m.owner != vm().c_basic_object.get()) { return method_missing_why(c, recv, me_r.name, base, argc, blk, flags, me_r.visi | MM_VISI); }
-    visibility_raise(c, me_r.visi, me_r.name, recv)
+    if c.me_ref(mm).is_some_and(|m| m.owner != vm().c_basic_object.get()) { return method_missing_why(c, recv, mid, base, argc, blk, flags, me_r.visi | MM_VISI); }
+    visibility_raise(c, me_r.visi, mid, recv)
 }
 const MM_VISI: u8 = 0x80;
 /// the call that reached method_missing was an fcall / vcall (NoMethodError#private_call? after `super`)
