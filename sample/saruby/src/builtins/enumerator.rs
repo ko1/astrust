@@ -775,9 +775,10 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, c.vm().c_enumerator.get()) {
         if crate::builtins::inherits(c, klass, c.vm().c_arith_seq.get()) { return type_err(c, format!("allocator undefined for {}", class_path(c, klass))); }
+        let chain = crate::builtins::inherits(c, klass, c.vm().c_chain.get());   // before the allocation: klass is not read after it
         let e = new_enum(c, klass, NIL, s::each, &[], NIL);
         renum_mut(c, e).init = false;
-        renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT;
+        if !chain { renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT; }   // Chain has its own state, set by Chain.new
         return Ok(Some(e));
     }
     Ok(None)
