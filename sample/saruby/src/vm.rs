@@ -3457,7 +3457,8 @@ impl BlockLoop {
         while i < self.nfill { slot(fp, i).set(NIL); i += 1; }
         enter_base(c, fp, self.nlocals)?;
         let prev = c.frame;
-        self.fr.h.prev = prev; self.fr.h.fp = head(fp); self.fr.h.pos = self.pos;
+        // visi (a bare `private` in the body) and pad (the $~ owner mark) start fresh, as node_block_entry's new frame
+        self.fr.h.prev = prev; self.fr.h.fp = head(fp); self.fr.h.pos = self.pos; self.fr.h.visi = VISI_PUBLIC; self.fr.h.pad.set(0);
         self.fr.defined_class = b.defined_class.get();
         c.frame = &mut self.fr.h;
         let body = self.body;
