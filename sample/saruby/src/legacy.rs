@@ -25,6 +25,8 @@ pub fn recursion_leave_paired(a: Value, b: Value, tag: crate::value::Sym) {
     let mut g = crate::vm::vm().recursive_guard.borrow_mut();
     if let Some(p) = g.iter().rposition(|&(x, y, t)| x == a && y == b && t == tag) { g.remove(p); }
 }
+/// No recursion guard is active.
+pub fn recursion_idle() -> bool { crate::vm::vm().recursive_guard.borrow().is_empty() }
 pub fn recursion_leave(v: Value, tag: crate::value::Sym) {
     let mut g = crate::vm::vm().recursive_guard.borrow_mut();
     // the innermost guard is the one leaving (properly nested enter / leave): no search, no shift
