@@ -143,6 +143,7 @@ pub fn params_list(c: &mut Ctx, is: *const Iseq, lambda: bool) -> Value {
         for &l in &p.post { rows.push(row(req, Some(l))); }
         for k in &p.kw { rows.push(vec![sym_value(if k.required { "keyreq" } else { "key" }), Value::sym(k.name)]); }
         if let Some(r) = p.kwrest { rows.push(row("keyrest", if p.anon_kwrest { None } else { Some(r) })); }
+        else if is.ruby2_keywords.get() { rows.push(vec![sym_value("keyrest"), sym_value("**")]); }   // the flag shows as an anonymous **
         if p.no_kw { rows.push(vec![sym_value("nokey")]); }
         if let Some(b) = p.block { rows.push(row("block", if p.anon_block { None } else { Some(b) })); }
     }
@@ -195,7 +196,7 @@ cfa!(proc_curry, |c, a, _b| {
     a.check_argc(c, 0, 1)?;
     let slf = a.recv();
     // nil counts as omitted; anything else goes through to_int (not as_fix: a heap pointer is no count)
-    let given = if a.is_empty() || a.arg(0).v(c) == NIL { None } else { Some(crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?) };
+    let given = if a.is_empty() || a.arg(0).v(c) == NIL { None } else { Some(crate::builtins::numeric_methods::num_to_int32(c, a.arg(0).v(c))?) };
     let arity = if let Some(n) = given { n } else { let ar = proc_arity(c, slf.v(c)); if ar < 0 { -ar - 1 } else { ar } };
     if c.proc_data(slf.v(c)).is_lambda && given.is_some() {
         // rb_check_arity(sarity, min, max)

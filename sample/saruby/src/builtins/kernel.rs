@@ -1949,6 +1949,7 @@ cfa!(k_eval, |c, a, _b| {
         return type_err(c, format!("wrong argument type {} (expected binding)", class_name_for_err(c, a.arg(1).v(c))));
     }
     let (f, l) = (a.get(2).map(|x| x.v(c)), a.get(3).map(|x| x.v(c)));
+    if f == Some(NIL) { return crate::builtins::binding::nil_file_err(c); }
     let (file, line) = crate::builtins::binding::eval_file_line(c, f, l)?;
     if has_bind { return crate::builtins::binding::eval_in_binding(c, a.arg(1).v(c), &srcb, enc, file, line); }
     let b = crate::builtins::binding::binding_of_caller(c)?;

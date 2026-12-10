@@ -2239,7 +2239,7 @@ pub fn funcall_flags_raw(c: &mut Ctx, recv: Value, mid: Sym, args: &[Value], blk
     } else {
         unsafe {
             if (*me).visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 {
-                visibility_error(c, me, recv, base, args.len() as u32, blk, flags)
+                visibility_error(c, me, mid, recv, base, args.len() as u32, blk, flags)
             } else {
                 invoke(c, me, recv, base, args.len() as u32, blk, flags)
             }
@@ -2604,7 +2604,7 @@ pub fn call_slow(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, argc: u32, bl
     }
     unsafe {
         if (*me).visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 {
-            let r = visibility_error(c, me, recv, base, argc, blk, flags);
+            let r = visibility_error(c, me, mid, recv, base, argc, blk, flags);
             c.set_sp(base, 0);
             return r;
         }
@@ -2837,7 +2837,7 @@ pub fn invoke_iseq_simple_raw(c: &mut Ctx, me: *const MethodEntry, is: &'static 
 
 #[cold]
 #[inline(never)]
-fn visibility_error(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
+fn visibility_error(c: &mut Ctx, me: *const MethodEntry, mid: Sym, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
     let me_r = unsafe { &*me };
     if me_r.visi.get() == VISI_PROTECTED && flags & CF_PUBLIC_SEND == 0 {
         let slf = c.self_val();
@@ -2848,10 +2848,12 @@ fn visibility_error(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk,
     if me_r.visi.get() == VISI_PRIVATE && flags & CF_SUPER != 0 { return invoke(c, me, recv, base, argc, blk, flags); }
     // a user method_missing gets the call (vm_call_method's MISSING_PRIVATE / PROTECTED); its `super` reports the visibility
     let mm = lookup_method(c, class_of(recv), s::method_missing);
-    if c.me_ref(mm).is_some_and(|m| m.owner.get() != vm().c_basic_object.get()) { return method_missing_why(c, recv, me_r.name, base, argc, blk, flags, me_r.visi.get() | MM_VISI); }
-    visibility_raise(c, me_r.visi.get(), me_r.name, recv)
+    if c.me_ref(mm).is_some_and(|m| m.owner.get() != vm().c_basic_object.get()) { return method_missing_why(c, recv, mid, base, argc, blk, flags, me_r.visi.get() | MM_VISI); }
+    visibility_raise(c, me_r.visi.get(), mid, recv)
 }
 const MM_VISI: u8 = 0x80;
+/// the call that reached method_missing was an fcall / vcall (NoMethodError#private_call? after `super`)
+const MM_FCALL: u8 = 0x40;
 thread_local! {
     /// Why method_missing was called (MM_VISI | visibility: MISSING_PRIVATE / PROTECTED), read by BasicObject#method_missing.
     static MM_REASON: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -2866,7 +2868,7 @@ pub fn visibility_raise(c: &mut Ctx, visi: u8, name: Sym, recv: Value) -> RV {
     Err(raise_exc(c, e))
 }
 /// BasicObject#method_missing: the visibility of a private / protected call that reached it (rb_method_missing's last call status).
-pub fn mm_reason_take() -> Option<u8> { let r = MM_REASON.with(|m| m.replace(0)); (r & MM_VISI != 0).then_some(r & !MM_VISI) }
+pub fn mm_reason_take() -> (Option<u8>, bool) { let r = MM_REASON.with(|m| m.replace(0)); ((r & MM_VISI != 0).then_some(r & 0x3f), r & MM_FCALL != 0) }
 
 #[inline(always)]
 pub fn method_missing(c: &mut Ctx, recv: Value, mid: Sym, base: Stk, argc: u32, blk: impl BlkArg, flags: u32) -> RV { method_missing_raw(c, recv, mid, base, argc, blk.ptr(), flags) }
@@ -2879,14 +2881,14 @@ fn method_missing_why(c: &mut Ctx, recv: Value, mid: Sym, base: Stk, argc: u32, 
     let klass = class_of(recv);
     let mm = lookup_method(c, klass, s::method_missing);
     if !mm.is_null() && unsafe { (*mm).owner.get() } != vm().c_basic_object.get() {
-        MM_REASON.with(|m| m.set(why));
+        MM_REASON.with(|m| m.set(why | if flags & (CF_FCALL | CF_VCALL) != 0 { MM_FCALL } else { 0 }));
         // shift args up by one to insert the method name
         let argc = argc as usize;
         let new_base = stage(c, 3 + argc)?;
         new_base[0].set(recv); new_base[1].set(NIL); new_base[2].set(Value::sym(mid));
         for i in 0..argc { new_base[3 + i].set(base[2 + i].get()); }
         let r = invoke(c, mm, recv, new_base, argc as u32 + 1, blk, (flags & CF_KW) | CF_FCALL);
-        if why != 0 { MM_REASON.with(|m| m.set(0)); }
+        MM_REASON.with(|m| m.set(0));
         c.set_sp(base, 0);
         return r;
     }

@@ -82,8 +82,9 @@ cfa!(bo_instance_exec, |c, a, b| {
 cfa!(bo_method_missing, |c, a, _b| {
     if a.is_empty() { return arg_err(c, "no method name given"); }
     if !a.arg(0).v(c).is_sym() { return arg_err(c, format!("method name must be a Symbol but {} is given", class_name_for_err(c, a.arg(0).v(c)))); }
-    if let Some(v) = crate::vm::mm_reason_take() { return crate::vm::visibility_raise(c, v, a.arg(0).v(c).as_sym(), a.recv().v(c)); }
-    no_method_error_args(c, a.recv().v(c), a.arg(0).v(c).as_sym(), 0, &a.from(1).vals(c))
+    let (visi, fcall) = crate::vm::mm_reason_take();
+    if let Some(v) = visi { return crate::vm::visibility_raise(c, v, a.arg(0).v(c).as_sym(), a.recv().v(c)); }
+    no_method_error_args(c, a.recv().v(c), a.arg(0).v(c).as_sym(), if fcall { CF_FCALL } else { 0 }, &a.from(1).vals(c))
 });
 cfa!(bo_singleton_method_added, |_c, _a, _b| { Ok(NIL) });
 
@@ -1487,6 +1488,7 @@ cfa!(m_using, |c, a, _b| {
     if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c)))); }
     let Some(pkind) = c.caller_frame().map(|f| f.kind) else { return Ok(a.recv().v(c)) };
     if pkind == FK_METHOD { return err(c, c.vm().c_runtime_error.get(), "Module#using is not permitted in methods"); }
+    if c.caller_frame().is_some_and(|f| f.fp[0].get() != a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "Module#using is not called on self"); }
     let old = caller_cref(c);
     let outer = cref_refinements(old);
     let mut v = if outer != NIL && is_array(outer) { c.ary(outer).to_vec() } else { vec![] };
@@ -1504,12 +1506,29 @@ cfa!(m_using, |c, a, _b| {
     bump_method_serial();
     Ok(a.recv().v(c))
 });
+/// The refinements active at the caller, in CRuby's cref table order: refined classes by first activation,
+/// each class's refinements latest first.  Refinements are Values the caller reads out again before any GC point.
+fn used_refinements_ordered(c: &mut Ctx) -> Vec<Value> {
+    let r = cref_refinements(caller_cref(c));
+    let mut flat: Vec<Value> = vec![];
+    if r != NIL { for &x in c.ary(r).iter() { if !flat.contains(&x) { flat.push(x); } } }
+    let mut classes: Vec<Value> = vec![];
+    for &x in &flat { let t = c.class(x).attached; if !classes.contains(&t) { classes.push(t); } }
+    let mut out = vec![];
+    for k in classes { for &x in flat.iter().rev() { if c.class(x).attached == k { out.push(x); } } }
+    out
+}
 // Module.used_refinements: the refinements active where it is called.
 cfa!(m_s_used_refinements, |c, _a, _b| {
-    let r = cref_refinements(caller_cref(c));
-    let mut v: Vec<Value> = vec![];
-    if r != NIL { for &x in c.ary(r).iter() { if !v.contains(&x) { v.push(x); } } }
+    let v = used_refinements_ordered(c);
     Ok(c.ary_from_vec(v))
+});
+// Module.used_modules: the modules those refinements were defined in, once each.
+cfa!(m_s_used_modules, |c, _a, _b| {
+    let v = used_refinements_ordered(c);
+    let mut mods: Vec<Value> = vec![];
+    for x in v { let m = ivar_get(c, x, intern(b"__defined_at__")); if m != NIL && !mods.contains(&m) { mods.push(m); } }
+    Ok(c.ary_from_vec(mods))
 });
 cfa!(m_refinements, |c, _a, _b| {
     let l = ivar_get(c, _a.recv().v(c), intern(b"__refinements"));
@@ -1828,6 +1847,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     define_private_cfunc(c, rf, "import_methods", refinement_import_methods, -1);
     for n in ["extend_object", "append_features", "prepend_features"] { undef_method(c, rf, intern(n.as_bytes())).expect("Module's method"); }
     define_singleton_cfunc(c, m, "used_refinements", m_s_used_refinements, 0);
+    define_singleton_cfunc(c, m, "used_modules", m_s_used_modules, 0);
     define_cfunc(c, vmr.c_class.get(), "attached_object", m_attached_object, 0);
     define_singleton_cfunc(c, m, "constants", m_s_constants, -1);
 
