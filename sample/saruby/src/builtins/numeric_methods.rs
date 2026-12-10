@@ -623,9 +623,8 @@ cfa!(int_upto, |c, a, blk| {
         p.set(0, slf.v(c));
         if crate::rt::redef(crate::rt::R_INT_GT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::gt, p); }
         if is_float(a.arg(0).v(c)) {
-            let e = float_val(a.arg(0).v(c));
             // numeric.rb `until from > to`: a NaN end never stops
-            while !(c.num_to_f64(p.get(0)).unwrap() > e) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?; p.set(0, n); }
+            while int_cmp_val(c, p.get(0), a.arg(0).v(c))? != Some(std::cmp::Ordering::Greater) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?; p.set(0, n); }
             return Ok(slf.v(c));
         }
         loop {
@@ -645,9 +644,8 @@ cfa!(int_downto, |c, a, blk| {
         p.set(0, slf.v(c));
         if crate::rt::redef(crate::rt::R_INT_LT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::lt, p); }
         if is_float(a.arg(0).v(c)) {
-            let e = float_val(a.arg(0).v(c));
             // numeric.rb `until from < to`: a NaN end never stops
-            while !(c.num_to_f64(p.get(0)).unwrap() < e) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(-1), Op::Add)?; p.set(0, n); }
+            while int_cmp_val(c, p.get(0), a.arg(0).v(c))? != Some(std::cmp::Ordering::Less) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(-1), Op::Add)?; p.set(0, n); }
             return Ok(slf.v(c));
         }
         loop {
@@ -762,6 +760,7 @@ pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
     match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
 }
 fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
+    crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
     if let Some(v) = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))? {
         if v == NIL { return Ok(0); }
         // the mode value parked: to_str / to_s may collect
@@ -988,8 +987,9 @@ fn flo_by_rational(c: &mut Ctx, f: f64, nd: i64, mode: u8, half: u8) -> RV {
     let x = crate::builtins::rational::rat_round_nd(c, r, nd, mode, half);
     Ok(c.float_new(if is_integer(x) { crate::builtins::rational::int_to_f(c, x) } else { crate::builtins::rational::rat_to_f(c, x) }))
 }
-fn flo_ndigits(c: &mut Ctx, a: &[Value]) -> Result<i64, Esc> {
-    let (pos, _) = kw_split(c, a);
+fn flo_ndigits(c: &mut Ctx, a: &[Value], kw_ok: bool) -> Result<i64, Esc> {
+    // only round takes half:; floor / ceil / truncate see the keywords as one more argument
+    let pos = if kw_ok { kw_split(c, a).0 } else { a };
     if pos.len() > 1 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..1)", pos.len())); }
     match pos.first() {
         None => Ok(0),
@@ -1030,7 +1030,7 @@ fn flo_ceil_nd(c: &mut Ctx, s: Value, nd: i64) -> RV {
     Ok(i)
 }
 cfa!(flo_round, |c, a, blk| {
-    let nd = flo_ndigits(c, &a.vals(c))?;
+    let nd = flo_ndigits(c, &a.vals(c), true)?;
     let half = round_half_mode(c, &a.vals(c))?;
     let x = float_val(a.recv().v(c));
     if x == 0.0 { return Ok(if nd > 0 { a.recv().v(c) } else { Value::fix(0) }); }
@@ -1052,10 +1052,10 @@ cfa!(flo_round, |c, a, blk| {
     }
     Ok(a.recv().v(c))
 });
-cfa!(flo_floor, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c))?; flo_floor_nd(c, a.recv().v(c), nd) });
-cfa!(flo_ceil, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c))?; flo_ceil_nd(c, a.recv().v(c), nd) });
+cfa!(flo_floor, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c), false)?; flo_floor_nd(c, a.recv().v(c), nd) });
+cfa!(flo_ceil, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c), false)?; flo_ceil_nd(c, a.recv().v(c), nd) });
 cfa!(flo_truncate, |c, a, blk| {
-    let nd = flo_ndigits(c, &a.vals(c))?;
+    let nd = flo_ndigits(c, &a.vals(c), false)?;
     if float_val(a.recv().v(c)).is_sign_negative() { flo_ceil_nd(c, a.recv().v(c), nd) } else { flo_floor_nd(c, a.recv().v(c), nd) }
 });
 cfa!(flo_next_float, |c, a, blk| { let f = float_val(a.recv().v(c)); Ok(c.float_new(next_after(f, f64::INFINITY))) });
@@ -1270,7 +1270,7 @@ fn cmp_zero(c: &mut Ctx, v: Value, op: Sym) -> Result<bool, Esc> {
     // respond_to may collect
     c.park(1, |c, p| {
         p.set(0, v);
-        if !respond_to(c, p.get(0), op, true) { return coerce_fail(c, p.get(0), Value::fix(0), true); }
+        if !respond_to(c, p.get(0), op, true) { let cn = class_path(c, real_class_of(c, p.get(0))); return arg_err(c, format!("comparison of {} with 0 failed: unable to compare with zero", cn)); }
         Ok(funcall(c, p.get(0), op, &[Value::fix(0)], std::ptr::null())?.truthy())
     })
 }
