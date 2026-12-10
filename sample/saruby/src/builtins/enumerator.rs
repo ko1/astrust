@@ -416,6 +416,11 @@ cfa!(e_size, |c, a, blk| {
     if en.mid == s::loop_ { return Ok(c.float_new(f64::INFINITY)); }
     let (recv, mid) = (en.recv, en.mid);
     if (mid == s::times) && recv.is_fixnum() { return Ok(Value::fix(recv.as_fix().max(0))); }
+    if mid == s::times && is_integer(recv) {
+        // a Bignum: its own value, 0 below zero
+        let neg = funcall(c, recv, intern(b"negative?"), &[], std::ptr::null())?;
+        return Ok(if neg == TRUE { Value::fix(0) } else { renum(c, slf.v(c)).recv });
+    }
     if crate::object::is_string(recv) {
         match crate::symbol::sym_bytes(mid) {
             b"each_char" | b"each_codepoint" => return Ok(Value::fix(c.str_char_len(recv) as i64)),
