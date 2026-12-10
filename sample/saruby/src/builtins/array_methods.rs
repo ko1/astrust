@@ -471,28 +471,62 @@ cfa!(a_select_b, |c, a, blk| enum_or(c, a.recv().v(c), "select!", &a.vals(c), bl
 cfa!(a_keep_if, |c, a, blk| enum_or(c, a.recv().v(c), "keep_if", &a.vals(c), blk, |c| { filter_in_place(c, a.recv().v(c), blk, true)?; Ok(a.recv().v(c)) }));
 cfa!(a_reject_b, |c, a, blk| enum_or(c, a.recv().v(c), "reject!", &a.vals(c), blk, |c| { let ch = filter_in_place(c, a.recv().v(c), blk, false)?; Ok(if ch { a.recv().v(c) } else { NIL }) }));
 cfa!(a_delete_if, |c, a, blk| enum_or(c, a.recv().v(c), "delete_if", &a.vals(c), blk, |c| { filter_in_place(c, a.recv().v(c), blk, false)?; Ok(a.recv().v(c)) }));
+/// The `offset:` keyword of #index / #rindex (Feature #17056) as an Integer; an unknown key raises.
+#[inline(never)]
+fn offset_kw(c: &mut Ctx, kw: Option<Value>) -> Result<Option<i64>, Esc> {
+    let Some(h) = kw else { return Ok(None) };
+    c.park(2, |c, p| {
+        p.set(0, h);
+        p.set(1, NIL);
+        let key = Value::sym(intern(b"offset"));
+        let (mut unknown, mut found) = (vec![], false);
+        let mut i = 0;
+        while let Some((k, v)) = c.hash_entry_at(p.get(0), i) {
+            i += 1;
+            if k == UNDEF { continue; }
+            if k == key { p.set(1, v); found = true; } else { unknown.push(inspect_str(c, k)?); }
+        }
+        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+        if !found { return Ok(None); }
+        Ok(Some(crate::builtins::numeric_methods::num_to_long(c, p.get(1))?))
+    })
+}
 cfa!(a_index, |c, a, blk| {
-    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"index"), &a.vals(c), NIL); }
-    a.check_argc(c, 0, 1)?;
-    warn_unused_block(c, &a.vals(c), blk)?;
+    let (pos, kw) = a.kw_split(c);
+    if pos.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"index"), &a.vals(c), NIL); }
+    pos.check_argc(c, 0, 1)?;
+    let off = offset_kw(c, kw.map(|k| k.v(c)))?;
+    warn_unused_block(c, &pos.vals(c), blk)?;
     let mut i = 0;
+    if let Some(n) = off {
+        let n = if n < 0 { n + c.ary_len(a.recv().v(c)) as i64 } else { n };
+        if n < 0 { return Ok(NIL); }
+        i = n as usize;
+    }
     while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
-        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a.arg(0).v(c))? };
+        let hit = if pos.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, pos.arg(0).v(c))? };
         if hit { return Ok(Value::fix(i as i64)); }
         i += 1;
     }
     Ok(NIL)
 });
 cfa!(a_rindex, |c, a, blk| {
-    if a.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rindex"), &a.vals(c), NIL); }
-    a.check_argc(c, 0, 1)?;
-    warn_unused_block(c, &a.vals(c), blk)?;
+    let (pos, kw) = a.kw_split(c);
+    if pos.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rindex"), &a.vals(c), NIL); }
+    pos.check_argc(c, 0, 1)?;
+    let off = offset_kw(c, kw.map(|k| k.v(c)))?;
+    warn_unused_block(c, &pos.vals(c), blk)?;
     let mut i = c.ary_len(a.recv().v(c));
+    if let Some(n) = off {
+        let n = if n < 0 { n + i as i64 } else { n };
+        if n < 0 { return Ok(NIL); }
+        i = i.min(n as usize + 1);
+    }
     while i > 0 {
         i -= 1;
         if i >= c.ary_len(a.recv().v(c)) { continue; }
         let x = c.ary_get(a.recv().v(c), i);
-        let hit = if a.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, a.arg(0).v(c))? };
+        let hit = if pos.is_empty() { yield1(c, blk, x)?.truthy() } else { rb_eq(c, x, pos.arg(0).v(c))? };
         if hit { return Ok(Value::fix(i as i64)); }
     }
     Ok(NIL)
