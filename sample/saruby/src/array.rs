@@ -60,6 +60,16 @@ impl Ctx {
         std::mem::forget(std::mem::replace(self.ary_mut(a), AVec::Heap(v)));
         a
     }
+    /// A new Array of elements st..e of `slf` (st <= e <= its length).  The result is allocated first and the
+    /// elements copied after, so `slf` (a root) is read once no GC point is left.
+    #[inline]
+    pub fn ary_sub(&mut self, slf: impl crate::args::Rooted, st: usize, e: usize) -> Value {
+        let a = if e - st <= crate::avec::INLINE { self.ary_new() } else { self.ary_new_capa(e - st) };
+        let s = slf.v(self);
+        let (d, o) = self.ary_mut_and(a);
+        if let Some(src) = o.ary(s) { d.extend_from_slice(&src[st..e]); }
+        a
+    }
     #[inline(always)]
     pub fn ary_push(&mut self, a: Value, v: Value) {
         crate::gc::live(a, "ary_push: the Array"); crate::gc::live(v, "ary_push: the element");

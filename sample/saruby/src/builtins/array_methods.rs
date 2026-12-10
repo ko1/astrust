@@ -266,7 +266,40 @@ cfa!(a_initialize, |c, a, blk| {
     Ok(a.recv().v(c))
 });
 cfa!(a_s_aref, |c, a, blk| { let v = c.ary_new_from(&a.vals(c)); obj_set_klass(v, a.recv().v(c)); Ok(v) });
-cfa!(a_aref, |c, a, blk| ary_aref(c, a.recv().v(c), &a.vals(c)));
+/// Array#[] of (start, length) / Range of Integers (nil ends) without Ruby code: no argument copy, no parking, and the
+/// result is built in place.  None: the general path.
+#[inline]
+fn aref_fast(c: &mut Ctx, a: crate::args::Args<'_>) -> Option<Value> {
+    let n = c.ary_len(a.recv().v(c)) as i64;
+    let (st, l) = match a.len() {
+        2 => {
+            let (s, l) = (a.arg(0).v(c), a.arg(1).v(c));
+            if !(s.is_fixnum() && l.is_fixnum()) { return None; }
+            let (s, l) = (s.as_fix(), l.as_fix());
+            let s = if s < 0 { s + n } else { s };
+            if s < 0 || s > n || l < 0 { return Some(NIL); }
+            (s, l)
+        }
+        1 => {
+            let x = a.arg(0).v(c);
+            if !is_range(x) { return None; }
+            let (b, e, excl) = c.range_parts(x);
+            if !((b.is_fixnum() || b == NIL) && (e.is_fixnum() || e == NIL)) { return None; }
+            let mut beg = if b == NIL { 0 } else { b.as_fix() };
+            let mut end = if e == NIL { n } else { e.as_fix() };
+            let excl = excl || e == NIL;
+            if beg < 0 { beg += n; if beg < 0 { return Some(NIL); } }
+            if end < 0 { end += n; }
+            if !excl { end = end.saturating_add(1); }
+            if beg > n { return Some(NIL); }
+            (beg, end.min(n).saturating_sub(beg).max(0))
+        }
+        _ => return None,
+    };
+    let e = (st as usize).saturating_add(l as usize).min(n as usize);
+    Some(c.ary_sub(a.recv(), st as usize, e))
+}
+cfa!(a_aref, |c, a, blk| { if let Some(v) = aref_fast(c, a) { return Ok(v); } ary_aref(c, a.recv().v(c), &a.vals(c)) });
 cfa!(a_aset, |c, a, blk| {
     a.check_argc(c, 2, 3)?;
     c.ary_modify(a.recv().v(c))?;
