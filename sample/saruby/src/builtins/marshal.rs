@@ -863,6 +863,7 @@ impl Loader<'_> {
                     if klass != NIL { obj_set_klass(re, klass); }
                     let str = crate::gc::kept(ss, str);
                     for (n, x) in ivar_list(c, str) { if !ivar_defined(c, re, n) { ivar_set_raw(c, re, n, x); } }
+                    obj_set_flags(re, FL_FROZEN);   // r_object0 T_REGEXP: a loaded Regexp is frozen, as a literal
                     Ok(self.entry0(c, re, idx))
                 })?;
                 self.leave(c, v, partial)?

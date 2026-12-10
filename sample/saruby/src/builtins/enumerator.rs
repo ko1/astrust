@@ -468,13 +468,17 @@ pub fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
     if n < 0.0 { return 0.0; }
     (n + err).floor() + 1.0
 }
+fn to_s_str(c: &mut Ctx, v: Value) -> Result<String, Esc> {
+    let r = to_s_value(c, v)?;
+    Ok(String::from_utf8_lossy(c.str_bytes(r)).into_owned())
+}
 cfa!(e_inspect, |c, a, blk| {
     let slf = a.recv();
     let en = renum(c, slf.v(c));
     if en.procs != NIL || en.lz & crate::builtins::lazy::LZ_ANY != 0 { return crate::builtins::lazy::inspect(c, slf, en); }
     if let Some((b, _, _, x)) = en.arith {
         if is_range(en.recv) {
-            let rs = inspect_str(c, en.recv)?;
+            let rs = to_s_str(c, en.recv)?;   // arith_seq_inspect: the receiver by to_s (PRIsVALUE)
             let en = renum(c, slf.v(c));
             let n = c.ary_len(en.args);
             let mut a = String::new();
@@ -485,14 +489,14 @@ cfa!(e_inspect, |c, a, blk| {
             }
             return Ok(c.str_new(format!("(({}).{}{})", rs, sym_str(en.mid), a).as_bytes()));
         }
-        let bs = inspect_str(c, b)?;
+        let bs = to_s_str(c, b)?;
         let e = arith_of(c, slf).1;
         let es = if e == NIL { String::new() } else { inspect_str(c, e)? };
         let st = arith_of(c, slf).2;
         let ss = inspect_str(c, st)?;
         let en = renum(c, slf.v(c));
         let b = en.arith.unwrap().0;
-        if en.mid == s::step && !en.recv.is_heap() && en.recv == b && crate::numeric::is_numeric(b) && is_range_origin(slf.v(c)) == false {
+        if en.mid == s::step && en.recv == b && !is_range(en.recv) && is_range_origin(slf.v(c)) == false {   // Numeric#step (Integer, Float, Rational, ...)
             // Numeric#step's own arguments, keywords as `k: v`
             let len = c.ary_len(en.args);
             let kw = if en.kw && len > 0 { Some(c.ary_get(en.args, len - 1)).filter(|&h| crate::object::is_hash(h)) } else { None };
