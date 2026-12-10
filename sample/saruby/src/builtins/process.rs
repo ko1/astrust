@@ -200,7 +200,15 @@ fn signal_trap_in(c: &mut Ctx, p: crate::gc::Park<'_>, alen: usize, blk: Blk) ->
     if old != UNDEF && !(is_string(old) && matches!(c.str_bytes(old), b"IGNORE" | b"SYSTEM_DEFAULT")) { return Ok(old); }
     Ok(match oldf { F_DFL => c.str_new(b"SYSTEM_DEFAULT"), F_IGN => c.str_new(b"IGNORE"), F_RUBY => c.str_new(b"DEFAULT"), _ => NIL })
 }
+/// A trap handler is running (CRuby's trap context: Mutex#lock raises ThreadError).
+pub static IN_TRAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn run_handler(c: &mut Ctx, sig: i32) -> Result<(), Esc> {
+    let was = IN_TRAP.swap(true, Ordering::Relaxed);
+    let r = run_handler_in(c, sig);
+    IN_TRAP.store(was, Ordering::Relaxed);
+    r
+}
+fn run_handler_in(c: &mut Ctx, sig: i32) -> Result<(), Esc> {
     let h = c.ary_get(HANDLERS.get(c), sig as usize);
     if is_string(h) {
         if c.str_bytes(h) == b"EXIT" { let e = make_exception(c, c.vm().c_system_exit.get(), "exit"); ivar_set_raw(c, e, crate::symbol::s::status, Value::fix(0)); return Err(raise_exc(c, e)); }
