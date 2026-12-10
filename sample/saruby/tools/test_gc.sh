@@ -119,6 +119,11 @@ SUM="$OUT/summary.txt"; : > "$SUM"
   done
 } | tee "$SUM"
 CRASHES=$(cat "$OUT"/*/s*.tsv 2>/dev/null | awk -F'\t' '$2=="crash"' | wc -l)   # (the summary block above runs in a pipe subshell)
+# crash list, one repro line each (the trees are deleted at the end; rebuild them as build() does)
+: > "$OUT/crashes.txt"
+for mode in $MODES; do for v in $VARIANTS; do l="${v%%=*}"; e="${v#*=}"; e="${e//,/ }"
+  [ -e "$OUT/$mode/$l.tsv" ] && awk -F'\t' -v m="$mode" -v l="$l" -v e="$e" -v c="$CORPUS" '$2=="crash" {printf "%s %s: %s: %s; repro: %s stress-build/saruby %s %s.rb (detail out/%s/fail/%s/%s.txt)\n", m, l, $1, $4, e, (m=="plain"?"--plain":"--code-store cs, baked first"), c "/" $1, m, l, $1}' "$OUT/$mode/$l.tsv" >> "$OUT/crashes.txt"
+done; done
 MINMEM=$(cat "$OUT"/*/memavail.log 2>/dev/null | sort -n | head -n 1)
 echo "test-gc: wall $(( $(date +%s) - T0 ))s, lowest MemAvailable seen at heartbeats: ${MINMEM:-n/a} MB, jobs=$JOBS; summary $SUM; failure details $OUT/<mode>/fail/<variant>/<file>.txt" | tee -a "$SUM"
 [ -n "${TEST_GC_KEEP_TREES:-}" ] || rm -rf "${BASE:?}" "${STR:?}" "${WORK:?}"
