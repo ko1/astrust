@@ -1429,6 +1429,8 @@ impl<'a> Parser<'a> {
         }
         let mut parts: Vec<Vec<CItem>> = vec![vec![]];
         let mut first = true;
+        // the low operand of an `a-[...]` (Onigmo quirk): a literal right after the nested class makes it a range's high end
+        let mut dash_lo: Option<u32> = None;
         loop {
             let c = self.peek().ok_or("premature end of char-class")?;
             if c == b']' {
@@ -1445,6 +1447,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             first = false;
+            let carry = dash_lo.take();
             if c == b'&' && self.peek_at(1) == Some(b'&') {
                 self.i += 2;
                 parts.push(vec![]);
@@ -1460,6 +1463,7 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 let sub = self.parse_class()?;
                 parts.last_mut().unwrap().push(CItem::Class(Box::new(sub)));
+                dash_lo = carry;
                 continue;
             }
             match self.class_atom()? {
@@ -1484,9 +1488,20 @@ impl<'a> Parser<'a> {
                         part.push(CItem::Range(v, v));
                     }
                 }
+                Lit::Ch(hi) if carry.is_some() => {
+                    let lo = carry.unwrap();
+                    if hi < lo { return err("empty range in char class"); }
+                    parts.last_mut().unwrap().push(CItem::Range(lo, hi));
+                }
                 Lit::Ch(lo) => {
                     if self.peek() == Some(b'-') && self.p[self.i + 1..].starts_with(b"[:") && self.p[self.i + 3..].contains(&b']') {
                         return err("char-class value at end of range");
+                    }
+                    if self.peek() == Some(b'-') && self.peek_at(1) == Some(b'[') {
+                        // Onigmo quirk: `a-[` drops both the pending low operand and the '-'
+                        self.i += 1;
+                        dash_lo = Some(lo);
+                        continue;
                     }
                     if self.peek() == Some(b'-') && !matches!(self.peek_at(1), Some(b']') | None | Some(b'['))
                         && !(self.peek_at(1) == Some(b'&') && self.peek_at(2) == Some(b'&'))
