@@ -236,9 +236,24 @@ pub fn str_comparable(b: &[u8], ea: u8, eb: u8) -> bool {
     (a7 && (b7 || ascii_compat(eb))) || (b7 && ascii_compat(ea))
 }
 pub fn str_append_str(c: &mut Ctx, acc: Value, s: Value) -> Result<(), Esc> {
-    check_frozen(c, acc)?;
+    // the frozen / chilled check allocates only on its slow path: that path parks both
+    if !acc.is_heap() || obj_flags(acc) & FL_MODIFY_CHECK != 0 { return str_append_str_slow(c, acc, s); }
+    str_append_checked(c, acc, s)
+}
+#[cold]
+#[inline(never)]
+fn str_append_str_slow(c: &mut Ctx, acc: Value, s: Value) -> Result<(), Esc> {
+    c.park(2, |c, p| { p.set(0, acc); p.set(1, s); modify_check_slow(c, acc)?; str_append_checked(c, p.get(0), p.get(1)) })
+}
+// no GC point before the append: the incompatible case only builds the error and returns
+fn str_append_checked(c: &mut Ctx, acc: Value, s: Value) -> Result<(), Esc> {
     let ea = c.str_enc(acc);
-    let enc = if acc == s || ea == c.str_enc(s) { ea } else { crate::builtins::encoding::check_compatible(c, acc, s)? };
+    let enc = if acc == s || ea == c.str_enc(s) { ea } else {
+        match crate::builtins::encoding::compatible(c, acc, s) {
+            Some(e) => e,
+            None => { let eb = c.str_enc(s); return Err(crate::builtins::encoding::compat_error(c, ea, eb)); }
+        }
+    };
     c.str_append_enc(acc, s, enc);
     Ok(())
 }

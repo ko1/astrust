@@ -117,18 +117,9 @@ fn str_aref_parked(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
 }
 pub fn str_aref(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
     check_argc(c, a, 1, 2)?;
-    if crate::gc::PRECISE && !(a.iter().all(|v| v.is_fixnum()) || (a.len() == 1 && is_string(a[0]))) { return str_aref_parked(c, slf, a); }
-    if a.len() == 2 {
-        if regexp::is_regexp(c, a[0]) {
-            let m = regexp::search(c, a[0], slf, 0, true)?;
-            if m == NIL { return Ok(NIL); }
-            if a[1].is_sym() || is_string(a[1]) { return regexp::named_match_strict(c, m, a[1]); }
-            let i = num_to_long(c, a[1])?;
-            return Ok(regexp::nth_match(c, m, i));
-        }
-        let st = num_to_long(c, a[0])?; let ln = num_to_long(c, a[1])?;
-        return Ok(substr(c, slf, st, ln).unwrap_or(NIL));
-    }
+    // Fixnum indices and a String needle run no Ruby code; anything else (Regexp, Range, to_int) reads from park slots
+    if !(a.iter().all(|v| v.is_fixnum()) || (a.len() == 1 && is_string(a[0]))) { return str_aref_parked(c, slf, a); }
+    if a.len() == 2 { return Ok(substr(c, slf, a[0].as_fix(), a[1].as_fix()).unwrap_or(NIL)); }
     let x = a[0];
     if x.is_fixnum() {
         let i = x.as_fix();
@@ -137,19 +128,7 @@ pub fn str_aref(c: &mut Ctx, slf: Value, a: &[Value]) -> RV {
         if i < 0 || i >= n { return Ok(NIL); }
         return Ok(substr(c, slf, i, 1).unwrap_or(NIL));
     }
-    if is_range(x) {
-        let n = c.str_char_len(slf) as i64;
-        return match crate::range::range_beg_len(c, x, n, 0)? { Some((st, ln)) => Ok(substr(c, slf, st, ln).unwrap_or(NIL)), None => Ok(NIL) };
-    }
-    if is_string(x) {
-        return Ok(if find_at_head(c.str_bytes(slf), c.str_bytes(x), 0, c.str_enc(slf)).is_some() { c.str_new_like(x, c.str_bytes(x).to_vec()) } else { NIL });
-    }
-    if regexp::is_regexp(c, x) {
-        let m = regexp::search(c, x, slf, 0, true)?;
-        return Ok(if m == NIL { NIL } else { regexp::nth_match(c, m, 0) });
-    }
-    let i = num_to_long(c, x)?;
-    Ok(str_index1(c, slf, i))
+    Ok(if find_at_head(c.str_bytes(slf), c.str_bytes(x), 0, c.str_enc(slf)).is_some() { c.str_new_like(x, c.str_bytes(x).to_vec()) } else { NIL })
 }
 fn str_index1(c: &mut Ctx, slf: Value, i: i64) -> Value {
     let n = c.str_char_len(slf) as i64;
@@ -373,7 +352,7 @@ cfa!(s_aset, |c, a, b_| {
         if be > c.str_len(a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "string modified"); }
         let enc = compat(c, a.recv().v(c), sv)?;
         splice_enc(c, a.recv().v(c), bs, be, sv, enc)?;
-        Ok(sv)
+        Ok(a.arg(vi).v(c))
         });
     }
     if a.len() == 3 {
@@ -599,13 +578,13 @@ cfa!(s_index, |c, a, b_| { a.check_argc(c, 1, 2)?;
     Ok(match find_on_boundary(c, a.recv().v(c), o, bs) { Some(p) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL })
 });
 /// rb_reg_search backward from byte `bs` (\G at `bs`), over character starts; sets $~.
-fn reg_rsearch(c: &mut Ctx, re: Value, slf: Value, bs: usize) -> Result<Option<(usize, usize)>, Esc> {
-    let md = regexp::prepare(c, re, slf)?;
-    let offs = c.char_offsets(slf);
+fn reg_rsearch(c: &mut Ctx, re: impl Rooted, slf: impl Rooted, bs: usize) -> Result<Option<(usize, usize)>, Esc> {
+    let md = regexp::prepare(c, re.v(c), slf.v(c))?;
+    let offs = c.char_offsets(slf.v(c));
     for &p in offs.iter().rev().filter(|&&p| p <= bs) {
-        if let Some(g) = regexp::match_at_gpos_e(c, re, c.str_bytes(slf), p, bs, md) {
+        if let Some(g) = regexp::match_at_gpos_e(c, re.v(c), c.str_bytes(slf.v(c)), p, bs, md) {
             let r = g[0].unwrap();
-            let m = regexp::match_new(c, re, slf, g); crate::builtins::svar::set_last_match(c, m);
+            let m = regexp::match_new(c, re.v(c), slf.v(c), g); crate::builtins::svar::set_last_match(c, m);
             return Ok(Some(r));
         }
     }
@@ -635,7 +614,7 @@ cfa!(s_rindex, |c, a, b_| {
         if st > n { st = n; }
     }
     let bs = char_to_byte(c, a.recv().v(c), st as usize).unwrap();
-    if is_re { return Ok(match reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), bs)? { Some((p, _)) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL }); }
+    if is_re { return Ok(match reg_rsearch(c, a.arg(0), a.recv(), bs)? { Some((p, _)) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL }); }
     let o = expect_str(c, a.arg(0).v(c))?;
     compat(c, a.recv().v(c), o)?;
     Ok(match rindex_bytes(c, a.recv().v(c), o, bs) { Some(p) => Value::fix(byte_to_char(c, a.recv().v(c), p) as i64), None => NIL })
@@ -854,7 +833,7 @@ cfa!(s_split, |c, a, blk| {
     // the pattern ($; warns) is settled before an empty receiver returns
     let pat = if a.is_empty() || a.arg(0).v(c) == NIL {
         let fs = gvar_get(c, intern(b"$;"))?;
-        if fs == NIL { c.str_new(b" ") } else { warn_deprecated(c, "$; is set to non-nil value")?; fs }
+        if fs == NIL { c.str_new(b" ") } else { crate::args::rooted(c, fs, |c, r| { warn_deprecated(c, "$; is set to non-nil value")?; Ok(r.get()) })? }
     } else { a.arg(0).v(c) };
     let pat = get_pat_v(c, pat)?;
     let pat_str = is_string(pat);
@@ -869,6 +848,8 @@ cfa!(s_split, |c, a, blk| {
     if is_string(pat) && !(default_pat && c.str_bytes(pat) == b" ") { compat(c, slf.v(c), pat)?; }
     // " " in an ASCII-compatible encoding is the one-space pattern without decoding it
     let awk = is_string(pat) && (c.str_bytes(pat) == b" " && (default_pat || crate::builtins::encoding::ascii_compat(c.str_enc(pat))) || { let cs = codes_of(c, pat); cs.len() == 1 && cs[0].0 == 32 });
+    // the string pattern's bytes copied before the later steps that may collect (on the stack when short)
+    let psnap = if pat_str && !awk { Some(ByteSnap::new(c.str_bytes(pat))) } else { None };
     let re = if pat_str { NIL } else { regexp::to_regexp(c, pat)? };
     let md = if re != NIL { regexp::prepare_valid(c, re, slf.v(c))? } else { crate::regex_engine::Enc::UTF8 };
     let sp = |x: u8| matches!(x, 9..=13 | 32);
@@ -926,7 +907,7 @@ cfa!(s_split, |c, a, blk| {
             if k >= cs.len() && en < v.len() { out.push(vec![]); }
         }
     } else if pat_str {
-        let p = c.str_bytes(pat);
+        let p: &[u8] = psnap.as_deref().unwrap();
         if p.is_empty() {
             for ch in c.chars_of(slf.v(c)) { if limit > 0 && out.len() as i64 == limit - 1 { break; } out.push(ch); }
             let used: usize = out.iter().map(|x| x.len()).sum();
@@ -1159,16 +1140,16 @@ fn sub_result(c: &mut Ctx, slf: Value, r: Option<(Vec<u8>, u8)>) -> Value {
     match r { Some((v, e)) => c.str_from_vec_enc(v, e), None => c.str_copy(slf) }
 }
 /// sub! / gsub!: the receiver takes the result.
-fn sub_bang(c: &mut Ctx, slf: Value, r: Option<(Vec<u8>, u8)>) -> RV {
-    match r { Some((v, e)) => { let s = c.str_modify(slf)?; s.set_bytes(v.into()); s.set_enc(e); Ok(slf) } None => Ok(NIL) }
+fn sub_bang(c: &mut Ctx, slf: impl Rooted, r: Option<(Vec<u8>, u8)>) -> RV {
+    match r { Some((v, e)) => { let s = c.str_modify(slf.v(c))?; s.set_bytes(v.into()); s.set_enc(e); Ok(slf.v(c)) } None => Ok(NIL) }
 }
 cfa!(s_sub, |c, a, blk| { let r = subst(c, a, blk, false, false)?; Ok(sub_result(c, a.recv().v(c), r)) });
 cfa!(s_gsub, |c, a, blk| {
     if a.len() == 1 && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"gsub"), &a.vals(c), NIL); }
     let r = subst(c, a, blk, true, false)?; Ok(sub_result(c, a.recv().v(c), r))
 });
-cfa!(s_sub_b, |c, a, blk| { check_frozen(c, a.recv().v(c))?; if a.len() == 1 && blk.is_null() { return argc_err(c, 1, 2, 2); } let r = subst(c, a, blk, false, true)?; sub_bang(c, a.recv().v(c), r) });
-cfa!(s_gsub_b, |c, a, blk| { if a.len() == 1 && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"gsub!"), &a.vals(c), NIL); } check_frozen(c, a.recv().v(c))?; let r = subst(c, a, blk, true, true)?; sub_bang(c, a.recv().v(c), r) });
+cfa!(s_sub_b, |c, a, blk| { check_frozen(c, a.recv().v(c))?; if a.len() == 1 && blk.is_null() { return argc_err(c, 1, 2, 2); } let r = subst(c, a, blk, false, true)?; sub_bang(c, a.recv(), r) });
+cfa!(s_gsub_b, |c, a, blk| { if a.len() == 1 && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"gsub!"), &a.vals(c), NIL); } check_frozen(c, a.recv().v(c))?; let r = subst(c, a, blk, true, true)?; sub_bang(c, a.recv(), r) });
 cfa!(s_scan, |c, a, blk| {
     let p0 = a.arg(0);
     if !regexp::is_regexp(c, p0.v(c)) && !is_string(p0.v(c)) && !(p0.v(c).is_heap() && respond_to(c, p0.v(c), s::to_str, true)) {
@@ -1562,7 +1543,7 @@ cfa!(s_partition, |c, a, b_| {
 cfa!(s_rpartition, |c, a, b_| {
     let len = c.str_len(a.recv().v(c));
     let found = if regexp::is_regexp(c, a.arg(0).v(c)) {
-        reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), len)?.map(|(x, y)| (x, y, NIL))
+        reg_rsearch(c, a.arg(0), a.recv(), len)?.map(|(x, y)| (x, y, NIL))
     } else {
         let sep = get_pat_v(c, a.arg(0).v(c))?;
         compat(c, a.recv().v(c), sep)?;
@@ -1602,27 +1583,31 @@ cfa!(s_slice_b, |c, a, b_| {
     a.check_argc(c, 1, 2)?;
     check_frozen(c, a.recv().v(c))?;
     let x = a.arg(0);
-    let mut res = NIL;
+    let mut copy_x = false;   // the result is a copy of the String argument
     let (bs, be) = if regexp::is_regexp(c, x.v(c)) {
         let m = regexp::search(c, x.v(c), a.recv().v(c), 0, true)?;
         if m == NIL { return Ok(NIL); }
-        let ng = regexp::rmatch(c, m).unwrap().groups.len() as i64;
-        let mut nth = 0;
-        if a.len() > 1 {
-            nth = if a.arg(1).v(c).is_sym() || is_string(a.arg(1).v(c)) { crate::builtins::regexp_methods::group_index(c, m, a.arg(1).v(c))?.unwrap_or(0) as i64 } else { num_to_long(c, a.arg(1).v(c))? };
-            if nth < 0 { nth += ng; if nth <= 0 { return Ok(NIL); } }
-        }
-        if nth >= ng { return Ok(NIL); }
-        // $~ keeps the pre-mutation text
-        if regexp::rmatch(c, m).map(|md| md.str == a.recv().v(c)).unwrap_or(false) { let cp = c.str_copy(a.recv().v(c)); obj_set_flags(cp, FL_FROZEN); if let Some(md) = regexp::rmatch_mut(c, m) { md.str = cp; } }
-        match regexp::rmatch(c, m).unwrap().groups[nth as usize] { Some(g) => g, None => return Ok(c.str_new_like(a.recv().v(c), vec![])) }
+        // the MatchData parked: the group's #to_int and the copy of the receiver allocate / run Ruby
+        let found = crate::args::rooted(c, m, |c, m| {
+            let ng = regexp::rmatch(c, m.get()).unwrap().groups.len() as i64;
+            let mut nth = 0;
+            if a.len() > 1 {
+                nth = if a.arg(1).v(c).is_sym() || is_string(a.arg(1).v(c)) { crate::builtins::regexp_methods::group_index(c, m.get(), a.arg(1).v(c))?.unwrap_or(0) as i64 } else { num_to_long(c, a.arg(1).v(c))? };
+                if nth < 0 { nth += ng; if nth <= 0 { return Ok(Err(NIL)); } }
+            }
+            if nth >= ng { return Ok(Err(NIL)); }
+            // $~ keeps the pre-mutation text
+            if regexp::rmatch(c, m.get()).map(|md| md.str == a.recv().v(c)).unwrap_or(false) { let cp = c.str_copy(a.recv().v(c)); obj_set_flags(cp, FL_FROZEN); if let Some(md) = regexp::rmatch_mut(c, m.get()) { md.str = cp; } }
+            Ok(match regexp::rmatch(c, m.get()).unwrap().groups[nth as usize] { Some(g) => Ok(g), None => Err(c.str_new_like(a.recv().v(c), vec![])) })
+        })?;
+        match found { Ok(g) => g, Err(v) => return Ok(v) }
     } else if a.len() == 2 {
         let (st, ln) = (num_to_long(c, x.v(c))?, num_to_long(c, a.arg(1).v(c))?);
         match subpos(c, a.recv().v(c), st, ln) { Some(r) => r, None => return Ok(NIL) }
     } else if is_string(x.v(c)) {
         compat(c, a.recv().v(c), x.v(c))?;   // raises even when the arg is absent
         let p = match find_on_boundary(c, a.recv().v(c), x.v(c), 0) { Some(p) => p, None => return Ok(NIL) };
-        res = c.str_copy(x.v(c));
+        copy_x = true;
         (p, p + c.str_len(x.v(c)))
     } else {
         let r = if is_range(x.v(c)) {
@@ -1634,8 +1619,11 @@ cfa!(s_slice_b, |c, a, b_| {
         };
         match r { Some(r) => r, None => return Ok(NIL) }
     };
-    if res == NIL { res = c.str_sub(a.recv().v(c), bs..be); }
-    if be > bs { c.str_modify(a.recv().v(c))?.b.splice(bs..be, std::iter::empty()); }
+    let res = if copy_x { c.str_copy(x.v(c)) } else { c.str_sub(a.recv().v(c), bs..be) };
+    if be > bs {
+        // the result parked across str_modify (a chilled receiver warns there)
+        return c.park(1, |c, p| { p.set(0, res); c.str_modify(a.recv().v(c))?.b.splice(bs..be, std::iter::empty()); Ok(p.get(0)) });
+    }
     Ok(res)
 });
 cfa!(s_getbyte, |c, a, b_| { let i = num_to_long(c, a.arg(0).v(c))?; let n = c.str_bytes(a.recv().v(c)).len() as i64; let i = if i < 0 { i + n } else { i }; Ok(if i >= 0 && i < n { Value::fix(c.str_bytes(a.recv().v(c))[i as usize] as i64) } else { NIL }) });
@@ -1892,7 +1880,7 @@ cfa!(s_byterindex, |c, a, b_| {
     if st < 0 { st += n; if st < 0 { if regexp::is_regexp(c, a.arg(0).v(c)) { crate::builtins::svar::set_last_match(c, NIL); } return Ok(NIL); } }
     if st > n { st = n; }
     check_char_boundary(c, a.recv().v(c), st as usize, "offset")?;
-    if regexp::is_regexp(c, a.arg(0).v(c)) { return Ok(match reg_rsearch(c, a.arg(0).v(c), a.recv().v(c), st as usize)? { Some((p, _)) => Value::fix(p as i64), None => NIL }); }
+    if regexp::is_regexp(c, a.arg(0).v(c)) { return Ok(match reg_rsearch(c, a.arg(0), a.recv(), st as usize)? { Some((p, _)) => Value::fix(p as i64), None => NIL }); }
     let o = expect_str(c, a.arg(0).v(c))?;
     compat(c, a.recv().v(c), o)?;
     Ok(match rfind_bytes(c.str_bytes(a.recv().v(c)), c.str_bytes(o), st as usize) { Some(p) => Value::fix(p as i64), None => NIL })

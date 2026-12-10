@@ -117,3 +117,9 @@ src/builtins/socket.rs
 src/range.rs
 src/builtins/numeric_methods.rs
 src/builtins/object.rs
+src/builtins/json_parser.rs
+src/string.rs
+src/builtins/json_generator.rs
+src/builtins/string_methods.rs
+src/builtins/array_methods.rs
+src/builtins/marshal.rs

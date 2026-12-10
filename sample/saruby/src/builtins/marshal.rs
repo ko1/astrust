@@ -15,7 +15,7 @@ use crate::fxhash::HashMap;
 use crate::hash::*;
 use crate::string::*;
 use crate::symbol::{intern, s, sym_bytes};
-use crate::args::{Args, Rooted};
+use crate::args::{Args, Fixed, Rooted};
 use crate::cfa;
 use crate::slots::Slot;
 use crate::value::*;
@@ -151,6 +151,8 @@ pub fn path_to_class(c: &mut Ctx, path: &[u8]) -> RV {
     Ok(k)
 }
 fn class2path(c: &mut Ctx, k: Value) -> Result<(Vec<u8>, u8), Esc> {
+    // a class or module: non-moving space
+    let k = Fixed::class(k).get();
     let (p, e) = path_of(c, k);
     let kind = if c.class(k).is_module { "module" } else { "class" };
     must_not_be_anonymous(c, kind, &p)?;
@@ -158,8 +160,8 @@ fn class2path(c: &mut Ctx, k: Value) -> Result<(Vec<u8>, u8), Esc> {
     Ok((p, e))
 }
 /// Modules between a singleton class and its object's class, in method-lookup order.
-fn extended_modules(c: &Ctx, sing: Value, real: Value) -> Vec<Value> {
-    ancestors(c, sing).iter().copied().take_while(|&m| m != real).filter(|&m| m != sing).collect()
+fn extended_modules(c: &Ctx, sing: Value, real: Value) -> Vec<Fixed> {
+    ancestors(c, sing).iter().copied().take_while(|&m| m != real).filter(|&m| m != sing).map(Fixed::class).collect()
 }
 // v rooted: its singleton class is allocated before v goes on m's extended_by (m, a module, does not move)
 fn extend_object(c: &mut Ctx, v: Value, m: Value) -> Result<(), Esc> {
@@ -237,7 +239,7 @@ impl Dumper<'_> {
         if !c.class(klass).mtbl.is_empty() || ivar_list(c, klass).iter().any(|(n, _)| sym_bytes(*n).starts_with(b"@")) { return type_err(c, "singleton can't be dumped"); }
         for m in extended_modules(c, klass, real) {
             self.out.push(b'e');
-            let (p, e) = path_of(c, m);
+            let (p, e) = path_of(c, m.get());
             self.unique(c, &p, e)?;
         }
         Ok(())
@@ -250,6 +252,7 @@ impl Dumper<'_> {
         self.unique(c, &p, e)
     }
     fn w_uclass(&mut self, c: &mut Ctx, v: Value, base: Value) -> Result<(), Esc> {
+        let base = Fixed::class(base).get();
         let real = real_class_of(c, v);
         self.extended(c, obj_klass(v), real, true)?;
         if real != base { self.out.push(b'C'); let (p, e) = class2path(c, real)?; self.unique(c, &p, e)?; }
@@ -263,10 +266,12 @@ impl Dumper<'_> {
     }
     /// has_ivars: (count incl. the encoding, the ivar names, the index of their values in `keep`).
     fn has_ivars(&mut self, c: &mut Ctx, v: Value, en: EncName, generic: bool) -> (usize, Vec<Sym>, usize) {
+        // the flag is read before the first GC point (v is no root here)
+        let kw = generic && is_hash(v) && obj_flags(v) & crate::object::FL_KWHASH != 0;
         let ivs = if generic { dump_ivars(c, v) } else { vec![] };
         let (mut names, base) = self.keep_ivars(c, ivs);
         let mut n = (en != EncName::None) as usize + names.len();
-        if generic && is_hash(v) && obj_flags(v) & crate::object::FL_KWHASH != 0 { n += 1; names.insert(0, s::ruby2_keywords_flag); }
+        if kw { n += 1; names.insert(0, s::ruby2_keywords_flag); }
         (n, names, base)
     }
     fn w_ivar(&mut self, c: &mut Ctx, num: usize, en: EncName, names: &[Sym], base: usize, limit: i64) -> Result<(), Esc> {
@@ -693,16 +698,16 @@ impl Loader<'_> {
         Ok(v)
     }
     /// r_ivar_encoding: an E / encoding pair sets v's encoding.
-    fn ivar_encoding(&mut self, c: &mut Ctx, v: Value, k: Sym, val: Value) -> Result<bool, Esc> {
+    fn ivar_encoding(&mut self, c: &mut Ctx, v: impl Rooted, k: Sym, val: Value) -> Result<bool, Esc> {
         let Some(e) = sym2enc(c, k, val)? else { return Ok(false) };
-        if is_string(v) { if c.str_enc(v) != e { c.rstring_mut(v).set_enc(e); } }
-        else if !crate::regexp::is_regexp(c, v) { let sv = crate::builtins::kernel::to_s_value(c, v)?; let sv = ps(c.str_bytes(sv)); return arg_err(c, format!("{} is not enc_capable", sv)); }
+        if is_string(v.v(c)) { if c.str_enc(v.v(c)) != e { c.rstring_mut(v.v(c)).set_enc(e); } }
+        else if !crate::regexp::is_regexp(c, v.v(c)) { let sv = crate::builtins::kernel::to_s_value(c, v.v(c))?; let sv = ps(c.str_bytes(sv)); return arg_err(c, format!("{} is not enc_capable", sv)); }
         Ok(true)
     }
     /// r_encname: the first pair if it is the encoding; the count left.
     fn encname(&mut self, c: &mut Ctx, vs: &Slot) -> Result<i64, Esc> {
         let mut n = self.long(c)?;
-        if n > 0 { let k = self.symbol(c)?; let x = self.object(c)?; if self.ivar_encoding(c, vs.get(), k, x)? { n -= 1; } }
+        if n > 0 { let k = self.symbol(c)?; let x = self.object(c)?; if self.ivar_encoding(c, vs, k, x)? { n -= 1; } }
         Ok(n)
     }
     /// `vs` (a root) is re-read after each ivar is read: reading calls out and may move it.
@@ -722,7 +727,7 @@ impl Loader<'_> {
             c.park(1, |c, xp| -> Result<(), Esc> {
                 xp.set(0, x);
                 let v = vs.get();
-                if self.ivar_encoding(c, v, k, xp.get(0))? { *has_enc = true; }
+                if self.ivar_encoding(c, vs, k, xp.get(0))? { *has_enc = true; }
                 else if sym_bytes(k) == b"K" {
                     if !is_hash(v) { let sv = crate::builtins::kernel::inspect_str(c, v)?; return arg_err(c, format!("ruby2_keywords flag is given but {} is not a Hash", sv)); }
                     obj_set_flags(v, crate::object::FL_KWHASH);
@@ -735,12 +740,12 @@ impl Loader<'_> {
         }
         Ok(())
     }
-    fn object(&mut self, c: &mut Ctx) -> RV { self.object0(c, false, None, NIL) }
-    fn object0(&mut self, c: &mut Ctx, partial: bool, ivp: Option<&mut bool>, extmod: Value) -> RV {
+    fn object(&mut self, c: &mut Ctx) -> RV { self.object0(c, false, None, None) }
+    fn object0(&mut self, c: &mut Ctx, partial: bool, ivp: Option<&mut bool>, extmod: Option<&mut Vec<Fixed>>) -> RV {
         let t = self.byte(c)?;
         self.object_for(c, partial, ivp, NIL, extmod, t)
     }
-    fn object_for(&mut self, c: &mut Ctx, partial: bool, mut ivp: Option<&mut bool>, klass: Value, extmod: Value, t: u8) -> RV {
+    fn object_for(&mut self, c: &mut Ctx, partial: bool, mut ivp: Option<&mut bool>, klass: Value, mut extmod: Option<&mut Vec<Fixed>>, t: u8) -> RV {
         stack_check(c, 16)?;
         let v = match t {
             b'@' => {
@@ -761,40 +766,37 @@ impl Loader<'_> {
                 self.leave(c, v, partial)?
             }
             b'e' => {
-                // the extmod list in a slot while the path is read and resolved (both allocate / run Ruby code)
-                let (path, m, extmod) = c.park(1, |c, q| { q.set(0, extmod); let path = self.unique(c)?; let m = path_to_class(c, &path)?; Ok((path, m, q.get(0))) })?;
-                // a new extmod list is only in this frame: its slot under feature precise
-                let v = crate::gc::result_slot(c, |c, es| {
-                    let extmod = if extmod == NIL { c.ary_new() } else { extmod };
-                    es.set(extmod);
-                    let v;
-                    if !c.class(m).is_module {
-                        v = self.object0(c, true, None, NIL)?;
-                        if !v.is_heap() || obj_klass(v) != m || c.class(obj_klass(v)).is_singleton {
-                            let kn = class_path(c, class_of(v));
-                            return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
-                        }
-                        // the object parked: its singleton class and each extend allocate
-                        return crate::args::rooted(c, v, |c, vs| {
-                            let sk = singleton_class(c, vs.get());
-                            while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { crate::vm::prepend_module(c, sk, m2); }
-                            Ok(vs.get())
-                        });
-                    } else {
-                        c.ary_push(extmod, m);
-                        let extmod = crate::gc::kept(es, extmod);
-                        v = self.object0(c, true, None, extmod)?;
-                        return crate::args::rooted(c, v, |c, vs| {
-                            while let Some(m2) = c.ary_mut(crate::gc::kept(es, extmod)).pop() { extend_object(c, vs.get(), m2)?; }
-                            Ok(vs.get())
-                        });
+                // modules are non-moving: the list holds them as Fixed, no root needed
+                let path = self.unique(c)?;
+                let m = Fixed::class(path_to_class(c, &path)?);
+                let mut own = Vec::new();
+                let extmod: &mut Vec<Fixed> = match extmod { Some(l) => l, None => &mut own };
+                let mut v;
+                if !c.class(m.get()).is_module {
+                    v = self.object0(c, true, None, None)?;
+                    if !v.is_heap() || obj_klass(v) != m.get() || c.class(obj_klass(v)).is_singleton {
+                        let kn = class_path(c, class_of(v));
+                        return arg_err(c, format!("prepended class {} differs from class {}", ps(&path), kn));
                     }
-                })?;
+                    // the object parked: its singleton class and each extend allocate
+                    v = crate::args::rooted(c, v, |c, vs| {
+                        let sk = singleton_class(c, vs.get());
+                        while let Some(m2) = extmod.pop() { crate::vm::prepend_module(c, sk, m2.get()); }
+                        Ok(vs.get())
+                    })?;
+                } else {
+                    extmod.push(m);
+                    v = self.object0(c, true, None, Some(&mut *extmod))?;
+                    v = crate::args::rooted(c, v, |c, vs| {
+                        while let Some(m2) = extmod.pop() { extend_object(c, vs.get(), m2.get())?; }
+                        Ok(vs.get())
+                    })?;
+                }
                 self.leave(c, v, partial)?
             }
             b'C' => {
                 let path = self.unique(c)?;
-                let k = self.path2class(c, &path)?;
+                let k = Fixed::class(self.path2class(c, &path)?).get();
                 if c.class(k).is_singleton { return type_err(c, "singleton can't be loaded"); }
                 let t2 = self.byte(c)?;
                 let v = if k == c.vm().c_hash.get() && (t2 == b'{' || t2 == b'}') {
@@ -879,7 +881,7 @@ impl Loader<'_> {
             b'S' => {
                 let idx = self.prepare(c);
                 let path = self.unique(c)?;
-                let k = self.path2class(c, &path)?;
+                let k = Fixed::class(self.path2class(c, &path)?).get();
                 let n = self.len(c)?;
                 if !is_struct_class(c, k) { return type_err(c, format!("class {} not a struct", class_path(c, k))); }
                 let v = crate::builtins::object::alloc_instance(c, k)?;
@@ -888,9 +890,9 @@ impl Loader<'_> {
                 crate::gc::result_slot(c, |c, ms| {
                     let mem = funcall(c, k, intern(b"members"), &[], std::ptr::null())?;
                     ms.set(mem);
-                    if !is_array(mem) || c.ary_len(mem) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
+                    if !is_array(ms.get()) || c.ary_len(ms.get()) != n { return type_err(c, format!("struct {} not compatible (struct size differs)", class_path(c, k))); }
                     for i in 0..n {
-                        let want = c.ary_get(crate::gc::kept(ms, mem), i);
+                        let want = c.ary_get(ms.get(), i);
                         let slot = self.symbol(c)?;
                         if !want.is_sym() || sym_bytes(want.as_sym()) != sym_bytes(slot) {
                             let wn = if want.is_sym() { ps(sym_bytes(want.as_sym())) } else { String::new() };
@@ -909,7 +911,7 @@ impl Loader<'_> {
             }
             b'u' => {
                 let name = self.unique(c)?;
-                let k = self.path2class(c, &name)?;
+                let k = Fixed::class(self.path2class(c, &name)?).get();
                 if !respond_to(c, k, intern(b"_load"), true) { return type_err(c, format!("class {} needs to have method '_load'", ps(&name))); }
                 let data = self.r_string(c)?;
                 // the String (in no table) parked while its ivars are read
@@ -926,13 +928,8 @@ impl Loader<'_> {
                 v
             }
             b'U' => {
-                // the extmod list (the caller's slot holds it, not this parameter) in a slot while the name is read
-                let (name, k, extmod) = c.park(1, |c, p| {
-                    p.set(0, extmod);
-                    let name = self.unique(c)?;
-                    let k = self.path2class(c, &name)?;
-                    Ok((name, k, p.get(0)))
-                })?;
+                let name = self.unique(c)?;
+                let k = Fixed::class(self.path2class(c, &name)?).get();
                 let (kr, kc) = (c.vm().c_rational.get(), c.vm().c_complex.get());
                 if k == kr || k == kc {
                     let idx = self.prepare(c);
@@ -948,18 +945,13 @@ impl Loader<'_> {
                     let v = self.entry0(c, v, idx);
                     self.post_proc(c, v)?
                 } else {
-                    // the extmod list (the caller's slot holds it, not this parameter) in a slot across the allocation
-                    let (v, extmod) = c.park(1, |c, p| {
-                        p.set(0, extmod);
-                        let v = crate::builtins::object::alloc_instance(c, k)?;
-                        // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
-                        let v = self.entry(c, v);
-                        Ok((v, p.get(0)))
-                    })?;
-                    // slots: the extmod list, the loaded argument, the object
+                    let v = crate::builtins::object::alloc_instance(c, k)?;
+                    // in the table (its root) before it is extended; CRuby enters it after, a failed check only raises
+                    let v = self.entry(c, v);
+                    // slots: unused, the loaded argument, the object
                     c.park(3, |c, p| {
-                        p.set(0, extmod); p.set(2, v);
-                        if extmod != NIL { let n = c.ary_len(p.get(0)); for i in (0..n).rev() { let m = c.ary_get(p.get(0), i); extend_object(c, p.get(2), m)?; } }
+                        p.set(2, v);
+                        if let Some(l) = extmod.as_deref_mut() { for m in l.iter().rev() { extend_object(c, p.get(2), m.get())?; } }
                         if !respond_to(c, p.get(2), intern(b"marshal_load"), true) { return type_err(c, format!("instance of {} needs to have method 'marshal_load'", ps(&name))); }
                         let d = self.object(c)?;
                         p.set(1, d);
@@ -967,7 +959,7 @@ impl Loader<'_> {
                         Self::copy_ivars(c, p.slot(1), p.slot(2));
                         if self.freeze && p.get(2).is_heap() { obj_set_flags(p.get(2), FL_FROZEN); }
                         let v = self.post_proc(c, p.get(2))?;
-                        if p.get(0) != NIL { c.ary_mut(p.get(0)).clear(); }
+                        if let Some(l) = extmod.as_deref_mut() { l.clear(); }
                         Ok(v)
                     })?
                 }
@@ -975,7 +967,7 @@ impl Loader<'_> {
             b'o' => {
                 let idx = self.prepare(c);
                 let path = self.unique(c)?;
-                let k = self.path2class(c, &path)?;
+                let k = Fixed::class(self.path2class(c, &path)?).get();
                 if crate::builtins::inherits(c, k, c.vm().c_range.get()) {
                     // range_loader: the ivars of an Object, then the Range
                     let v = crate::builtins::object::alloc_instance(c, k)?;
@@ -1014,7 +1006,7 @@ impl Loader<'_> {
             }
             b'd' => {
                 let name = self.unique(c)?;
-                let k = self.path2class(c, &name)?;
+                let k = Fixed::class(self.path2class(c, &name)?).get();
                 let v = crate::builtins::object::alloc_instance(c, k)?;
                 if !matches!(c.body_of(v), Body::Data(_)) && !is_dir(c, v) { return arg_err(c, "dump format error"); }
                 let at = c.ary_len(self.objs.get());
@@ -1300,7 +1292,7 @@ fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
 
 /// Defines Marshal and returns it (boot).
 pub fn init(c: &mut Ctx) -> Value {
-    let m = define_module(c, "Marshal");
+    let m = Fixed::class(define_module(c, "Marshal")).get();
     define_module_function(c, m, "dump", m_dump, -1);
     // marshal.rb: singleton methods only
     define_singleton_cfunc(c, m, "load", m_load, -1);

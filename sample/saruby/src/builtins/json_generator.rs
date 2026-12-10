@@ -365,22 +365,24 @@ impl G<'_> {
     fn ensure_valid_v2(&mut self, c: &mut Ctx, v: Value) -> RV {
         let enc = c.str_enc(v);
         if enc == ENC_UTF8 || enc == ENC_ASCII { return Ok(v); }
-        if enc == ENC_BINARY {
-            let u = c.str_copy_enc(v, ENC_UTF8);
-            match coderange(c, u) {
-                CR_7BIT => return Ok(u),
-                CR_VALID => {
-                    // u in a slot: the warning may run Ruby code
-                    return c.park(1, |c, p| {
-                        p.set(0, u);
-                        rb_warn(c, "JSON.generate: UTF-8 string passed as BINARY, this will raise an encoding error in json 3.0")?;
-                        Ok(p.get(0))
-                    });
-                }
-                _ => {}
-            }
-        }
+        if enc == ENC_BINARY { return self.binary_v2(c, v); }
         encode_utf8(c, v)
+    }
+    // 0 the String, 1 its UTF-8 copy: the copy allocates, the warning may run Ruby code
+    fn binary_v2(&mut self, c: &mut Ctx, v: Value) -> RV {
+        c.park(2, |c, p| {
+            p.set(0, v);
+            let u = c.str_copy_enc(p.get(0), ENC_UTF8);
+            p.set(1, u);
+            match coderange(c, p.get(1)) {
+                CR_7BIT => Ok(p.get(1)),
+                CR_VALID => {
+                    rb_warn(c, "JSON.generate: UTF-8 string passed as BINARY, this will raise an encoding error in json 3.0")?;
+                    Ok(p.get(1))
+                }
+                _ => encode_utf8(c, p.get(0)),
+            }
+        })
     }
     fn ensure_valid(&mut self, c: &mut Ctx, v: Value, as_json_called: bool, is_key: bool) -> RV {
         if valid_json_string(c, v) { return Ok(v); }
@@ -579,10 +581,12 @@ impl G<'_> {
         self.value(c, q.get(2), true)
     }
     fn string_subclass_key(&mut self, c: &mut Ctx, key: Value) -> RV {
+        let kc = crate::args::Fixed::class(real_class_of(c, key));   // classes never move
         let t = funcall(c, key, intern(b"to_s"), &[], std::ptr::null())?;
         if !is_string(t) {
-            let n = class_path(c, real_class_of(c, key));
-            return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", n, n, class_path(c, real_class_of(c, t))));
+            let tc = crate::args::Fixed::class(real_class_of(c, t));
+            let n = class_path(c, kc.get());
+            return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", n, n, class_path(c, tc.get())));
         }
         Ok(t)
     }
@@ -597,73 +601,78 @@ impl G<'_> {
     }
     /// generate_json (fallback) / generate_json_no_fallback.
     fn value(&mut self, c: &mut Ctx, ob: Value, fallback: bool) -> Result<(), Esc> {
-        let mut ob = ob;
-        let mut as_json_called = false;
-        loop {
-            if ob == NIL { return self.out.put(c, b"null"); }
-            if ob == FALSE { return self.out.put(c, b"false"); }
-            if ob == TRUE { return self.out.put(c, b"true"); }
-            if ob.is_fixnum() {
-                if self.s.rfc8785 && !self.v2 { return self.rfc_number(c, ob); }
-                let t = ob.as_fix().to_string();
-                if self.out.io != NIL { self.out.reserve(c, 20)?; }
-                self.out.b.extend_from_slice(t.as_bytes());
-                return Ok(());
-            }
-            if ob.is_flonum() { return self.float(c, ob); }
-            if ob.is_sym() {
-                if self.s.strict {
-                    let s = c.str_new_enc(crate::symbol::sym_bytes(ob.as_sym()), sym_enc(ob));
-                    if self.v2 { return self.string(c, s); }
-                    ob = s;
-                    continue;
-                }
-                return self.fallback(c, ob);
-            }
-            if !ob.is_heap() { if self.general(c, &mut ob, &mut as_json_called)? { continue; } return Ok(()); }
-            let klass = real_class_of(c, ob);
-            let exact = |k: Value| !fallback || klass == k;
-            let vmr = c.vm();
-            let (ch, ca, cs, cf) = (vmr.c_hash.get(), vmr.c_array.get(), vmr.c_string.get(), vmr.c_float.get());
-            if is_bignum(ob) {
-                if self.s.rfc8785 && !self.v2 { return self.rfc_number(c, ob); }
-                let t = funcall(c, ob, intern(b"to_s"), &[], std::ptr::null())?;
-                let t = if self.v2 { t } else { expect_str(c, t)? };
-                return self.out.str(c, t);
-            }
-            if is_hash(ob) && exact(ch) { return self.object(c, ob); }
-            if is_array(ob) && exact(ca) { return self.array(c, ob); }
-            if is_string(ob) && exact(cs) {
-                if self.v2 { return self.string(c, ob); }
-                if valid_json_string(c, ob) { return self.raw_string(c, ob); }
-                if as_json_called { return Err(gen_error(c, ob, b"source sequence is illegal/malformed utf-8")); }
-                ob = self.ensure_valid(c, ob, false, false)?;
-                as_json_called = true;
-                continue;
-            }
-            if is_heap_float(ob) && exact(cf) { return self.float(c, ob); }
-            if klass == C_FRAGMENT.get(c) && C_FRAGMENT.get(c) != NIL {
-                let f = ivar_get(c, ob, intern(b"json"));
-                let f = check_string(c, f)?;
-                return self.out.str(c, f);
-            }
-            if self.general(c, &mut ob, &mut as_json_called)? { continue; }
-            return Ok(());
-        }
+        let mut r = self.step(c, ob, fallback, false)?;
+        // `Again` hands the next object straight to the next step: nothing runs in between
+        while let Step::Again(next, called) = r { r = self.step(c, next, fallback, called)?; }
+        Ok(())
     }
-    /// The `general:` label: strict mode's as_json (true: generate the result), else to_json / to_s.
-    fn general(&mut self, c: &mut Ctx, ob: &mut Value, as_json_called: &mut bool) -> Result<bool, Esc> {
-        if self.s.strict {
-            if self.cv(c).as_json.truthy() && !*as_json_called {
-                *ob = self.call_as_json(c, *ob, false)?;
-                *as_json_called = true;
-                return Ok(true);
-            }
-            let m = format!("{} not allowed in JSON", class_path(c, class_of(*ob)));
-            return Err(gen_error(c, *ob, m.as_bytes()));
+    #[inline(always)]
+    fn step(&mut self, c: &mut Ctx, ob: Value, fallback: bool, as_json_called: bool) -> Result<Step, Esc> {
+        macro_rules! done { ($e:expr) => { return $e.map(|()| Step::Done) }; }
+        if ob == NIL { done!(self.out.put(c, b"null")); }
+        if ob == FALSE { done!(self.out.put(c, b"false")); }
+        if ob == TRUE { done!(self.out.put(c, b"true")); }
+        if ob.is_fixnum() {
+            if self.s.rfc8785 && !self.v2 { done!(self.rfc_number(c, ob)); }
+            let t = ob.as_fix().to_string();
+            if self.out.io != NIL { self.out.reserve(c, 20)?; }
+            self.out.b.extend_from_slice(t.as_bytes());
+            return Ok(Step::Done);
         }
-        self.fallback(c, *ob)?;
-        Ok(false)
+        if ob.is_flonum() { done!(self.float(c, ob)); }
+        if ob.is_sym() {
+            if self.s.strict {
+                let s = c.str_new_enc(crate::symbol::sym_bytes(ob.as_sym()), sym_enc(ob));
+                if self.v2 { done!(self.string(c, s)); }
+                return Ok(Step::Again(s, as_json_called));
+            }
+            done!(self.fallback(c, ob));
+        }
+        if !ob.is_heap() { return self.general(c, ob, as_json_called); }
+        let klass = real_class_of(c, ob);
+        let exact = |k: Value| !fallback || klass == k;
+        let vmr = c.vm();
+        let (ch, ca, cs, cf) = (vmr.c_hash.get(), vmr.c_array.get(), vmr.c_string.get(), vmr.c_float.get());
+        if is_bignum(ob) {
+            if self.s.rfc8785 && !self.v2 { done!(self.rfc_number(c, ob)); }
+            let t = funcall(c, ob, intern(b"to_s"), &[], std::ptr::null())?;
+            let t = if self.v2 { t } else { expect_str(c, t)? };
+            done!(self.out.str(c, t));
+        }
+        if is_hash(ob) && exact(ch) { done!(self.object(c, ob)); }
+        if is_array(ob) && exact(ca) { done!(self.array(c, ob)); }
+        if is_string(ob) && exact(cs) {
+            if self.v2 { done!(self.string(c, ob)); }
+            if valid_json_string(c, ob) { done!(self.raw_string(c, ob)); }
+            if as_json_called { return Err(gen_error(c, ob, b"source sequence is illegal/malformed utf-8")); }
+            return Ok(Step::Again(self.ensure_valid(c, ob, false, false)?, true));
+        }
+        if is_heap_float(ob) && exact(cf) { done!(self.float(c, ob)); }
+        if klass == C_FRAGMENT.get(c) && C_FRAGMENT.get(c) != NIL {
+            let f = ivar_get(c, ob, intern(b"json"));
+            let f = check_string(c, f)?;
+            done!(self.out.str(c, f));
+        }
+        self.general(c, ob, as_json_called)
+    }
+    /// The `general:` label: strict mode's as_json (the result is generated next), else to_json / to_s.
+    fn general(&mut self, c: &mut Ctx, ob: Value, as_json_called: bool) -> Result<Step, Esc> {
+        if self.s.strict {
+            if self.cv(c).as_json.truthy() && !as_json_called { return Ok(Step::Again(self.call_as_json(c, ob, false)?, true)); }
+            return self.not_allowed(c, ob);
+        }
+        self.fallback(c, ob)?;
+        Ok(Step::Done)
+    }
+    #[cold]
+    #[inline(never)]
+    fn not_allowed(&mut self, c: &mut Ctx, ob: Value) -> Result<Step, Esc> {
+        // ob parked: class_path allocates and the error reads it afterwards
+        c.park(1, |c, p| {
+            p.set(0, ob);
+            let m = format!("{} not allowed in JSON", class_path(c, class_of(p.get(0))));
+            Err(gen_error(c, p.get(0), m.as_bytes()))
+        })
     }
 }
 fn sym_enc(_v: Value) -> u8 { ENC_UTF8 }
@@ -678,6 +687,8 @@ fn validate_rfc8785(c: &mut Ctx, s: &Cfg) -> Result<(), Esc> {
 
 /// What to generate at the top: a value as `generate` does, or one known kind (2.x to_json).
 #[derive(Clone, Copy, PartialEq)]
+// one step of generate_json: done, or the object to generate next (strict mode's conversions)
+enum Step { Done, Again(Value, bool) }   // wb-audit: a return value handed straight to the next step
 enum Top { Value, NoFallback, Object, Array, Integer, Float, String }
 
 fn run(c: &mut Ctx, g: &mut G<'_>, ob: Value, top: Top) -> Result<(), Esc> {
@@ -980,8 +991,11 @@ cfa!(gm_json_create, |c, a, _b| {
     if !is_hash(a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, a.arg(0).v(c)))); }
     let k = c.str_new(b"raw");
     let ary = hash_aref(c, a.arg(0).v(c), k)?;
-    let f = c.str_new(b"C*");
-    funcall(c, ary, intern(b"pack"), &[f], std::ptr::null())
+    c.park(1, |c, p| {
+        p.set(0, ary);
+        let f = c.str_new(b"C*");
+        funcall(c, p.get(0), intern(b"pack"), &[f], std::ptr::null())
+    })
 });
 
 // ---- allocation and init ----------------------------------------------------------------------
