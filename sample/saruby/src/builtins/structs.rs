@@ -164,7 +164,7 @@ fn idx_of(c: &mut Ctx, slf: impl Rooted, k: impl Rooted) -> Result<Sym, Esc> {
     if k.v(c).is_sym() || is_string(k.v(c)) {
         let n = if k.v(c).is_sym() { k.v(c).as_sym() } else { intern(c.str_bytes(k.v(c))) };
         if !names.contains(&n) {
-            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("no member '{}' in struct", sym_str(n)), Value::sym(n), slf.v(c))?;
+            let e = make_name_error(c, c.vm().c_name_error.get(), &format!("no member '{}' in struct", sym_str(n)), k.v(c), slf.v(c))?;
             return Err(raise_exc(c, e));
         }
         return Ok(n);
