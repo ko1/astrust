@@ -42,7 +42,7 @@ fn blank_vm() -> Box<Vm> {
         verbose: FALSE,
         globals: HashMap::default(), global_aliases: HashMap::default(),
         const_serial: 1, hierarchy_serial: 1,
-        mcache: HashMap::default(), gen_ivars: HashMap::default(),
+        mcache: HashMap::default(), mcache_front: vec![std::cell::Cell::new((0, 0, 0, std::ptr::null())); crate::vm::MCACHE_FRONT_N].into_boxed_slice(), gen_ivars: HashMap::default(),
         node_values: vec![], const_caches: vec![], crefs: vec![], top_cref: std::ptr::null::<Cref>(),
         script_name: String::new(),
         object_ids: HashMap::default(), next_object_id: 0,

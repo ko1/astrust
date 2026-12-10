@@ -643,6 +643,8 @@ pub struct Vm {
     pub const_serial: Cell<u64>,
     pub hierarchy_serial: Cell<u64>,
     pub mcache: RefCell<HashMap<(u64, Sym), *const MethodEntry>>,
+    /// Direct-mapped front of mcache: (class raw, mid, method serial it was filled at, entry).  Every mcache clear bumps the serial, so a stale line just misses.
+    pub mcache_front: Box<[Cell<(u64, u32, u64, *const MethodEntry)>]>,
     pub gen_ivars: RefCell<HashMap<usize, Vec<(Sym, Value)>>>,
     pub node_values: RefCell<Vec<Value>>,
     /// Filled ConstCaches (nodes are never freed): `val` is a root slot under gc-copy (visit_roots).
@@ -1141,12 +1143,19 @@ fn zsuper_me(c: &Ctx, zs: *const MethodEntry, me: *const MethodEntry) -> *const 
 #[inline]
 pub fn lookup_method(c: &Ctx, klass: Value, mid: Sym) -> *const MethodEntry {
     let vm = vm();
-    if let Some(&me) = vm.mcache.borrow().get(&(klass.raw(), mid)) { return me; }
+    let k = klass.raw();
+    let ser = method_serial();
+    let line = &vm.mcache_front[((k >> 4) as usize ^ (mid.0 as usize).wrapping_mul(0x9E37)) & (MCACHE_FRONT_N - 1)];
+    let (lk, lm, ls, lme) = line.get();
+    if lk == k && lm == mid.0 && ls == ser { return lme; }
+    if let Some(&me) = vm.mcache.borrow().get(&(k, mid)) { line.set((k, mid.0, ser, me)); return me; }
     let mut me = search_method(c, klass, mid);
     if !me.is_null() { if let MKind::Undef = unsafe { (*me).kind } { me = std::ptr::null(); } }
-    vm.mcache.borrow_mut().insert((klass.raw(), mid), me);
+    vm.mcache.borrow_mut().insert((k, mid), me);
+    line.set((k, mid.0, ser, me));
     me
 }
+pub const MCACHE_FRONT_N: usize = 1024;
 
 // ---- refinements ----------------------------------------------------------------------------
 // A refinement is a Module (ClassData.refined, attached = the refined class) outside every
