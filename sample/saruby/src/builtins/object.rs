@@ -134,14 +134,17 @@ cfa!(k_to_s, |c, _a, _b| {
     if _a.recv().v(c) == c.vm().main_obj.get() { return Ok(c.str_new(b"main")); }
     Ok(str_new_rb(c, &any_to_s_str(c, _a.recv().v(c))))
 });
+// Kernel#instance_variables_to_inspect (private): nil = every ivar
+cfa!(k_ivars_to_inspect, |_c, _a, _b| Ok(NIL));
 cfa!(k_inspect, |c, _a, _b| {
     if _a.recv().v(c) == c.vm().main_obj.get() { return Ok(c.str_new(b"main")); }
     let is_ivar = |n: &Sym| sym_bytes(*n).first() == Some(&b'@');
     // 4.0: a (private) #instance_variables_to_inspect picks the ivars (shown in the object's order, as CRuby)
     let mut want: Option<Vec<Sym>> = None;
     let vti = intern(b"instance_variables_to_inspect");
-    if ivar_list(c, _a.recv().v(c)).iter().any(|(n, _)| is_ivar(n)) && !lookup_method(c, class_of(_a.recv().v(c)), vti).is_null() {
-        let r = funcall(c, _a.recv().v(c), vti, &[], std::ptr::null())?;
+    if ivar_list(c, _a.recv().v(c)).iter().any(|(n, _)| is_ivar(n)) {
+        // rb_check_funcall: an own respond_to? is asked (false: all ivars)
+        let r = crate::string::check_funcall(c, _a.recv().v(c), vti)?.unwrap_or(NIL);
         if r != NIL {
             if !crate::array::is_array(r) { return type_err(c, format!("Expected #instance_variables_to_inspect to return an Array or nil, but it returned {}", class_name_for_err(c, r))); }
             want = Some(c.ary(r).iter().filter(|n| n.is_sym()).map(|n| n.as_sym()).collect());
@@ -1745,6 +1748,7 @@ pub fn init(c: &mut Ctx) -> InitIds {
     d(c, "itself", k_itself, 0);
     d(c, "dup", k_dup, 0);
     d(c, "clone", k_clone, -1);
+    define_private_cfunc(c, k, "instance_variables_to_inspect", k_ivars_to_inspect, 0);
     define_private_cfunc(c, k, "initialize_copy", k_init_copy, 1);
     define_private_cfunc(c, k, "initialize_dup", k_init_dup, 1);
     define_private_cfunc(c, k, "initialize_clone", k_init_dup, -1);
