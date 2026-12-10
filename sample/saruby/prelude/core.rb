@@ -450,7 +450,7 @@ class Set
     @__h.delete(x)
     self
   end
-  def delete?(x) = (@__h.key?(x) ? delete(x) : nil)
+  def delete?(x) = (__saruby__.set_frozen!(self); @__h.key?(x) ? delete(x) : nil)
   def include?(x) = @__h.key?(x)
   alias member? include?
   alias === include?
@@ -524,10 +524,11 @@ class Set
     __saruby__.__set_merge(@__h, es)
     self
   end
-  def subtract(e) = (__saruby__.set_enum(e).each { |x| delete(x) }; self)
+  def subtract(e) = (__saruby__.set_frozen!(self); __saruby__.set_enum(e).each { |x| delete(x) }; self)
   def replace(e)
-    e = __saruby__.set_enum(e)
     __saruby__.set_frozen!(self)
+    e = __saruby__.set_enum(e)
+    return self if equal?(e)
     raise RuntimeError, "cannot replace set during iteration" if @__it
     # a Set is copied with its compare_by_identity (set_i_initialize_copy)
     return (__saruby__.__ivset(self, :__h, __saruby__.__ivget(e, :__h).dup); self) if e.is_a?(Set)
@@ -559,13 +560,27 @@ class Set
   def select!(&b)
     return enum_for(:select!) { size } unless b
     __saruby__.set_frozen!(self)
-    n = size; @__h.select! { |k, _| b.call(k) }; n == size ? nil : self
+    n = size
+    it = @__it; __saruby__.__ivset(self, :__it, true)
+    begin
+      @__h.select! { |k, _| b.call(k) }
+    ensure
+      __saruby__.__ivset(self, :__it, it)
+    end
+    n == size ? nil : self
   end
   alias filter! select!
   def reject!(&b)
     return enum_for(:reject!) { size } unless b
     __saruby__.set_frozen!(self)
-    n = size; @__h.reject! { |k, _| b.call(k) }; n == size ? nil : self
+    n = size
+    it = @__it; __saruby__.__ivset(self, :__it, true)
+    begin
+      @__h.reject! { |k, _| b.call(k) }
+    ensure
+      __saruby__.__ivset(self, :__it, it)
+    end
+    n == size ? nil : self
   end
   def delete_if(&b) = (return enum_for(:delete_if) { size } unless b; reject!(&b); self)
   def keep_if(&b) = (return enum_for(:keep_if) { size } unless b; select!(&b); self)

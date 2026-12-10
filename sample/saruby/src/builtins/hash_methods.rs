@@ -434,11 +434,8 @@ fn hash_equal(c: &mut Ctx, slf: impl Rooted, o: impl Rooted, eql: bool) -> RV {
 }
 cfa!(h_hash, |c, a, blk| {
     let n = c.hash_len(a.recv().v(c)) as u64;
-    let h = crate::hash::hash_outer_r(c, a.recv(), n, |c| {
-        let mut h = n;
-        each_entry(c, a.recv(), |c, k, v| { let kh = crate::hash::ruby_hash(c, k.get())?; let vh = crate::hash::ruby_hash(c, v.get())?; h = h.wrapping_add(crate::astrust::hash_merge(kh, vh)); Ok(true) })?;
-        Ok(h)
-    })?;
+    let mut h = crate::astrust::hash_merge(n, 0x48617368);
+    each_entry(c, a.recv(), |c, k, v| { let kh = crate::hash::ruby_hash(c, k.get())?; let vh = crate::hash::ruby_hash(c, v.get())?; h = h.wrapping_add(crate::astrust::hash_merge(kh, vh)); Ok(true) })?;
     Ok(Value::fix((h >> 2) as i64))
 });
 cfa!(h_merge, |c, a, blk| c.park(1, |c, p| {

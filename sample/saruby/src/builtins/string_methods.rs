@@ -1391,7 +1391,7 @@ cfa!(s_upto, |c, a, blk| { a.check_argc(c, 1, 2)?;
         return Ok(a.recv().v(c));
     }
     let mut cur = c.str_bytes(a.recv().v(c)).to_vec();
-    if cur.len() > lb.len() || cur > lb { return Ok(a.recv().v(c)); }
+    if cur > lb { return Ok(a.recv().v(c)); }
     // rb_str_upto_each: stop at end.succ (so "".upto("") is empty), and when the current string becomes empty
     let after_end = succ_enc(&lb, c.str_enc(a.recv().v(c)));
     loop {

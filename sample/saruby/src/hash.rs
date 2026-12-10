@@ -222,6 +222,18 @@ fn kernel_hash(c: &Ctx, k: Value) -> bool { matches!(c.method_entry(class_of(k),
 /// hash_of for other objects (#hash), out of line: its frame stays off the String / immediate path.
 #[inline(never)]
 fn hash_of_obj(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
+    // rb_hash is rb_exec_recursive_outer: a recursion met anywhere inside makes the outermost rb_hash answer 0
+    crate::args::rooted(c, k, |c, r| {
+        if !crate::builtins::kernel::rec_enter(c, r.v(c), s::hash)? { HASH_RECURSED.with(|x| x.set(true)); return Ok(Hv::Ruby(0)); }
+        let d = HASH_DEPTH.with(|x| { let d = x.get(); x.set(d + 1); d });
+        let res = hash_of_obj_inner(c, r.v(c));
+        HASH_DEPTH.with(|x| x.set(d));
+        crate::builtins::kernel::rec_leave(c, r.v(c), s::hash);
+        if d == 0 && HASH_RECURSED.with(|x| x.replace(false)) { return res.map(|_| Hv::Ruby(0)); }
+        res
+    })
+}
+fn hash_of_obj_inner(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
     let array = matches!(c.method_entry(class_of(k), s::hash), Some(me) if matches!(me.kind, MKind::Cfunc(f, _) if f as *const () as usize == crate::builtins::array_methods::a_hash as *const () as usize));
     if is_array(k) && array { return Ok(Hv::Raw(crate::args::rooted(c, k, |c, r| ary_hash_r(c, r))?)); }
     let r = funcall(c, k, s::hash, &[], std::ptr::null())?;
@@ -234,37 +246,20 @@ fn hash_of_obj(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
     }
     type_err(c, format!("no implicit conversion of {} into Integer", crate::builtins::kernel::class_name_for_err(c, r)))
 }
-/// Array#hash over the elements' #hash values; a recursive array hashes by its length alone.
+/// Array#hash over the elements' #hash values; a recursion inside is cut by the element's rb_hash (hash_of_obj).
 pub fn ary_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> { crate::args::rooted(c, k, |c, r| ary_hash_r(c, r)) }
 pub fn ary_hash_r(c: &mut Ctx, k: impl Rooted) -> Result<u64, Esc> {
     let n = c.ary_len(k.v(c));
     let start: u64 = 0x345678 ^ n as u64;
-    hash_outer_r(c, k, crate::astrust::hash_merge(start, 0x41727261), |c| {
-        let mut h = start;
-        let mut i = 0;
-        while i < c.ary_len(k.v(c)) { let x = c.ary_get(k.v(c), i); h = crate::astrust::hash_merge(h, ruby_hash(c, x)?); i += 1; }
-        Ok(h)
-    })
+    let mut h = start;
+    let mut i = 0;
+    while i < c.ary_len(k.v(c)) { let x = c.ary_get(k.v(c), i); h = crate::astrust::hash_merge(h, ruby_hash(c, x)?); i += 1; }
+    Ok(h)
 }
 thread_local! {
     static HASH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static HASH_RECURSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// rb_exec_recursive_outer for #hash of `v`: a recursion met anywhere inside makes the outermost
-/// call answer `rec`, so equal recursive structures hash alike.
-pub fn hash_outer(c: &mut Ctx, v: Value, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
-    crate::args::rooted(c, v, |c, r| hash_outer_r(c, r, rec, f))
-}
-pub fn hash_outer_r(c: &mut Ctx, v: impl Rooted, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
-    if !crate::builtins::kernel::rec_enter(c, v.v(c), s::hash)? { HASH_RECURSED.with(|r| r.set(true)); return Ok(rec); }
-    let d = HASH_DEPTH.with(|x| { let d = x.get(); x.set(d + 1); d });
-    let r = f(c);
-    HASH_DEPTH.with(|x| x.set(d));
-    crate::builtins::kernel::rec_leave(c, v.v(c), s::hash);
-    if d == 0 && HASH_RECURSED.with(|x| x.replace(false)) { return r.map(|_| rec); }
-    r
-}
-
 /// key_eql where no Ruby code runs; None: it has to call #eql?.
 #[inline]
 fn key_eql_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {
@@ -565,18 +560,27 @@ fn hash_delete_found(c: &mut Ctx, h: Value, found: Option<usize>) -> Option<Valu
 
 pub fn hash_rehash(c: &mut Ctx, h: Value) -> Result<(), Esc> {
     if c.hash_iterating(h) { return err(c, c.vm().c_runtime_error.get(), "rehash during iteration"); }
-    // the pairs move to a Ruby Array: `hash` of a key is Ruby code, and the emptied table roots nothing
+    // The pairs go into a fresh table while `h` keeps its own: #hash of a key may walk `h` (a Set holding itself),
+    // as rb_hash_rehash builds a new st table before swapping it in. The pairs also sit in a Ruby Array (rooted).
     root2(c, h, NIL, |c, h, keep| {
         let flat: Vec<Value> = c.hash(h.get()).entries.iter().filter(|e| e.key != UNDEF).flat_map(|e| [e.key, e.val]).collect();
         keep.set(c.ary_from_vec(flat));
-        c.hash_clear(h.get());
-        let mut i = 0;
-        while i + 1 < c.ary_len(keep.get()) {
-            let (k, v) = (c.ary_get(keep.get(), i), c.ary_get(keep.get(), i + 1));
-            hash_set(c, h.get(), k, v)?;
-            i += 2;
-        }
-        Ok(())
+        let tmp = c.hash_dup(h.get());
+        c.park(1, |c, p| {
+            p.set(0, tmp);
+            c.hash_clear(p.get(0));
+            let mut i = 0;
+            while i + 1 < c.ary_len(keep.get()) {
+                let (k, v) = (c.ary_get(keep.get(), i), c.ary_get(keep.get(), i + 1));
+                hash_set(c, p.get(0), k, v)?;
+                i += 2;
+            }
+            let nb = c.hash_mut(p.get(0));
+            let (e, ix, live, first) = (std::mem::take(&mut nb.entries), std::mem::take(&mut nb.index), nb.live, nb.first);
+            let hb = c.hash_mut(h.get());
+            hb.entries = e; hb.index = ix; hb.live = live; hb.first = first;
+            Ok(())
+        })
     })
 }
 
