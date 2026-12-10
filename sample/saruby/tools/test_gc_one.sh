@@ -24,8 +24,9 @@ run() {
     env "$@" systemd-run --user --scope -q -p MemoryMax="$TG_MEM" -p MemorySwapMax=0 timeout -s KILL "$t" "$bin" --plain "$name.rb" > "$out.raw" 2>&1 < /dev/null
   fi
 }
-bake() { # <bin> <cs>
-  bounded "$TG_BAKE_TO" "$1" --aot-compile -q --code-store "$2" "$name.rb" > /dev/null 2>&1 < /dev/null
+bake() { # <bin> <cs> [log]: output goes to <log> (default discarded); BAKE_RC = its exit status (124/137 = our timeout)
+  bounded "$TG_BAKE_TO" "$1" --aot-compile -q --code-store "$2" "$name.rb" > "${3:-/dev/null}" 2>&1 < /dev/null
+  BAKE_RC=$?
   [ -e "$2/all.so" ]
 }
 # crash: a collector abort, a panic, a stale pointer, or a signal (124 = our timeout)
@@ -48,13 +49,20 @@ fi
 norm "$W/b1.raw" > "$W/b1.n"
 
 if [ "$TG_MODE" = aot ]; then
-  bake "$TG_STRESS" "$R/cs_stress"   # a failed bake shows up per variant below as a crash
+  # a failed bake shows up per variant below: timeout (our SIGKILL) or crash, with the bake's output kept
+  if bake "$TG_STRESS" "$R/cs_stress" "$W/bake_stress.log"; then BAKE_FAIL=""
+  elif [ "$BAKE_RC" = 124 ] || [ "$BAKE_RC" = 137 ]; then BAKE_FAIL="timeout"
+  else BAKE_FAIL="crash"; fi
 fi
 
 for v in $TG_VARIANTS; do
   label="${v%%=*}"; envs="${v#*=}"
   envarr=(${envs//,/ })
-  [ "$TG_MODE" = aot ] && [ ! -e "$R/cs_stress/all.so" ] && { printf '%s\tcrash\t-\tstress-build bake failed\n' "$name" >> "$TG_RES/$label.tsv"; continue; }
+  if [ "$TG_MODE" = aot ] && [ -n "$BAKE_FAIL" ]; then
+    mkdir -p "$TG_RES/fail/$label"
+    { echo "stress-build bake $BAKE_FAIL rc=$BAKE_RC (bake timeout ${TG_BAKE_TO}s)"; echo "--- tail of the bake output"; tail -n 20 "$W/bake_stress.log" | cut -c1-300; } > "$TG_RES/fail/$label/$name.txt"
+    printf '%s\t%s\t%s\tstress-build bake %s rc=%s\n' "$name" "$BAKE_FAIL" "$BAKE_RC" "$BAKE_FAIL" "$BAKE_RC" >> "$TG_RES/$label.tsv"; continue
+  fi
   run "$TG_STRESS" "$R/cs_stress" "$W/s" "$TG_TO" "${envarr[@]}"; rs=$?
   norm "$W/s.raw" > "$W/s.n"
   status=same; cls=""
