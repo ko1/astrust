@@ -545,42 +545,9 @@ cfa!(wkm_inspect, |c, a, _b| {
 
 // ---- core ObjectSpace leftovers -----------------------------------------------------------------
 
-/// The Symbol or flonum whose object_id (its own word) is `n`.
-fn imm_of_id(n: u64) -> Option<Value> {
-    if n & 3 == 2 {
-        let t = if n == 0x8000000000000002 { 0 } else { 2u64.wrapping_sub(n >> 63) | (n & !3) };
-        return Value::flonum(f64::from_bits(t.rotate_right(3))).filter(|v| v.raw() == n);
-    }
-    let s = Value::sym(Sym((n >> 8) as u32));
-    if s.raw() == n && ((n >> 8) as usize) < crate::symbol::all_count() { Some(s) } else { None }
-}
-
-// ObjectSpace._id2ref (deprecated in 4.0)
-cfa!(os_id2ref, |c, a, _b| {
-    warn_deprecated(c, "ObjectSpace._id2ref is deprecated")?;
-    let id = a.arg(0);
-    if !is_integer(id.v(c)) { return type_err(c, format!("wrong argument type {} (expected Integer)", class_name_for_err(c, id.v(c)))); }
-    let shown = || -> String { if id.v(c).is_fixnum() { format!("0x{:016x}", id.v(c).as_fix() as u64) } else { "a large id".into() } };
-    if id.v(c).is_fixnum() {
-        let n = id.v(c).as_fix() as u64;
-        // immediates: object_id is n*2+1 for an Integer, the word itself otherwise
-        if n & 1 == 1 { return Ok(Value::fix((n as i64 - 1) / 2)); }
-        for v in [NIL, TRUE, FALSE] { if object_id(v) == n { return Ok(v); } }
-        if let Some(v) = imm_of_id(n) { return Ok(v); }
-        let found = c.vm().object_ids.borrow().iter().find(|e| *e.1 == n).map(|e| *e.0);
-        if let Some(raw) = found {
-            if let Some(v) = all_objects().into_iter().find(|v| v.raw() == raw) { if visible(c, v) { return Ok(v); } }
-        }
-    }
-    let m = format!("{} is not id value", shown());
-    let m = if id.v(c).is_fixnum() { m } else { format!("{} is not id value", inspect_str(c, id.v(c))?) };
-    err(c, c.vm().c_range_error.get(), m)
-});
-
-/// Boot: _id2ref; WeakMap and WeakKeyMap are made on first reference (saruby/weakmap).
+/// Boot: WeakMap and WeakKeyMap are made on first reference (saruby/weakmap).
 pub fn init_core(c: &mut Ctx) {
     let os = c.vm().m_object_space.get();
-    define_module_function(c, os, "_id2ref", os_id2ref, 1);
     crate::builtins::lazy_consts(c, os, &["WeakMap", "WeakKeyMap"], "saruby/weakmap");
 }
 
