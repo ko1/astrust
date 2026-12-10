@@ -1144,16 +1144,17 @@ fn const_path(c: &mut Ctx, slf: Value, a: &[Value], defined: bool) -> RV {
         if !is_class_or_module(cur) { return type_err(c, format!("{} does not refer to class/module", String::from_utf8_lossy(&name))); }
         let sym = intern(p);
         let last = i + 1 == parts.len();
-        let parent = cur;
-        match const_part(c, cur, sym, inherit, top && i == 0, defined && last)? {
-            Some(v) => cur = v,
+        // cur is a class / module here (checked above): non-moving space
+        let parent = crate::args::Fixed::class(cur).get();
+        let nv = match const_part(c, parent, sym, inherit, top && i == 0, defined && last)? {
+            Some(v) => v,
             None if defined => return Ok(FALSE),
-            None => cur = const_missing(c, cur, sym)?,
-        }
-        if !defined && crate::builtins::ractor::multi() {
-            // the check runs Ruby code: cur (any constant's value) parked
-            cur = c.park(1, |c, p| { p.set(0, cur); crate::builtins::ractor::const_check(c, parent, false, sym, p.get(0))?; Ok(p.get(0)) })?;
-        }
+            None => const_missing(c, parent, sym)?,
+        };
+        // the ractor check runs Ruby code: the constant's value (any object) parked
+        cur = if !defined && crate::builtins::ractor::multi() {
+            c.park(1, |c, p| { p.set(0, nv); crate::builtins::ractor::const_check(c, parent, false, sym, p.get(0))?; Ok(p.get(0)) })?
+        } else { nv };
     }
     Ok(if defined { TRUE } else { cur })
 }
