@@ -548,6 +548,7 @@ pub fn init(c: &mut Ctx) -> (Value, Value) {
     class_set_alloc(c, m, AllocKind::None);
     let ms = singleton_class(c, m);
     define_method_me(c, ms, intern(b"allocate"), new_me(intern(b"allocate"), ms, VISI_PUBLIC, MKind::Undef));
+    define_method_me(c, ms, intern(b"new"), new_me(intern(b"new"), ms, VISI_PUBLIC, MKind::Undef));
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, m, n, f, a);
     d(c, "[]", md_aref, -1); d(c, "to_a", md_to_a, 0); d(c, "captures", md_captures, 0); crate::builtins::object::alias_builtin(c, m, "deconstruct", "captures"); d(c, "named_captures", md_named_captures, -1);
     d(c, "names", md_names, 0); d(c, "begin", md_begin, 1); d(c, "end", md_end, 1); d(c, "offset", md_offset, 1); d(c, "byteoffset", md_byteoffset, 1); d(c, "bytebegin", md_bytebegin, 1); d(c, "byteend", md_byteend, 1);
