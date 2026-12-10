@@ -1156,7 +1156,7 @@ pub fn gvar_get(c: &mut Ctx, name: Sym) -> RV {
     let b = sym_bytes(name);
     match b {
         b"$!" => return Ok(c.errinfo),
-        b"$@" => { return Ok(if c.errinfo == NIL { NIL } else { exc_bt(c, c.errinfo) }); }
+        b"$@" => { if c.errinfo == NIL { return Ok(NIL); } let e = c.errinfo; let bt = funcall(c, e, s::backtrace, &[], std::ptr::null())?; crate::builtins::exception::check_backtrace_value(c, bt)?; return Ok(bt); }
         b"$~" => return Ok(crate::builtins::svar::last_match(c)),
         b"$_" => return Ok(crate::builtins::svar::last_line(c)),
         b"$&" => return Ok(crate::regexp::nth_match(c, crate::builtins::svar::last_match(c), 0)),
