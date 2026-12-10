@@ -400,6 +400,7 @@ cfa!(e_size, |c, a, blk| {
                 return Ok(crate::builtins::numeric_methods::f64_to_int(c, n));
             }
         }
+        if num_obj(c, b) && num_obj(c, e) && num_obj(c, st) { return crate::builtins::numeric_methods::interval_step_size(c, b, e, st, x); }
         let a = collect_all(c, slf)?; return Ok(Value::fix(c.ary_len(a) as i64));
     }
     if en.size == TRUE {
@@ -703,10 +704,12 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     if arith_of(c, slf).1 == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the last element of endless arithmetic sequence"); }
     // all-Integer: counted back from the end, not enumerated
     let (bg, e, st, _) = arith_of(c, slf);
-    if is_integer(bg) && is_integer(e) && is_integer(st) && a.len() <= 1 {
+    let all_int = is_integer(bg) && is_integer(e) && is_integer(st);
+    if (all_int || (num_obj(c, bg) && num_obj(c, e) && num_obj(c, st) && (a.is_empty() || is_float(bg) || is_float(e) || is_float(st)))) && a.len() <= 1 {
         // q0 the length, q1 the index, q2 the result, q3 the count
         let r = c.park(4, |c, q| {
-            q.set(0, arith_int_len(c, slf)?);
+            let len = if all_int { arith_int_len(c, slf)? } else { let (b2, e2, s2, x2) = arith_of(c, slf); crate::builtins::numeric_methods::interval_step_size(c, b2, e2, s2, x2)? };
+            q.set(0, len);
             if !is_integer(q.get(0)) { return Ok(None); }
             let (z, one) = (Value::fix(0), Value::fix(1));
             let call = |c: &mut Ctx, r: Value, op: &[u8], a: Value| funcall(c, r, intern(op), &[a], std::ptr::null());
@@ -812,3 +815,4 @@ pub fn init(c: &mut Ctx, e: Value, object: Value, enumerable: Value) -> Classes 
     crate::builtins::object::undef_method(c, sa, intern(b"new")).expect("ArithmeticSequence.new");
     k
 }
+fn num_obj(c: &Ctx, v: Value) -> bool { crate::numeric::is_numeric(v) || (v.is_heap() && is_kind_of(c, v, c.vm().c_numeric.get())) }
