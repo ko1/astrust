@@ -676,8 +676,21 @@ fn print_backtrace(c: &Ctx, o: &mut Vec<u8>, e: Value, bt: &[Vec<u8>], reverse: 
         i += 1;
     }
 }
+/// rb_check_backtrace on what an overridden `backtrace` returned: nil, or an Array of Strings / of Locations.
+#[cold] #[inline(never)]
+pub fn check_backtrace_value(c: &mut Ctx, bt: Value) -> Result<(), Esc> {
+    if bt == NIL { return Ok(()); }
+    if is_array(bt) {
+        let items = c.ary(bt).to_vec();
+        if items.iter().all(|&l| is_string(l)) { return Ok(()); }
+        let loc = c.vm().c_location.get();
+        if items.iter().all(|&l| is_kind_of(c, l, loc)) { return Ok(()); }
+    }
+    type_err(c, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location")
+}
 fn bt_lines(c: &mut Ctx, e: Value) -> Result<Vec<Vec<u8>>, Esc> {
     let bt = funcall(c, e, s::backtrace, &[], std::ptr::null())?;
+    check_backtrace_value(c, bt)?;
     if !is_array(bt) { return Ok(vec![]); }
     Ok(c.ary(bt).iter().map_while(|&l| if is_string(l) { Some(c.str_bytes(l).to_vec()) } else { None }).collect())
 }
