@@ -610,18 +610,30 @@ fn keep_alias_name(c: &Ctx, from: *const MethodEntry, to: *const MethodEntry) {
 pub fn alias_builtin(c: &mut Ctx, klass: Value, new: &str, old: &str) {
     alias_method(c, klass, intern(new.as_bytes()), intern(old.as_bytes())).unwrap_or_else(|_| panic!("alias {}", new));
 }
+#[cold]
+#[inline(never)]
+fn alias_fallback_warn(c: &mut Ctx, klass: Value, oldname: Sym) -> Result<(), Esc> {
+    let msg = format!("the fallback to Object for alias of '{}' in module '{}' is deprecated and will be removed in Ruby 4.3", sym_str(oldname), class_path(c, klass));
+    crate::builtins::kernel::warn_deprecated(c, &msg)
+}
+#[cold]
+#[inline(never)]
+fn alias_undef_err(c: &mut Ctx, klass: Value, oldname: Sym) -> Result<(), Esc> {
+    let msg = format!("undefined method '{}' for {} '{}'", sym_str(oldname), if c.class(klass).is_module { "module" } else { "class" }, class_path(c, klass));
+    let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(oldname), klass)?;
+    Err(raise_exc(c, e))
+}
 pub fn alias_method(c: &mut Ctx, klass: Value, newname: Sym, oldname: Sym) -> Result<(), Esc> {
     let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
     check_frozen(c, klass)?;
     let mut me = search_method(c, klass, oldname);
-    if (me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef))) && c.class(klass).is_module {
+    // a module's `private :m` (ZSuper) has nothing above it to alias
+    let zs = me.is_null() && c.class(klass).is_module && crate::vm::ancestors(c, klass).iter().any(|&k| c.class(k).mtbl.get(&oldname).is_some_and(|&m| matches!(me_kind(c, m), Some(MKind::ZSuper))));
+    if !zs && (me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef))) && c.class(klass).is_module {
         me = search_method(c, c.vm().c_object.get(), oldname);
+        if !me.is_null() && !matches!(me_kind(c, me), Some(MKind::Undef)) && crate::rt::booted() { alias_fallback_warn(c, klass, oldname)?; }
     }
-    if me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef)) {
-        let msg = format!("undefined method '{}' for {} '{}'", sym_str(oldname), if c.class(klass).is_module { "module" } else { "class" }, class_path(c, klass));
-        let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(oldname), klass)?;
-        return Err(raise_exc(c, e));
-    }
+    if zs || me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef)) { return alias_undef_err(c, klass, oldname); }
     let Some(o) = me_copy(c, me) else { return Ok(()) };
     if is_special_private(newname) { o.visi.set(VISI_PRIVATE); }
     // the alias belongs to klass (Method#owner); super still searches from the original's class (orig_owner)

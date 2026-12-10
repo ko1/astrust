@@ -29,7 +29,10 @@ cfa!(r_initialize, |c, a, blk| {
     range_check(c, a.arg(0).v(c), a.arg(1).v(c))?;
     c.range_set(slf.v(c), a.arg(0).v(c), a.arg(1).v(c), a.len() > 2 && a.arg(2).v(c).truthy());
     obj_set_flags(slf.v(c), FL_RANGE_INIT);
-    if obj_klass(slf.v(c)) == c.vm().c_range.get() { obj_set_flags(slf.v(c), FL_FROZEN); }
+    // range.c: RBASIC_CLASS == rb_cRange; instance_eval's own (still empty) singleton class counts as Range
+    let k = obj_klass(slf.v(c));
+    let kd = c.class(k);
+    if k == c.vm().c_range.get() || (kd.is_singleton && kd.superclass == c.vm().c_range.get() && kd.mtbl.is_empty() && kd.includes.is_empty() && kd.prepends.is_empty() && kd.consts.is_empty()) { obj_set_flags(slf.v(c), FL_FROZEN); }
     Ok(NIL)
 });
 cfa!(r_begin, |c, a, blk| Ok(c.range_parts(a.recv().v(c)).0));
@@ -296,7 +299,7 @@ cfa!(r_include, |c, a, blk| {
             if bb.len() == 1 && eb.len() == 1 {
                 if vb.len() != 1 { return Ok(false); }
                 let (x, y, z) = (bb[0], eb[0], vb[0]);
-                if x.is_ascii() && y.is_ascii() && z.is_ascii() { return Ok((x <= z && z < y) || (!excl && z == y)); }
+                if x.is_ascii() && y.is_ascii() && z.is_ascii() { return Ok(x <= y && ((x <= z && z < y) || (!excl && z == y))); }
             }
             let mut found = false;
             range_each_r(c, slf, |c, x| { if crate::builtins::array_methods::rb_eq(c, x, p.get(0))? { found = true; return Ok(false); } Ok(true) })?;
@@ -821,6 +824,8 @@ cfa!(r_overlap, |c, a, blk| {
     if empty(c, b1, e1, x1)? { return Ok(FALSE); }
     let (b2, e2, x2) = ro(c);
     if empty(c, b2, e2, x2)? { return Ok(FALSE); }
+    // range.c: begins that are not comparable never overlap
+    if b1 != NIL && b2 != NIL && funcall(c, b1, s::cmp, &[b2], std::ptr::null())? == NIL { return Ok(FALSE); }
     let ((_, e1, x1), (b2, _, _)) = (rs(c), ro(c));
     if !lt(c, b2, e1, x1)? { return Ok(FALSE); }
     let ((b1, _, _), (_, e2, x2)) = (rs(c), ro(c));
