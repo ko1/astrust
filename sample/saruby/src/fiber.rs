@@ -150,21 +150,24 @@ fn new_fiber_with(c: &mut Ctx, klass: Value, proc_: Value, blocking: bool, stora
 
 /// Give a fiber its stacks and a first frame that runs fiber_main.
 fn start(c: &mut Ctx, f: Value) -> Result<(), Esc> {
-    // the collection may move the fiber: read it back from the park
-    let f = c.park(1, |c, p| { p.set(0, f); collect_dead_fibers(c); Ok(p.get(0)) })?;
-    let Some((mut stack, _)) = NativeStack::take() else {
-        let k = c.vm().c_fiber_error.get();
-        return err(c, k, "can't alloc machine stack to fiber");
-    };
-    let mut ctx = FiberCtx::new(stack.bottom() + NATIVE_MARGIN);
-    let vs = stack_new(VSTACK);
-    ctx.get().attach_stack(vs);
-    let sp = stack.prepare(&mut ctx).expect("an unused stack");
-    let d = fdm(c, f);
-    d.started = true; d.sp = sp;
-    d.stack = Some(stack); d.ctx = Some(ctx); d.vstack = Some(vs);
-    STACKS.fetch_add(1, Relaxed);
-    Ok(())
+    // the collection may move the fiber: it is read back from the park
+    c.park(1, |c, p| {
+        p.set(0, f);
+        collect_dead_fibers(c);
+        let Some((mut stack, _)) = NativeStack::take() else {
+            let k = c.vm().c_fiber_error.get();
+            return err(c, k, "can't alloc machine stack to fiber");
+        };
+        let mut ctx = FiberCtx::new(stack.bottom() + NATIVE_MARGIN);
+        let vs = stack_new(VSTACK);
+        ctx.get().attach_stack(vs);
+        let sp = stack.prepare(&mut ctx).expect("an unused stack");
+        let d = fdm(c, p.get(0));
+        d.started = true; d.sp = sp;
+        d.stack = Some(stack); d.ctx = Some(ctx); d.vstack = Some(vs);
+        STACKS.fetch_add(1, Relaxed);
+        Ok(())
+    })
 }
 
 /// Stacks come back only when their fibers are collected: collect once fibers have started as

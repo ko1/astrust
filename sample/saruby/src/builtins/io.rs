@@ -77,15 +77,20 @@ pub fn errno_msg_enc(b: &[u8], enc: u8) -> u8 {
 /// raise_errno whose detail ends with a path (CRuby's message carries the path in its encoding).
 pub fn raise_errno_at(c: &mut Ctx, no: i64, pre: &str, path: impl ErrPath) -> Esc {
     let (path, penc) = path.bytes_enc();
-    let k = crate::builtins::exception::errno_class(c, no);
     let mut m = crate::builtins::exception::errno_text(Value::fix(no)).into_bytes();
     if !pre.is_empty() || !path.is_empty() { m.extend_from_slice(b" @ "); m.extend_from_slice(pre.as_bytes()); m.extend_from_slice(path); }
-    // the message first: make_exception_with parks it while the exception is made
     let enc = errno_msg_enc(path, penc);
-    let ms = c.str_new_enc(&m, enc);
-    let e = crate::vm::make_exception_with(c, k, ms);
-    ivar_set_raw(c, e, s::errno, Value::fix(no));
-    raise_exc(c, e)
+    // k and the message parked: each is made while the other is held
+    let r = c.park(2, |c, q| {
+        let k = crate::builtins::exception::errno_class(c, no);
+        q.set(0, k);
+        let ms = c.str_new_enc(&m, enc);
+        q.set(1, ms);
+        let e = crate::vm::make_exception_with(c, q.get(0), q.get(1));
+        ivar_set_raw(c, e, s::errno, Value::fix(no));
+        Ok(raise_exc(c, e))
+    });
+    match r { Ok(e) | Err(e) => e }
 }
 /// A path argument: the String's bytes (any but NUL, as CRuby takes them) and encoding.
 pub struct PathArg(pub Vec<u8>, pub u8);
@@ -974,19 +979,21 @@ cfa!(io_readlines, |c, a, _b| {
     crate::gc::result_slot(c, |c, s| {
         let out = c.ary_new();
         s.set(out);
-        loop { let (l, _) = gets_value(c, a.recv(), &la)?; if l == NIL { break; } c.ary_push(crate::gc::kept(s, out), l); }
-        Ok(crate::gc::kept(s, out))
+        loop { let (l, _) = gets_value(c, a.recv(), &la)?; if l == NIL { break; } c.ary_push(s.get(), l); }
+        Ok(s.get())
     })
 });
+/// A to_str-converted, unfrozen String (read back after the chilled-String warning).
+fn writable_str(c: &mut Ctx, v: Value) -> RV { let s = expect_str(c, v)?; check_frozen_v(c, s) }
 /// Store `v` into the caller's buffer string (read(n, buf) forms).
 /// An outbuf is emptied when a read returns nil at EOF.
 fn clear_outbuf(c: &mut Ctx, buf: Option<Value>) -> Result<(), Esc> {
-    if let Some(b) = buf { if b != NIL { let b = expect_str(c, b)?; check_frozen(c, b)?; c.rstring_mut(b).b.clear(); } }
+    if let Some(b) = buf { if b != NIL { let b = writable_str(c, b)?; c.rstring_mut(b).b.clear(); } }
     Ok(())
 }
 pub fn into_outbuf(c: &mut Ctx, buf: Option<Value>, v: Vec<u8>, enc: u8) -> RV {
     match buf {
-        Some(b) if b != NIL => { let b = expect_str(c, b)?; check_frozen(c, b)?; c.rstring_mut(b).set_bytes(v.into()); Ok(b) }
+        Some(b) if b != NIL => { let b = writable_str(c, b)?; c.rstring_mut(b).set_bytes(v.into()); Ok(b) }
         _ => Ok(c.str_from_vec_enc(v, enc)),
     }
 }
@@ -1015,7 +1022,7 @@ cfa!(io_read, |c, a, _b| {
         if v.is_empty() && n > 0 {
             let io = io_mut(c, a.recv().v(c));
             if io.rerr != 0 { let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
-            if let Some(b) = a.get(1) { if b.v(c) != NIL { let b = expect_str(c, b.v(c))?; check_frozen(c, b)?; c.rstring_mut(b).b.clear(); } }
+            if let Some(b) = a.get(1) { if b.v(c) != NIL { let b = writable_str(c, b.v(c))?; c.rstring_mut(b).b.clear(); } }
             return Ok(NIL);
         }
         return into_outbuf(c, a.get(1).map(|x| x.v(c)), v, ENC_BINARY);
@@ -1033,7 +1040,7 @@ cfa!(io_read, |c, a, _b| {
     match a.get(1) {
         // sv is parked: expect_str may collect
         Some(b) if b.v(c) != NIL => crate::args::rooted(c, sv, |c, svr| {
-            let b = expect_str(c, b.v(c))?; check_frozen(c, b)?;
+            let b = writable_str(c, b.v(c))?;
             let (nb, ne) = (c.str_bytes(svr.v(c)).to_vec(), c.str_enc(svr.v(c)));
             let r = c.rstring_mut(b); r.set_bytes(nb.into()); r.set_enc(ne); Ok(b)
         }),
@@ -1047,7 +1054,7 @@ fn read_all_conv(c: &mut Ctx, slf: impl Rooted, buf: Option<crate::args::Arg<'_>
     let (v, e) = match r { Ok(v) => (v, None), Err(CErr::Exc(v)) => (v, Some(CErr::Exc(vec![]))), Err(e) => (vec![], Some(e)) };
     if rio(c, slf.v(c)).is_some_and(|io| io.rerr != 0) { let io = io_mut(c, slf.v(c)); let e = std::mem::take(&mut io.rerr); let p = io.path.clone(); return Err(raise_errno_at(c, e, "io_fread - ", &p)); }
     let out = match buf {
-        Some(b) if b.v(c) != NIL => { let b = expect_str(c, b.v(c))?; check_frozen(c, b)?; let r = c.rstring_mut(b); r.set_bytes(v.into()); r.set_enc(enc); b }
+        Some(b) if b.v(c) != NIL => { let b = writable_str(c, b.v(c))?; let r = c.rstring_mut(b); r.set_bytes(v.into()); r.set_enc(enc); b }
         _ => c.str_from_vec_enc(v, enc),
     };
     match e { None => Ok(out), Some(e) => Err(conv_err(c, slf.v(c), e, false)) }
@@ -1176,7 +1183,7 @@ cfa!(io_sysread, |c, a, _b| {
     let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, format!("negative length {} given", n)); }
     // io_setstrbuf: the buffer is checked first and kept as is for a zero length; it is parked (to_str may have made it)
-    let buf = match a.get(1) { Some(b) if b.v(c) != NIL => { let b = expect_str(c, b.v(c))?; c.str_modify(b)?; Some(b) } _ => None };
+    let buf = match a.get(1) { Some(b) if b.v(c) != NIL => Some(writable_str(c, b.v(c))?), _ => None };
     c.park(1, |c, q| {
         if let Some(b) = buf { q.set(0, b); }
         let bufv = || if buf.is_some() { Some(q.get(0)) } else { None };
@@ -1236,14 +1243,18 @@ cfa!(io_pread, |c, a, _b| {
     into_outbuf(c, a.get(2).map(|x| x.v(c)), v, ENC_BINARY)
 });
 cfa!(io_pwrite, |c, a, _b| {
-    let sv = crate::rt::srb_tostr(c, a.arg(0).v(c))?; let off = num_to_long(c, a.arg(1).v(c))?;
-    let io = get_io(c, a.recv().v(c))?;
-    if !io.writable { return err(c, c.vm().c_io_error.get(), "not opened for writing"); }
-    io_flush_one(io);
-    let fd = out_fd(io);
-    let k = sys::pwrite(fd, c.str_bytes(sv), off);
-    if k < 0 { return Err(raise_errno(c, sys::errno(), "")); }
-    Ok(Value::fix(k as i64))
+    let sv = crate::rt::srb_tostr(c, a.arg(0).v(c))?;
+    // sv is parked: to_int and the errors below may collect
+    crate::args::rooted(c, sv, |c, svr| {
+        let off = num_to_long(c, a.arg(1).v(c))?;
+        let io = get_io(c, a.recv().v(c))?;
+        if !io.writable { return err(c, c.vm().c_io_error.get(), "not opened for writing"); }
+        io_flush_one(io);
+        let fd = out_fd(io);
+        let k = sys::pwrite(fd, c.str_bytes(svr.v(c)), off);
+        if k < 0 { return Err(raise_errno(c, sys::errno(), "")); }
+        Ok(Value::fix(k as i64))
+    })
 });
 cfa!(io_getc, |c, _a, _b| {
     let io = readable(c, _a.recv())?;
