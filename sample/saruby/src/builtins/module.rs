@@ -20,7 +20,8 @@ pub fn clone_class(c: &mut Ctx, k: Value) -> RV {
 }
 fn clone_class_into(c: &mut Ctx, k: Value, n: crate::args::Fixed) -> RV {
     let is_module = c.class(k).is_module;
-    if is_module { obj_set_klass(n.v(c), obj_klass(k)); }
+    // the copy's class is the real one: a singleton class here would sit in the copy's own singleton chain
+    if is_module { let rk = real_class_of(c, k); obj_set_klass(n.v(c), rk); }
     // entries are rebuilt for the new owner; plain data and Values are copied (no allocation until written)
     let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter()
         .filter_map(|(m, me)| c.me_ref(*me).map(|o| (*m, o.derive(n.v(c), o.visi, if o.orig_owner == k { n.v(c) } else { o.orig_owner }))))
