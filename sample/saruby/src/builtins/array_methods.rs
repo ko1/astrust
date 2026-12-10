@@ -1862,9 +1862,10 @@ cfa!(a_cycle, |c, a, blk| {
     // the size is computed when asked (rb_ary_cycle_size): a count that is no long fails only then
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"cycle"), &a.vals(c), Value::sym(s::ary_cycle_size)); }
     enum_or(c, a.recv().v(c), "cycle", &a.vals(c), blk, |c| {
-    let n = if a.is_empty() || a.arg(0).v(c) == NIL { -1 } else { num_to_long(c, a.arg(0).v(c))? };
+    let inf = a.is_empty() || a.arg(0).v(c) == NIL;
+    let n = if inf { 0 } else { num_to_long(c, a.arg(0).v(c))? };
     let mut k = 0;
-    while n < 0 || k < n { if c.ary_len(a.recv().v(c)) == 0 { break; } let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, c.ary_get(a.recv().v(c), i))?; i += 1; } k += 1; }
+    while inf || k < n { if c.ary_len(a.recv().v(c)) == 0 { break; } let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, c.ary_get(a.recv().v(c), i))?; i += 1; } k += 1; }
     Ok(NIL)
 }) });
 cfa!(a_bsearch, |c, a, blk| enum_unsized(c, a.recv().v(c), "bsearch", &a.vals(c), blk, |c| c.park(2, |c, p| {
