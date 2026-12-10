@@ -59,7 +59,7 @@ cfa!(cmp_clamp, |c, a, blk| {
             let r = a.arg(0);
             let excl = if crate::object::is_range(r.v(c)) { let (b, e, x) = c.range_parts(r.v(c)); q.set(0, b); q.set(1, e); x } else {
                 let s = crate::symbol::s::begin;
-                let ok = r.v(c).is_heap() && respond_to(c, r.v(c), s, false) && respond_to(c, r.v(c), crate::symbol::s::end_, false) && respond_to(c, r.v(c), crate::symbol::intern(b"exclude_end?"), false);
+                let ok = r.v(c).is_heap() && !crate::builtins::enumerator::is_arith_seq(c, r.v(c)) && respond_to(c, r.v(c), s, false) && respond_to(c, r.v(c), crate::symbol::s::end_, false) && respond_to(c, r.v(c), crate::symbol::intern(b"exclude_end?"), false);
                 if !ok { return type_err(c, format!("wrong argument type {} (expected Range)", crate::builtins::kernel::class_name_for_err(c, r.v(c)))); }
                 q.set(0, funcall(c, r.v(c), s, &[], std::ptr::null())?);
                 q.set(1, funcall(c, r.v(c), crate::symbol::s::end_, &[], std::ptr::null())?);
