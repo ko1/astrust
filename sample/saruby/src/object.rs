@@ -95,7 +95,7 @@ pub struct RHash {
 
 pub struct ProcData { pub blk: Block, pub is_lambda: bool, pub from_method: Value }
 
-pub struct MethodObj { pub recv: Value, pub me: *const MethodEntry, pub name: Sym, pub unbound: bool, pub owner: Value }
+pub struct MethodObj { pub recv: Value, pub me: *const MethodEntry, pub name: Sym, pub unbound: bool, pub owner: Value, pub via_super: bool }
 
 /// Built-in objects with Rust-defined payloads (Regexp, MatchData, Time, ...).
 pub trait RData: Any {

@@ -274,7 +274,7 @@ fn obj_dup_parked(c: &mut Ctx, p: crate::gc::Park<'_>, clone: bool, freeze: Opti
         Body::Bignum(b) => Body::Bignum(b.clone()),
         Body::Range(a, b, x) => Body::Range(*a, *b, *x),
         Body::Proc(p) => Body::Proc(Box::new(ProcData { blk: p.blk.clone(), is_lambda: p.is_lambda, from_method: p.from_method })),
-        Body::Method(m) => Body::Method(Box::new(MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner })),
+        Body::Method(m) => Body::Method(Box::new(MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner, via_super: m.via_super })),
         Body::Class(_) => {
             let n = crate::builtins::module::clone_class(c, slf)?;
             p.set(1, n);
