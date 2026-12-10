@@ -590,7 +590,12 @@ fn realpath_rec(resolved: &mut Vec<u8>, unresolved: &[u8], strict: bool, last: b
                 let target = match std::fs::read_link(std::ffi::OsStr::from_bytes(&test)) { Ok(t) => t.into_os_string().into_vec(), Err(e) => return Err((e.raw_os_error().unwrap_or(2) as i64, test)) };
                 seen.push((test.clone(), None));
                 if target.first() == Some(&b'/') { *resolved = b"/".to_vec(); }
-                realpath_rec(resolved, &target, strict, is_last, seen)?;
+                match realpath_rec(resolved, &target, strict, is_last, seen) {
+                    Ok(()) => {}
+                    // a magic link (/proc/N/fd/M -> pipe:[..]) that exists but names no path stands for itself
+                    Err((2, _)) if std::fs::metadata(std::ffi::OsStr::from_bytes(&test)).is_ok() => { *resolved = test.clone(); }
+                    Err(e) => return Err(e),
+                }
                 if let Some(e) = seen.iter_mut().find(|(p, _)| *p == test) { e.1 = Some(resolved.clone()); }
             }
             Ok(_) => *resolved = test,
@@ -610,6 +615,14 @@ fn realpath_impl(c: &mut Ctx, a: crate::args::Args<'_>, strict: bool) -> RV {
     if strict {
         return match std::fs::canonicalize(&p) {
             Ok(r) => Ok(c.str_new_enc(r.as_os_str().as_bytes(), enc)),
+            // glibc's realpath(3) says ENOENT for paths that exist (/dev/fd/N of a pipe): the emulation decides
+            Err(e) if e.raw_os_error() == Some(2) && std::fs::metadata(&p).is_ok() => {
+                let mut r = b"/".to_vec();
+                match realpath_rec(&mut r, p.as_bytes(), true, true, &mut vec![]) {
+                    Ok(()) => Ok(c.str_new_enc(&r, enc)),
+                    Err((en, path)) => Err(crate::builtins::io::raise_errno_at(c, en, "rb_check_realpath_internal - ", (&path[..], enc))),
+                }
+            }
             Err(e) => Err(os_err_at(c, &e, "rb_check_realpath_internal - ", if a1 != NIL { (p.as_bytes(), p.1) } else { (&orig[..], enc) })),
         };
     }
