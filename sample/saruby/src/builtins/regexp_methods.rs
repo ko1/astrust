@@ -363,8 +363,22 @@ fn group_index_strict(c: &mut Ctx, m: impl Rooted, k: impl Rooted) -> Result<usi
 cfa!(md_aref, |c, a, _b| { a.check_argc(c, 1, 2)?;
     let slf = a.recv();
     if a.len() == 2 || is_range(a.arg(0).v(c)) { return result_slot(c, |c, s| { let all = md_to_a::call(c, slf.v(c), &[], Blk::NONE)?; s.set(all); crate::builtins::array_methods::ary_aref(c, all, &a.vals(c)) }); }
+    if is_string(a.arg(0).v(c)) { md_name_enc_check(c, slf.v(c), a.arg(0).v(c))?; }
     match group_index_r(c, slf, a.arg(0))? { Some(i) => Ok(nth_match(c, slf.v(c), i as i64)), None => Ok(NIL) }
 });
+/// MatchData#[] with a String name: a non-ASCII name in another encoding than the regexp's is an IndexError.
+#[inline]
+fn md_name_enc_check(c: &mut Ctx, m: Value, name: Value) -> Result<(), Esc> {
+    if c.str_bytes(name).is_ascii() { return Ok(()); }
+    let renc = rregexp(c, md(c, m).regexp).map(|r| r.enc);
+    if renc == Some(c.str_enc(name)) { return Ok(()); }
+    md_name_enc_fail(c, name)
+}
+#[cold]
+fn md_name_enc_fail(c: &mut Ctx, name: Value) -> Result<(), Esc> {
+    let nm = String::from_utf8_lossy(c.str_bytes(name)).into_owned();
+    err(c, c.vm().c_index_error.get(), format!("undefined group name reference: {}", nm))
+}
 cfa!(md_match, |c, a, _b| { let i = group_index_strict(c, a.recv(), a.arg(0))?; Ok(nth_match(c, a.recv().v(c), i as i64)) });
 cfa!(md_match_length, |c, a, _b| {
     let i = group_index_strict(c, a.recv(), a.arg(0))?;

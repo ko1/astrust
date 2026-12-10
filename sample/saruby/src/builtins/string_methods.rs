@@ -932,6 +932,7 @@ cfa!(s_split, |c, a, blk| {
     } else {
         // rb_str_split_m's regexp loop: an empty match splits off one char; captures don't count toward limit
         let len = v.len();
+        let enc = c.str_enc(slf.v(c));
         let (mut beg, mut start, mut last_null, mut cnt) = (0usize, 0usize, false, 1i64);
         let mut stop = None;   // the match the limit stopped at: $~ (else the failed search's nil)
         while start <= len {
@@ -939,10 +940,10 @@ cfa!(s_split, |c, a, blk| {
             let (ms, me) = g[0].unwrap();
             if start == ms && ms == me {
                 if last_null {
-                    out.push(v[beg..beg + char_len_at(v, beg)].to_vec());
+                    out.push(v[beg..beg + if enc == crate::object::ENC_UTF8 { char_len_at(v, beg) } else { step_len_other(v, beg, enc) }].to_vec());
                     beg = start;
                 } else {
-                    start += if start == len { 1 } else { char_len_at(v, start) };
+                    start += if start == len { 1 } else { if enc == crate::object::ENC_UTF8 { char_len_at(v, start) } else { step_len_other(v, start, enc) } };
                     last_null = true;
                     continue;
                 }
@@ -1158,6 +1159,10 @@ cfa!(s_gsub, |c, a, blk| {
 });
 cfa!(s_sub_b, |c, a, blk| { check_frozen(c, a.recv().v(c))?; if a.len() == 1 && blk.is_null() { return argc_err(c, 1, 2, 2); } let r = subst(c, a, blk, false, true)?; sub_bang(c, a.recv(), r) });
 cfa!(s_gsub_b, |c, a, blk| { if a.len() == 1 && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"gsub!"), &a.vals(c), NIL); } check_frozen(c, a.recv().v(c))?; let r = subst(c, a, blk, true, true)?; sub_bang(c, a.recv(), r) });
+/// The byte length of the character at `i` in a non-UTF-8 encoding (an empty match steps over it), at most to the end.
+#[cold]
+#[inline(never)]
+fn step_len_other(b: &[u8], i: usize, enc: u8) -> usize { enc_char_len(b, i, enc).min(b.len() - i) }
 cfa!(s_scan, |c, a, blk| {
     let p0 = a.arg(0);
     if !regexp::is_regexp(c, p0.v(c)) && !is_string(p0.v(c)) && !(p0.v(c).is_heap() && respond_to(c, p0.v(c), s::to_str, true)) {
@@ -1174,6 +1179,7 @@ cfa!(s_scan, |c, a, blk| {
     let src = c.str_bytes(a.recv().v(c)).to_vec();
     pk.set(1, c.ary_new());
     let mut i = 0;
+    let enc = c.str_enc(a.recv().v(c));
     let mut any = false;
     let mut last = None;   // without a block only the last match becomes $~ (each MatchData snapshots the string)
     while i <= src.len() {
@@ -1187,7 +1193,7 @@ cfa!(s_scan, |c, a, blk| {
             pk.get(3)
         };
         if !blk.is_null() { yield1(c, blk, item)?; str_mod_check(c, a.recv().v(c), src.len())?; crate::builtins::svar::set_last_match(c, pk.get(2)); any = true; } else { c.ary_push(pk.get(1), item); }
-        i = if me == ms { me + if me < src.len() { char_len_at(&src, me) } else { 1 } } else { me };
+        i = if me == ms { me + if me < src.len() { if enc == crate::object::ENC_UTF8 { char_len_at(&src, me) } else { step_len_other(&src, me, enc) } } else { 1 } } else { me };
     }
     if !any && last.is_none() { crate::builtins::svar::set_last_match(c, NIL); }   // CRuby: no match leaves $~ nil
     if !blk.is_null() { return Ok(a.recv().v(c)); }

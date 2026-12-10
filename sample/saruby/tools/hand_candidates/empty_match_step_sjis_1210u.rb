@@ -1,0 +1,6 @@
+# an empty regexp match steps one whole character in scan / split on a Shift_JIS or EUC-JP subject (not one UTF-8 character or one byte)
+s = "a仝b仝c".encode("sjis")
+p s.scan(//).size, s.split(//).map(&:bytes), s.scan(/x*/).size, s.split(/x*/).map(&:bytes)
+e = "x仝y".encode("euc-jp")
+p e.scan(//).size, e.split(//).map(&:bytes), e.split(//, 2).map(&:bytes)
+p "あいう".scan(//).size, "あいう".split(//), "aé".split(/x*/)
