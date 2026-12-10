@@ -903,9 +903,9 @@ cfa!(uncaught_init, |c, a, b| {
     Ok(NIL)
 });
 // uncaught_throw_to_s: the message is a format string given the tag
-cfa!(uncaught_to_s, |c, a, b| {
+cfa!(uncaught_to_s, |c, a, _b| {
     let m = ivar_get(c, a.recv().v(c), s::mesg);
-    if m == NIL { return exc_to_s::call(c, a.recv().v(c), &a.vals(c), b); }
+    // a nil message goes to format too: TypeError, as in CRuby
     let tag = ivar_get(c, a.recv().v(c), intern(b"tag"));
     funcall(c, a.recv().v(c), intern(b"format"), &[m, tag], std::ptr::null())
 });

@@ -698,8 +698,11 @@ cfa!(k_loop, |c, a, blk| {
 // (Ruby thread, tag): a throw only reaches a catch of its own thread
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
+#[cold]
+fn catch_no_block(c: &mut Ctx) -> RV { err(c, c.vm().c_local_jump_error.get(), "no block given") }
 cfa!(k_catch, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
+    if blk.is_null() { return catch_no_block(c); }
     let tag = if a.is_empty() { new_object(c, c.vm().c_object.get()) } else { a.arg(0).v(c) };
     if !crate::gc::PRECISE {
         // the machine stack is scanned: the locals are enough
