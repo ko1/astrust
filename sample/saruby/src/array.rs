@@ -39,7 +39,7 @@ impl Ctx {
     }
     /// An Array of the values of stack slots (which keep them rooted meanwhile).
     #[inline]
-    pub fn ary_from_slots(&mut self, s: &[std::cell::Cell<Value>]) -> Value {
+    pub fn ary_from_slots(&mut self, s: &[crate::slots::Slot]) -> Value {
         if s.len() > crate::avec::INLINE { return self.ary_from_vec(s.iter().map(|x| x.get()).collect()); }
         let k = self.vm().c_array.get();
         self.alloc_with(k, || Body::Array(AVec::from_slots(s)))

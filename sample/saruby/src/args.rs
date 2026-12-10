@@ -75,7 +75,7 @@ impl<'s> Args<'s> {
     #[inline] pub fn vals(self, _: &Ctx) -> ArgVals {
         let n = self.rest.len();
         if n <= 8 { let mut a = [NIL; 8]; for (d, s) in a.iter_mut().zip(self.rest) { *d = s.get(); } ArgVals { inl: a, n, heap: Vec::new(), #[cfg(feature = "gc_check")] epoch: 0 } }
-        else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(std::cell::Cell::get).collect(), #[cfg(feature = "gc_check")] epoch: crate::gc::collections() } }
+        else { ArgVals { inl: [NIL; 8], n, heap: self.rest.iter().map(crate::slots::Slot::get).collect(), #[cfg(feature = "gc_check")] epoch: crate::gc::collections() } }
     }
     /// A Cfunc block's by-value shim: its data (the receiver slot) and arguments as `Value`s, for a body not yet
     /// converted to slots.  Not to be kept across a GC point (docs/gc_moving.md 2.4).

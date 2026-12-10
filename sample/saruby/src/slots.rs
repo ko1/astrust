@@ -3,9 +3,16 @@
 use crate::value::*;
 use std::cell::{Cell, RefCell};
 
-/// A stack slot.  A Cell: slots are shared by nature (a caller's staged arguments are its
+/// A stack slot: a Cell the collector visits.  Only `&Slot` is Rooted; a local `Cell<Value>` is not.  Slots are shared by nature (a caller's staged arguments are its
 /// callee's parameters, and the GC reads every live slot).
-pub type Slot = Cell<Value>;
+#[repr(transparent)]
+pub struct Slot(Cell<Value>);
+impl Slot {
+    #[inline(always)] pub const fn new(v: Value) -> Slot { Slot(Cell::new(v)) }
+    #[inline(always)] pub fn get(&self) -> Value { self.0.get() }
+}
+impl std::ops::Deref for Slot { type Target = Cell<Value>; #[inline(always)] fn deref(&self) -> &Cell<Value> { &self.0 } }
+impl Clone for Slot { #[inline(always)] fn clone(&self) -> Slot { Slot(Cell::new(self.0.get())) } }
 
 /// The most slots a frame may have (compile.rs keeps to it).  2^16, so a u16 index is in range.
 pub const FRAME: usize = 1 << 16;
@@ -30,7 +37,7 @@ pub fn slots_new(n: usize) -> &'static [Slot] {
     });
     let old = old.map(|(s, e)| { if e != EPOCH.get() { crate::fiber_os::slots_clear(s, 0, NIL); } s });
     old.or_else(|| if n >= LAZY { crate::fiber_os::nil_slots(n) } else { None })
-        .unwrap_or_else(|| Box::leak(vec![Cell::new(NIL); n].into_boxed_slice()))
+        .unwrap_or_else(|| Box::leak(vec![Slot::new(NIL); n].into_boxed_slice()))
 }
 
 /// `s` from its first slot at the page offset of `at`.
@@ -51,6 +58,6 @@ pub fn slots_release(s: &'static [Slot]) {
 #[inline(always)]
 pub fn to_vec(st: &[Slot]) -> Vec<Value> {
     let mut v = Vec::with_capacity(st.len());
-    v.extend(st.iter().map(Cell::get));
+    v.extend(st.iter().map(Slot::get));
     v
 }
