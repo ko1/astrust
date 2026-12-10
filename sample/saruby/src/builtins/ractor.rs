@@ -492,12 +492,12 @@ fn move_kw<'a>(c: &mut Ctx, a: crate::args::Args<'a>) -> Result<(crate::args::Ar
 // ---- Ractor ---------------------------------------------------------------------------------
 
 /// name / loc are read from the caller's park after hash_new (they may not survive it in a local).
-fn alloc_ractor(c: &mut Ctx, klass: Value, id: u64, q: &Park<'_>) -> Value {
+fn alloc_ractor(c: &mut Ctx, klass: impl crate::args::Rooted, id: u64, q: &Park<'_>) -> Value {
     // the Values the body takes are read from the park inside the builder (slot 3 holds the locals Hash until the
     // Ractor replaces it)
     let l = c.hash_new();
     q.set(3, l);
-    let r = c.alloc_with(klass, || Body::Data(Box::new(RRactor {
+    let r = c.alloc_with(klass.v(c), || Body::Data(Box::new(RRactor {
         id, name: q.get(1), loc: q.get(0), thread: NIL, start: NIL, ports: vec![], next_port: 0, default_port: NIL, monitors: vec![],
         done: false, aborted: false, value: NIL, successor: NIL, locals: q.get(3),
     })));
@@ -542,7 +542,7 @@ cfa!(r_s_new, |c, a, b| {
         let p = block_to_proc(c, b)?;
         let p = isolate(c, p)?;
         q.set(2, p);
-        let r = alloc_ractor(c, a.recv().v(c), id, &q);
+        let r = alloc_ractor(c, a.recv(), id, &q);
         c.proc_data_mut(q.get(2)).blk.self_.set(r);
         // the arguments travel as messages do (rb_ractor_send_parameters)
         let pl = c.ary_new_capa(npos);
@@ -750,7 +750,7 @@ cfa!(r_s_aref, |c, a, b| { let r = current(c); r_aref::call(c, r, &a.vals(c), b)
 cfa!(r_s_aset, |c, a, b| { let r = current(c); r_aset::call(c, r, &a.vals(c), b) });
 cfa!(r_s_store_if_absent, |c, a, b| {
     // the block runs Ruby code: the key and the locals Hash are read again from park slots
-    c.park(2, |c, p| {
+    c.park(3, |c, p| {
         let k = local_key(c, a.arg(0).v(c))?;
         p.set(0, k);
         let r = current(c);
@@ -758,8 +758,9 @@ cfa!(r_s_store_if_absent, |c, a, b| {
         if let Some(v) = hash_get_opt_r(c, p.slot(1), p.slot(0))? { return Ok(v); }
         if b.is_null() { return err(c, c.vm().c_local_jump_error.get(), "no block given"); }
         let v = yield1(c, b, NIL)?;
-        hash_aset(c, p.get(1), p.get(0), v)?;
-        Ok(v)
+        p.set(2, v);
+        hash_aset(c, p.get(1), p.get(0), p.get(2))?;
+        Ok(p.get(2))
     })
 });
 cfa!(r_s_shareable_p, |c, a, _b| { Ok(Value::bool(shareable(c, a.arg(0).v(c)))) });
@@ -941,7 +942,7 @@ pub fn init(c: &mut Ctx) {
     let pk = define_class_under(c, k, "Port", ob);
     class_set_alloc(c, pk, AllocKind::None);
     C_PORT.set(c, pk);
-    let main = c.park_low(5, |c, q| alloc_ractor(c, k, 1, &q));   // after Port: it has a default port
+    let main = c.park_low(5, |c, q| alloc_ractor(c, crate::args::Fixed::class(k), 1, &q));   // after Port: it has a default port
     MAIN_R.set(c, main);
     define_singleton_cfunc(c, pk, "new", p_s_new, 0);
     let dp = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_cfunc(c, pk, n, f, a);
