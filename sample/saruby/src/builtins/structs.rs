@@ -71,7 +71,6 @@ cfa!(st_s_new, |c, a, blk| {
         names.push(n);
     }
     let k = new_class(c, slf.v(c));
-    crate::builtins::object::call_inherited(c, slf.v(c), k)?;
     let mem = c.ary_from_vec(names.iter().map(|n| Value::sym(*n)).collect());
     obj_set_flags(mem, FL_FROZEN);
     let kwinit = p.get(0);
@@ -105,6 +104,8 @@ cfa!(st_s_new, |c, a, blk| {
         }
         const_set(c, slf.v(c), n, k);
     }
+    // rb_class_inherited runs once members and accessors exist, before the block
+    crate::builtins::object::call_inherited(c, slf.v(c), k)?;
     if !blk.is_null() { yield_with_self(c, blk, &[k], k, k)?; }
     Ok(k)
     })
@@ -308,13 +309,23 @@ cfa!(st_dig, |c, a, _b| {
     funcall(c, p.get(0), intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
     })
 });
+#[cold]
+fn values_at_too_big(c: &mut Ctx, n: i64) -> Result<Value, Esc> {
+    err(c, c.vm().c_index_error.get(), format!("index {} too big", n))
+}
 cfa!(st_values_at, |c, a, b| {
     c.park(1, |c, p| {
     p.set(0, st_to_a::call(c, a.recv().v(c), &[], b)?);
     let len = c.ary_len(p.get(0)) as i64;
     for i in 0..a.len() {
         let x = a.arg(i);
-        if is_range(x.v(c)) { continue; }
+        if is_range(x.v(c)) {
+            // the too-big message names the range's last index (not the result's length as Array's does)
+            let Some((beg, rl)) = crate::range::range_beg_len(c, x.v(c), len, 1)? else { continue };
+            let last = beg.saturating_add(rl).saturating_sub(1);
+            if rl > 0 && last >= i64::MAX / 8 { return values_at_too_big(c, last); }
+            continue;
+        }
         let n = crate::builtins::numeric_methods::num_to_long(c, x.v(c))?;
         if n < -len || n >= len { return bad_offset(c, n, len).map(|_| NIL); }
     }

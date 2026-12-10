@@ -334,7 +334,8 @@ fn clone_singleton(c: &mut Ctx, k: Value, n: Value) {
         // entries owned by the copy (rb_singleton_class_clone: Method#owner is the new singleton class)
         let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter().filter_map(|(a, b)| c.me_ref(*b).map(|o| (*a, o.derive(sk, o.visi, if o.orig_owner == k { sk } else { o.orig_owner })))).collect();
         let nt = &mut c.class_mut(sk).mtbl;
-        for (m, e) in mt { nt.insert(m, Box::into_raw(Box::new(e))); }
+        // rb_singleton_class_clone makes these private in the copy
+        for (m, mut e) in mt { if is_special_private(m) { e.visi = VISI_PRIVATE; } nt.insert(m, Box::into_raw(Box::new(e))); }
         let inc = c.class(k).includes.clone();
         for m in inc { include_module_c(c, sk, m); }
         let cs: Vec<(Sym, Value)> = c.class(k).consts.iter().map(|(a, b)| (*a, *b)).collect();
