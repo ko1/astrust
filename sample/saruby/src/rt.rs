@@ -279,7 +279,6 @@ pub fn srb_fstr(c: &mut Ctx, s: Str, enc: u32, lc: &LitCache) -> Value {
 /// Append an interpolated value to the string being built (acc is fresh: mutable, unshared).
 // hd holds acc (read again after srb_tostr, a GC point)
 pub fn srb_dstr_append(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
-    let held = acc;   // hd.get(held): the slot's value under precise (the copy is stale after a GC point), else this copy
     if is_string(v) {
         let (a, others) = c.str_mut_and(acc);
         let n = match others.rstring(v) {
@@ -304,25 +303,23 @@ pub fn srb_dstr_append(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) 
         }
     }
     let s = srb_tostr(c, v)?;
-    dstr_append_slow(c, hd, hd.get(held), s)
+    dstr_append_slow(c, hd, hd.get(acc), s)
 }
 
 /// The first part of a dstr that starts with an interpolation: the result takes its encoding.
 pub fn srb_dstr_lead(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
-    let held = acc;   // as srb_dstr_append
     let s = srb_tostr(c, v)?;
     let e = c.str_enc(s);
-    c.str_append_enc(hd.get(held), s, e);
+    c.str_append_enc(hd.get(acc), s, e);
     Ok(())
 }
 
 /// rb_str_concat_literals: a US-ASCII result takes the encoding of a later part that is not US-ASCII.
 #[inline(never)]
 fn dstr_append_slow(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, s: Value) -> Result<(), Esc> {
-    let held = acc;   // read back from hd after the append (a GC point); s's encoding is read before it
-    let e = c.str_enc(s);
+    let e = c.str_enc(s);   // s's encoding is read before the append (a GC point); acc is read back from hd
     str_append_str(c, acc, s)?;
-    let acc = hd.get(held);
+    let acc = hd.get(acc);
     if e != ENC_ASCII && c.str_enc(acc) == ENC_ASCII { c.rstring_mut(acc).set_enc(e); }
     Ok(())
 }

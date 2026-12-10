@@ -135,6 +135,19 @@ predicate bufVariable(Variable v) {
   )
 }
 
+/**
+ * `hd.get(v)` of gc.rs `Held`: `v` is only the caller's copy for the build without `precise`, where the machine-stack
+ * scan keeps it; under `precise` the call ignores it and reads the slot.  The argument is not a use of a stale Value.
+ */
+predicate heldGetArg(Expr use) {
+  exists(MethodCallExpr m, Function g |
+    m.getIdentifier().getText() = "get" and
+    m.getArgList().getAnArg() = use and
+    callTarget(m, g) and
+    g.getParentNode().getParentNode*().(Impl).getSelfTy().(PathTypeRepr).getPath().getSegment().getIdentifier().getText() = "Held"
+  )
+}
+
 /** Generic "held across a GC point" over SSA definitions chosen by `src`. */
 signature predicate srcSig(Ssa::Definition def);
 
@@ -170,6 +183,7 @@ module Stale<srcSig/1 src> {
    */
   predicate stale(Ssa::Definition def, Expr use) {
     src(def) and
+    not heldGetArg(use) and
     exists(Ssa::Definition d | d.getSourceVariable() = def.getSourceVariable() and use = d.getARead()) and
     reach(def, use.getACfgNode(), true)
   }
