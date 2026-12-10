@@ -281,9 +281,8 @@ fn aref_fast(c: &mut Ctx, a: crate::args::Args<'_>) -> Option<Value> {
             (s, l)
         }
         1 => {
-            let x = a.arg(0).v(c);
-            if !is_range(x) { return None; }
-            let (b, e, excl) = c.range_parts(x);
+            if !is_range(a.arg(0).v(c)) { return None; }
+            let (b, e, excl) = c.range_parts(a.arg(0).v(c));
             if !((b.is_fixnum() || b == NIL) && (e.is_fixnum() || e == NIL)) { return None; }
             let mut beg = if b == NIL { 0 } else { b.as_fix() };
             let mut end = if e == NIL { n } else { e.as_fix() };
