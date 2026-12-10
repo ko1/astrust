@@ -41,6 +41,23 @@ todo.md から移した済みの項目。本文は元のまま（todo.md の節�
 
 ## 1.5 moving GC（copy / copy_gen、precise roots。設計 `../../docs/gc_moving.md`、~/ruby/src/trials/2026-11-25-astrust-moving-gc/）
 
+- [x] [P1][M] phase 2 / 3 の GC 方針（閾値・倍率・昇格年齢・環境変数）を koruby_precise に揃える
+  phase 2 / 3 の方針を koruby_precise に揃える（user 2026-11-26「細かい拡張戦略とか、Astro Koruby に揃えられると比較しやすいね」）。値は ~/ruby/astro/runtime/precise_gc/gc_copy.c と gc_copy_gen.c から取る。
+  - copy: `GC_THRESHOLD_MIN` 16 MB、`GC_THRESHOLD_FACTOR` 2、large object は 4096 バイトから。
+  - copy_gen: `PROMOTE_AGE` 3、適応年齢（生存率 0.6 / 0.4）、`MAJOR_THRESHOLD_MIN` 16 MB × 2、young の大きさ。
+  - 環境変数（ASTRO_GC_THRESHOLD_MIN / ARO_GC_YOUNG_INIT_MB / ARO_GC_MAJOR_EVERY ほか）も同じ名前と意味で受ける。
+  - 今の marksweep の方針（ヒープを生存量の 3 倍以上、1/4 割り当てで collect）は koruby の mark とも違う。合わせるかは比較の要否を見て決める。
+  - 比較は GC 回数と GC 時間をベンチ毎に並べる（平均は出さない）。
+  済み（2026-12-10 確認）: 閾値・倍率・昇格年齢・環境変数は既に koruby と同じ（表と GC 回数・命令数は ~/ruby/var/gc-policy/ の koruby.txt / saruby_before.txt）。残った差は external bytes の数え方だけ（todo に項目を立てた）。
+- [x] [P1][M][推定] MethodEntry の owner / orig_owner と Bmethod の Proc を Cell<Value> にして GC が更新できるようにする
+  MethodEntry の `owner` / `orig_owner` を `Cell<Value>` に、Bmethod の Proc を `MKind` から entry の `Cell<Value>` 欄へ（MKind は Copy のまま、visit_me の `*const → *mut` を消す）。呼び出しの hot path なので sp4 で測ってから
+  済み（merge 3ff3879c、2026-12-10、me-cell）: owner / orig_owner / visi を Cell に（198d04fc）。Bmethod の Proc は既に MeBody にあった。visit_me は Cell 越しに書き戻し、me_set_visi の `*const -> *mut` が消えた。
+- [x] [P1][M][推定] Fixed::class の gc_check 検査と、&Cell<Value> が Rooted になれる穴の封鎖
+  `Fixed::class` の gc_check 検査、`&Cell<Value>` をどこでも `Rooted` にできる穴（local の Cell）を slot 専用型で塞ぐ
+  済み（merge 6347032d、2026-12-10）: args.rs の `Fixed::class` が gc_check で即値か non-moving 空間のクラス / モジュールだけを通す（165c3c37）。`&Cell<Value>` が Rooted になれる穴は元から無かった（Rooted は `&Slot` / Arg / Fixed / time.rs Sx だけ。~/ruby/var/fixed-check/HANDOFF.md）。命令数は不変（fib / bench_puts 3 回）。
+- [x] [P1][S] koruby の make test-gc 相当（t/hand 全件を間隔つき stress + PURGE）を取り込みごとの関門に入れる（user 依頼）
+  user 依頼（2026-11-28「ストレステストしてる？ koruby でどうデバッグするかみとくといいと思う」）: koruby の `make test-gc` に当たる関門（t/hand 全件を間隔つきの stress + PURGE で、plain と AOT）を取り込みごとの確認に入れる。道具は branch sg-gate の tools/gc_stress_gate.sh。AOT + stress は MC-1 の不具合を t/hand の 12 / 284 本で検出できた（修正前の 11a6db6）。 要確認（stale?）: tools/gc_stress_gate.sh は今 master の sample/saruby/tools/ にある（「branch sg-gate」の記述は古い可能性）。
+  済み（merge 4511186b、2026-12-10）: `make test-gc`（tools/test_gc.sh）。最初の全件実行（a3ac7804、記録 ~/ruby/var/test-gc/）: plain は crash 0、AOT の 10 本が「stress-build bake failed」だったが再現せず（~/ruby/var/tgc-bake/）、失敗時の log を足した（769eb68c）。differ / timeout の残りは §3.5。
 - [x] [P1][M][推定] cfunc の引数が 9 個以上のとき `ArgVals`（args.rs `Args::vals` / `with_vals`。`with_args` の後継）が走査されない `Vec<Value>` に複製する（済み 2026-12-10 addrtab-argvals）: 8 個までは機械スタックの配列、9 個以上が heap の Vec で、GC 後は stale になる（契約: 「確保点をまたいで持たない」、docs/gc_moving.md 2.4）。`.vals(` は約 140 箇所、`with_vals` は 4 個以上で `vals` に落ちる。確保点の後で使う箇所を全部は証明できなかったが、`ary_new_from` など `alloc_with` は make（スライスのコピー）を collect の前に実行して pending を root にするので「vals → 確保」は安全、`funcall` / `yield_block` は入口で slot に積む。見た範囲（enum_native の with_vals の閉包、a_sample、stringio class_new、set_visibility）に違反は無し。再現: tools/hand_candidates/argvals_heap_gc_stress_1210.rb（9〜12 個の引数を cfunc に、`GC=copy` + gc_check + SARUBY_GC_STRESS=1 で GC.count 201 を確認、CRuby と同じ ok）。恒久策として gc_check ビルドでは 9 個以上の ArgVals を collection の後で読むと panic する（epoch 比較、release に費用なし）。8 個以下の inline 側は同じ契約だが検査していない（hot path）。残り: by-value の `vals` / `with_vals` 自体は §ABI 仕上げ（下の「ABI の面で変換を仕上げる」）で消える
   （元の親項目: phase 2: `copy`（Cheney、クラス・リテラルは non-moving 空間、ide）
 - [x] [P1][M][推定] `ConstCache.val`: vm.const_caches（填められた ConstCache の一覧）を visit_roots が訪れる slot にして、collection 毎の const_serial の加算を廃止（2026-12-10、trial `2026-12-10-saruby-constcache-slot`）。古い serial のものは一覧から外して根にしない。layout_tree の複写は cache を reset。命令数は定数読みの micro 不変、100 定数 × GC.start 3000 回で -3.5 %
