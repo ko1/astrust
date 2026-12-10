@@ -2068,6 +2068,8 @@ cfa!(io_initialize, |c, a, _b| {
     }
     else if (fl & sys::O_ACCMODE) != sys::O_RDWR && (om.flags & sys::O_ACCMODE) != (fl & sys::O_ACCMODE) { return Err(raise_errno(c, 22, "")); }
     setup_io(c, a.recv().v(c), fd, None, &om)?;
+    // rb_maygvl_fd_fix_cloexec: fds above stderr are close-on-exec
+    if fd > 2 { let f = sys::fcntl(fd, sys::F_GETFD, 0); if f >= 0 { sys::fcntl(fd, sys::F_SETFD, f | sys::FD_CLOEXEC); } }
     if has_kw {
         if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("autoclose"))? { if let Some(io) = rio_mut(c, a.recv().v(c)) { io.autoclose = v.truthy(); } }
         if let Some(v) = crate::hash::hash_get_opt(c, a.arg(np).v(c), sym_value("path"))? {
@@ -2415,9 +2417,9 @@ cfa!(io_s_readlines, |c, a, _b| {
     })))
 });
 cfa!(io_s_foreach, |c, a, blk| {
-    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"foreach"), &a.vals(c), NIL); }
     let (np, has_kw) = kw_info(c, a);
     if np == 0 { return argc_err(c, 0, 1, 3); }
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"foreach"), &a.vals(c), NIL); }
     let om = read_mode(c, if has_kw { Some(a.arg(np).v(c)) } else { None }, false)?;
     let la = line_opts_ary(c, a, np, has_kw)?;
     // the line options (separator / limit Values) stay in their Array across the file's lines
