@@ -72,4 +72,9 @@ RUBYHARNESS ?= $(HOME)/ruby/rubyharness
 -include $(RUBYHARNESS)/harness.mk
 test bench: saruby
 
-.PHONY: all FORCE
+# koruby make test-gc: t/hand under interval GC stress + PURGE on the end-state build, plain and AOT, against the
+# default build without stress (tools/test_gc.sh --help; TEST_GC_SAMPLE=8 for a per-merge sample).  It builds its own
+# copies of HEAD under TEST_GC_DIR, so ./saruby is untouched.
+test-gc:
+	tools/test_gc.sh
+.PHONY: test-gc all FORCE
