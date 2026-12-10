@@ -1894,11 +1894,19 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         p.set(1, keys);
         let mut i = 0;
         while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| yield1(c, blk, x))?; c.ary_push(p.get(1), k); i += 1; }
-        let mut idx: Vec<Value> = (0..c.ary_len(p.get(1)).min(c.ary_len(p.get(0)))).map(|i| Value::fix(i as i64)).collect();
-        let src = c.ary_from_vec(c.ary(p.get(0)).to_vec());
+        sort_by_keys(c, p.get(1), p.get(0))
+    })
+}
+/// The elements of `vals` ordered by the parallel Array `keys` (a stable-enough sort of the indexes).
+pub fn sort_by_keys(c: &mut Ctx, keys: Value, vals: Value) -> RV {
+    // park: 0 keys, 1 vals, 2 the elements as they are now
+    c.park(3, |c, p| {
+        p.set(0, keys); p.set(1, vals);
+        let mut idx: Vec<Value> = (0..c.ary_len(p.get(0)).min(c.ary_len(p.get(1)))).map(|i| Value::fix(i as i64)).collect();
+        let src = c.ary_from_vec(c.ary(p.get(1)).to_vec());
         p.set(2, src);
-        if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(1)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(1)); idx.sort_by_key(|i| ks[i.as_fix() as usize].as_fix()); }
-        else { sort_values(c, &mut idx, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(1), x.as_fix() as usize), c.ary_get(p.get(1), y.as_fix() as usize)))?; }
+        if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(0)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(0)); idx.sort_by_key(|i| ks[i.as_fix() as usize].as_fix()); }
+        else { sort_values(c, &mut idx, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(0), x.as_fix() as usize), c.ary_get(p.get(0), y.as_fix() as usize)))?; }
         let out: Vec<Value> = idx.iter().map(|i| c.ary_get(p.get(2), i.as_fix() as usize)).collect();
         Ok(c.ary_from_vec(out))
     })
