@@ -63,6 +63,12 @@ fn strio_parts(c: &mut Ctx, v: Value) -> Result<(Value, bool, bool), Esc> {
     }
 }
 fn obj_mut(c: &mut Ctx, v: Value) -> &mut RStrIO { c.data_mut::<RStrIO>(v).expect("a StringIO") }
+/// get_strio_for_read (StringIOForRead): type check, initialized; a frozen StringIO still reads (its state is a separate holder).
+fn strio_ro(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
+    let (inner, _, _) = strio_parts(c, v)?;
+    if inner == NIL { return err(c, c.vm().c_io_error.get(), "uninitialized stream"); }
+    Ok(*c.data::<SState>(inner).expect("strio state"))
+}
 /// get_strio (StringIO(obj)): frozen check, type check, initialized.
 fn strio(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
     // v parked: check_frozen may warn (a chilled String) and so collect
@@ -86,7 +92,7 @@ fn mode_set(c: &mut Ctx, v: Value, bit: u32) -> bool {
 fn readable(c: &mut Ctx, v: Value) -> Result<SState, Esc> {
     c.park(1, |c, q| {
         q.set(0, v);
-        let p = strio(c, q.get(0))?;
+        let p = strio_ro(c, q.get(0))?;
         if !mode_set(c, q.get(0), FM_R) { return err(c, c.vm().c_io_error.get(), "not opened for reading"); }
         Ok(p)
     })
@@ -252,17 +258,17 @@ cfa!(sio_s_open, |c, a, blk| {
 
 // ---- trivial / state ----------------------------------------------------------------------------
 
-cfa!(sio_false, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(FALSE) });
-cfa!(sio_nil, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(NIL) });
-cfa!(sio_self, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(_a.recv().v(c)) });
-cfa!(sio_zero, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::fix(0)) });
-cfa!(sio_first, |c, a, _b| { strio(c, a.recv().v(c))?; Ok(a.arg(0).v(c)) });
-cfa!(sio_true, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(TRUE) });
+cfa!(sio_false, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(FALSE) });
+cfa!(sio_nil, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(NIL) });
+cfa!(sio_self, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(_a.recv().v(c)) });
+cfa!(sio_zero, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(Value::fix(0)) });
+cfa!(sio_first, |c, a, _b| { strio_ro(c, a.recv().v(c))?; Ok(a.arg(0).v(c)) });
+cfa!(sio_true, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(TRUE) });
 cfa!(sio_fcntl, |c, _a, _b| {
     strio(c, _a.recv().v(c))?;
     err(c, c.vm().c_not_impl_error.get(), "fcntl() function is unimplemented on this machine")
 });
-cfa!(sio_string, |c, _a, _b| Ok(strio(c, _a.recv().v(c))?.string));
+cfa!(sio_string, |c, _a, _b| Ok(strio_ro(c, _a.recv().v(c))?.string));
 cfa!(sio_set_string, |c, a, _b| {
     strio(c, a.recv().v(c))?;
     st_mut(c, a.recv().v(c)).flags &= !FM_RW;
@@ -283,9 +289,9 @@ cfa!(sio_close_write, |c, _a, _b| {
     if p.flags & FM_W == 0 { return err(c, c.vm().c_io_error.get(), "closing non-duplex IO for writing"); }
     obj_mut(c, _a.recv().v(c)).wr = false; Ok(NIL)
 });
-cfa!(sio_closed, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(closed(c, _a.recv().v(c)))) });
-cfa!(sio_closed_read, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_R))) });
-cfa!(sio_closed_write, |c, _a, _b| { strio(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_W))) });
+cfa!(sio_closed, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(Value::bool(closed(c, _a.recv().v(c)))) });
+cfa!(sio_closed_read, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_R))) });
+cfa!(sio_closed_write, |c, _a, _b| { strio_ro(c, _a.recv().v(c))?; Ok(Value::bool(!mode_set(c, _a.recv().v(c), FM_W))) });
 /// strio_to_read: readable and not at the end.
 fn to_read(c: &mut Ctx, slf: Value) -> Result<Option<SState>, Esc> { let p = readable(c, slf)?; Ok(if eos(c, &p) { None } else { Some(p) }) }
 cfa!(sio_eof, |c, _a, _b| Ok(Value::bool(to_read(c, _a.recv().v(c))?.is_none())));
@@ -305,14 +311,14 @@ cfa!(sio_copy, |c, a, _b| {
 });
 fn sio_copy_from(c: &mut Ctx, slf: impl Rooted, orig: impl Rooted) -> RV {
     if orig.v(c) == slf.v(c) { return Ok(slf.v(c)); }
-    strio(c, orig.v(c))?;
+    strio_ro(c, orig.v(c))?;
     strio_parts(c, slf.v(c))?;
     let (inner, rd, wr) = strio_parts(c, orig.v(c))?;
     let o = obj_mut(c, slf.v(c));
     o.inner = inner; o.rd = rd; o.wr = wr;
     Ok(slf.v(c))
 }
-cfa!(sio_lineno, |c, _a, _b| Ok(Value::fix(strio(c, _a.recv().v(c))?.lineno)));
+cfa!(sio_lineno, |c, _a, _b| Ok(Value::fix(strio_ro(c, _a.recv().v(c))?.lineno)));
 cfa!(sio_set_lineno, |c, a, _b| { strio(c, a.recv().v(c))?; let n = num_to_long(c, a.arg(0).v(c))?; st_mut(c, a.recv().v(c)).lineno = n; Ok(a.arg(0).v(c)) });
 cfa!(sio_binmode, |c, _a, _b| {
     let p = strio(c, _a.recv().v(c))?;
@@ -326,7 +332,7 @@ cfa!(sio_reopen, |c, a, b| {
     strio(c, a.recv().v(c))?;
     strio_init(c, a.recv(), a)
 });
-cfa!(sio_pos, |c, _a, _b| Ok(Value::fix(strio(c, _a.recv().v(c))?.pos)));
+cfa!(sio_pos, |c, _a, _b| Ok(Value::fix(strio_ro(c, _a.recv().v(c))?.pos)));
 cfa!(sio_set_pos, |c, a, _b| {
     strio(c, a.recv().v(c))?;
     let p = num_to_long(c, a.arg(0).v(c))?;
@@ -665,14 +671,14 @@ fn read_impl(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args<'_>) -> RV {
         if !a.is_empty() && a.arg(0).v(c) != NIL {
             let l = num_to_long(c, a.arg(0).v(c))?;
             if l < 0 { return arg_err(c, format!("negative length {} given", l)); }
-            let p = strio(c, slf.v(c))?;
+            let p = strio_ro(c, slf.v(c))?;
             if eos(c, &p) {
                 if has_buf { c.rstring_mut(q.get(0)).b.clear(); }
                 return Ok(if l > 0 { NIL } else { c.str_new_enc(b"", ENC_BINARY) });
             }
             len = l; binary = true;
         } else {
-            let p = strio(c, slf.v(c))?;
+            let p = strio_ro(c, slf.v(c))?;
             if p.string == NIL { return Ok(NIL); }
             let total = slen(c, &p);
             if total <= p.pos {
@@ -683,7 +689,7 @@ fn read_impl(c: &mut Ctx, slf: impl Rooted, a: crate::args::Args<'_>) -> RV {
             }
             len = total - p.pos;
         }
-        let p = strio(c, slf.v(c))?;
+        let p = strio_ro(c, slf.v(c))?;
         let r = if !has_buf {
             let enc = if binary { ENC_BINARY } else { enc_or_default(get_enc(c, &p)) };
             substr(c, &p, p.pos, len, enc)
@@ -717,7 +723,7 @@ cfa!(sio_pread, |c, a, _b| {
     let buf = expect_str(c, a.arg(2).v(c))?;
     // buf is parked and the state read again: nothing below allocates, but the checks above did
     crate::args::rooted(c, buf, |c, bufr| {
-        let p = strio(c, a.recv().v(c))?;
+        let p = strio_ro(c, a.recv().v(c))?;
         let l = len.min(slen(c, &p) - off) as usize;
         let data = c.str_bytes(p.string)[off as usize..off as usize + l].to_vec();
         let r = c.str_modify(bufr.v(c))?;
@@ -898,7 +904,7 @@ cfa!(sio_write_nonblock, |c, a, _b| {
     pos.check_argc(c, 1, 1)?;
     io_write(c, a.recv().v(c), pos.arg(0).v(c))
 });
-cfa!(sio_size, |c, _a, _b| { let p = strio(c, _a.recv().v(c))?; Ok(Value::fix(slen(c, &p))) });
+cfa!(sio_size, |c, _a, _b| { let p = strio_ro(c, _a.recv().v(c))?; Ok(Value::fix(slen(c, &p))) });
 /// NoMemoryError for a buffer CRuby's malloc would refuse (> 1 TiB).
 fn room(c: &mut Ctx, n: usize) -> Result<(), Esc> {
     if n >= i64::MAX as usize { return arg_err(c, "string size too big"); }
@@ -917,7 +923,7 @@ cfa!(sio_truncate, |c, a, _b| {
     Ok(Value::fix(0))
 });
 cfa!(sio_external_encoding, |c, _a, _b| {
-    let p = strio(c, _a.recv().v(c))?;
+    let p = strio_ro(c, _a.recv().v(c))?;
     Ok(match get_enc(c, &p) { Some(e) => en::encoding_value(c, e), None => NIL })
 });
 cfa!(sio_internal_encoding, |_c, _a, _b| Ok(NIL));

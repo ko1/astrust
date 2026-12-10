@@ -1379,14 +1379,14 @@ fn cref_class(c: &Ctx) -> Value {
     if cr.is_null() { vm().c_object.get() } else { unsafe { (*cr).klass.get() } }
 }
 
-pub fn define_iseq_method(c: &mut Ctx, klass: Value, mid: Sym, is: &'static Iseq, visi: u8) {
+pub fn define_iseq_method(c: &mut Ctx, klass: Value, mid: Sym, is: &'static Iseq, visi: u8) -> Result<(), Esc> {
     let mut cref = c.frame().cref();
     // defined in instance_eval / class_exec: nested defs in its body go to the same target
     let dc = c.frame().defined_class();
     if dc.is_heap() && c.frame().kind != FK_CLASS && dc != cref_class(c) { cref = crate::vm::cref_with_def_target(c, cref, dc); }
     let me = new_me_cref(mid, klass, visi, MKind::Iseq(is), cref);
     note_redefinition(c, klass, mid);
-    define_user_method(c, klass, mid, me);
+    define_user_method(c, klass, mid, me)
 }
 
 /// rb_class_modify_check: a frozen class (a singleton one: named by its object) cannot get methods.
@@ -1468,14 +1468,14 @@ pub fn srb_def(c: &mut Ctx, mid: Sym, is: &'static Iseq, _fp: Fp) -> RV {
     if visi != VISI_MODFUNC && !c.class(klass).is_singleton && (mid == s::initialize || mid == s::initialize_copy || mid == s::respond_to_missing_p
         || mid == s::mid_initialize_dup || mid == s::mid_initialize_clone) { visi = VISI_PRIVATE; }
     if visi == VISI_MODFUNC {
-        define_iseq_method(c, klass, mid, is, VISI_PRIVATE);
+        define_iseq_method(c, klass, mid, is, VISI_PRIVATE)?;
         let sk = singleton_class(c, klass);
-        define_iseq_method(c, sk, mid, is, VISI_PUBLIC);
+        define_iseq_method(c, sk, mid, is, VISI_PUBLIC)?;
         crate::builtins::object::call_method_added(c, klass, mid)?;
         crate::builtins::object::call_method_added(c, sk, mid)?;
         return Ok(Value::sym(mid));
     }
-    define_iseq_method(c, klass, mid, is, visi);
+    define_iseq_method(c, klass, mid, is, visi)?;
     crate::builtins::object::call_method_added(c, klass, mid)?;
     Ok(Value::sym(mid))
 }
@@ -1487,7 +1487,7 @@ pub fn srb_sdef(c: &mut Ctx, recv: Value, mid: Sym, is: &'static Iseq) -> RV {
     let recv = if recv.is_heap() && obj_flags(recv) & (FL_FROZEN | FL_CHILLED_ANY) != 0 { c.park(1, |c, p| { p.set(0, recv); crate::vm::modify_check_slow(c, recv)?; Ok(p.get(0)) })? } else { recv };
     let k = singleton_class(c, recv);
     if k.is_heap() { class_modify_check(c, k)?; }
-    define_iseq_method(c, k, mid, is, VISI_PUBLIC);
+    define_iseq_method(c, k, mid, is, VISI_PUBLIC)?;
     crate::builtins::object::call_method_added(c, k, mid)?;
     Ok(Value::sym(mid))
 }

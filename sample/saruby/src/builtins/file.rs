@@ -898,7 +898,8 @@ fn join_pattern(cur: &GCur) -> Vec<u8> {
     }
     path.unwrap_or_default()
 }
-struct Glob<'a> { flags: i64, sort: bool, baselen: usize, out: &'a mut Vec<Vec<u8>> }
+/// errs: directories that could not be read for lack of permission (warned by the caller, as dir.c's rb_glob_error under $VERBOSE).
+struct Glob<'a> { flags: i64, sort: bool, baselen: usize, out: &'a mut Vec<Vec<u8>>, errs: Vec<Vec<u8>> }
 fn ptype_of(m: &std::fs::Metadata) -> PType { let t = m.file_type(); if t.is_dir() { PType::Dir } else if t.is_symlink() { PType::Symlink } else { PType::Other } }
 fn os(p: &[u8]) -> &std::ffi::OsStr { std::ffi::OsStr::from_bytes(p) }
 fn join_path(path: &[u8], dirsep: bool, name: &[u8]) -> Vec<u8> { let mut b = path.to_vec(); if dirsep { b.push(b'/'); } b.extend_from_slice(name); b }
@@ -940,7 +941,7 @@ fn glob_helper(g: &mut Glob, path: &[u8], dirsep: bool, mut pt: PType, list: &[G
     let dot = flags & FNM_DOTMATCH != 0;
     if magical || recursive {
         let dpath: &[u8] = if path.is_empty() { b"." } else { path };
-        let Ok(mut ents) = read_dir_raw(dpath) else { return };
+        let mut ents = match read_dir_raw(dpath) { Ok(e) => e, Err(13) => { g.errs.push(dpath.to_vec()); return; } Err(_) => return };
         if g.sort { ents.sort(); }
         let skipdot = flags & FNM_GLOB_SKIPDOT != 0;
         let cflags = flags | FNM_GLOB_SKIPDOT;
@@ -1001,13 +1002,21 @@ fn unescape(seg: &[u8], noescape: bool) -> Vec<u8> {
     o
 }
 /// ruby_glob0 for one pattern (braces included).
-fn glob_one(pat: &[u8], flags: i64, base: Option<&[u8]>, sort: bool, out: &mut Vec<Vec<u8>>) {
+fn glob_one(pat: &[u8], flags: i64, base: Option<&[u8]>, sort: bool, out: &mut Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     let (root, start): (&[u8], &[u8]) = if pat.first() == Some(&b'/') { (&pat[1..], b"/") } else { (pat, b"") };
     let (buf, baselen, dirsep) = match base { Some(b) if start.is_empty() => (b.to_vec(), b.len(), true), _ => (start.to_vec(), 0, false) };
     let list = std::rc::Rc::new(glob_make_pattern(root, flags));
-    let mut g = Glob { flags, sort, baselen, out };
+    let mut g = Glob { flags, sort, baselen, out, errs: vec![] };
     let _ = g.flags;
     glob_helper(&mut g, &buf, dirsep, PType::Unknown, &[(list, 0)], flags);
+    g.errs
+}
+#[cold]
+#[inline(never)]
+fn glob_warn_eacces(c: &mut Ctx, errs: &[Vec<u8>]) -> Result<(), Esc> {
+    if c.vm().verbose.get() != TRUE { return Ok(()); }
+    for e in errs { crate::builtins::kernel::gvar_warn(c, &format!("{}: Permission denied", String::from_utf8_lossy(e)), false)?; }
+    Ok(())
 }
 cfa!(d_s_glob, |c, a, blk| {
     let (pos, opts) = a.kw_split(c);
@@ -1058,7 +1067,8 @@ fn glob_impl(c: &mut Ctx, pats: impl Rooted, flags_v: Option<crate::args::Arg<'_
             if pb.contains(&0) { return arg_err(c, "nul-separated glob pattern is deprecated"); }
             let renc = if enc == crate::object::ENC_ASCII { crate::builtins::encoding::default_external() } else { enc };
             let mut found = vec![];
-            glob_one(&pb, flags, base.as_deref(), sort, &mut found);
+            let errs = glob_one(&pb, flags, base.as_deref(), sort, &mut found);
+            if !errs.is_empty() { glob_warn_eacces(c, &errs)?; }
             for f in found { let v = crate::builtins::encoding::external_str(c, f, renc); c.ary_push(q.get(1), v); }
         }
         if blk.is_null() { return Ok(q.get(1)); }

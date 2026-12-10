@@ -406,6 +406,10 @@ pub fn trace_raise(c: &mut Ctx, e: Value) {
     let mut a = frame_arg(c, EV_RAISE);
     if in_cfunc { let (m, k, o) = method_of(c, cme); a.mid = m; a.callee = k; a.klass = o; }
     a.exc = e;
+    // Kernel#raise's own frame is not in the hook's caller chain (CRuby reports :raise from the raising frame)
+    let hide = !in_cfunc && c.cur_frame().is_some_and(|f| f.kind == FK_CFUNC && c.me_ref(f.me).is_some_and(|m| matches!(sym_str(m.name).as_str(), "raise" | "fail")));
+    let frame = c.frame;
+    if hide { if let Some(prev) = c.caller_frame() { c.frame = prev as *const Frame as *mut Frame; } }
     // the saved raise values and errinfo are parked: the hook allocates
     c.park_low(3, |c, q| {
         let saved = (c.esc, c.esc_tag);
@@ -414,6 +418,7 @@ pub fn trace_raise(c: &mut Ctx, e: Value) {
         (c.esc, c.esc_tag) = saved;
         c.esc_val = q.get(0); c.esc_tag_v = q.get(1); c.errinfo = q.get(2);
     });
+    c.frame = frame;
 }
 
 /// fiber_main of a thread's root fiber: thread_begin / thread_end (No path, line 0).  An exception
