@@ -919,13 +919,15 @@ fn opt_of(c: u8) -> u32 { match c { b'i' => 1, b'x' => 2, b'm' => 4, _ => 0 } }
 
 /// Regexp#to_s (rb_reg_str_with_term): "(?on-off:src)", absorbing a leading (?opts) / (?opts:...)
 /// that spans the whole source.
-pub fn regexp_to_s(r: &RRegexp) -> Vec<u8> {
+pub fn regexp_to_s(r: &RRegexp) -> Vec<u8> { regexp_to_s_term(r, b'/') }
+/// term 0xff: no character is escaped (Regexp.union embeds the pieces, rb_reg_str_with_term(re, -1))
+pub fn regexp_to_s_term(r: &RRegexp, term: u8) -> Vec<u8> {
     if !crate::builtins::encoding::ascii_compat(r.enc) {
         // built on the UTF-8 form, returned in the regexp's encoding
         let u = wide_to_utf8(&r.src, r.enc).unwrap_or_default();
-        return utf8_to_wide(&to_s_of(&u, r.opts, ENC_UTF8), r.enc);
+        return utf8_to_wide(&to_s_of(&u, r.opts, ENC_UTF8, term), r.enc);
     }
-    to_s_of(&r.src, r.opts, r.enc)
+    to_s_of(&r.src, r.opts, r.enc, term)
 }
 
 /// UTF-8 bytes in an ASCII-incompatible Unicode encoding.
@@ -943,7 +945,7 @@ pub fn to_utf8_form(b: &[u8], enc: u8) -> Vec<u8> {
     if en::ascii_compat(enc) && en::kind(enc) != en::EK::Cesu8 { b.to_vec() } else { wide_to_utf8(b, enc).unwrap_or_default() }
 }
 
-fn to_s_of(src: &[u8], opts: u32, enc: u8) -> Vec<u8> {
+fn to_s_of(src: &[u8], opts: u32, enc: u8, term: u8) -> Vec<u8> {
     let mut opts = opts & 7;
     let r_opts = opts;
     let mut s = 0;
@@ -977,7 +979,7 @@ fn to_s_of(src: &[u8], opts: u32, enc: u8) -> Vec<u8> {
         for (b, ch) in [(4, b'm'), (1, b'i'), (2, b'x')] { if opts & b == 0 { out.push(ch); } }
     }
     out.push(b':');
-    expr_str(&mut out, &src[s..e], enc, None, b'/');
+    expr_str(&mut out, &src[s..e], enc, None, term);
     out.push(b')');
     out
 }
@@ -987,7 +989,7 @@ pub fn escape(b: &[u8]) -> Vec<u8> {
     let mut out = vec![];
     for &x in b {
         match x {
-            b'.' | b'*' | b'?' | b'+' | b'^' | b'$' | b'|' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'\\' | b'/' | b'-' => { out.push(b'\\'); out.push(x); }
+            b'.' | b'*' | b'?' | b'+' | b'^' | b'$' | b'|' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'\\' | b'-' => { out.push(b'\\'); out.push(x); }
             b'\n' => out.extend_from_slice(b"\\n"),
             b'\t' => out.extend_from_slice(b"\\t"),
             b'\r' => out.extend_from_slice(b"\\r"),

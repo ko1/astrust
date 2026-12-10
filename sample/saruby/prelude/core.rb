@@ -201,7 +201,7 @@ module Enumerable
     n == 1
   end
   def zip(*others, &b)
-    a = to_a
+    a = []; __saruby__.__each(self) { |v| a << v }
     others = others.map do |o|
       if (oa = Array.try_convert(o)) then oa
       elsif o.respond_to?(:each) then o.to_enum(:each).first(a.size)
