@@ -775,6 +775,12 @@ fn round_int(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
 pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
     match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
 }
+#[cold] #[inline(never)]
+fn round_half_to_str_err(c: &mut Ctx, v: Value, r: Value) -> Result<u8, Esc> {
+    let k = class_path(c, real_class_of(c, v));
+    let g = class_path(c, real_class_of(c, r));
+    type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, g))
+}
 fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
     // the hash parked: the unknown-key walk runs inspect
     let got = c.park(1, |c, p| {
@@ -794,7 +800,7 @@ fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
         return c.park(1, |c, p| {
             p.set(0, v);
             let sv = if v.is_sym() { Some(c.str_new(crate::symbol::sym_str(v.as_sym()).as_bytes())) } else if is_string(v) { must_ascii_compat(c, v)?; Some(v) }
-                     else if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, p.get(0), s::to_str, &[], std::ptr::null())?; if is_string(r) { Some(r) } else { None } } else { None };
+                     else if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, p.get(0), s::to_str, &[], std::ptr::null())?; if is_string(r) { Some(r) } else if r != NIL { return round_half_to_str_err(c, p.get(0), r); } else { None } } else { None };
             if let Some(sv) = sv {
                 let b = c.str_bytes(sv).to_vec();
                 if b.eq_ignore_ascii_case(b"up") { return Ok(0); }
