@@ -756,6 +756,8 @@ fn fnm(p: &[u8], s: &[u8], flags: i64, lead: bool) -> bool {
             }
             _ => {
                 let mut q = p;
+                // a trailing backslash is dropped (CRuby compares the end of the pattern with the string's)
+                if pc == b'\\' && flags & FNM_NOESCAPE == 0 && p.len() == 1 { p = &p[1..]; continue; }
                 if pc == b'\\' && flags & FNM_NOESCAPE == 0 && p.len() > 1 { q = &p[1..]; }
                 if s.is_empty() || !eq_ch(q[0], s[0], fold) { return false; }
                 lead = path && s[0] == b'/';

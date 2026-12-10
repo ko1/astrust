@@ -22,6 +22,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 fn name_arg(c: &mut Ctx, v: Value, what: &str) -> Result<Vec<u8>, Esc> {
     let s = expect_str(c, v)?;
+    let e = c.str_enc(s);
+    if !crate::builtins::encoding::ascii_compat(e) { return arg_err(c, format!("bad environment variable {}: ASCII incompatible encoding: {}", what, crate::builtins::encoding::enc_name(e))); }
     let b = c.str_bytes(s).to_vec();
     if b.contains(&0) { return arg_err(c, format!("bad environment variable {}: contains null byte", what)); }
     Ok(b)
@@ -57,6 +59,14 @@ cfa!(env_fetch, |c, a, b| {
     let e = make_exception_rb(c, c.vm().c_key_error.get(), &format!("key not found: {}", inspect_bytes(&k, ENC_UTF8)));
     ivar_set_raw(c, e, intern(b"receiver"), a.recv().v(c)); ivar_set_raw(c, e, intern(b"key"), a.arg(0).v(c));
     Err(raise_exc(c, e))
+});
+// ENV.fetch_values(*names): each name through #fetch (the block is its default)
+cfa!(env_fetch_values, |c, a, b| {
+    c.park(1, |c, p| {
+        p.set(0, c.ary_new());
+        for i in 0..a.len() { let v = env_fetch::call(c, a.recv().v(c), &[a.arg(i).v(c)], b)?; c.ary_push(p.get(0), v); }
+        Ok(p.get(0))
+    })
 });
 cfa!(env_aset, |c, a, _b| {
     let k = name_arg(c, a.arg(0).v(c), "name")?;
@@ -205,8 +215,7 @@ cfa!(env_values_at, |c, a, _b| {
     })
 });
 cfa!(env_assoc, |c, a, _b| {
-    let k = expect_str(c, a.arg(0).v(c))?;
-    let n = c.str_bytes(k).to_vec();
+    let n = name_arg(c, a.arg(0).v(c), "name")?;
     Ok(match get(&n) { Some(v) => c.park(1, |c, p| { p.set(0, env_str(c, &v)); let kk = expect_str(c, a.arg(0).v(c))?; Ok(c.ary_new_from(&[kk, p.get(0)])) })?, None => NIL })
 });
 cfa!(env_rassoc, |c, a, _b| {
@@ -297,7 +306,7 @@ pub fn init(c: &mut Ctx) {
     let se = singleton_class(c, env);
     include_module(c, se, c.vm().m_enumerable.get());
     let d = |c: &mut Ctx, n: &str, f: CFunc, a: i32| define_singleton_cfunc(c, p.get(0), n, f, a);
-    d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
+    d(c, "[]", env_aref, 1); d(c, "fetch", env_fetch, -1); d(c, "fetch_values", env_fetch_values, -1);d(c, "[]=", env_aset, 2); d(c, "store", env_aset, 2); d(c, "delete", env_delete, 1);
     for n in ["key?", "has_key?", "include?", "member?"] { d(c, n, env_key_p, 1); }
     for n in ["value?", "has_value?"] { d(c, n, env_value_p, 1); }
     d(c, "key", env_key, 1); d(c, "keys", env_keys, 0); d(c, "values", env_values, 0); d(c, "to_h", env_to_h, 0); d(c, "to_hash", env_to_h, 0);

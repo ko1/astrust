@@ -143,7 +143,7 @@ cfa!(re_s_union, |c, a, _b| {
                 let rr = rxc(c, r)?;
                 let e = rr.enc;
                 let kind = if !en::ascii_compat(e) { 2 } else if rr.fixed() { 1 } else { 0 };
-                (regexp_to_s(rr), e, kind)
+                (crate::regexp::regexp_to_s_term(rr, 0xff), e, kind)
             } else {
                 let x = c.ary_get(q.get(0), i);
                 let sv = expect_str(c, x)?;
@@ -222,7 +222,7 @@ cfa!(re_tilde, |c, a, _b| {
 cfa!(re_eqq, |c, a, _b| {
     let slf = a.recv();
     let v = a.arg(0);
-    if !(is_string(v.v(c)) || v.v(c).is_sym() || (v.v(c).is_heap() && respond_to(c, v.v(c), s::to_str, true))) { return Ok(FALSE); }
+    if !(is_string(v.v(c)) || v.v(c).is_sym() || (v.v(c).is_heap() && respond_to(c, v.v(c), s::to_str, true))) { crate::builtins::svar::set_last_match(c, NIL); return Ok(FALSE); }
     with_subject(c, v, |c, sv| { let m = search(c, slf.v(c), sv.v(c), 0, true)?; Ok(Value::bool(m != NIL)) })
 });
 cfa!(re_source, |c, a, _b| {
