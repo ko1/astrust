@@ -1769,6 +1769,9 @@ pub fn init(c: &mut Ctx) -> InitIds {
 
     let kc = vmr.c_class.get();
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
+    // Class#dup / #clone are Class's own entries in CRuby (they copy through Module#initialize_copy)
+    define_cfunc(c, kc, "dup", k_dup, 0);
+    define_cfunc(c, kc, "clone", k_clone, -1);
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
