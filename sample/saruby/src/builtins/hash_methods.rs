@@ -420,7 +420,7 @@ cfa!(h_eql, |c, a, blk| hash_equal(c, a.recv(), a.arg(0), true));
 fn hash_equal(c: &mut Ctx, slf: impl Rooted, o: impl Rooted, eql: bool) -> RV {
     if slf.v(c) == o.v(c) { return Ok(TRUE); }
     if !is_hash(o.v(c)) {
-        if o.v(c).is_heap() && respond_to(c, o.v(c), s::to_hash, true) { let r = funcall(c, o.v(c), if eql { s::eql_p } else { s::eq }, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
+        if o.v(c).is_heap() && crate::builtins::kernel::rb_respond_to(c, o.v(c), s::to_hash)? { let r = funcall(c, o.v(c), if eql { s::eql_p } else { s::eq }, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
         return Ok(FALSE);
     }
     if c.hash_len(slf.v(c)) != c.hash_len(o.v(c)) { return Ok(FALSE); }
