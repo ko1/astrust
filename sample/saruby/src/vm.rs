@@ -154,6 +154,12 @@ impl Clone for Block {
 const _: () = assert!(!std::mem::needs_drop::<Block>());
 
 impl Block {
+    /// The block's Iseq (never freed: iseqs are leaked).
+    #[inline(always)]
+    pub fn iseq_ref(&self) -> Option<&'static Iseq> {
+        // SAFETY: a BlockKind::Iseq pointer comes from a leaked Iseq
+        if let BlockKind::Iseq(is) = self.kind { Some(unsafe { &*is }) } else { None }
+    }
     pub fn cfunc(c: &mut Ctx, f: CBlockFn, data: Value) -> Block {
         let tag = c.next_serial();
         Block { kind: BlockKind::Cfunc(f), data: Member::new(data), self_: Member::new(NIL), env: Member::new(NIL), me: std::ptr::null(), outer_blk: std::ptr::null(),
@@ -2977,8 +2983,7 @@ pub fn invoke_untraced_raw(c: &mut Ctx, me: *const MethodEntry, recv: Value, bas
 #[inline(never)]
 fn invoke_bmethod(c: &mut Ctx, me: *const MethodEntry, p: Value, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
     // the common body (lead params only, no heap env, exact arity, no keywords): run in the caller's slots, as invoke_iseq
-    if let BlockKind::Iseq(isp) = c.proc_data(p).blk.kind {
-        let is: &'static Iseq = unsafe { &*isp };
+    if let Some(is) = c.proc_data(p).blk.iseq_ref() {
         if flags & CF_KW == 0 && is.lead_only && is.env_size == 0 && argc as usize == is.params.lead.len() {
             return invoke_bmethod_simple(c, me, p, is, recv, base, argc, blk);
         }
@@ -3559,8 +3564,7 @@ pub fn call_proc_kw(c: &mut Ctx, p: Value, args: &[Value], blk: impl BlkArg, kw:
 pub fn call_proc_kw_raw(c: &mut Ctx, p: Value, args: &[Value], blk: *const Block, kw: bool) -> RV {
     let (b, p_lambda) = { let pd = c.proc_data(p); (pd.blk.clone(), pd.is_lambda) };
     // a `->` lambda called with its exact arity: its block entry (lambda frame, sizes baked)
-    if let BlockKind::Iseq(is) = b.kind {
-        let is = unsafe { &*is };
+    if let Some(is) = b.iseq_ref() {
         if is.kind == IseqKind::Lambda && !is.bentry.is_null() && !kw && blk.is_null() && args.len() == is.params.lead.len() {
             let base = c.top();
             stack_check(c, is.nlocals as usize + args.len() + 16)?;
