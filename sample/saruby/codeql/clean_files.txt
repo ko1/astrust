@@ -97,3 +97,4 @@ src/builtins/json.rs
 src/builtins/objspace.rs
 src/builtins/process.rs
 src/builtins/strscan.rs
+src/builtins/misc.rs
