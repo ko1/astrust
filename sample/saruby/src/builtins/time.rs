@@ -394,6 +394,7 @@ fn utc_offset_arg(c: &mut Ctx, v: Value) -> Result<Option<Off>, Esc> {
     if is_string(v) || (v.is_heap() && !is_kind_of(c, v, c.vm().c_numeric.get()) && respond_to(c, v, s::to_str, true)) {
         let sv = if is_string(v) { v } else { funcall(c, v, s::to_str, &[], std::ptr::null())? };
         let b = c.str_bytes(sv).to_vec();
+        if b.contains(&0) { return null_byte_err(c); }   // StringValueCStr
         return Ok(utc_offset_bytes(&b));
     }
     if v == NIL { return Ok(None); }
@@ -425,6 +426,8 @@ fn utc_offset_bytes(b: &[u8]) -> Option<Off> {
     if b[0] == b'-' { if n == 0 { return Some(Off::Utc); } n = -n; }
     Some(Off::Fixed(Value::fix(n)))
 }
+#[cold] #[inline(never)]
+fn null_byte_err<T>(c: &mut Ctx) -> Result<T, Esc> { arg_err(c, "string contains null byte") }
 fn invalid_utc_offset<T>(c: &mut Ctx, v: Value) -> Result<T, Esc> {
     let s2 = if is_string(v) { inspect_str(c, v)? } else { inspect_str(c, v)? };
     arg_err(c, format!("\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: {}", s2.trim_matches('"')))
