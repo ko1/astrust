@@ -630,15 +630,19 @@ pub fn enum_fast_next(c: &mut Ctx, e: Value) -> Option<RV> {
     }
     let en = renum(c, e);
     let (r, pos) = (en.recv, en.pos);
+    // Ok(the value) / Err(an Integer still to make): pos moves before any allocation, so `e` is not read after one
     let v = if is_array(r) {
-        if pos < c.ary_len(r) { Some(c.ary_get(r, pos)) } else { None }
+        if pos < c.ary_len(r) { Some(Ok(c.ary_get(r, pos))) } else { None }
     } else {
         let (b, l, x) = c.range_parts(r);
         let i = b.as_fix() + pos as i64;
-        if l.is_fixnum() { let l = l.as_fix(); if i < l || (!x && i == l) { Some(Value::fix(i)) } else { None } } else { Some(c.int_from_i64(i)) }
+        if l.is_fixnum() { let l = l.as_fix(); if i < l || (!x && i == l) { Some(Ok(Value::fix(i))) } else { None } } else { Some(Err(i)) }
     };
     match v {
-        Some(v) => { c.data_mut::<REnum>(e).expect("an Enumerator").pos = pos + 1; Some(Ok(v)) }
+        Some(v) => {
+            c.data_mut::<REnum>(e).expect("an Enumerator").pos = pos + 1;
+            Some(Ok(match v { Ok(v) => v, Err(i) => c.int_from_i64(i) }))
+        }
         None => Some(enum_stop(c, e)),
     }
 }
@@ -673,11 +677,15 @@ fn enum_stop(c: &mut Ctx, e: Value) -> RV {
 
 /// get_next_values: the next yielded values (an Array); a fiber ended by an exception starts over.
 pub fn enum_next_values(c: &mut Ctx, e: Value) -> RV {
-    if let Some(r) = enum_fast_next(c, e) {
-        let v = r?;
-        return c.park(1, |c, p| { p.set(0, v); Ok(c.ary_new_from(&[p.get(0)])) });
-    }
-    enum_next_values_fiber(c, e)
+    // slot 0: the Enumerator, then the value to pack
+    c.park(1, |c, p| {
+        p.set(0, e);
+        if let Some(r) = enum_fast_next(c, p.get(0)) {
+            p.set(0, r?);
+            return Ok(c.ary_new_from(&[p.get(0)]));
+        }
+        enum_next_values_fiber(c, p.get(0))
+    })
 }
 /// enum_next_values by the Fiber.
 pub fn enum_next_values_fiber(c: &mut Ctx, e: Value) -> RV {
