@@ -895,6 +895,7 @@ cfa!(k_integer, |c, a, blk| {
     args.check_argc(c, 1, 2)?;
     let base0 = if args.len() > 1 && args.arg(1).v(c) != NIL { crate::builtins::numeric_methods::num_to_long(c, args.arg(1).v(c))? } else { 0 };
     let bad_radix = std::cell::Cell::new(false);
+    if is_string(args.arg(0).v(c)) { crate::builtins::numeric_methods::must_ascii_compat(c, args.arg(0).v(c))?; }
     let r: RV = (|| {
         // the argument is read from its slot at each use (#to_int, the allocations)
         if is_string(args.arg(0).v(c)) {
@@ -997,6 +998,7 @@ cfa!(k_float, |c, a, _b| {
     let (n, exc) = if a.kw(c).is_none() { (a.len(), true) } else { kw_exception(c, &a.vals(c))? };
     let args = a.first_n(n);
     args.check_argc(c, 1, 1)?;
+    if is_string(args.arg(0).v(c)) { crate::builtins::numeric_methods::must_ascii_compat(c, args.arg(0).v(c))?; }
     let r: RV = (|| {
         // the argument is read from its slot at each use (respond_to? and #to_f run Ruby code)
         if is_float(args.arg(0).v(c)) { return Ok(args.arg(0).v(c)); }

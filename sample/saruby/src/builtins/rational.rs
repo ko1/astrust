@@ -698,6 +698,7 @@ fn conv_arg(c: &mut Ctx, v: Value, raise: bool) -> Result<Option<Value>, Esc> {
     if is_complex(c, v) { let (re, im) = cpx_parts(c, v); if exact_zero(c, im) { v = re; } }
     if is_float(v) { return Ok(Some(float_to_r(c, float_val(v))?)); }
     if is_string(v) {
+        crate::builtins::numeric_methods::must_ascii_compat(c, v)?;
         let b = c.str_bytes(v).to_vec();
         return match parse_rational(c, &b, true, raise)? {
             Some(r) if is_float(r) => {
@@ -750,12 +751,25 @@ fn int_value(c: &mut Ctx, v: Value) -> RV {
     }
     type_err(c, "not an integer")
 }
+/// A String whose strict Rational parse vanishes into a Float +-0.0 (exponent far below the Fixnum range).
+fn zero_float_str(c: &mut Ctx, v: Value) -> Option<f64> {
+    if !is_string(v) { return None; }
+    let b = c.str_bytes(v).to_vec();
+    match parse_rational(c, &b, true, false) { Ok(Some(r)) if is_float(r) && float_val(r) == 0.0 => Some(float_val(r)), _ => None }
+}
 pub fn convert_rational(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) -> RV {
     if a1 == NIL || a2 == Some(NIL) { if !raise { return Ok(NIL); } return type_err(c, "can't convert nil into Rational"); }
     // 0 a1, 1 a2 (as given), 2 a2 converted, 3 the numerator
     c.park(4, |c, p| {
         p.set(0, a1);
         if let Some(v) = a2 { p.set(1, v); }
+        // Rational(x, "1e-99999..."): the denominator is a Float 0.0 and the quotient is a Float division
+        if let Some(f2) = a2.and_then(|v| zero_float_str(c, v)) {
+            if let Some(f1) = zero_float_str(c, p.get(0)) { let n = c.float_new(f1); p.set(0, n); }
+            else { let Some(x) = conv_arg(c, p.get(0), raise)? else { return Ok(NIL) }; p.set(0, x); }
+            let d = c.float_new(f2);
+            return funcall(c, p.get(0), s::div, &[d], std::ptr::null());
+        }
         let Some(x) = conv_arg(c, p.get(0), raise)? else { return Ok(NIL) };
         p.set(0, x);
         if a2.is_some() { match conv_arg(c, p.get(1), raise)? { Some(x) => p.set(2, x), None => return Ok(NIL) } }

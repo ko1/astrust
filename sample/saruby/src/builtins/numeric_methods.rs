@@ -67,6 +67,12 @@ pub fn num_to_int32(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     Ok(n)
 }
 
+/// rb_must_asciicompat for a String about to be parsed as a number
+pub fn must_ascii_compat(c: &mut Ctx, v: Value) -> Result<(), Esc> {
+    let e = c.str_enc(v);
+    if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
+    Ok(())
+}
 pub fn to_integer(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
     if is_float(v) { return Ok(f64_to_int(c, float_val(v))); }
@@ -766,7 +772,7 @@ fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
         // the mode value parked: to_str / to_s may collect
         return c.park(1, |c, p| {
             p.set(0, v);
-            let sv = if v.is_sym() { Some(c.str_new(crate::symbol::sym_str(v.as_sym()).as_bytes())) } else if is_string(v) { Some(v) }
+            let sv = if v.is_sym() { Some(c.str_new(crate::symbol::sym_str(v.as_sym()).as_bytes())) } else if is_string(v) { must_ascii_compat(c, v)?; Some(v) }
                      else if v.is_heap() && respond_to(c, v, s::to_str, true) { let r = funcall(c, p.get(0), s::to_str, &[], std::ptr::null())?; if is_string(r) { Some(r) } else { None } } else { None };
             if let Some(sv) = sv {
                 let b = c.str_bytes(sv).to_vec();
@@ -843,7 +849,7 @@ cfa!(int_allbits, |c, a, blk| {
 cfa!(int_anybits, |c, a, blk| { let m = to_integer(c, a.arg(0).v(c))?; let r = int_bitop(c, a.recv().v(c), m, b'&')?; Ok(Value::bool(r != Value::fix(0))) });
 cfa!(int_nobits, |c, a, blk| { let m = to_integer(c, a.arg(0).v(c))?; let r = int_bitop(c, a.recv().v(c), m, b'&')?; Ok(Value::bool(r == Value::fix(0))) });
 cfa!(int_s_sqrt, |c, a, blk| {
-    let v = to_integer(c, a.arg(0).v(c))?;
+    let v = if is_float(a.arg(0).v(c)) { dbl2ival(c, float_val(a.arg(0).v(c)))? } else { to_integer(c, a.arg(0).v(c))? };
     let b = c.to_big(v);
     if b.neg { return err(c, c.vm().c_math_domain_error.get(), "Numerical argument is out of domain - \"isqrt\""); }
     Ok(c.big_to_value(b.isqrt()))
