@@ -1181,7 +1181,8 @@ cfa!(num_step, |c, a, blk| {
                 let from = c.int_from_i64(i);
                 return num_step_generic(c, slf, from, p.slot(0), p.slot(1), blk);
             }
-            if let Some(r) = num_step_loop(c, slf.v(c), p.get(0), p.get(1), &mut |c, y| yield1(c, blk, y[0])) { return r; }
+            let mut bl = BlockLoop::new(c, blk, 1);
+            if let Some(r) = num_step_loop(c, slf.v(c), p.get(0), p.get(1), &mut |c, y| bl.step(c, y)) { return r; }
         }
         if (is_float(slf.v(c)) || is_float(p.get(0)) || is_float(p.get(1))) && !crate::builtins::complex::is_complex(c, p.get(1)) {
             let x = to_f(c, slf.v(c))?; let d = to_f(c, p.get(1))?;

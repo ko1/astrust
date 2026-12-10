@@ -439,14 +439,15 @@ cfa!(a_each, |c, a, blk| {
     let mut bl = BlockLoop::new(c, blk, 1);
     a_each_loop(c, a.recv(), &mut |c, v| bl.step(c, v))
 });
-cfa!(a_each_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_index", &a.vals(c), blk, |c| { let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, Value::fix(i as i64))?; i += 1; } Ok(a.recv().v(c)) }));
+cfa!(a_each_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_index", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); let mut i = 0; while i < c.ary_len(a.recv().v(c)) { bl.step(c, &[Value::fix(i as i64)])?; i += 1; } Ok(a.recv().v(c)) }));
 cfa!(a_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 2); a_each_wi_loop(c, a.recv(), &mut |c, v| bl.step(c, v)) }));
-cfa!(a_reverse_each, |c, a, blk| enum_or(c, a.recv().v(c), "reverse_each", &a.vals(c), blk, |c| { let mut i = c.ary_len(a.recv().v(c)); while i > 0 { i -= 1; if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; } let x = c.ary_get(a.recv().v(c), i); yield1(c, blk, x)?; } Ok(a.recv().v(c)) }));
+cfa!(a_reverse_each, |c, a, blk| enum_or(c, a.recv().v(c), "reverse_each", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); let mut i = c.ary_len(a.recv().v(c)); while i > 0 { i -= 1; if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; } let x = c.ary_get(a.recv().v(c), i); bl.step(c, &[x])?; } Ok(a.recv().v(c)) }));
 cfa!(a_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); crate::gc::result_slot(c, |c, st| a_map_loop(c, a.recv(), st, &mut |c, v| bl.step(c, v))) }));
 cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c| {
     c.ary_modify(a.recv().v(c))?;
+    let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; c.ary_modify(a.recv().v(c))?; if i < c.ary_len(a.recv().v(c)) { c.ary_mut(a.recv().v(c))[i] = y; } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = bl.step(c, &[x])?; c.ary_modify(a.recv().v(c))?; if i < c.ary_len(a.recv().v(c)) { c.ary_mut(a.recv().v(c))[i] = y; } i += 1; }
     Ok(a.recv().v(c))
 }));
 cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| bl.step(c, v))) }));
@@ -1865,8 +1866,9 @@ cfa!(a_each_slice, |c, a, blk| {
     if n <= 0 { return arg_err(c, "invalid slice size"); }
     if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_slice"), &[nv], NIL); }
     ary_size_call(c, a.recv().v(c))?;
+    let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
-    while i < c.ary_len(a.recv().v(c)) { let e = i.saturating_add(n as usize).min(c.ary_len(a.recv().v(c))); let sl = c.ary_from_vec(c.ary(a.recv().v(c))[i..e].to_vec()); yield1(c, blk, sl)?; i = e; }
+    while i < c.ary_len(a.recv().v(c)) { let e = i.saturating_add(n as usize).min(c.ary_len(a.recv().v(c))); let sl = c.ary_from_vec(c.ary(a.recv().v(c))[i..e].to_vec()); bl.step(c, &[sl])?; i = e; }
     Ok(a.recv().v(c))
 });
 cfa!(a_inject, |c, a, blk| {
@@ -1900,8 +1902,9 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
     c.precise_cfunc(slf, &[NIL, NIL], |c, p| {
         let keys = c.ary_new_capa(c.ary_len(p.get(0)));
         p.set(1, keys);
+        let mut bl = BlockLoop::new(c, blk, 1);
         let mut i = 0;
-        while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| yield1(c, blk, x))?; c.ary_push(p.get(1), k); i += 1; }
+        while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| bl.step(c, &[x]))?; c.ary_push(p.get(1), k); i += 1; }
         sort_by_keys(c, p.get(1), p.get(0))
     })
 }

@@ -373,8 +373,9 @@ fn en_each_with_index_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) 
     // an Integer Range: the counter is a Rust local (the Array of run_each cost a write barrier and a call per element)
     if a.is_empty() {
         if let Some((lo, hi)) = int_range(c, slf.v(c)) {
+            let mut bl = BlockLoop::new(c, blk, 2);
             let mut i = lo;
-            while i <= hi { yield_block(c, blk, &[Value::fix(i), Value::fix(i - lo)])?; i += 1; }
+            while i <= hi { bl.step(c, &[Value::fix(i), Value::fix(i - lo)])?; i += 1; }
             return Ok(slf.v(c));
         }
     }
