@@ -877,7 +877,7 @@ fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
         if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
         let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
         if is_integer(r) { return Ok(r); }
-        let rn = class_path(c, real_class_of(c, r));
+        let rn = class_name_for_err(c, r);
         type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
     })
 }
@@ -1135,6 +1135,7 @@ pub fn gvar_get(c: &mut Ctx, name: Sym) -> RV {
         b"$<" => return argf(c),
         b"$FILENAME" => { let a = argf(c)?; return funcall(c, a, intern(b"filename"), &[], std::ptr::null()); }
         b"$VERBOSE" => return Ok(c.vm().verbose.get()),
+        b"$-W" => { let v = c.vm().verbose.get(); return Ok(Value::fix(if v == NIL { 0 } else if v.truthy() { 2 } else { 1 })); }
         b"$DEBUG" => return Ok(*c.vm().globals.borrow().get(&name).unwrap_or(&Value::bool(c.vm().debug_flag.get()))),
         b"$?" => return Ok(crate::builtins::process::last_status(c)),
         b"$." => return Ok(*c.vm().globals.borrow().get(&name).unwrap_or(&Value::fix(0))),
