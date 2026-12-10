@@ -3658,12 +3658,17 @@ fn check_lookbehind(n: &Ast, inside: bool) -> Result<(), String> {
             check_lookbehind(y, inside)?;
             check_lookbehind(n, inside)
         }
-        Ast::Look(behind, _, b) => {
+        Ast::Look(behind, neg, b) => {
             if inside && !behind {
                 return err("invalid pattern in look-behind");
             }
-            if *behind && len_range(b).is_none() {
-                return err("invalid pattern in look-behind");
+            if *behind {
+                // Onigmo: every top-level alternative has a fixed length, and a negative one holds no capture
+                let fixed = |x: &Ast| len_range(x).is_some_and(|(lo, hi)| lo == hi);
+                let ok = match &**b { Ast::Alt(v) => v.iter().all(fixed), x => fixed(x) };
+                if !ok || (*neg && has_any_group(b)) {
+                    return err("invalid pattern in look-behind");
+                }
             }
             check_lookbehind(b, inside || *behind)
         }
