@@ -295,6 +295,16 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 ## 3.5 coverage / test-suite findings（2026-11-26 第 3 弾、~/ruby/src/trials/2026-11-26-saruby-coverage-3/）
 
+- [ ] [P2][S] 2026-12-10 lead の merge 関門で出た残り（互換 1210c〜h と CodeQL-clean 1〜4 の後）
+  - `class Integer; def to_ary = [self, -self]; end; puts 7` が終わらない（CRuby は `[...]` を出す）。puts の to_ary 経路に再帰の検出が無い。merge 前（d0cb0909）からある（~/ruby/var/merge-cq3/rec.rb）
+  - `kwt(**identity_hash)` が compare_by_identity を保たない: 単独の `**h` が compile.rs で `{**h}` と同じ node_hash になる（compat-1210e HANDOFF）
+  - compile.rs が要るもの: `ivar_set_frozen_line_1120`（node_ivar_set の行）、`hash_omit_vcall_1205b`（`{a:}` の未定義 a は NameError）、`dstr_*` の文字列 encoding、lambda の source_location、`block_given?` の alias、pattern-match の raise 行、unused-block の super 警告
+  - `define_method` の可視性: `private` の下の `[:w].each { define_method }` は private（class_eval の block を壁にする必要。compat-1210h HANDOFF。1210i が着手）
+  - Complex のサブクラス（private convert・演算でサブクラスを保つ・Marshal）、UTF-7 strip、UTF-16 の grapheme
+  - CodeQL の残り: bigdecimal.rs 13 行・socket.rs 14 行（Value 引数を Rooted に。codeql-clean5 が着手）、ほかは ~/ruby/var/codeql-clean4/HANDOFF.md
+  - oracle drift（直さない: CRuby master の変化）: String#succ `"a_9"`、Symbol#to_s の encoding / frozen、Struct の大きい offset、Range#overlap?、Range#step NaN、ArithmeticSequence#inspect、`ivar_set_transition_cache`（shape の順）、`fix18_hash_1130`（dedup した frozen key の共有）、`set_trace_func_1023`（Prism のエラー文）、`env_ivar_isolated_1026`（Ractor）
+  - 3 時間ごとの全部の関門（a0304521）から: `cov_ensz298_1201` / `cov_fn255_1130` / `cov_fn259_1130` が 60 s で時間切れ、stress 下の `cov_fsmut334_1201` は mtime の時刻に依存、`misc_overflow_1125o` / `wide_string_methods_1123c` は oracle drift。結果は ~/ruby/src/trials/2026-12-10-saruby-fullgate/README.md（trials は git 管理外）
+
 コーパス = rubyspec（language / core / library、wt-master-1123）+ CRuby master の test/ruby（`-Itool/lib -Itest/lib test/ruby/test_X.rb`、143 ファイル）+ t/hand + t/cov。2 GiB 上限・4 並列・1 ファイル 90 s。
 test/ruby 143 ファイルのうち、全部通る 30（0 tests の 3 ファイルを含む）、一部失敗 78、サマリなし（読込時に落ちる・abort・時間切れ）35（下に原因別）。集計 7219 tests / 767179 assertions / failures 1087 / errors 3007（test_ast の 2815 が RubyVM::AbstractSyntaxTree 由来）。
 rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67 ファイル、TIMEOUT 2（left_shift / right_shift、既出）。**67 ファイルは全て下のどれかか既存の項目**。各項目は「直す」か「直さない（理由）」を付けた。
