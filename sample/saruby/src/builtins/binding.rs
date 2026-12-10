@@ -302,7 +302,7 @@ fn eval_under(c: &mut Ctx, slf: impl Rooted, k: Value, dt: impl Rooted, dc: Valu
         let cur = c.cur_frame().map_or(std::ptr::null(), |f| f.cref());
         let cref = new_cref_target(k, cur, dt.v(c));
         let (env, blk) = { let b = rbind(c, bp.get(0)); (b.env, b.blk) };
-        run_eval_iseq_env(c, is, slf.v(c), env, cref, std::ptr::null(), VISI_PUBLIC, None, dc, (0, 0), blk)
+        run_eval_iseq_env(c, is, slf.v(c), env, cref, me, VISI_PUBLIC, None, dc, (0, 0), blk)
     })
 }
 /// instance_eval(String). As CRuby 4.0, the cref is the object's class while it has no singleton class
