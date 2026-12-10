@@ -429,9 +429,12 @@ impl Dumper<'_> {
                 let (names, base) = self.keep_ivars(c, ivs);
                 w_long(&mut self.out, names.len() as i64 + 3);
                 for (i, &n) in names.iter().enumerate() { self.sym(c, n)?; let x = c.ary_get(self.keep.get(), base + i); self.obj(c, x, limit)?; }
-                self.sym(c, intern(b"excl"))?; self.obj(c, Value::bool(excl), limit)?;
-                self.sym(c, intern(b"begin"))?;
+                self.sym(c, intern(b"excl"))?;
                 let b = { let Body::Range(b, _, _) = c.body_of(vs.get()) else { unreachable!() }; *b };
+                // an allocated, never initialized Range has a nil excl
+                let uninit = b == NIL && c.range_parts(vs.get()).1 == NIL && obj_flags(vs.get()) & (crate::object::FL_PRIVATE_CALL | FL_FROZEN) == 0;
+                self.obj(c, if uninit { NIL } else { Value::bool(excl) }, limit)?;
+                self.sym(c, intern(b"begin"))?;
                 self.obj(c, b, limit)?;
                 self.sym(c, intern(b"end"))?;
                 let e = { let Body::Range(_, e, _) = c.body_of(vs.get()) else { unreachable!() }; *e };
@@ -976,16 +979,20 @@ impl Loader<'_> {
                     let n = self.long(c)?;
                     // slots: begin, end (the object is re-read from the table)
                     let (b, e, excl) = c.park(2, |c, p| {
-                        let mut excl = false;
+                        let mut excl = NIL;
                         for _ in 0..n.max(0) {
                             let name = self.symbol(c)?; let x = self.object(c)?;
-                            match sym_bytes(name) { b"begin" => p.set(0, x), b"end" => p.set(1, x), b"excl" => excl = x.truthy(), _ => { let v = self.at(c, idx); ivar_set_raw(c, v, name, x) } }
+                            match sym_bytes(name) { b"begin" => p.set(0, x), b"end" => p.set(1, x), b"excl" => excl = x, _ => { let v = self.at(c, idx); ivar_set_raw(c, v, name, x) } }
                         }
                         Ok((p.get(0), p.get(1), excl))
                     })?;
                     let v = self.at(c, idx);
-                    c.range_set(v, b, e, excl);
-                    obj_set_flags(v, FL_FROZEN);
+                    // range_init only for a non-nil excl; only a plain Range is frozen by it
+                    if excl != NIL {
+                        c.range_set(v, b, e, excl.truthy());
+                        obj_set_flags(v, crate::object::FL_PRIVATE_CALL);
+                        if obj_klass(v) == c.vm().c_range.get() { obj_set_flags(v, FL_FROZEN); }
+                    }
                     self.leave(c, v, partial)?
                 } else {
                     let v = crate::builtins::object::alloc_instance(c, k)?;
