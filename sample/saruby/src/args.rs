@@ -39,8 +39,18 @@ impl RawRead for Arg<'_> { #[inline(always)] fn raw_read(self) -> Value { self.0
 pub struct Fixed(Value);
 impl Fixed {
     #[inline(always)] pub fn imm(v: Value) -> Fixed { debug_assert!(!v.is_heap()); Fixed(v) }
-    /// A class or module (non-moving space).  Not checked yet: the gc_check assertion comes with the first user.
-    #[inline(always)] pub fn class(v: Value) -> Fixed { Fixed(v) }
+    /// A class or module (non-moving space).  Under gc_check: panics unless `v` is an immediate or a class / module in the fixed space.
+    #[inline(always)] pub fn class(v: Value) -> Fixed {
+        #[cfg(feature = "gc_check")] check_class(v);
+        Fixed(v)
+    }
+}
+#[cfg(feature = "gc_check")]
+#[cold] #[inline(never)]
+fn check_class(v: Value) {
+    if !v.is_heap() { return; }
+    assert!(crate::heap::is_class_or_module(v), "Fixed::class: {:#x} is a heap object that is not a class or module", v.raw());
+    assert!(crate::gc::is_fixed(v), "Fixed::class: {:#x} is a class that is not in the non-moving space", v.raw());
 }
 impl Fixed { /// The value, for a binding the audit reads as safe (no context needed: it cannot move).
     #[inline(always)] pub fn get(self) -> Value { self.0 } }
