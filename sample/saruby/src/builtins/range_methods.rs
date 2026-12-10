@@ -394,7 +394,8 @@ cfa!(r_inspect, |c, a, blk| range_to_s(c, a.recv(), true));
 cfa!(r_first, |c, a, blk| { if a.len() > 1 { return argc_err(c, a.len(), 1, 1); }
     let slf = a.recv();
     let (b, _, _) = c.range_parts(slf.v(c));
-    if a.is_empty() { if b == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the first element of beginless range"); } return Ok(b); }
+    if b == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the first element of beginless range"); }
+    if a.is_empty() { return Ok(b); }
     let n = crate::builtins::numeric_methods::num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative array size (or size too big)"); }
     if n >= 1 << 60 { return arg_err(c, "array size too big"); }

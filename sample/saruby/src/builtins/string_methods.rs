@@ -680,7 +680,7 @@ fn is_newline(c: &Ctx, v: Value) -> bool {
 }
 fn chomp_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> Result<Vec<u8>, Esc> {
     check_argc(c, a, 0, 1)?;
-    if c.str_bytes(slf.v(c)).is_empty() { return Ok(vec![]); }
+    if c.str_bytes(slf.v(c)).is_empty() { if !a.is_empty() && a[0] != NIL { expect_str(c, a[0])?; } return Ok(vec![]); }
     if a.is_empty() && crate::builtins::kernel::RS_SET.load(std::sync::atomic::Ordering::Relaxed) {
         let rs = global_get("$/");
         if !(is_string(rs) && c.str_bytes(rs) == b"\n") { return chomp_impl(c, slf, &[rs]); }
@@ -702,7 +702,7 @@ fn chomp_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> Result<Vec<u8>, Esc
     Ok(c.str_bytes(slf.v(c))[..keep].to_vec())
 }
 cfa!(s_chomp, |c, a, b_| { let v = chomp_impl(c, a.recv(), &a.vals(c))?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_chomp_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; let v = chomp_impl(c, a.recv(), &a.vals(c))?; if v.len() == c.str_bytes(a.recv().v(c)).len() { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_chomp_b, |c, a, b_| { check_frozen(c, a.recv().v(c))?; if a.len() <= 1 && c.str_bytes(a.recv().v(c)).is_empty() { return Ok(NIL); } let v = chomp_impl(c, a.recv(), &a.vals(c))?; if v.len() == c.str_bytes(a.recv().v(c)).len() { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn chop_impl(v: &[u8], enc: u8) -> Vec<u8> {
     if v.is_empty() { return vec![]; }
     if v.ends_with(b"\r\n") { return v[..v.len() - 2].to_vec(); }
@@ -1230,7 +1230,7 @@ fn tr_set(c: &mut Ctx, v: Value, allow_neg: bool) -> Result<TrSet, Esc> {
     Ok((neg, out))
 }
 fn code_to_bytes_lossy(enc: u8, cp: u32) -> Vec<u8> { crate::builtins::encoding::code_to_bytes(enc, cp).unwrap_or_default() }
-fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<Vec<u8>, Esc> {
+fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<(Vec<u8>, bool), Esc> {
     // the converted `from` / `to` parked while the other is converted; the receiver is read after the last conversion
     let (neg, f, t) = c.park(2, |c, p| {
         let from = expect_str(c, a.arg(0).v(c))?; p.set(0, from);
@@ -1240,15 +1240,16 @@ fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<Vec<u8>, Esc> {
         let (_, t) = tr_set(c, p.get(1), false)?;
         Ok((neg, f, t))
     })?;
-    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok(vec![]); }
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok((vec![], false)); }
     check_valid(c, a.recv().v(c))?;
     let enc = c.str_enc(a.recv().v(c));
     let mut out = Vec::with_capacity(c.str_bytes(a.recv().v(c)).len());
-    let mut last: Option<u32> = None;
+    let mut last: Option<u32> = None; let mut hit = false;
     for (cp, s, e) in codes_of(c, a.recv().v(c)) {
         let pos = f.iter().position(|&x| x == cp);
         let mapped = if neg { if pos.is_none() { Some(t.last().copied()) } else { None } }
                      else { pos.map(|p| if t.is_empty() { None } else { Some(*t.get(p).unwrap_or(t.last().unwrap())) }) };
+        hit |= mapped.is_some();
         match mapped {
             Some(None) => { last = None; }
             Some(Some(m)) => {
@@ -1259,12 +1260,12 @@ fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<Vec<u8>, Esc> {
             None => { out.extend_from_slice(&c.str_bytes(a.recv().v(c))[s..e]); last = None; }
         }
     }
-    Ok(out)
+    Ok((out, hit))
 }
-cfa!(s_tr, |c, a, b_| { let v = tr_impl(c, a, false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_tr_b, |c, a, b_| { let v = tr_impl(c, a, false)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
-cfa!(s_tr_s, |c, a, b_| { let v = tr_impl(c, a, true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_tr_s_b, |c, a, b_| { let v = tr_impl(c, a, true)?; check_frozen(c, a.recv().v(c))?; if v == c.str_bytes(a.recv().v(c)) { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_tr, |c, a, b_| { let (v, _) = tr_impl(c, a, false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_b, |c, a, b_| { let (v, hit) = tr_impl(c, a, false)?; check_frozen(c, a.recv().v(c))?; if !hit { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+cfa!(s_tr_s, |c, a, b_| { let (v, _) = tr_impl(c, a, true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_s_b, |c, a, b_| { let (v, hit) = tr_impl(c, a, true)?; check_frozen(c, a.recv().v(c))?; if !hit { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn in_sets(ch: u32, sets: &[TrSet]) -> bool { sets.iter().all(|(neg, s)| s.contains(&ch) != *neg) }
 fn sets_of(c: &mut Ctx, a: Args<'_>) -> Result<Vec<TrSet>, Esc> {
     let mut v = vec![];
