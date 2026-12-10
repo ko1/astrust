@@ -259,7 +259,7 @@ fn num_exact_obj(c: &mut Ctx, v: impl Rooted) -> RV {
             if is_integer(r) { return Ok(r); }
         }
     }
-    let cn = class_path(c, real_class_of(c, v.v(c)));
+    let cn = if v.v(c) == NIL { "nil".to_string() } else if v.v(c) == TRUE { "true".to_string() } else if v.v(c) == FALSE { "false".to_string() } else { class_path(c, real_class_of(c, v.v(c))) };
     type_err(c, format!("can't convert {} into an exact number", cn))
 }
 fn str_to_inum(c: &mut Ctx, v: Value) -> RV {
