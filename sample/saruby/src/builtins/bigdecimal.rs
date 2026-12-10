@@ -1148,10 +1148,11 @@ fn vperr(c: &mut Ctx, e: VpErr) -> Esc {
 macro_rules! vp { ($c:expr, $e:expr) => { match $e { Ok(x) => x, Err(e) => return Err(vperr($c, e)) } }; }
 
 fn tl_key(name: &str) -> Value { sym_value(name) }
-fn tl_get(c: &mut Ctx, name: &str, default: Value) -> RV {
+// the default is a Fixnum (an immediate: it needs no root)
+fn tl_get(c: &mut Ctx, name: &str, default: i64) -> RV {
     let t = crate::builtins::thread::current_thread(c);
     let v = funcall(c, t, intern(b"[]"), &[tl_key(name)], std::ptr::null())?;
-    if v == NIL { tl_set(c, name, default)?; return Ok(default); }
+    if v == NIL { tl_set(c, name, Value::fix(default))?; return Ok(Value::fix(default)); }
     Ok(v)
 }
 fn tl_set(c: &mut Ctx, name: &str, v: Value) -> Result<(), Esc> {
@@ -1162,20 +1163,10 @@ fn tl_set(c: &mut Ctx, name: &str, v: Value) -> Result<(), Esc> {
 const K_EXC: &str = "BigDecimal.exception_mode";
 const K_ROUND: &str = "BigDecimal.rounding_mode";
 const K_LIMIT: &str = "BigDecimal.precision_limit";
-fn get_exc(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_EXC, Value::fix(0))?; Ok(num_to_long(c, v)? as u16) }
-fn get_round(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_ROUND, Value::fix(ROUND_HALF_UP as i64))?; Ok(num_to_long(c, v)? as u16) }
-fn get_limit(c: &mut Ctx) -> Result<usize, Esc> { let v = tl_get(c, K_LIMIT, Value::fix(0))?; Ok(num_to_long(c, v)? as usize) }
+fn get_exc(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_EXC, 0)?; Ok(num_to_long(c, v)? as u16) }
+fn get_round(c: &mut Ctx) -> Result<u16, Esc> { let v = tl_get(c, K_ROUND, ROUND_HALF_UP as i64)?; Ok(num_to_long(c, v)? as u16) }
+fn get_limit(c: &mut Ctx) -> Result<usize, Esc> { let v = tl_get(c, K_LIMIT, 0)?; Ok(num_to_long(c, v)? as usize) }
 fn env(c: &mut Ctx) -> Result<Env, Esc> { Ok(Env { exc: get_exc(c)?, round: get_round(c)?, limit: get_limit(c)? }) }
-/// env, with the Values the caller still needs parked meanwhile (the thread-local lookups run Ruby code and collect):
-/// each is refreshed from its slot.
-fn env_keep<const N: usize>(c: &mut Ctx, mut vs: [&mut Value; N]) -> Result<Env, Esc> {
-    c.park(N, |c, p| {
-        for (i, v) in vs.iter().enumerate() { p.set(i, **v); }
-        let e = env(c)?;
-        for (i, v) in vs.iter_mut().enumerate() { **v = p.get(i); }
-        Ok(e)
-    })
-}
 
 /// VpCheckException
 fn check_exception(c: &mut Ctx, p: &Real, always: bool, env: &Env) -> Result<(), Esc> {
@@ -1445,17 +1436,13 @@ fn coerce_relop(c: &mut Ctx, x: Value, y: Value, op: &str) -> RV {
 
 // ---- arithmetic ------------------------------------------------------------------------------
 
-// by-value: env_keep parks and refreshes `s` and `r` first, and callers read them just before the call
-fn addsub(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize, op: i32) -> RV {
-    let env = env_keep(c, [&mut s, &mut r])?;
-    let mut a = slf(c, s)?;
-    // get_bd_must may allocate (Integer / Float / Rational operand): a.v (self) is read back from a slot
-    let mut b = c.park(1, |c, p| {
-        p.set(0, s);
-        let b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
-        a.v = p.get(0);
-        Ok(b)
-    })?;
+// s / r stay in the caller's slots; each use reads them fresh
+fn addsub(c: &mut Ctx, s: impl Rooted, r: impl Rooted, prec: usize, op: i32) -> RV {
+    let env = env(c)?;
+    let mut a = slf(c, s.v(c))?;
+    // get_bd_must may allocate (Integer / Float / Rational operand): a.v (self) is read back from its slot
+    let mut b = get_bd_must(c, r.v(c), get_coerce_prec(&a.r, prec), &env)?;
+    a.v = s.v(c);
     if a.r.is_nan() { return check_get_v(c, a, &env); }
     if b.r.is_nan() { return check_get_v(c, b, &env); }
     let mut cr;
@@ -1484,11 +1471,10 @@ fn addsub(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize, op: i32) -> RV {
     check_get(c, cr, &env)
 }
 
-// by-value: env_keep parks and refreshes `s` and `r` first, and callers read them just before the call
-fn mult_with_coerce(c: &mut Ctx, mut s: Value, mut r: Value, prec: usize) -> RV {
-    let env = env_keep(c, [&mut s, &mut r])?;
-    let a = slf(c, s)?;
-    let b = get_bd_must(c, r, get_coerce_prec(&a.r, prec), &env)?;
+fn mult_with_coerce(c: &mut Ctx, s: impl Rooted, r: impl Rooted, prec: usize) -> RV {
+    let env = env(c)?;
+    let a = slf(c, s.v(c))?;
+    let b = get_bd_must(c, r.v(c), get_coerce_prec(&a.r, prec), &env)?;
     let mut cr = vp!(c, Real::zw(1, (a.r.prec + b.r.prec) * BASE_FIG));
     vp!(c, vp_mult(&mut cr, &a.r, &b.r, &env));
     if prec != 0 { vp!(c, vp_left_round(&mut cr, env.round, prec as isize, &env)); }
@@ -1580,14 +1566,16 @@ fn to_i_real(c: &mut Ctx, r: &Real, env: &Env) -> RV {
     let stripped = digits.trim_end_matches('0');
     if stripped.len() != digits.len() { b = BigInt::parse(stripped, 10).unwrap(); dpower += (digits.len() - stripped.len()) as isize; }
     if r.sign < 0 { b = b.neg(); }
-    let mut ret = c.big_to_value(b);
-    if dpower != 0 {
+    let ret = c.big_to_value(b);
+    if dpower == 0 { return Ok(ret); }
+    // the value is parked while 10 ** dpower runs Ruby code
+    c.park(1, |c, p| {
+        p.set(0, ret);
         let e = c.int_from_i64(dpower as i64);
         let p10 = funcall(c, Value::fix(10), intern(b"**"), &[e], std::ptr::null())?;
         if is_float(p10) { return err(c, c.vm().c_float_domain_error.get(), "Infinity"); }
-        ret = funcall(c, ret, intern(b"*"), &[p10], std::ptr::null())?;
-    }
-    Ok(ret)
+        funcall(c, p.get(0), intern(b"*"), &[p10], std::ptr::null())
+    })
 }
 
 // ---- methods -----------------------------------------------------------------------------------
@@ -1662,17 +1650,17 @@ fn rounding_mode_sym(name: &str) -> Option<u16> {
         "ceil" | "ceiling" => ROUND_CEIL, "floor" => ROUND_FLOOR, "half_even" | "banker" => ROUND_HALF_EVEN, _ => return None,
     })
 }
-fn check_rounding_mode(c: &mut Ctx, v: Value) -> Result<u16, Esc> {
-    if v.is_sym() {
-        if let Some(m) = rounding_mode_sym(&sym_str(v.as_sym())) { return Ok(m); }
-        return arg_err(c, format!("invalid rounding mode ({})", sym_str(v.as_sym())));
+fn check_rounding_mode(c: &mut Ctx, v: impl Rooted) -> Result<u16, Esc> {
+    if v.v(c).is_sym() {
+        if let Some(m) = rounding_mode_sym(&sym_str(v.v(c).as_sym())) { return Ok(m); }
+        return arg_err(c, format!("invalid rounding mode ({})", sym_str(v.v(c).as_sym())));
     }
     // NUM2USHORT: rb_to_int's message for nil
-    let iv = if v == NIL { to_integer(c, v)? } else { v };
+    let iv = if v.v(c) == NIL { to_integer(c, v.v(c))? } else { v.v(c) };
     let n = num_to_long(c, iv)?;
     if n > u16::MAX as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too big to convert to 'unsigned short'", n)); }
     if n < i16::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too small to convert to 'unsigned short'", n)); }
-    if !(1..=7).contains(&n) { let s = to_s_value(c, v)?; let s = String::from_utf8_lossy(c.str_bytes(s)).into_owned(); return arg_err(c, format!("invalid rounding mode ({})", s)); }
+    if !(1..=7).contains(&n) { let s = to_s_value(c, v.v(c))?; let s = String::from_utf8_lossy(c.str_bytes(s)).into_owned(); return arg_err(c, format!("invalid rounding mode ({})", s)); }
     Ok(n as u16)
 }
 fn check_rounding_mode_option(c: &mut Ctx, opts: Value, env: &Env) -> Result<u16, Esc> {
@@ -1708,7 +1696,7 @@ cfa!(s_mode, |c, a, _b| {
     if f == ROUND_MODE as u64 {
         let fo = get_round(c)?;
         if a.get(1).map_or(true, |x| x.v(c) == NIL) { return Ok(Value::fix(fo as i64)); }
-        let sw = check_rounding_mode(c, a.arg(1).v(c))?;
+        let sw = check_rounding_mode(c, a.arg(1))?;
         tl_set(c, K_ROUND, Value::fix(sw as i64))?;
         return Ok(Value::fix(sw as i64));
     }
@@ -1732,7 +1720,7 @@ cfa!(s_limit, |c, a, _b| {
 });
 cfa!(s_double_fig, |_c, _a, _b| { Ok(Value::fix(DOUBLE_FIG as i64)) });
 fn save_and_yield(c: &mut Ctx, key: &str, b: Blk) -> RV {
-    let saved = tl_get(c, key, match key { K_ROUND => Value::fix(ROUND_HALF_UP as i64), _ => Value::fix(0) })?;
+    let saved = tl_get(c, key, match key { K_ROUND => ROUND_HALF_UP as i64, _ => 0 })?;
     // the saved setting is parked while the block runs and the setting is put back
     c.park(1, |c, p| {
         p.set(0, saved);
@@ -1755,46 +1743,45 @@ cfa!(s_interpret_loosely, |c, a, _b| {
 });
 
 /// rb_convert_to_BigDecimal; digs None is "omitted" (SIZE_MAX).
-// by-value: env_keep parks and refreshes `val` first, and callers read it just before the call
-fn convert(c: &mut Ctx, mut val: Value, digs: Option<usize>, raise: bool) -> RV {
-    if val == NIL || val == TRUE || val == FALSE {
-        if raise { return type_err(c, format!("can't convert {} into BigDecimal", if val == NIL { "nil" } else if val == TRUE { "true" } else { "false" })); }
+// `val` stays in the caller's slot; each use reads it fresh
+fn convert(c: &mut Ctx, val: impl Rooted, digs: Option<usize>, raise: bool) -> RV {
+    if val.v(c) == NIL || val.v(c) == TRUE || val.v(c) == FALSE {
+        if raise { return type_err(c, format!("can't convert {} into BigDecimal", if val.v(c) == NIL { "nil" } else if val.v(c) == TRUE { "true" } else { "false" })); }
         return Ok(NIL);
     }
-    let env = env_keep(c, [&mut val])?;
-    if let Some(r) = real_of(c, val) {
-        if digs.is_none() { check_exception(c, &r, false, &env)?; return Ok(val); }
+    let env = env(c)?;
+    if let Some(r) = real_of(c, val.v(c)) {
+        if digs.is_none() { check_exception(c, &r, false, &env)?; return Ok(val.v(c)); }
         return check_get(c, r, &env);
     }
-    if is_integer(val) { let r = int_to_real(c, val, &env)?; return Ok(wrap(c, r)); }
-    if is_float(val) {
-        return match float_to_real(c, float_val(val), digs.unwrap_or(0), raise, &env)? { Some(r) => Ok(wrap(c, r)), None => Ok(NIL) };
+    if is_integer(val.v(c)) { let r = int_to_real(c, val.v(c), &env)?; return Ok(wrap(c, r)); }
+    if is_float(val.v(c)) {
+        return match float_to_real(c, float_val(val.v(c)), digs.unwrap_or(0), raise, &env)? { Some(r) => Ok(wrap(c, r)), None => Ok(NIL) };
     }
-    if crate::builtins::rational::is_rational(c, val) {
-        return match rational_to_real(c, val, digs, raise, &env)? { Some(b) => Ok(b.v), None => Ok(NIL) };
+    if crate::builtins::rational::is_rational(c, val.v(c)) {
+        return match rational_to_real(c, val.v(c), digs, raise, &env)? { Some(b) => Ok(b.v), None => Ok(NIL) };
     }
-    if crate::builtins::complex::is_complex(c, val) {
-        let (re, im) = crate::builtins::complex::cpx_parts(c, val);
-        // the real part is parked while `im == 0` runs Ruby code
-        let (zero, re) = c.park(1, |c, p| {
+    if crate::builtins::complex::is_complex(c, val.v(c)) {
+        let (re, im) = crate::builtins::complex::cpx_parts(c, val.v(c));
+        // the real part is parked while `im == 0` runs Ruby code, and for the recursive call
+        return c.park(1, |c, p| {
             p.set(0, re);
             let zero = if im.is_fixnum() { im.as_fix() == 0 } else if is_bignum(im) { false }
                 else if crate::builtins::rational::is_rational(c, im) { crate::builtins::rational::rat_parts(c, im).0 == Value::fix(0) }
                 else { funcall(c, im, intern(b"=="), &[Value::fix(0)], std::ptr::null())?.truthy() };
-            Ok((zero, p.get(0)))
-        })?;
-        if !zero {
-            if !raise { return Ok(NIL); }
-            return arg_err(c, "Unable to make a BigDecimal from non-zero imaginary number");
-        }
-        return convert(c, re, digs, raise);
+            if !zero {
+                if !raise { return Ok(NIL); }
+                return arg_err(c, "Unable to make a BigDecimal from non-zero imaginary number");
+            }
+            convert(c, p.slot(0), digs, raise)
+        });
     }
-    let s = if is_string(val) { val } else if val.is_heap() && respond_to(c, val, intern(b"to_str"), true) {
-        let s = funcall(c, val, intern(b"to_str"), &[], std::ptr::null())?;
-        if !is_string(s) { let cn = class_path(c, real_class_of(c, val)); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cn, cn, class_path(c, real_class_of(c, s)))); }
+    let s = if is_string(val.v(c)) { val.v(c) } else if val.v(c).is_heap() && respond_to(c, val.v(c), intern(b"to_str"), true) {
+        let s = funcall(c, val.v(c), intern(b"to_str"), &[], std::ptr::null())?;
+        if !is_string(s) { let cn = class_path(c, real_class_of(c, val.v(c))); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", cn, cn, class_path(c, real_class_of(c, s)))); }
         s
     } else {
-        if raise { return type_err(c, format!("can't convert {} into BigDecimal", class_path(c, real_class_of(c, val)))); }
+        if raise { return type_err(c, format!("can't convert {} into BigDecimal", class_path(c, real_class_of(c, val.v(c))))); }
         return Ok(NIL);
     };
     let enc = c.rstring(s).enc();
@@ -1824,51 +1811,51 @@ cfa!(k_bigdecimal, |c, a, _b| {
         if neg { if !raise { return Ok(NIL); } return arg_err(c, "negative precision"); }
         digs = Some(if d.is_fixnum() { d.as_fix() as usize } else { usize::MAX - 1 });
     }
-    convert(c, a.arg(0).v(c), digs, raise)
+    convert(c, a.arg(0), digs, raise)
 });
 
 cfa!(m_add, |c, a, _b| {
     if !is_coerceable(c, a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), "+"); }
-    addsub(c, a.recv().v(c), a.arg(0).v(c), 0, 1)
+    addsub(c, a.recv(), a.arg(0), 0, 1)
 });
 cfa!(m_sub, |c, a, _b| {
     if !is_coerceable(c, a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), "-"); }
-    addsub(c, a.recv().v(c), a.arg(0).v(c), 0, -1)
+    addsub(c, a.recv(), a.arg(0), 0, -1)
 });
 cfa!(m_mult, |c, a, _b| {
     if !is_coerceable(c, a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), "*"); }
-    mult_with_coerce(c, a.recv().v(c), a.arg(0).v(c), 0)
+    mult_with_coerce(c, a.recv(), a.arg(0), 0)
 });
-cfa!(m_add2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; addsub(c, a.recv().v(c), a.arg(0).v(c), p, 1) });
-cfa!(m_sub2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; addsub(c, a.recv().v(c), a.arg(0).v(c), p, -1) });
-cfa!(m_mult2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; mult_with_coerce(c, a.recv().v(c), a.arg(0).v(c), p) });
+cfa!(m_add2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; addsub(c, a.recv(), a.arg(0), p, 1) });
+cfa!(m_sub2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; addsub(c, a.recv(), a.arg(0), p, -1) });
+cfa!(m_mult2, |c, a, _b| { let p = check_int_precision(c, a.arg(1).v(c))?; mult_with_coerce(c, a.recv(), a.arg(0), p) });
 
 /// BigDecimal_div2(self, b, n)
-// by-value: env_keep parks and refreshes `s`, `b` and `n` first, and callers read them just before the call
-fn div2_value(c: &mut Ctx, mut s: Value, mut b: Value, mut n: Value) -> RV {
-    let env = env_keep(c, [&mut s, &mut b, &mut n])?;
-    if n == NIL {
-        return match do_divmod(c, s, b, false, &env)? {
+// s / b / n stay in the caller's slots (n: nil, a Fixnum or an Integer-like); each use reads them fresh
+fn div2_value(c: &mut Ctx, s: impl Rooted, b: impl Rooted, n: impl Rooted) -> RV {
+    let env = env(c)?;
+    if n.v(c) == NIL {
+        return match do_divmod(c, s.v(c), b.v(c), false, &env)? {
             Some((d, _)) => { check_exception(c, &d, false, &env)?; to_i_real(c, &d, &env) }
-            None => coerce_bin(c, s, b, "div"),
+            None => coerce_bin(c, s.v(c), b.v(c), "div"),
         };
     }
-    let ix = check_int_precision(c, n)?;
-    let av = slf(c, s)?;
-    Ok(div2(c, av, b, ix, &env)?.v)
+    let ix = check_int_precision(c, n.v(c))?;
+    let av = slf(c, s.v(c))?;
+    Ok(div2(c, av, b.v(c), ix, &env)?.v)
 }
 cfa!(m_divide, |c, a, _b| {
     if !is_coerceable(c, a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), "/"); }
-    div2_value(c, a.recv().v(c), a.arg(0).v(c), Value::fix(0))
+    div2_value(c, a.recv(), a.arg(0), crate::args::Fixed::imm(Value::fix(0)))
 });
 cfa!(m_div, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
-    div2_value(c, a.recv().v(c), a.arg(0).v(c), a.get(1).map_or(NIL, |x| x.v(c)))
+    match a.get(1) { Some(n) => div2_value(c, a.recv(), a.arg(0), n), None => div2_value(c, a.recv(), a.arg(0), crate::args::Fixed::imm(NIL)) }
 });
 cfa!(m_quo, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
     let n = if a.len() > 1 { check_int_precision(c, a.arg(1).v(c))? as i64 } else { -1 };
-    if n > 0 { return div2_value(c, a.recv().v(c), a.arg(0).v(c), a.arg(1).v(c)); }
+    if n > 0 { return div2_value(c, a.recv(), a.arg(0), a.arg(1)); }
     m_divide::call(c, a.recv().v(c), &a.first_n(1).vals(c), Blk::NONE)
 });
 cfa!(m_mod, |c, a, _b| {
@@ -1897,18 +1884,18 @@ cfa!(m_divmod, |c, a, _b| {
     }
 });
 
-// by-value: env_keep parks and refreshes `s` and `r` first, and callers read them just before the call
-fn cmp(c: &mut Ctx, mut s: Value, mut r: Value, op: u8) -> RV {
-    let env = env_keep(c, [&mut s, &mut r])?;
-    let a = slf(c, s)?;
-    let Some(b) = get_bd(c, r, get_coerce_prec(&a.r, 0), false, &env)? else {
+// s / r stay in the caller's slots; each use reads them fresh
+fn cmp(c: &mut Ctx, s: impl Rooted, r: impl Rooted, op: u8) -> RV {
+    let env = env(c)?;
+    let a = slf(c, s.v(c))?;
+    let Some(b) = get_bd(c, r.v(c), get_coerce_prec(&a.r, 0), false, &env)? else {
         return match op {
-            b'*' => coerce_cmp(c, s, r, "<=>"),
-            b'=' => Ok(Value::bool(coerce_cmp(c, s, r, "==")?.truthy())),
-            b'G' => coerce_relop(c, s, r, ">="),
-            b'L' => coerce_relop(c, s, r, "<="),
-            b'>' => coerce_relop(c, s, r, ">"),
-            _ => coerce_relop(c, s, r, "<"),
+            b'*' => coerce_cmp(c, s.v(c), r.v(c), "<=>"),
+            b'=' => Ok(Value::bool(coerce_cmp(c, s.v(c), r.v(c), "==")?.truthy())),
+            b'G' => coerce_relop(c, s.v(c), r.v(c), ">="),
+            b'L' => coerce_relop(c, s.v(c), r.v(c), "<="),
+            b'>' => coerce_relop(c, s.v(c), r.v(c), ">"),
+            _ => coerce_relop(c, s.v(c), r.v(c), "<"),
         };
     };
     let e = vp_comp(&a.r, &b.r);
@@ -1922,12 +1909,12 @@ fn cmp(c: &mut Ctx, mut s: Value, mut r: Value, op: u8) -> RV {
         _ => Value::bool(e < 0),
     })
 }
-cfa!(m_cmp, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'*') });
-cfa!(m_eq, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'=') });
-cfa!(m_lt, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'<') });
-cfa!(m_le, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'L') });
-cfa!(m_gt, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'>') });
-cfa!(m_ge, |c, a, _b| { cmp(c, a.recv().v(c), a.arg(0).v(c), b'G') });
+cfa!(m_cmp, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'*') });
+cfa!(m_eq, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'=') });
+cfa!(m_lt, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'<') });
+cfa!(m_le, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'L') });
+cfa!(m_gt, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'>') });
+cfa!(m_ge, |c, a, _b| { cmp(c, a.recv(), a.arg(0), b'G') });
 
 cfa!(m_zero_p, |c, a, _b| { Ok(Value::bool(slf(c, a.recv().v(c))?.r.is_zero())) });
 cfa!(m_nonzero_p, |c, a, _b| { Ok(if slf(c, a.recv().v(c))?.r.is_zero() { NIL } else { a.recv().v(c) }) });
@@ -1986,7 +1973,7 @@ cfa!(m_round, |c, a, _b| {
         }
         _ => {
             iloc = num2int(c, a.arg(0).v(c))?;
-            sw = if is_hash(a.arg(1).v(c)) { check_rounding_mode_option(c, a.arg(1).v(c), &env)? } else { check_rounding_mode(c, a.arg(1).v(c))? };
+            sw = if is_hash(a.arg(1).v(c)) { check_rounding_mode_option(c, a.arg(1).v(c), &env)? } else { check_rounding_mode(c, a.arg(1))? };
         }
     }
     let x = slf(c, a.recv().v(c))?.r;
@@ -2045,9 +2032,13 @@ cfa!(m_split, |c, a, _b| {
     if m.first() == Some(&b'-') { m.remove(0); sg = -1; }
     if m.first() == Some(&b'N') { sg = 0; }
     let e = vp_exponent10(&r);
-    let ms = c.str_new_enc(&m, ENC_BINARY);
+    // the exponent (a Bignum when huge) is parked while the mantissa String is made
     let ev = c.int_from_i64(e as i64);
-    Ok(c.ary_new_from(&[Value::fix(sg), ms, Value::fix(10), ev]))
+    c.park(1, |c, p| {
+        p.set(0, ev);
+        let ms = c.str_new_enc(&m, ENC_BINARY);
+        Ok(c.ary_new_from(&[Value::fix(sg), ms, Value::fix(10), p.get(0)]))
+    })
 });
 cfa!(m_exponent, |c, a, _b| { let r = slf(c, a.recv().v(c))?.r; Ok(c.int_from_i64(vp_exponent10(&r) as i64)) });
 cfa!(m_sign, |c, a, _b| { Ok(Value::fix(slf(c, a.recv().v(c))?.r.sign as i64)) });

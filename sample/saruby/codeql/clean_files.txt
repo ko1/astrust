@@ -112,3 +112,5 @@ src/builtins/thread.rs
 src/builtins/kernel.rs
 src/fiber.rs
 src/builtins/io.rs
+src/builtins/bigdecimal.rs
+src/builtins/socket.rs
