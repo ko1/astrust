@@ -721,7 +721,7 @@ fn partial_generate(c: &mut Ctx, st: Value, ob: Value, top: Top, io: Value) -> R
 #[inline(always)]
 fn with5<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &[crate::slots::Slot]) -> Result<R, Esc>) -> Result<R, Esc> {
     if crate::gc::PRECISE { c.park(5, |c, p| f(c, p.slots(5))) }
-    else { let s: [crate::slots::Slot; 5] = std::array::from_fn(|_| crate::slots::Slot::new(NIL)); f(c, &s) }
+    else { let s: [crate::slots::Slot; 5] = std::array::from_fn(|_| crate::slots::Slot::stack_scanned(NIL)); f(c, &s) } // slot-audit: non-precise builds scan the machine stack
 }
 /// cState_m_generate: State.generate(ob, opts, io) with a configuration that is never a Ruby object.
 fn m_generate(c: &mut Ctx, ob: Value, opts: Value, io: Value, top: Top) -> RV {

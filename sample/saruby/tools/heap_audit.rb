@@ -72,6 +72,13 @@ files.each do |f|
       bad << "#{rel}:#{i}: a heap pointer dereferenced without gc::live" if l.sub(%r{//.*}, '') =~ /\(\*\w+\.ptr\(\)\)|\*\w+\.ptr\(\)\)?\.(?:body|klass|flags)\b|\.ptr\(\)\)?\.write\(/
     end
   end
+  # a Slot built outside slots.rs is not a root the collector visits: `// slot-audit:` on the line says why it may be
+  unless rel == 'src/slots.rs'
+    raw.each_line.with_index(1) do |l, i|
+      next if l.include?('// slot-audit:')
+      bad << "#{rel}:#{i}: Slot constructed (Slot::new / stack_scanned / nil_unrooted) without `// slot-audit:`" if l.sub(%r{//.*}, '') =~ /\bSlot::(?:new|stack_scanned|nil_unrooted)\b/
+    end
+  end
   # a store into a Block with no holder: on a machine stack only, said on the line (vm.rs / rt.rs)
   raw.each_line.with_index(1) do |l, i|
     next unless l.sub(%r{//.*}, '') =~ /\bno_holder\(\)/ && rel != 'src/heap.rs'

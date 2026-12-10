@@ -8,11 +8,15 @@ use std::cell::{Cell, RefCell};
 #[repr(transparent)]
 pub struct Slot(Cell<Value>);
 impl Slot {
-    #[inline(always)] pub const fn new(v: Value) -> Slot { Slot(Cell::new(v)) }
+    // private: a Slot the collector never visits must not type-check as a root (only the stacks built here are visited)
+    #[inline(always)] const fn new(v: Value) -> Slot { Slot(Cell::new(v)) }
+    /// A slot on the Rust stack, for builds that scan the machine stack (not `precise`); a precise build must park instead.
+    #[inline(always)] pub fn stack_scanned(v: Value) -> Slot { assert!(!crate::gc::PRECISE, "Slot::stack_scanned in a precise build"); Slot::new(v) }
+    /// A slot holding nil that the callee only reads (a Value stored in it would be unrooted).
+    #[inline(always)] pub fn nil_unrooted() -> Slot { Slot::new(NIL) }
     #[inline(always)] pub fn get(&self) -> Value { self.0.get() }
 }
 impl std::ops::Deref for Slot { type Target = Cell<Value>; #[inline(always)] fn deref(&self) -> &Cell<Value> { &self.0 } }
-impl Clone for Slot { #[inline(always)] fn clone(&self) -> Slot { Slot(Cell::new(self.0.get())) } }
 
 /// The most slots a frame may have (compile.rs keeps to it).  2^16, so a u16 index is in range.
 pub const FRAME: usize = 1 << 16;
@@ -37,7 +41,7 @@ pub fn slots_new(n: usize) -> &'static [Slot] {
     });
     let old = old.map(|(s, e)| { if e != EPOCH.get() { crate::fiber_os::slots_clear(s, 0, NIL); } s });
     old.or_else(|| if n >= LAZY { crate::fiber_os::nil_slots(n) } else { None })
-        .unwrap_or_else(|| Box::leak(vec![Slot::new(NIL); n].into_boxed_slice()))
+        .unwrap_or_else(|| Box::leak((0..n).map(|_| Slot::new(NIL)).collect::<Vec<_>>().into_boxed_slice()))
 }
 
 /// `s` from its first slot at the page offset of `at`.
