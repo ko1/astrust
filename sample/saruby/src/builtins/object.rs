@@ -317,7 +317,8 @@ fn finish_dup(c: &mut Ctx, p: crate::gc::Park<'_>, clone: bool, freeze: Option<b
         if fz { obj_set_flags(p.get(1), FL_FROZEN); } else { obj_clear_flags(p.get(1), FL_FROZEN); }
         if freeze.is_none() { obj_set_flags(p.get(1), obj_flags(p.get(0)) & FL_CHILLED_ANY); }
         let k = obj_klass(p.get(1));
-        if c.class(k).is_singleton && c.class(k).attached == p.get(1) && !is_class_or_module(p.get(1)) {
+        // rb_freeze_singleton_class: a Class's metaclass too (it is made with the copy, before the flag)
+        if c.class(k).is_singleton && c.class(k).attached == p.get(1) {
             if fz { obj_set_flags(k, FL_FROZEN); } else { obj_clear_flags(k, FL_FROZEN); }
         }
     }
@@ -1285,6 +1286,7 @@ cfa!(m_remove_const, |c, a, _b| {
             Ok(v)
         }
         None => {
+    check_frozen(c, a.recv().v(c))?;
             let e = make_name_error(c, c.vm().c_name_error.get(), &format!("constant {}::{} not defined", class_path(c, a.recv().v(c)), sym_str(n)), Value::sym(n), a.recv().v(c))?;
             Err(raise_exc(c, e))
         }

@@ -43,6 +43,7 @@ cfa!(m_remove_cvar, |c, a, _b| {
         let e = make_name_error(c, c.vm().c_name_error.get(), &format!("wrong class variable name {}", sym_str(n)), a.arg(0).v(c), a.recv().v(c))?;
         return Err(raise_exc(c, e));
     }
+    crate::vm::check_frozen(c, a.recv().v(c))?;
     match c.class_mut(a.recv().v(c)).cvars.remove(&n) {
         Some(v) => Ok(v),
         None => {
