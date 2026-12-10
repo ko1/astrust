@@ -65,6 +65,17 @@ thread_local! {
     static REENTRY: Cell<bool> = const { Cell::new(false) };
     // a raise in a builtin is reported after the builtin's c_return, as CRuby does
     static RAISE_PENDING: Cell<bool> = const { Cell::new(false) };
+    // the builtin running under invoke_traced and the Ruby frame it was called from: a raise there is its own
+    static CUR_CFUNC: Cell<(*const MethodEntry, usize)> = const { Cell::new((std::ptr::null(), 0)) };
+}
+
+/// invoke_untraced for a builtin while :raise is traced: trace_raise names the builtin (method_id / defined_class).
+fn invoke_cfunc_raise(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: Blk, flags: u32) -> RV {
+    let fr = ruby_frame(c).map_or(0, |f| f as *const Frame as usize);
+    let saved = CUR_CFUNC.with(|x| x.replace((me, fr)));
+    let r = invoke_untraced(c, me, recv, base, argc, blk, flags);
+    CUR_CFUNC.with(|x| x.set(saved));
+    r
 }
 
 /// Run `f` with no events reported (as code CRuby runs in C).
@@ -295,7 +306,10 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
     if k != NIL && (recv == k || real_class_of(c, recv) == k) {
         if let Some(&(_, d, b, e)) = TP_RB.iter().find(|x| x.0 == sym_str(name)) { return invoke_tp_rb(c, me, recv, base, argc, blk, flags, (d, b, e)); }
     }
-    if trace_mask() & (call_ev | ret_ev) == 0 { return invoke_untraced(c, me, recv, base, argc, blk, flags); }
+    if trace_mask() & (call_ev | ret_ev) == 0 {
+        if call_ev == EV_C_CALL && trace_mask() & EV_RAISE != 0 { return invoke_cfunc_raise(c, me, recv, base, argc, blk, flags); }
+        return invoke_untraced(c, me, recv, base, argc, blk, flags);
+    }
     // Class#new is not reported (CRuby 4.0's opt_new), its BasicObject#initialize is (here the default is not called)
     if me == c.vm().ids.c_new.get() {
         let r = invoke_untraced(c, me, recv, base, argc, blk, flags)?;
@@ -327,7 +341,7 @@ pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk
     // the caller's block held: the hook runs before the callee's frame holds it
     if trace_mask() & call_ev != 0 { with_block_held(c, blk, |c| fire(c, a))?; }
     // the receiver again from its staged slot: the call hook may have moved it
-    let r = invoke_untraced(c, me, base[0].get(), base, argc, blk, flags);
+    let r = if call_ev == EV_C_CALL && trace_mask() & EV_RAISE != 0 { invoke_cfunc_raise(c, me, base[0].get(), base, argc, blk, flags) } else { invoke_untraced(c, me, base[0].get(), base, argc, blk, flags) };
     let pending = call_ev == EV_C_CALL && RAISE_PENDING.with(|p| p.replace(false)) && r.is_err() && c.esc == EscKind::Raise;
     let mut r = r;
     if trace_mask() & ret_ev != 0 {
@@ -384,8 +398,13 @@ fn invoke_tp_rb(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, arg
 #[inline(never)]
 pub fn trace_raise(c: &mut Ctx, e: Value) {
     if IN_HOOK.with(|h| h.get()) { return; }
-    if trace_mask() & EV_C_RETURN != 0 && c.cur_frame().is_some_and(|f| f.kind == FK_CFUNC) { RAISE_PENDING.with(|p| p.set(true)); return; }
+    // a builtin's own raise (Hash#fetch, Integer#/): its method_id, reported before its c_return; Kernel#raise is no frame
+    let (cme, cfr) = CUR_CFUNC.with(|x| x.get());
+    let in_cfunc = !cme.is_null() && ruby_frame(c).map_or(0, |f| f as *const Frame as usize) == cfr
+        && c.me_ref(cme).is_some_and(|m| !matches!(sym_str(m.name).as_str(), "raise" | "fail"));
+    if !in_cfunc && trace_mask() & EV_C_RETURN != 0 && c.cur_frame().is_some_and(|f| f.kind == FK_CFUNC) { RAISE_PENDING.with(|p| p.set(true)); return; }
     let mut a = frame_arg(c, EV_RAISE);
+    if in_cfunc { let (m, k, o) = method_of(c, cme); a.mid = m; a.callee = k; a.klass = o; }
     a.exc = e;
     // the saved raise values and errinfo are parked: the hook allocates
     c.park_low(3, |c, q| {
