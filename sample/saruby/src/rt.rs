@@ -556,7 +556,9 @@ pub fn cvar_lookup_checked(c: &mut Ctx, k: Value, name: Sym) -> Result<Option<(V
 
 /// @@x where the lexical scope is the top level (whatever self is) is an error.
 fn cvar_toplevel_check(c: &mut Ctx) -> Result<(), Esc> {
-    let cr = unsafe { (*c.frame).cref() };
+    let mut cr = unsafe { (*c.frame).cref() };
+    // `class << obj` crefs are skipped, as cvar_base does
+    unsafe { while !cr.is_null() && !(*cr).prev.is_null() && c.class((*cr).klass.get()).is_singleton { cr = (*cr).prev; } }
     if cr.is_null() || unsafe { (*cr).prev.is_null() } { let r: RV = err(c, vm().c_runtime_error.get(), "class variable access from toplevel"); return r.map(drop); }
     Ok(())
 }
