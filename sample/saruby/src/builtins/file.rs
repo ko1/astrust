@@ -697,7 +697,7 @@ fn bracket<'a>(p: &'a [u8], ch: &[u8], flags: i64) -> Option<(bool, &'a [u8])> {
     let next = |i: &mut usize| -> Option<&'a [u8]> {
         if *i >= p.len() { return None; }
         if p[*i] == b'\\' && flags & FNM_NOESCAPE == 0 && *i + 1 < p.len() { *i += 1; }
-        let l = char_len_at(p, *i).min(p.len() - *i);
+        let l = fnm_char_len(p, *i).min(p.len() - *i);
         let r = &p[*i..*i + l]; *i += l; Some(r)
     };
     loop {
@@ -709,6 +709,13 @@ fn bracket<'a>(p: &'a [u8], ch: &[u8], flags: i64) -> Option<(bool, &'a [u8])> {
         if inr(ch) || (fold && ch.len() == 1 && (inr(&[ch[0].to_ascii_lowercase()]) || inr(&[ch[0].to_ascii_uppercase()]))) { ok = true; }
     }
     Some((ok != neg, &p[i..]))
+}
+// the encoding File.fnmatch steps characters in (the pattern's); glob keeps UTF-8
+static FNM_ENC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(crate::object::ENC_UTF8);
+#[inline]
+fn fnm_char_len(b: &[u8], i: usize) -> usize {
+    let e = FNM_ENC.load(std::sync::atomic::Ordering::Relaxed);
+    if e == crate::object::ENC_UTF8 { char_len_at(b, i) } else { crate::builtins::encoding::mbclen(e, b, i) }
 }
 fn fnm(p: &[u8], s: &[u8], flags: i64, lead: bool) -> bool {
     let path = flags & FNM_PATHNAME != 0;
@@ -740,12 +747,12 @@ fn fnm(p: &[u8], s: &[u8], flags: i64, lead: bool) -> bool {
             }
             b'?' => {
                 if s.is_empty() || (path && s[0] == b'/') || (lead && s[0] == b'.' && !dot) { return false; }
-                let l = char_len_at(s, 0).min(s.len());
+                let l = fnm_char_len(s, 0).min(s.len());
                 p = &p[1..]; s = &s[l..]; lead = false;
             }
             b'[' => {
                 if s.is_empty() { return false; }
-                let l = char_len_at(s, 0).min(s.len());
+                let l = fnm_char_len(s, 0).min(s.len());
                 match bracket(&p[1..], &s[..l], flags) {
                     Some((ok, rest)) => {
                         if !ok || (path && s[0] == b'/') || (lead && s[0] == b'.' && !dot) { return false; }
@@ -799,13 +806,16 @@ cfa!(f_s_fnmatch, |c, a, _b| {
     crate::args::rooted(c, pv, |c, pvr| {
         let s = path_arg(c, a.arg(1).v(c))?;
         let flags = match a.get(2) { Some(f) => num_to_long(c, f.v(c))?, None => 0 };
+        let enc = c.str_enc(pvr.v(c));
         let pat = c.str_bytes(pvr.v(c));
-        if flags & FNM_EXTGLOB != 0 {
+        FNM_ENC.store(enc, std::sync::atomic::Ordering::Relaxed);
+        let r = if flags & FNM_EXTGLOB != 0 {
             let mut alts = vec![];
             brace_expand(pat, flags & FNM_NOESCAPE != 0, &mut alts);
-            return Ok(Value::bool(alts.iter().any(|p| fnm(p, s.as_bytes(), flags, true))));
-        }
-        Ok(Value::bool(fnm(pat, s.as_bytes(), flags, true)))
+            alts.iter().any(|p| fnm(p, s.as_bytes(), flags, true))
+        } else { fnm(pat, s.as_bytes(), flags, true) };
+        FNM_ENC.store(crate::object::ENC_UTF8, std::sync::atomic::Ordering::Relaxed);
+        Ok(Value::bool(r))
     })
 });
 
