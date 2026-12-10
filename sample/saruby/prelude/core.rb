@@ -225,7 +225,7 @@ module Enumerable
     each(*args) do |*x|
       pair = b ? yield(*x) : (x.size <= 1 ? x[0] : x)
       ar = Array.try_convert(pair)
-      raise TypeError, "wrong element type #{pair.class} (expected array)" unless ar
+      raise TypeError, "wrong element type #{nil == pair ? "nil" : true == pair ? "true" : false == pair ? "false" : pair.class} (expected array)" unless ar
       raise ArgumentError, "element has wrong array length (expected 2, was #{ar.size})" if ar.size != 2
       h[ar[0]] = ar[1]
       i += 1
@@ -418,6 +418,10 @@ class Set
     __saruby__.__ivset(self, :__h, {})
     return if enum.nil?
     raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each_entry) || enum.respond_to?(:each)
+    if !instance_of?(Set) && self.class.instance_method(:add).owner != Set   # set.rb: merge / new call the subclass's #add
+      enum.each_entry { |x| add(b ? b.call(x) : x) }
+      return
+    end
     __saruby__.__set_init(@__h, enum, &b)
   end
   def initialize_copy(o)
@@ -440,7 +444,7 @@ class Set
     self
   end
   alias << add
-  def add?(x) = (@__h.key?(x) ? nil : add(x))
+  def add?(x) = (__saruby__.set_frozen!(self); @__h.key?(x) ? nil : add(x))
   def delete(x)
     __saruby__.set_frozen!(self)
     @__h.delete(x)
@@ -481,6 +485,11 @@ class Set
   end
   alias intersection &
   def ^(o)
+    unless instance_of?(Set)   # a subclass runs set.rb's: n = self.class.new(enum); each { n.add(o) unless n.delete?(o) }
+      n = self.class.new(o)
+      each { |x| n.add(x) unless n.delete?(x) }
+      return n
+    end
     s = dup
     unless o.is_a?(Set)
       t = __saruby__.__set_like(self)
@@ -516,6 +525,10 @@ class Set
   def merge(*es)
     raise RuntimeError, "cannot add to set during iteration" if @__it
     __saruby__.set_frozen!(self)
+    if !instance_of?(Set) && self.class.instance_method(:add).owner != Set
+      es.each { |e| __saruby__.set_enum(e).each_entry { |x| add(x) } }
+      return self
+    end
     __saruby__.__set_merge(@__h, es)
     self
   end
@@ -577,8 +590,18 @@ class Set
     end
     n == size ? nil : self
   end
-  def delete_if(&b) = (return enum_for(:delete_if) { size } unless b; reject!(&b); self)
-  def keep_if(&b) = (return enum_for(:keep_if) { size } unless b; select!(&b); self)
+  def delete_if(&b)
+    return enum_for(:delete_if) { size } unless b
+    return (reject!(&b); self) if instance_of?(Set)
+    select(&b).each { |x| delete(x) }   # set.rb: the block runs for every element before any is deleted
+    self
+  end
+  def keep_if(&b)
+    return enum_for(:keep_if) { size } unless b
+    return (select!(&b); self) if instance_of?(Set)
+    reject(&b).each { |x| delete(x) }
+    self
+  end
   def classify
     return enum_for(:classify) { size } unless block_given?
     h = {}

@@ -733,7 +733,7 @@ fn join_1(c: &mut Ctx, obj: &Slot, ary: &Slot, sep: &Slot, mut i: usize, out: &S
 }
 /// rb_ary_join: the leading Strings as they are, the rest by join_1.
 pub fn ary_join_value(c: &mut Ctx, ary: Value, sep: Value) -> RV {
-    if c.ary_len(ary) == 0 { return Ok(c.str_new_enc(b"", ENC_ASCII)); }
+    if c.ary_len(ary) == 0 { if sep != NIL { expect_str(c, sep)?; } return Ok(c.str_new_enc(b"", ENC_ASCII)); }
     // slot 0: the result, 1: sep (#to_str's), 2: the Array.  #to_str of sep and of the elements runs Ruby code
     c.park(3, |c, p| {
         p.set(2, ary); p.set(1, sep);
@@ -781,7 +781,7 @@ cfa!(a_to_h, |c, a, blk| {
     while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
         let pair = if blk.is_null() { x } else { yield1(c, blk, x)? };
         q.set(1, pair);
-        let p = match check_array(c, pair)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, q.get(1)), i)) };
+        let p = match check_array(c, pair)? { Some(p) => p, None => { let k = real_class_of(c, q.get(1)); return type_err(c, format!("wrong element type {} at {} (expected array)", class_path(c, k), i)) } };
         q.set(1, p);
         if c.ary_len(p) != 2 { return arg_err(c, format!("wrong array length at {} (expected 2, was {})", i, c.ary_len(p))); }
         hash_aset(c, q.get(0), c.ary_get(p, 0), c.ary_get(p, 1))?;

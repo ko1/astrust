@@ -134,7 +134,11 @@ fn yield_kv(c: &mut Ctx, blk: Blk, two: bool, k: Value, v: Value) -> RV {
 cfa!(h_initialize, |c, a, blk| {
     modify(c, a.recv().v(c))?;
     let np = if kw_arg(c, &a.vals(c)).is_some() { a.len() - 1 } else { a.len() };
-    if np < a.len() { kw_unknown(c, a.arg(np).v(c), &["capacity"])?; }
+    if np < a.len() {
+        kw_unknown(c, a.arg(np).v(c), &["capacity"])?;
+        // capacity goes through NUM2LONG: a String is a TypeError
+        if let Some(cap) = crate::hash::hash_get_opt(c, a.arg(np).v(c), Value::sym(intern(b"capacity")))? { crate::builtins::numeric_methods::num_to_long(c, cap)?; }
+    }
     if !blk.is_null() {
         if np != 0 { return argc_err(c, np, 0, 0); }
         let p = block_to_proc(c, blk)?;
@@ -485,8 +489,12 @@ cfa!(h_replace, |c, a, blk| {
     if o == a.recv().v(c) { return Ok(a.recv().v(c)); }
     if c.hash_iterating(a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "can't replace hash during iteration"); }
     let (d, others) = c.hash_mut_and(a.recv().raw());
-    if let Some(o) = others.hash(o) { d.clear(); d.identity = o.identity; d.default = o.default; d.default_proc = o.default_proc; }
-    crate::args::rooted(c, o, |c, o| copy_entries(c, a.recv(), o, false))?;
+    // the entries are copied with their stored hashes (CRuby's hash_copy): a key mutated since insertion stays unfindable in the copy
+    if let Some(o) = others.hash(o) {
+        let n = o.dup();
+        d.clear(); d.identity = o.identity; d.default = o.default; d.default_proc = o.default_proc;
+        d.entries = n.entries; d.index = n.index; d.live = n.live; d.first = 0;
+    }
     Ok(a.recv().v(c))
 });
 cfa!(h_default, |c, a, blk| { a.check_argc(c, 0, 1)?;
@@ -530,7 +538,22 @@ cfa!(h_transform_values, |c, a, blk| enum_or(c, a.recv().v(c), "transform_values
 })));
 cfa!(h_transform_values_b, |c, a, blk| enum_or(c, a.recv().v(c), "transform_values!", &a.vals(c), blk, |c| {
     modify(c, a.recv().v(c))?;
-    each_entry(c, a.recv(), |c, k, v| { let nv = yield1(c, blk, v.get())?; modify(c, a.recv().v(c))?; hash_set(c, a.recv().v(c), k.get(), nv)?; Ok(true) })?;
+    // the value is replaced in its slot (CRuby's foreach_with_replace): no #hash / #eql? call, so a key mutated since insertion still works
+    c.park(2, |c, q| {
+        c.hash_iter_enter(a.recv().v(c));
+        let mut i = c.hash_first_slot(a.recv().v(c));
+        let mut r = Ok(());
+        while let Some((k, v)) = c.hash_entry_at(a.recv().v(c), i) {
+            if k != UNDEF {
+                q.set(0, k); q.set(1, v);
+                let nv = match yield1(c, blk, q.get(1)).and_then(|nv| { modify(c, a.recv().v(c))?; Ok(nv) }) { Ok(nv) => nv, Err(e) => { r = Err(e); break; } };
+                if let Some((k2, _)) = c.hash_entry_at(a.recv().v(c), i) { if k2 == q.get(0) { c.hash_set_val_at(a.recv().v(c), i, nv); } }
+            }
+            i += 1;
+        }
+        c.hash_iter_leave(a.recv().v(c));
+        r
+    })?;
     Ok(a.recv().v(c))
 }));
 cfa!(h_transform_keys, |c, a, blk| {
@@ -632,6 +655,10 @@ cfa!(h_shift, |c, a, blk| {
     // the first live slot, deleted in place: no #hash / #eql? call (CRuby's st_shift)
     let i = c.hash_first_slot(a.recv().v(c));
     let (k, v) = c.hash_entry_at(a.recv().v(c), i).unwrap();
+    // during an iteration CRuby deletes by key (shift_i_safe): a key mutated since insertion is not found, the entry stays
+    if c.hash_iterating(a.recv().v(c)) {
+        return c.park(2, |c, q| { q.set(0, k); q.set(1, v); crate::hash::hash_delete(c, a.recv().v(c), q.get(0))?; Ok(c.ary_new_from(&[q.get(0), q.get(1)])) });
+    }
     c.hash_delete_slot(a.recv().v(c), i);
     Ok(c.ary_new_from(&[k, v]))
 });
