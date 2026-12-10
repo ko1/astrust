@@ -29,13 +29,13 @@ fn new_proc(c: &mut Ctx, klass: Value, b: Block, is_lambda: bool, from_method: V
     p
 }
 fn new_method_obj(c: &mut Ctx, klass: Value, m: MethodObj) -> Value {
-    let MethodObj { recv, me, name, unbound, owner } = m;
-    c.alloc_with(klass, move || Body::Method(Box::new(MethodObj { recv, me, name, unbound, owner })))
+    let MethodObj { recv, me, name, unbound, owner, via_super } = m;
+    c.alloc_with(klass, move || Body::Method(Box::new(MethodObj { recv, me, name, unbound, owner, via_super })))
 }
 /// (recv, me, name, unbound, owner) of a Method / UnboundMethod, by value.
 fn mo(c: &Ctx, v: Value) -> MethodObj {
     let m = c.method_obj(v);
-    MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner }
+    MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner, via_super: m.via_super }
 }
 fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL, |m| m.owner) }
 
@@ -341,7 +341,7 @@ fn method_object_r(c: &mut Ctx, recv: impl Rooted, mid: Sym, public_only: bool) 
             let r = funcall(c, recv.v(c), s::respond_to_missing_p, &[Value::sym(mid), Value::bool(!public_only)], std::ptr::null())?;
             if r.truthy() {
                 let mm = new_me(mid, class_of(recv.v(c)), VISI_PUBLIC, MKind::Cfunc(mm_forward, -1));
-                return Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me: mm, name: mid, unbound: false, owner: class_of(recv.v(c)) }));
+                return Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me: mm, name: mid, unbound: false, owner: class_of(recv.v(c)), via_super: false }));
             }
         }
         // rb_method_name_error: the class of the receiver (its singleton class when it has one)
@@ -350,7 +350,7 @@ fn method_object_r(c: &mut Ctx, recv: impl Rooted, mid: Sym, public_only: bool) 
         return Err(raise_exc(c, e));
     }
     let owner = me_owner(c, me);
-    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me, name: mid, unbound: false, owner }))
+    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: recv.v(c), me, name: mid, unbound: false, owner, via_super: false }))
 }
 
 cfa!(mm_forward, |c, a, b| {
@@ -371,7 +371,7 @@ pub fn unbound_method_object(c: &mut Ctx, klass: Value, mid: Sym, public_only: b
         return Err(raise_exc(c, e));
     }
     let owner = me_owner(c, me);
-    Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: klass, me, name: mid, unbound: true, owner }))
+    Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: klass, me, name: mid, unbound: true, owner, via_super: false }))
 }
 
 cfa!(meth_call, |c, a, b| {
@@ -401,7 +401,7 @@ cfa!(meth_owner, |c, a, _b| { let me = c.method_obj(a.recv().v(c)).me; Ok(zsuper
 cfa!(meth_receiver, |c, a, _b| Ok(c.method_obj(a.recv().v(c)).recv));
 cfa!(meth_unbind, |c, a, _b| {
     let m = mo(c, a.recv().v(c));
-    Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: real_class_of(c, m.recv), me: m.me, name: m.name, unbound: true, owner: m.owner }))
+    Ok(new_method_obj(c, c.vm().c_unbound_method.get(), MethodObj { recv: real_class_of(c, m.recv), me: m.me, name: m.name, unbound: true, owner: m.owner, via_super: false }))
 });
 cfa!(meth_original_name, |c, a, _b| {
     Ok(c.me_ref(c.method_obj(a.recv().v(c)).me).map_or(NIL, |m| Value::sym(m.name)))
@@ -501,7 +501,8 @@ cfa!(meth_inspect, |c, a, _b| {
     } else {
         // method_inspect's mklass: a class / module receiver is shown by its singleton class
         let rc = if is_class_or_module(c.method_obj(slf.v(c)).recv) { singleton_class(c, c.method_obj(slf.v(c)).recv) } else { real_class_of(c, c.method_obj(slf.v(c)).recv) };
-        if rc == owner { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
+        // super_method found in an included / prepended module: CRuby labels it by the module alone
+        if rc == owner || (m.via_super && c.class(owner).is_module) { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
         else { format!("#<Method: {}({})#{}{}>", class_path(c, rc), class_path(c, owner), nm, sig) }
     };
     Ok(str_new_rb(c, &s))
@@ -548,7 +549,7 @@ cfa!(meth_super_method, |c, a, _b| {
     let sm = super_method(c, klass, from, mid);
     if sm.is_null() { return Ok(NIL); }
     let owner = me_owner(c, sm);
-    Ok(new_method_obj(c, obj_klass(slf.v(c)), MethodObj { recv: m.recv, me: sm, name: mid, unbound: m.unbound, owner }))
+    Ok(new_method_obj(c, obj_klass(slf.v(c)), MethodObj { recv: m.recv, me: sm, name: mid, unbound: m.unbound, owner, via_super: true }))
 });
 cfa!(meth_curry, |c, a, b| {
     let p = meth_to_proc::call(c, a.recv().v(c), &[], b)?;
@@ -563,7 +564,7 @@ cfa!(um_bind, |c, a, _b| {
         if is_singleton { return type_err(c, "singleton method called for a different object"); }
         return type_err(c, format!("bind argument must be an instance of {}", class_path(c, owner)));
     }
-    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: o.v(c), me: m.me, name: m.name, unbound: false, owner: m.owner }))
+    Ok(new_method_obj(c, c.vm().c_method.get(), MethodObj { recv: o.v(c), me: m.me, name: m.name, unbound: false, owner: m.owner, via_super: false }))
 });
 cfa!(um_bind_call, |c, a, b| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }

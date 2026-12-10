@@ -280,7 +280,8 @@ pub const EV_THREAD_BEGIN: u32 = 0x400;
 pub const EV_THREAD_END: u32 = 0x800;
 pub const EV_SCRIPT_COMPILED: u32 = 0x2000;
 pub const EV_RESCUE: u32 = 0x4000;
-pub const EV_CALLS: u32 = EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN;
+// EV_RAISE too: a builtin's raise names the builtin (tracepoint::invoke_cfunc_raise)
+pub const EV_CALLS: u32 = EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RAISE;
 static TRACE_MASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[inline(always)]
 pub fn trace_mask() -> u32 { TRACE_MASK.load(std::sync::atomic::Ordering::Relaxed) }

@@ -274,7 +274,7 @@ fn obj_dup_parked(c: &mut Ctx, p: crate::gc::Park<'_>, clone: bool, freeze: Opti
         Body::Bignum(b) => Body::Bignum(b.clone()),
         Body::Range(a, b, x) => Body::Range(*a, *b, *x),
         Body::Proc(p) => Body::Proc(Box::new(ProcData { blk: p.blk.clone(), is_lambda: p.is_lambda, from_method: p.from_method })),
-        Body::Method(m) => Body::Method(Box::new(MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner })),
+        Body::Method(m) => Body::Method(Box::new(MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner, via_super: m.via_super })),
         Body::Class(_) => {
             let n = crate::builtins::module::clone_class(c, slf)?;
             p.set(1, n);
@@ -1769,6 +1769,9 @@ pub fn init(c: &mut Ctx) -> InitIds {
 
     let kc = vmr.c_class.get();
     for n in ["module_function", "extend_object", "append_features", "prepend_features", "refine"] { undef_method(c, kc, intern(n.as_bytes())).expect("Module's method"); }
+    // Class#dup / #clone are Class's own entries in CRuby (they copy through Module#initialize_copy)
+    define_cfunc(c, kc, "dup", k_dup, 0);
+    define_cfunc(c, kc, "clone", k_clone, -1);
     define_cfunc(c, kc, "allocate", c_allocate, 0);
     define_cfunc(c, kc, "new", c_new, -1);
     let id_c_new = search_method(c, kc, crate::symbol::intern_str("new"));
