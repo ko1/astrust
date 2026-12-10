@@ -637,7 +637,7 @@ cfa!(s_polar, |c, a, blk| {
 });
 fn is_imag_unit(b: u8) -> bool { matches!(b, b'i' | b'I' | b'j' | b'J') }
 /// one real number token at b[i..]: returns value (Integer/Float/Rational) and advances i.
-fn read_real(c: &mut Ctx, b: &[u8], i: &mut usize) -> Result<Option<Value>, Esc> {
+fn read_real(c: &mut Ctx, b: &[u8], i: &mut usize, cut: &mut bool) -> Result<Option<Value>, Esc> {
     let st = *i; let mut j = *i;
     if j < b.len() && (b[j] == b'+' || b[j] == b'-') { j += 1; }
     let body = j;
@@ -655,11 +655,14 @@ fn read_real(c: &mut Ctx, b: &[u8], i: &mut usize) -> Result<Option<Value>, Esc>
         false
     };
     if exp(b, &mut j) { flo = true; }
+    // "1e+" / "1e-": the dangling exponent is eaten, the value is a Float, and nothing after it is read
+    else if j + 1 < b.len() && matches!(b[j], b'e' | b'E') && matches!(b[j + 1], b'+' | b'-') { j += 2; flo = true; *cut = true; }
     if j < b.len() && b[j] == b'/' && j + 1 < b.len() && b[j + 1].is_ascii_digit() {
         j += 1; digits(b, &mut j); rat = true; flo = false;   // "1.5/2" is Rational(3, 4)
     }
     let _ = body;
-    let txt: String = b[st..j].iter().filter(|&&ch| ch != b'_').map(|&ch| ch as char).collect();
+    let j2 = if *cut { j - 2 } else { j };
+    let txt: String = b[st..j2].iter().filter(|&&ch| ch != b'_').map(|&ch| ch as char).collect();
     *i = j;
     let v = if flo { c.float_new(txt.parse::<f64>().unwrap_or(0.0)) }
         else if rat { match parse_rational(c, txt.as_bytes(), true, true)? { Some(r) => r, None => return Ok(None) } }
@@ -679,22 +682,24 @@ fn parse_complex(c: &mut Ctx, b: &[u8]) -> Result<(Value, bool), Esc> {
     };
     let fin = |i: usize| ws(b, i) == b.len();
     if let Some((sg, k)) = sign_unit(b, i) { return Ok((cpx_raw(c, zero, Value::fix(sg)), fin(k))); }
-    let Some(n1) = read_real(c, b, &mut i)? else { return Ok((cpx_raw(c, zero, zero), false)) };
+    let mut cut = false;
+    let Some(n1) = read_real(c, b, &mut i, &mut cut)? else { return Ok((cpx_raw(c, zero, zero), false)) };
+    if cut { return Ok((cpx_raw(c, n1, zero), false)); }
     if i < b.len() && is_imag_unit(b[i]) { i += 1; return Ok((cpx_raw(c, zero, n1), fin(i))); }
     // n1 parked while the second number is read
     c.park(1, |c, p| {
         p.set(0, n1);
         if i < b.len() && b[i] == b'@' {
             let mut k = i + 1;
-            let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
+            let mut cut2 = false; let Some(n2) = read_real(c, b, &mut k, &mut cut2)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
             let r = polar(c, p.get(0), n2)?;
             return Ok((r, fin(k)));
         }
         if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
             if let Some((sg, k)) = sign_unit(b, i) { return Ok((cpx_raw(c, p.get(0), Value::fix(sg)), fin(k))); }
             let mut k = i;
-            let Some(n2) = read_real(c, b, &mut k)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
-            if k < b.len() && is_imag_unit(b[k]) { return Ok((cpx_raw(c, p.get(0), n2), fin(k + 1))); }
+            let mut cut2 = false; let Some(n2) = read_real(c, b, &mut k, &mut cut2)? else { return Ok((cpx_raw(c, p.get(0), zero), false)) };
+            if k < b.len() && !cut2 && is_imag_unit(b[k]) { return Ok((cpx_raw(c, p.get(0), n2), fin(k + 1))); }
             return Ok((cpx_raw(c, p.get(0), zero), false));
         }
         Ok((cpx_raw(c, p.get(0), zero), fin(i)))
