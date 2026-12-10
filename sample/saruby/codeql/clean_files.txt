@@ -114,3 +114,6 @@ src/builtins/io.rs
 src/builtins/hash_methods.rs
 src/builtins/bigdecimal.rs
 src/builtins/socket.rs
+src/range.rs
+src/builtins/numeric_methods.rs
+src/builtins/object.rs

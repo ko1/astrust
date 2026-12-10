@@ -146,14 +146,13 @@ cfa!(k_inspect, |c, _a, _b| {
             want = Some(c.ary(r).iter().filter(|n| n.is_sym()).map(|n| n.as_sym()).collect());
         }
     }
-    let ivs: Vec<(Sym, Value)> = ivar_list(c, _a.recv().v(c)).into_iter().filter(|(n, _)| is_ivar(n) && want.as_ref().is_none_or(|w| w.contains(n))).collect();
+    let names: Vec<Sym> = ivar_list(c, _a.recv().v(c)).into_iter().filter(|(n, _)| is_ivar(n) && want.as_ref().is_none_or(|w| w.contains(n))).map(|(n, _)| n).collect();
     let k = real_class_of(c, _a.recv().v(c));
-    if ivs.is_empty() { return Ok(str_new_rb(c, &format!("#<{}:{:#018x}>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
+    if names.is_empty() { return Ok(str_new_rb(c, &format!("#<{}:{:#018x}>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
     if !rec_enter(c, _a.recv().v(c), s::inspect)? { return Ok(str_new_rb(c, &format!("#<{}:{:#018x} ...>", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c))))); }
     let mut out = format!("#<{}:{:#018x}", class_path(c, k), crate::vm::inspect_addr(_a.recv().v(c)));
     // the values as they are before the first #inspect (rb_ivar_foreach), in a parked Array: one an earlier
     // #inspect replaces was held only by a Vec copy, and freed under stress
-    let names: Vec<Sym> = ivs.iter().map(|x| x.0).collect();
     let vals: Vec<Value> = ivar_list(c, _a.recv().v(c)).into_iter().filter(|(n, _)| names.contains(n)).map(|(_, v)| v).collect();
     let r = c.park(1, |c, q| {
         let a = c.ary_from_vec(vals);
@@ -428,6 +427,7 @@ fn cur_cref(c: &Ctx) -> *const Cref { c.cur_frame().map_or(std::ptr::null(), |f|
 fn caller_cref(c: &Ctx) -> *const Cref { c.caller_frame().map_or(std::ptr::null(), |f| f.cref()) }
 
 pub fn method_list(c: &mut Ctx, slf_class: Value, filter: impl Fn(u8) -> bool, inherit: bool) -> Value {
+    let slf_class = crate::args::Fixed::class(slf_class).get();   // a class / module: non-moving space
     let a = c.ary_new();
     let mut seen = std::collections::HashSet::new();
     let mut anc = ancestors(c, slf_class).to_vec();
@@ -581,6 +581,7 @@ pub fn alias_builtin(c: &mut Ctx, klass: Value, new: &str, old: &str) {
     alias_method(c, klass, intern(new.as_bytes()), intern(old.as_bytes())).unwrap_or_else(|_| panic!("alias {}", new));
 }
 pub fn alias_method(c: &mut Ctx, klass: Value, newname: Sym, oldname: Sym) -> Result<(), Esc> {
+    let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
     check_frozen(c, klass)?;
     let mut me = search_method(c, klass, oldname);
     if (me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef))) && c.class(klass).is_module {
@@ -605,6 +606,7 @@ pub fn alias_method(c: &mut Ctx, klass: Value, newname: Sym, oldname: Sym) -> Re
 }
 
 pub fn undef_method(c: &mut Ctx, klass: Value, mid: Sym) -> Result<(), Esc> {
+    let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
     if crate::rt::booted() { check_frozen(c, klass)?; }
     let mut me = search_method(c, klass, mid);
     // a refinement may undef a method of the class it refines
@@ -666,6 +668,7 @@ fn attr_names(c: &mut Ctx, a: &[Value]) -> Result<Vec<Sym>, Esc> {
     Ok(v)
 }
 fn def_attr(c: &mut Ctx, k: Value, n: Sym, reader: bool, writer: bool) -> Result<(), Esc> {
+    let k = crate::args::Fixed::class(k).get();   // a class / module: non-moving space
     let visi = match scope_visi(c, k) { VISI_MODFUNC => VISI_PRIVATE, v => v };
     let iv = intern(format!("@{}", sym_str(n)).as_bytes());
     if reader { crate::rt::note_redefinition(c, k, n); define_user_method(c, k, n, new_me(n, k, visi, MKind::AttrReader(iv))); call_method_added(c, k, n)?; }
@@ -883,7 +886,7 @@ cfa!(m_public_instance_method, |c, a, _b| {
     let mid = to_sym_arg(c, a.arg(0).v(c))?;
     crate::builtins::proc::unbound_method_object(c, a.recv().v(c), mid, true)
 });
-fn method_defined_impl(c: &mut Ctx, slf: Value, a: &[Value], f: impl Fn(u8) -> bool) -> RV { check_argc(c, a, 1, 2)?;
+fn method_defined_impl(c: &mut Ctx, slf: Value, a: &[Value], f: impl Fn(u8) -> bool) -> RV { let slf = crate::args::Fixed::class(slf).get(); check_argc(c, a, 1, 2)?;
     let mid = to_sym_arg(c, a[0])?;
     let inherit = a.len() < 2 || a[1].truthy();
     let me = if inherit { search_method(c, slf, mid) } else { c.class(slf).mtbl.get(&mid).copied().unwrap_or(std::ptr::null()) };
@@ -1009,9 +1012,11 @@ cfa!(m_include, |c, a, _b| {
 cfa!(m_append_features, |c, a, _b| { features_check(c, a.recv().v(c), a.arg(0).v(c), "include")?; include_module_c(c, a.arg(0).v(c), a.recv().v(c)); Ok(a.recv().v(c)) });
 /// rb_include_module / rb_prepend_module's checks: a class receiver (rebound), frozen target, cycles.
 fn features_check(c: &mut Ctx, m: Value, target: Value, what: &str) -> Result<(), Esc> {
+    let m = crate::args::Fixed::class(m).get();   // a class / module: non-moving space
     if !c.class(m).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m))); }
     if c.class(m).refined { return arg_err(c, "refinement module is not allowed"); }
     if !is_class_or_module(target) { return type_err(c, format!("wrong argument type {} (expected Class)", class_name_for_err(c, target))); }
+    let target = crate::args::Fixed::class(target).get();   // now a class / module: non-moving space
     check_frozen(c, target)?;
     if m == target || ancestors(c, m).contains(&target) { return arg_err(c, format!("cyclic {} detected", what)); }
     Ok(())
@@ -1078,6 +1083,7 @@ fn wrong_const_name(c: &mut Ctx, slf: Value, p: &[u8]) -> Esc {
 /// One constant of `cur` for const_get / const_defined? (rb_const_get / _from / _at): `top` is the first
 /// part of a path not starting with "::" (a module then sees Object's constants); later parts skip Object's.
 fn const_part(c: &mut Ctx, cur: Value, sym: Sym, inherit: bool, top: bool, define_only: bool) -> Result<Option<Value>, Esc> {
+    let cur = crate::args::Fixed::class(cur).get();   // a class / module: non-moving space
     let o = c.vm().c_object.get();
     if !inherit {
         if let Some(v) = const_get_at(c, cur, sym) { return Ok(Some(v)); }
@@ -1104,6 +1110,7 @@ fn const_part(c: &mut Ctx, cur: Value, sym: Sym, inherit: bool, top: bool, defin
 }
 /// rb_mod_const_get / rb_mod_const_defined: a Symbol is one name; a String may be a path "A::B" / "::A".
 fn const_path(c: &mut Ctx, slf: Value, a: &[Value], defined: bool) -> RV {
+    let slf = crate::args::Fixed::class(slf).get();   // a class / module: non-moving space
     check_argc(c, a, 1, 2)?;
     let inherit = a.len() < 2 || a[1].truthy();
     let (name, is_sym, sval) = if a[0].is_sym() { (sym_bytes(a[0].as_sym()).to_vec(), true, a[0]) } else { let s = expect_str(c, a[0])?; (c.str_bytes(s).to_vec(), false, s) };
@@ -1143,7 +1150,10 @@ fn const_path(c: &mut Ctx, slf: Value, a: &[Value], defined: bool) -> RV {
             None if defined => return Ok(FALSE),
             None => cur = const_missing(c, cur, sym)?,
         }
-        if !defined && crate::builtins::ractor::multi() { crate::builtins::ractor::const_check(c, parent, false, sym, cur)?; }
+        if !defined && crate::builtins::ractor::multi() {
+            // the check runs Ruby code: cur (any constant's value) parked
+            cur = c.park(1, |c, p| { p.set(0, cur); crate::builtins::ractor::const_check(c, parent, false, sym, p.get(0))?; Ok(p.get(0)) })?;
+        }
     }
     Ok(if defined { TRUE } else { cur })
 }
@@ -1173,9 +1183,11 @@ cfa!(m_const_source_location, |c, a, _b| {
                   else { match const_get_at(c, cur, sym) { Some(v) => v, None => const_missing(c, cur, sym)? } };
             continue;
         }
-        let mut list: Vec<Value> = if inherit { ancestors(c, cur).to_vec() } else { vec![cur] };
-        if inherit && c.class(cur).is_module { list.push(c.vm().c_object.get()); }
+        // classes and modules: non-moving space
+        let mut list: Vec<crate::args::Fixed> = if inherit { ancestors(c, cur).iter().map(|&k| crate::args::Fixed::class(k)).collect() } else { vec![crate::args::Fixed::class(cur)] };
+        if inherit && c.class(cur).is_module { list.push(crate::args::Fixed::class(c.vm().c_object.get())); }
         for k in list {
+            let k = k.get();
             let loc = if c.class(k).consts.contains_key(&sym) { Some(c.class(k).const_loc_of(sym)) }
                 else if c.class(k).autoload.contains_key(&sym) {
                     match autoload_state(c, k, sym) {
@@ -1267,6 +1279,7 @@ cfa!(m_remove_const, |c, a, _b| {
 cfa!(m_private_constant, |c, a, _b| { set_const_visi(c, a.recv().v(c), &a.vals(c), true) });
 cfa!(m_public_constant, |c, a, _b| { set_const_visi(c, a.recv().v(c), &a.vals(c), false) });
 fn set_const_visi(c: &mut Ctx, slf: Value, a: &[Value], private: bool) -> RV {
+    let slf = crate::args::Fixed::class(slf).get();   // a class / module: non-moving space
     for &x in a {
         let n = to_sym_arg(c, x)?;
         if !c.class(slf).consts.contains_key(&n) && !c.class(slf).autoload.contains_key(&n) {
@@ -1367,6 +1380,7 @@ cfa!(m_initialize, |c, a, b| {
 });
 cfa!(m_singleton_class_p, |c, _a, _b| { Ok(Value::bool(c.class(_a.recv().v(c)).is_singleton)) });
 fn refinements_of(c: &mut Ctx, m: Value) -> Value {
+    let m = crate::args::Fixed::class(m).get();   // a class / module: non-moving space
     let key = intern(b"__refinements");
     let l = ivar_get(c, m, key);
     if l != NIL { return l; }
@@ -1508,6 +1522,7 @@ cfa!(m_attached_object, |c, _a, _b| {
 // ---- Class ----------------------------------------------------------------------------------
 
 pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
+    let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
     let cd = c.class(klass);
     if cd.is_singleton { return type_err(c, "can't create instance of singleton class"); }
     Ok(match cd.alloc {

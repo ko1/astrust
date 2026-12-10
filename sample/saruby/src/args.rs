@@ -42,6 +42,8 @@ impl Fixed {
     /// A class or module (non-moving space).  Not checked yet: the gc_check assertion comes with the first user.
     #[inline(always)] pub fn class(v: Value) -> Fixed { Fixed(v) }
 }
+impl Fixed { /// The value, for a binding the audit reads as safe (no context needed: it cannot move).
+    #[inline(always)] pub fn get(self) -> Value { self.0 } }
 impl Rooted for Fixed { #[inline(always)] fn v(self, _: &Ctx) -> Value { self.0 } }
 
 /// One staged slot of a call: the receiver or an argument.
