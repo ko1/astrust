@@ -68,8 +68,10 @@ pub fn num_to_int32(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
 }
 
 /// rb_must_asciicompat for a String about to be parsed as a number
+#[inline]
 pub fn must_ascii_compat(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     let e = c.str_enc(v);
+    if e <= ENC_ASCII { return Ok(()); }   // UTF-8 / BINARY / US-ASCII
     if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
     Ok(())
 }
@@ -766,8 +768,12 @@ pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
     match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
 }
 fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
-    crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
-    if let Some(v) = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))? {
+    let got = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))?;
+    // any other key is an error, so the walk below never returns Ok and `got` is not read after it
+    if c.hash_len(h) > got.is_some() as usize {
+        crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+    }
+    if let Some(v) = got {
         if v == NIL { return Ok(0); }
         // the mode value parked: to_str / to_s may collect
         return c.park(1, |c, p| {
@@ -993,6 +999,7 @@ fn flo_by_rational(c: &mut Ctx, f: f64, nd: i64, mode: u8, half: u8) -> RV {
     let x = crate::builtins::rational::rat_round_nd(c, r, nd, mode, half);
     Ok(c.float_new(if is_integer(x) { crate::builtins::rational::int_to_f(c, x) } else { crate::builtins::rational::rat_to_f(c, x) }))
 }
+#[inline]
 fn flo_ndigits(c: &mut Ctx, a: &[Value], kw_ok: bool) -> Result<i64, Esc> {
     // only round takes half:; floor / ceil / truncate see the keywords as one more argument
     let pos = if kw_ok { kw_split(c, a).0 } else { a };
@@ -1058,10 +1065,10 @@ cfa!(flo_round, |c, a, blk| {
     }
     Ok(a.recv().v(c))
 });
-cfa!(flo_floor, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c), false)?; flo_floor_nd(c, a.recv().v(c), nd) });
-cfa!(flo_ceil, |c, a, blk| { let nd = flo_ndigits(c, &a.vals(c), false)?; flo_ceil_nd(c, a.recv().v(c), nd) });
+cfa!(flo_floor, |c, a, blk| { let nd = if a.len() == 0 { 0 } else { flo_ndigits(c, &a.vals(c), false)? }; flo_floor_nd(c, a.recv().v(c), nd) });
+cfa!(flo_ceil, |c, a, blk| { let nd = if a.len() == 0 { 0 } else { flo_ndigits(c, &a.vals(c), false)? }; flo_ceil_nd(c, a.recv().v(c), nd) });
 cfa!(flo_truncate, |c, a, blk| {
-    let nd = flo_ndigits(c, &a.vals(c), false)?;
+    let nd = if a.len() == 0 { 0 } else { flo_ndigits(c, &a.vals(c), false)? };
     if float_val(a.recv().v(c)).is_sign_negative() { flo_ceil_nd(c, a.recv().v(c), nd) } else { flo_floor_nd(c, a.recv().v(c), nd) }
 });
 cfa!(flo_next_float, |c, a, blk| { let f = float_val(a.recv().v(c)); Ok(c.float_new(next_after(f, f64::INFINITY))) });
