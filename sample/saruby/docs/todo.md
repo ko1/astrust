@@ -175,7 +175,7 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 - 全体（2026-11-24, 066161b, ~/ruby/src/trials/2026-11-24-saruby-compat-snapshot）: rubyspec core 21321/23005（CRuby 23144）、language 2757/2933（2934）、library 6204/6376（6401）。差の大きい順: core/module 249、core/kernel 231、core/string 182、library/openssl 173、language 169、core/process 145、core/io 121
 
-- [ ] [P1][S] node.def / saruby_gen.rb だけを変えた commit が、古い生成物 src/node_*.rs のままビルドされる
+- [x] [P1][S] node.def / saruby_gen.rb だけを変えた commit が、古い生成物 src/node_*.rs のままビルドされる 済み 2026-12-10 gen-check（merge, tools/gen.sh）: ビルドは node.def・saruby_gen.rb・astrustgen.rb の内容の hash（.gen-stamp）で生成し直す。`make gen-check` が生成し直した結果と src/ を比べ、違えば失敗。lead の軽い関門に入れた（CLAUDE.md）
   - 2026-12-10 lead: 生成物を手で直した例が実際にあった（2a11468e の node_const の cache reset が src/node_head.rs にだけ入り、saruby_gen.rb に無かった。todo-p1-audit が生成し直して見つけた）。514d699a で saruby_gen.rb の laid_stmt に移し、生成し直した 7 ファイルが commit と一致することを確認。再発防止（関門で生成し直して差分 0 を確かめる等）は未
   生成物 src/node_*.rs が repo に入っていて、node.def / saruby_gen.rb だけを変えた commit を git archive からビルドすると古い生成物のままビルドされる（警告なし。2026-11-27〜28 に agent 2 本がはまった）。生成物を repo から外すか、ビルドで必ず生成し直す。
 - [x] [P1][S] コピーした binary の --aot-compile が失敗しても終了コード 0 で plain が走る。bake の失敗を非 0 にし、焼いたコードが当たらないことを検出できるようにする 済み（2026-12-10 lead、todo-p1-audit で確認）: 470eeb43 / 3d35e5a5 (bake failure exits 70; SARUBY_REQUIRE_AOT=1)
