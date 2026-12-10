@@ -591,7 +591,9 @@ fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
                 let v = c.str_from_vec_enc(out, crate::object::ENC_BINARY); push!(v);
             }
             b'x' | b'@' if d.align => {
-                let r = s % len;
+                // x! counts from the offset: keyword, @! from the string start
+                let base = if ty == b'x' { offset as usize } else { 0 };
+                let r = (s - base) % len;
                 let ns = if r == 0 { s } else { s.saturating_add(len - r) };
                 if ns > send { return arg_err(c, if ty == b'x' { "x outside of string" } else { "@ outside of string" }); }
                 s = ns;
