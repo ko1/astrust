@@ -232,6 +232,7 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
         check_frozen(c, b)?;
     }
     let mut res: Vec<u8> = if has_buf { c.str_bytes(q.get(0)).to_vec() } else { vec![] };
+    let base = res.len();   // x! aligns the bytes packed here, not the buffer's old contents
     let mut idx = 0usize;
     let mut enc_info = 1;   // 0 BINARY, 1 US-ASCII, 2 UTF-8
     let mut p = 0;
@@ -299,7 +300,8 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
                 let v = nextfrom!(); let f = to_float(c, v)?;
                 res.extend_from_slice(&if ty == b'G' { f.to_be_bytes() } else { f.to_le_bytes() });
             },
-            b'x' | b'@' if d.align => { let r = res.len() % len; if r != 0 { let add = len - r; reserve_more(c, &mut res, add)?; res.resize(res.len() + add, 0); } }
+            b'x' if d.align => { let r = (res.len() - base) % len; if r != 0 { let add = len - r; reserve_more(c, &mut res, add)?; res.resize(res.len() + add, 0); } }
+            b'@' if d.align => { let r = res.len() % len; if r != 0 { let add = len - r; reserve_more(c, &mut res, add)?; res.resize(res.len() + add, 0); } }
             b'x' => { reserve_more(c, &mut res, len)?; res.resize(res.len() + len, 0) }
             b'X' => { if res.len() < len { return arg_err(c, "X outside of string"); } res.truncate(res.len() - len); }
             b'@' => { if len >= res.len() { let add = len - res.len(); reserve_more(c, &mut res, add)?; res.resize(len, 0); } else { res.truncate(len); } }
