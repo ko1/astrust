@@ -170,11 +170,24 @@ cfa!(proc_parameters, |c, a, _b| {
     let kwp = kw_arg(c, &a.vals(c)).is_some();
     { let n = a.len() - kwp as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
     let (mut lambda, kind) = { let pd = c.proc_data(slf.v(c)); (pd.is_lambda, pd.blk.kind) };
-    if kwp { if let Some(v) = crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } } }
+    if kwp {
+        // any keyword but lambda: is unknown
+        let mut unknown: Vec<String> = vec![];
+        crate::hash::hash_each(c, a.arg(a.len() - 1).v(c), |c, k, _| { if k != sym_value("lambda") { unknown.push(inspect_str(c, k)?); } Ok(()) })?;
+        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+        if let Some(v) = crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } }
+    }
     match kind {
         BlockKind::Iseq(is) => Ok(params_list(c, is, lambda)),
         BlockKind::Sym(_) => Ok(rows_to_ary(c, vec![vec![sym_value("req")], vec![sym_value("rest")]])),
-        BlockKind::Method => method_parameters::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => {
+            let r = method_parameters::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE)?;
+            if lambda { return Ok(r); }
+            // a non-lambda view: required parameters are optional (rows hold Symbols only)
+            let req = sym_value("req");
+            let rows: Vec<Vec<Value>> = c.ary(r).to_vec().into_iter().map(|row| { let mut v = c.ary(row).to_vec(); if v.first() == Some(&req) { v[0] = sym_value("opt"); } v }).collect();
+            Ok(rows_to_ary(c, rows))
+        }
         _ => Ok(rows_to_ary(c, vec![vec![sym_value("rest")]])),
     }
 });
@@ -494,7 +507,7 @@ cfa!(meth_inspect, |c, a, _b| {
     let sig = meth_sig(c, slf.v(c))?;
     let nm = if me_name != m.name { format!("{}({})", sym_str(m.name), sym_str(me_name)) } else { sym_str(m.name).to_string() };
     let s = if m.unbound {
-        format!("#<UnboundMethod: {}#{}{}>", class_path(c, owner), nm, sig)
+        format!("#<UnboundMethod: {}#{}{}>", inspect_str(c, owner)?, nm, sig)
     } else if is_class_or_module(owner) && c.class(owner).is_singleton {
         let r = inspect_str(c, c.method_obj(slf.v(c)).recv)?;
         format!("#<Method: {}.{}{}>", r, nm, sig)
