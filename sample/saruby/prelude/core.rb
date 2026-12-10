@@ -232,11 +232,7 @@ module Enumerable
     end
     h
   end
-  def to_set(*args, &b)
-    warn("passing arguments to Enumerable#to_set is deprecated", uplevel: 1) unless args.empty?
-    klass = args.empty? ? Set : args.shift
-    klass.new(self, *args, &b)
-  end
+  def to_set(&b) = Set.new(self, &b)
   def reverse_each(*args, &b)
     return enum_for(:reverse_each, *args) { __saruby__.__size(self) } unless b
     __saruby__.__to_a_n(self, *args).reverse_each(&b)   # enum_to_a: #each directly, not a #to_a override
@@ -469,10 +465,9 @@ class Set
     self
   end
   def to_a = @__h.keys
-  def to_set(*a, &b)
-    k = a.empty? ? Set : a.shift
-    return self if instance_of?(Set) && k == Set && a.empty? && !b
-    k.new(self, *a, &b)
+  def to_set(&b)
+    return self if instance_of?(Set) && !b
+    Set.new(self, &b)
   end
   def |(o) = (s = dup; s.merge(__saruby__.set_enum(o)); s)
   alias union |
