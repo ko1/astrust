@@ -1536,18 +1536,24 @@ cfa!(m_attached_object, |c, _a, _b| {
 
 // ---- Class ----------------------------------------------------------------------------------
 
-pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
+pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV { alloc_instance_x::<false>(c, klass) }
+/// STRICT: Class#allocate itself (Class, Struct and Data have no allocator there)
+#[inline(always)]
+fn alloc_instance_x<const STRICT: bool>(c: &mut Ctx, klass: Value) -> RV {
     let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
     let cd = c.class(klass);
     if cd.is_singleton { return type_err(c, "can't create instance of singleton class"); }
     Ok(match cd.alloc {
-        AllocKind::Object | AllocKind::Exception => new_object(c, klass),
+        AllocKind::Object | AllocKind::Exception => {
+            if STRICT && cd.name.is_some_and(|n| { let b = c.str_bytes(n); (b.len() == 4 && b == b"Data") || (b.len() == 6 && klass == c.vm().c_struct.get()) }) { return no_allocator_err(c, klass); }
+            new_object(c, klass)
+        }
         AllocKind::String => c.alloc(klass, Body::String(RString::new(crate::sbuf::SBuf::new(), ENC_BINARY))),
         AllocKind::Array => c.alloc(klass, Body::Array(crate::avec::AVec::new())),
         AllocKind::Hash => { let h = c.hash_new(); obj_set_klass(h, klass); h }
         AllocKind::Range => c.alloc(klass, Body::Range(NIL, NIL, false)),
         // rb_class_s_alloc: no superclass until Class#initialize
-        AllocKind::Class => new_class(c, NIL),
+        AllocKind::Class => { if STRICT { return no_allocator_err(c, klass); } new_class(c, NIL) }
         AllocKind::Module => { let m = new_module(c); obj_set_klass(m, klass); m }
         AllocKind::Proc | AllocKind::None => {
             if let Some(v) = crate::builtins::alloc_data(c, klass)? { return Ok(v); }
@@ -1564,15 +1570,17 @@ pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
 }
 
 // CRuby 4.1 has no uninitialized classes (Class.new allocates through alloc_instance); Struct and Data have no allocator.
-// Data is defined by the prelude (lazy constant): found by its name.
-fn no_allocator(c: &Ctx, k: Value) -> bool {
-    k == c.vm().c_struct.get() || c.class(k).name.is_some_and(|n| c.str_bytes(n) == b"Data")
-        || (c.class(k).alloc == AllocKind::Class && !c.class(k).is_singleton)
+// Data is defined by the prelude (lazy constant): found by its name. The checks ride alloc_instance's own class read
+// (a separate one cost +30 instructions per Foo.allocate).
+cfa!(c_allocate, |c, _a, _b| { alloc_instance_x::<true>(c, _a.recv().v(c)) });
+// out of line: keeps the format! off the Class#allocate path
+#[cold]
+#[inline(never)]
+fn no_allocator_err(c: &mut Ctx, k: Value) -> RV {
+    let k = crate::args::Fixed::class(k).get();
+    let m = format!("allocator undefined for {}", class_path(c, k));
+    type_err(c, m)
 }
-cfa!(c_allocate, |c, _a, _b| {
-    if no_allocator(c, _a.recv().v(c)) { return type_err(c, format!("allocator undefined for {}", class_path(c, _a.recv().v(c)))); }
-    alloc_instance(c, _a.recv().v(c))
-});
 cfa!(c_new, |c, a, b| {
     // the class does not move (non-moving space)
     let slf = crate::args::Fixed::class(a.recv().raw());
