@@ -1025,7 +1025,7 @@ fn uid_num(c: &mut Ctx, v: Value) -> Result<u32, Esc> {
         let (i, neg, s) = { let b = c.big(v); (b.to_i64(), b.neg, b.abs().to_string_radix(10)) };
         match i {
             Some(i) => i,
-            None if neg => return err(c, re, "bignum out of range of unsigned long"),
+            None if neg && s.parse::<u64>().is_ok() => return err(c, re, "bignum out of range of unsigned long"),
             None if s.parse::<u64>().is_ok() => return err(c, re, format!("integer {} too big to convert to 'unsigned int'", s)),
             None => return err(c, re, "bignum too big to convert into 'unsigned long'"),
         }
