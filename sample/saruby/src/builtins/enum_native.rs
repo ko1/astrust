@@ -617,7 +617,7 @@ fn en_inject_gen(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk) -> RV {
             let op = c.ary_get(d.get(), 1);
             let r = if op == NIL { yield_block(c, o, &[acc, v.get()])? } else {
                 let m = op.as_sym();
-                if m == s::plus && acc.is_fixnum() && v.get().is_fixnum() {
+                if m == s::plus && acc.is_fixnum() && v.get().is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) {
                     match acc.as_fix().checked_add(v.get().as_fix()) { Some(x) if Value::fixable(x) => Value::fix(x), _ => funcall_public(c, acc, m, &[v.get()], std::ptr::null())? }
                 } else { funcall_public(c, acc, m, &[v.get()], std::ptr::null())? }
             };

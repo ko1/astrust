@@ -56,7 +56,7 @@ module Enumerable
   end
   def each_entry(*args)
     return enum_for(:each_entry, *args) { __saruby__.__size(self) } unless block_given?
-    __saruby__.__each(self, *args) { |v| yield v }
+    __saruby__.__each(self, *args) { |*x| yield(*(x.size > 1 ? [x] : x)) }   # an empty yield stays empty
     self
   end
   def sum(init = 0, &b)
@@ -201,6 +201,28 @@ module Enumerable
     n == 1
   end
   def zip(*others, &b)
+    if b
+      # streaming: a break in the block stops #each (CRuby zip_i), the others read by Array index or #next
+      others = others.map do |o|
+        if (oa = Array.try_convert(o)) then oa
+        elsif o.respond_to?(:each) then o.to_enum(:each)
+        else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
+        end
+      end
+      i = 0
+      __saruby__.__each(self) do |v|
+        row = [v]
+        others.each do |o|
+          if o.is_a?(Array) then row << o[i]
+          else
+            row << (begin o.next; rescue StopIteration; nil end)
+          end
+        end
+        i += 1
+        b.call(row)
+      end
+      return nil
+    end
     a = []; __saruby__.__each(self) { |v| a << v }
     others = others.map do |o|
       if (oa = Array.try_convert(o)) then oa
@@ -252,12 +274,12 @@ module Enumerable
       return nil if n <= 0
     end
     saved = []
-    __saruby__.__each(self) { |v| saved << v; yield v }
+    __saruby__.__each(self) { |*x| x = [x] if x.size > 1; saved << x; yield(*x) }
     return nil if saved.empty?
     if n.nil?
-      loop { saved.each { |v| yield v } }
+      loop { saved.each { |x| yield(*x) } }
     else
-      (n - 1).times { saved.each { |v| yield v } }
+      (n - 1).times { saved.each { |x| yield(*x) } }
     end
     nil
   end

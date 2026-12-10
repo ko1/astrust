@@ -251,6 +251,7 @@ cfa!(e_each, |c, a, blk| {
 cfa!(e_with_index, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
     if blk.is_null() { return enum_for_sized(c, a.recv().v(c), intern(b"with_index"), &a.vals(c)); }
+    uninit_chk(c, a.recv().v(c))?;
     // q0 the offset (a converted Bignum, say), q1 the block's Proc
     c.park(2, |c, q| {
         let offv = if a.is_empty() || a.arg(0).v(c) == NIL { Value::fix(0) } else { crate::builtins::numeric_methods::to_integer(c, a.arg(0).v(c))? };
@@ -276,6 +277,7 @@ cfa!(e_each_with_index, |c, a, blk| {
 });
 cfa!(e_with_object, |c, a, blk| {
     if blk.is_null() { let mid = this_mid(c, intern(b"with_object")); return enum_for_sized(c, a.recv().v(c), mid, &a.vals(c)); }
+    uninit_chk(c, a.recv().v(c))?;
     let bp = block_to_proc(c, blk)?;
     let data = c.ary_new_from(&[a.arg(0).v(c), bp]);
     let b = Block::cfunc(c, |c, a, _b, _o| a.with_vals(c, |c, d, args| call_with_object(c, d, args)), data);
@@ -302,6 +304,14 @@ fn collect_all(c: &mut Ctx, slf: impl Rooted) -> RV {
         Ok(q.get(0))
     })
 }
+#[cold] #[inline(never)]
+fn uninit_err(c: &mut Ctx) -> Esc { arg_err::<()>(c, "uninitialized enumerator").unwrap_err() }
+/// Enumerator.allocate without #initialize: ArgumentError, as CRuby's enumerator_ptr.
+#[inline]
+fn uninit_chk(c: &mut Ctx, e: Value) -> Result<(), Esc> {
+    if renum(c, e).lz & crate::builtins::lazy::LZ_UNINIT != 0 { return Err(uninit_err(c)); }
+    Ok(())
+}
 /// ary2sv: the values #next / #peek return for the packed Array vs.
 fn ary2sv(c: &mut Ctx, vs: Value, dup: bool) -> Value {
     if !is_array(vs) { return vs; }
@@ -309,6 +319,7 @@ fn ary2sv(c: &mut Ctx, vs: Value, dup: bool) -> Value {
 }
 cfa!(e_next_values, |c, a, blk| {
     let slf = a.recv();
+    uninit_chk(c, slf.v(c))?;
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
     let l = renum(c, slf.v(c)).look;
     if l != UNDEF { renum_mut(c, slf.raw()).look = UNDEF; return Ok(l); }
@@ -316,6 +327,7 @@ cfa!(e_next_values, |c, a, blk| {
 });
 cfa!(e_next, |c, a, blk| {
     let slf = a.recv();
+    uninit_chk(c, slf.v(c))?;
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
     if renum(c, slf.v(c)).look != UNDEF { let vs = e_next_values::call(c, slf.v(c), &[], blk)?; return Ok(ary2sv(c, vs, false)); }
     // a plain Array / Range `each`: the value itself, no packed Array (fiber.rs enum_fast_next)
@@ -325,6 +337,7 @@ cfa!(e_next, |c, a, blk| {
 });
 fn set_look(c: &mut Ctx, e: Value, vs: Value) { renum_mut(c, e).look = vs; }
 fn peek_values(c: &mut Ctx, slf: impl Rooted) -> RV {
+    uninit_chk(c, slf.v(c))?;
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
     if renum(c, slf.v(c)).look == UNDEF { let vs = crate::fiber::enum_next_values(c, slf.v(c))?; set_look(c, slf.v(c), vs); }
     Ok(renum(c, slf.v(c)).look)
@@ -340,6 +353,7 @@ cfa!(e_feed, |c, a, blk| {
 });
 cfa!(e_rewind, |c, a, blk| {
     let slf = a.recv();
+    uninit_chk(c, slf.v(c))?;
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
     let r = renum(c, slf.v(c)).recv;
     if crate::rt::check_respond(c, r, intern(b"rewind"))? { let r = renum(c, slf.v(c)).recv; funcall(c, r, intern(b"rewind"), &[], std::ptr::null())?; }
@@ -743,6 +757,7 @@ cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first::call(c, a.recv().
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if let Some(&e) = c.data::<REnum>(v) {
         // enumerator_init_copy
+        if e.lz & crate::builtins::lazy::LZ_UNINIT != 0 { return Err(uninit_err(c)); }
         if crate::fiber::enum_fiber_live(c, v) { return type_err(c, "can't copy execution context"); }
         let lz = if e.procs != NIL { e.lz | crate::builtins::lazy::LZ_DUP } else { e.lz };
         // the copy's fields are read again after the allocation: `e` is stale once it moved something
@@ -760,10 +775,10 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, c.vm().c_enumerator.get()) {
         if crate::builtins::inherits(c, klass, c.vm().c_arith_seq.get()) { return type_err(c, format!("allocator undefined for {}", class_path(c, klass))); }
-        let lazy = crate::builtins::inherits(c, klass, c.vm().c_lazy.get());   // before the allocation: klass is not read after it
+        let chain = crate::builtins::inherits(c, klass, c.vm().c_chain.get());   // before the allocation: klass is not read after it
         let e = new_enum(c, klass, NIL, s::each, &[], NIL);
         renum_mut(c, e).init = false;
-        if lazy { renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT; }
+        if !chain { renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT; }   // Chain has its own state, set by Chain.new
         return Ok(Some(e));
     }
     Ok(None)
