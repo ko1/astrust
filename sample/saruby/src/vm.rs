@@ -1837,6 +1837,12 @@ pub fn check_frozen(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     if !v.is_heap() || obj_flags(v) & FL_MODIFY_CHECK != 0 { return modify_check_slow(c, v); }
     Ok(())
 }
+/// check_frozen that hands `v` back: the chilled-String warning allocates, so the caller reads `v` from the result.
+#[inline]
+pub fn check_frozen_v(c: &mut Ctx, v: Value) -> RV {
+    if !v.is_heap() || obj_flags(v) & FL_MODIFY_CHECK != 0 { return c.park(1, |c, p| { p.set(0, v); modify_check_slow(c, v)?; Ok(p.get(0)) }); }
+    Ok(v)
+}
 /// check_frozen's slow path: frozen / locked raise, a chilled String warns once.
 #[cold]
 pub fn modify_check_slow(c: &mut Ctx, v: Value) -> Result<(), Esc> {
