@@ -239,7 +239,7 @@ fn hash_of_obj_inner(c: &mut Ctx, k: Value) -> Result<Hv, Esc> {
     let r = funcall(c, k, s::hash, &[], std::ptr::null())?;
     if r.is_fixnum() { return Ok(Hv::Ruby(r.as_fix() as u64)); }
     if is_bignum(r) { return Ok(Hv::Raw(big_hash(c, r))); }
-    if r.is_heap() && !is_float(r) && respond_to(c, r, s::to_int, true) {
+    if (r.is_heap() || r.is_flonum()) && respond_to(c, r, s::to_int, true) {
         let i = funcall(c, r, s::to_int, &[], std::ptr::null())?;
         if i.is_fixnum() { return Ok(Hv::Ruby(i.as_fix() as u64)); }
         if is_bignum(i) { return Ok(Hv::Raw(big_hash(c, i))); }

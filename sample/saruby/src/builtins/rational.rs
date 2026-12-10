@@ -784,6 +784,16 @@ pub fn convert_rational(c: &mut Ctx, a1: Value, a2: Option<Value>, raise: bool) 
 /// Split off a trailing `exception:` keyword.
 pub fn kw_exception(c: &mut Ctx, a: &[Value]) -> Result<(usize, bool), Esc> {
     if let Some(h) = kw_arg(c, a) {
+        let unknown = c.park(1, |c, p| {
+            p.set(0, h);
+            let (key, mut unknown, mut i) = (sym_value("exception"), vec![], 0);
+            while let Some((k, _)) = c.hash_entry_at(p.get(0), i) {
+                i += 1;
+                if k != UNDEF && k != key { unknown.push(inspect_str(c, k)?); }
+            }
+            Ok::<_, Esc>(unknown)
+        })?;
+        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
         if let Some(v) = crate::hash::hash_get_opt(c, h, sym_value("exception"))? {
             if v != TRUE && v != FALSE { let ins = inspect_str(c, v)?; return arg_err(c, format!("expected true or false as exception: {}", ins)); }
             return Ok((a.len() - 1, v == TRUE));

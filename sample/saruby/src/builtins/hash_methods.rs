@@ -186,7 +186,9 @@ cfa!(h_fetch, |c, a, blk| {
         None => {
             if !blk.is_null() { return yield1(c, blk, a.arg(0).v(c)); }
             if a.len() > 1 { return Ok(a.arg(1).v(c)); }
-            let ins = inspect_str(c, a.arg(0).v(c))?;
+            let mut ins = inspect_str(c, a.arg(0).v(c))?;
+            // rb_hash_fetch: a key's inspect over 65 characters is cut to 62 plus "..."
+            if ins.chars().nth(65).is_some() { if let Some((i, _)) = ins.char_indices().nth(62) { ins.truncate(i); ins.push_str("..."); } }
             let e = make_exception_rb(c, c.vm().c_key_error.get(), &format!("key not found: {}", ins));
             crate::args::rooted(c, e, |c, e| {
                 ivar_set_raw(c, e.get(), s::key, a.arg(0).v(c)); ivar_set_raw(c, e.get(), s::receiver, a.recv().v(c));
@@ -414,7 +416,7 @@ cfa!(h_eql, |c, a, blk| hash_equal(c, a.recv(), a.arg(0), true));
 fn hash_equal(c: &mut Ctx, slf: impl Rooted, o: impl Rooted, eql: bool) -> RV {
     if slf.v(c) == o.v(c) { return Ok(TRUE); }
     if !is_hash(o.v(c)) {
-        if o.v(c).is_heap() && respond_to(c, o.v(c), s::to_hash, true) { let r = funcall(c, o.v(c), s::eq, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
+        if o.v(c).is_heap() && respond_to(c, o.v(c), s::to_hash, true) { let r = funcall(c, o.v(c), if eql { s::eql_p } else { s::eq }, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
         return Ok(FALSE);
     }
     if c.hash_len(slf.v(c)) != c.hash_len(o.v(c)) { return Ok(FALSE); }
@@ -442,6 +444,8 @@ cfa!(h_merge, |c, a, blk| c.park(1, |c, p| {
     p.set(0, c.hash_dup(a.recv().v(c)));
     obj_set_klass(p.get(0), c.vm().c_hash.get());
     if obj_klass(a.recv().v(c)) != c.vm().c_hash.get() { obj_set_klass(p.get(0), real_class_of(c, a.recv().v(c))); }
+    // rb_hash_dup copies the receiver's ivars
+    if obj_flags(a.recv().v(c)) & FL_EXIVAR != 0 { for (k, v) in ivar_list(c, a.recv().v(c)) { ivar_set_raw(c, p.get(0), k, v); } }
     update_into(c, p.slot(0), a, blk)?;
     Ok(p.get(0))
 }));
