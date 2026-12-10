@@ -123,3 +123,4 @@ src/builtins/json_generator.rs
 src/builtins/string_methods.rs
 src/builtins/array_methods.rs
 src/builtins/marshal.rs
+src/rt.rs

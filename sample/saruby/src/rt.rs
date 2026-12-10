@@ -196,7 +196,20 @@ pub fn srb_aref_out(c: &mut Ctx, a: Value, b: Value, line: Pos, cc: &OpCc) -> RV
     }
     // Integer#[] (optcarrot's bit tests): its body when the site's cache holds it, without the call
     use crate::inline_builtin::*;
-    if cc.peek().is_some_and(|cc| bi_hit(cc, a, BI_INT_AREF)) { if let Some(v) = bi_body(c, BI_INT_AREF, a, b) { return Ok(v); } }
+    // a is a Fixnum here (bi_hit): rebuilt after the body, which may collect; a heap b (a Bignum) is parked
+    if cc.peek().is_some_and(|cc| bi_hit(cc, a, BI_INT_AREF)) {
+        let af = a.as_fix();
+        if b.is_fixnum() {
+            let bf = b.as_fix();
+            if let Some(v) = bi_body(c, BI_INT_AREF, a, b) { return Ok(v); }
+            return srb_binop(c, Value::fix(af), Value::fix(bf), s::aref, line, cc);
+        }
+        return c.park(1, |c, p| {
+            p.set(0, b);
+            if let Some(v) = bi_body(c, BI_INT_AREF, Value::fix(af), b) { return Ok(v); }
+            srb_binop(c, Value::fix(af), p.get(0), s::aref, line, cc)
+        });
+    }
     srb_binop(c, a, b, s::aref, line, cc)
 }
 
@@ -266,11 +279,12 @@ pub fn srb_fstr(c: &mut Ctx, s: Str, enc: u32, lc: &LitCache) -> Value {
 /// Append an interpolated value to the string being built (acc is fresh: mutable, unshared).
 // hd holds acc (read again after srb_tostr, a GC point)
 pub fn srb_dstr_append(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
+    let held = acc;   // hd.get(held): the slot's value under precise (the copy is stale after a GC point), else this copy
     if is_string(v) {
         let (a, others) = c.str_mut_and(acc);
         let n = match others.rstring(v) {
             Some(b) if a.enc() == b.enc() => { a.b.extend_from_slice(&b.b); b.b.len() }
-            _ => return dstr_append_slow(c, acc, v),
+            _ => return dstr_append_slow(c, hd, acc, v),
         };
         c.malloc_increase(n);
         return Ok(());
@@ -290,31 +304,48 @@ pub fn srb_dstr_append(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) 
         }
     }
     let s = srb_tostr(c, v)?;
-    dstr_append_slow(c, hd.get(acc), s)
+    dstr_append_slow(c, hd, hd.get(held), s)
 }
 
 /// The first part of a dstr that starts with an interpolation: the result takes its encoding.
 pub fn srb_dstr_lead(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, v: Value) -> Result<(), Esc> {
+    let held = acc;   // as srb_dstr_append
     let s = srb_tostr(c, v)?;
     let e = c.str_enc(s);
-    c.str_append_enc(hd.get(acc), s, e);
+    c.str_append_enc(hd.get(held), s, e);
     Ok(())
 }
 
 /// rb_str_concat_literals: a US-ASCII result takes the encoding of a later part that is not US-ASCII.
 #[inline(never)]
-fn dstr_append_slow(c: &mut Ctx, acc: Value, s: Value) -> Result<(), Esc> {
-    str_append_str(c, acc, s)?;
+fn dstr_append_slow(c: &mut Ctx, hd: &crate::gc::Held, acc: Value, s: Value) -> Result<(), Esc> {
+    let held = acc;   // read back from hd after the append (a GC point); s's encoding is read before it
     let e = c.str_enc(s);
+    str_append_str(c, acc, s)?;
+    let acc = hd.get(held);
     if e != ENC_ASCII && c.str_enc(acc) == ENC_ASCII { c.rstring_mut(acc).set_enc(e); }
     Ok(())
 }
 
 pub fn srb_tostr(c: &mut Ctx, v: Value) -> RV {
     if is_string(v) { return Ok(v); }
-    if crate::vm::refinements_on() {
+    if crate::vm::refinements_on() { return tostr_refined(c, v); }
+    tostr_plain(c, v)
+}
+
+// a refined #to_s may collect: v parked, and the unrefined steps read it again
+#[cold]
+#[inline(never)]
+fn tostr_refined(c: &mut Ctx, v: Value) -> RV {
+    c.park(1, |c, p| {
+        p.set(0, v);
         if let Some(r) = funcall_refined(c, std::ptr::null(), v, s::to_s, &[], std::ptr::null(), CF_FCALL) { let r = r?; if is_string(r) { return Ok(r); } }
-    }
+        tostr_plain(c, p.get(0))
+    })
+}
+
+#[inline(always)]
+fn tostr_plain(c: &mut Ctx, v: Value) -> RV {
     if !redef(R_IMM_TO_S) {
         if v.is_fixnum() { return Ok(c.str_new_enc(v.as_fix().to_string().as_bytes(), crate::object::ENC_ASCII)); }
         if v.is_sym() { return Ok(c.str_new_enc(crate::symbol::sym_bytes(v.as_sym()), crate::builtins::symbol_methods::sym_encoding(v.as_sym()))); }
@@ -491,22 +522,34 @@ pub fn srb_ivar_set_out(c: &mut Ctx, slf: Value, name: Sym, v: Value, ic: &IvarC
 pub fn srb_ivar_arith_out(c: &mut Ctx, slf: Value, name: Sym, sub: bool, v: Value, line: Pos, ic: &IvarCache, cc: &OpCc) -> RV {
     let cur = srb_ivar_get_out(slf, name, ic, c);
     let r = crate::opt::srb_arith_out(c, cur, v, if sub { s::minus } else { s::plus }, line, cc)?;
-    // self, which the operator (Ruby code) may have moved: read back from the frame
-    let slf = if crate::gc::PRECISE { c.self_val() } else { slf };
+    // self (node_ivar_arith's slf), which the operator (Ruby code) may have moved: read back from the frame
+    let slf = c.self_val();
     srb_ivar_set_out(c, slf, name, r, ic)
 }
 
 pub fn srb_ivar_set(c: &mut Ctx, slf: Value, name: Sym, v: Value, ic: &IvarCache) -> RV {
-    if crate::builtins::ractor::multi() { crate::builtins::ractor::class_ivar_set_check(c, slf, name)?; }
-    ivar_set(c, slf, name, v)?;
-    if is_object(slf) {
-        let k = real_class_of(c, slf);
-        if obj_klass(slf) == k {
-            ic.klass.set(k.raw()); ic.idx.set(ivar_index_for(c, k, name));
-        }
-    }
-    Ok(v)
+    if crate::builtins::ractor::multi() { return ivar_set_ractor(c, slf, name, v, ic); }
+    ivar_set_cached(c, slf, name, v, ic)
+}
 
+// the Ractor check may collect: slf and v parked
+#[cold]
+#[inline(never)]
+fn ivar_set_ractor(c: &mut Ctx, slf: Value, name: Sym, v: Value, ic: &IvarCache) -> RV {
+    c.park(2, |c, p| {
+        p.set(0, slf); p.set(1, v);
+        crate::builtins::ractor::class_ivar_set_check(c, slf, name)?;
+        ivar_set_cached(c, p.get(0), name, p.get(1), ic)
+    })
+}
+
+#[inline(always)]
+fn ivar_set_cached(c: &mut Ctx, slf: Value, name: Sym, v: Value, ic: &IvarCache) -> RV {
+    // the class, which never moves, is read before the store (ivar_set may collect); the answer is what ivar_set returns
+    let k = if is_object(slf) { let k = crate::args::Fixed::class(real_class_of(c, slf)).get(); if obj_klass(slf) == k { Some(k) } else { None } } else { None };
+    let v = ivar_set(c, slf, name, v)?;
+    if let Some(k) = k { ic.klass.set(k.raw()); ic.idx.set(ivar_index_for(c, k, name)); }
+    Ok(v)
 }
 
 pub fn srb_gvar_get(c: &mut Ctx, name: Sym) -> RV {
@@ -645,15 +688,20 @@ fn cbase(c: &mut Ctx) -> Value {
     if lazy_target(t) { return singleton_class(c, t); }
     k
 }
+/// cbase(c), with `keep` read back after it (the lazy cref's singleton_class may collect).
+fn cbase_keep(c: &mut Ctx, keep: Value) -> Result<(Value, Value), Esc> {
+    let Some((k, t)) = c.cref_ref(c.frame().cref()).map(|r| (r.klass.get(), r.def_target.get())) else { return Ok((vm().c_object.get(), keep)) };
+    if lazy_target(t) { return c.park(1, |c, p| { p.set(0, keep); let k = singleton_class(c, t); Ok((k, p.get(0))) }); }
+    Ok((k, keep))
+}
 pub fn srb_cdecl(c: &mut Ctx, parent: Value, name: Sym, v: Value) -> RV {
-    let k = if parent == NIL {
-        cbase(c)
-    } else if parent == UNDEF { vm().c_object.get() } else { parent };
+    let (k, v) = if parent == NIL { cbase_keep(c, v)? } else { (if parent == UNDEF { vm().c_object.get() } else { parent }, v) };
     if !is_class_or_module(k) {
         let s = crate::builtins::kernel::inspect_str(c, k)?;
         return type_err(c, format!("{} is not a class/module", s));
     }
     // the value rooted: the check, the redefinition warning and const_added run Ruby code (k is a class)
+    let k = crate::args::Fixed::class(k).get();
     crate::args::rooted(c, v, |c, v| {
         if crate::builtins::ractor::multi() { crate::builtins::ractor::cdecl_check(c, v.get())?; }
         const_set_here(c, k, name, v.get())?;
@@ -686,26 +734,17 @@ pub fn srb_has_custom_not(c: &Ctx, v: Value) -> bool {
 #[inline(never)]
 pub fn srb_newarray_minmax(c: &mut Ctx, a: Value, mx: bool, cc: &OpCc) -> RV {
     if redef(if mx { R_ARY_MAX } else { R_ARY_MIN }) { return srb_call0(c, a, if mx { s::max } else { s::min }, cc); }
-    // a and best are held in park slots: rb_cmp is a GC point (the default build has no park here)
-    if crate::gc::PRECISE {
-        let Some(&b0) = c.ary(a).first() else { return Ok(NIL) };
-        return c.park(2, |c, p| {
-            p.set(0, a); p.set(1, b0);
-            for i in 1..c.ary_len(p.get(0)) {
-                let v = c.ary_get(p.get(0), i);
-                let o = crate::builtins::array_methods::rb_cmp(c, v, p.get(1))?;
-                if if mx { o.is_gt() } else { o.is_lt() } { let v = c.ary_get(p.get(0), i); p.set(1, v); }
-            }
-            Ok(p.get(1))
-        });
-    }
-    let mut best = match c.ary(a).first() { Some(&v) => v, None => return Ok(NIL) };
-    for i in 1..c.ary_len(a) {
-        let v = c.ary_get(a, i);
-        let o = crate::builtins::array_methods::rb_cmp(c, v, best)?;
-        if if mx { o.is_gt() } else { o.is_lt() } { best = v; }
-    }
-    Ok(best)
+    // a and best are held in park slots: rb_cmp is a GC point
+    let Some(&b0) = c.ary(a).first() else { return Ok(NIL) };
+    c.park(2, |c, p| {
+        p.set(0, a); p.set(1, b0);
+        for i in 1..c.ary_len(p.get(0)) {
+            let v = c.ary_get(p.get(0), i);
+            let o = crate::builtins::array_methods::rb_cmp(c, v, p.get(1))?;
+            if if mx { o.is_gt() } else { o.is_lt() } { let v = c.ary_get(p.get(0), i); p.set(1, v); }
+        }
+        Ok(p.get(1))
+    })
 }
 
 pub fn srb_call0(c: &mut Ctx, v: Value, mid: Sym, cc: &OpCc) -> RV {
@@ -1105,6 +1144,7 @@ fn block_by_to_proc(c: &mut Ctx, blkv: Value, holder: &mut Block) -> Result<*con
 
 /// Stage tmp (+ kw) as arguments at base and call.
 pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, hold: &crate::slots::Slot, tmp: Value, kw: Value, blkv: Value, ci: CiRef, flags: u32, fp: Fp) -> RV {
+    let keep = (tmp, kw, blkv);   // the entry copies, kept on the stack for a conservative scan (no stack scan: never read)
     let n = c.ary(tmp).len();
     let has_kw = kw != NIL && (c.hash(kw).live > 0 || ci.kinds.contains(&AK_KW));
     let total = n + if has_kw { 1 } else { 0 };
@@ -1124,7 +1164,7 @@ pub fn srb_call_x(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, hold: &crate
     let attr = flags & CF_ATTR != 0 && total > 0;
     if attr { hold.set(base[1 + total].get()); }
     let r = call_cached(c, cc, mid, base, total as u32, blk, fl);
-    std::hint::black_box((&tmp, &kw, &blkv));
+    std::hint::black_box(&keep);
     let r = match r {
         Err(e) if ci.blk.is_some() && c.esc == EscKind::Break && c.esc_tag == unsafe { (*blk).tag } => { let _ = e; c.esc = EscKind::None; Ok(c.esc_val) }
         r => r,
@@ -1164,6 +1204,7 @@ pub fn srb_call_splat1(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, v: Valu
 }
 
 pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci: CiRef, fp: Fp, _zsuper: bool) -> RV {
+    let keep = (tmp, kw, blkv);   // as srb_call_x
     let f = c.frame();
     if f.me.is_null() { return err(c, vm().c_runtime_error.get(), "super called outside of method"); }
     let me = unsafe { &*f.me };
@@ -1205,7 +1246,7 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
         invoke(c, sm, slf, base, total as u32, blk, fl)
     };
     c.set_sp(base, 0);
-    std::hint::black_box((&tmp, &kw, &blkv, &holder));
+    std::hint::black_box((&keep, &holder));
     match r {
         Err(e) if ci.blk.is_some() && c.esc == EscKind::Break && c.esc_tag == unsafe { (*blk).tag } => { let _ = e; c.esc = EscKind::None; Ok(c.esc_val) }
         r => r,
@@ -1415,7 +1456,7 @@ pub fn frame_block_given(c: &Ctx, f: &Frame) -> bool {
 pub fn srb_block_given_slow(c: &Ctx) -> bool { frame_block_given(c, c.frame()) }
 
 pub fn srb_def(c: &mut Ctx, mid: Sym, is: &'static Iseq, _fp: Fp) -> RV {
-    let klass = def_class(c)?;
+    let klass = crate::args::Fixed::class(def_class(c)?).get();   // classes never move
     let f = c.frame();
     let mut visi = if f.kind == FK_CLASS || f.kind == FK_TOP || f.kind == FK_EVAL || (f.kind == FK_BLOCK && f.defined_class() == klass) { f.visi } else { VISI_PUBLIC };
     // a block (or lambda) run where it was made: the scope visibility of its class body / top level
@@ -1490,9 +1531,8 @@ fn scoped_private_reopen(c: &mut Ctx, outer: Value, name: Sym) -> RV {
 
 pub fn srb_class(c: &mut Ctx, outer: Value, name: Sym, sup: Value, is: &'static Iseq, _fp: Fp) -> RV {
     let scoped = outer != UNDEF;
-    let outer = if outer == UNDEF {
-        cbase(c)
-    } else { outer };
+    // sup (an arbitrary object until checked) rides along cbase, whose lazy singleton_class may collect
+    let (outer, sup) = if outer == UNDEF { cbase_keep(c, sup)? } else { (outer, sup) };
     let outer = if outer == NIL && !scoped { vm().c_object.get() } else { outer };
     if !is_class_or_module(outer) {
         let s = crate::builtins::kernel::inspect_str(c, outer)?;
@@ -1501,6 +1541,7 @@ pub fn srb_class(c: &mut Ctx, outer: Value, name: Sym, sup: Value, is: &'static 
     if sup != UNDEF && !(is_class_or_module(sup) && !c.class(sup).is_module) {
         return type_err(c, format!("superclass must be an instance of Class (given an instance of {})", class_path(c, real_class_of(c, sup))));
     }
+    let sup = crate::args::Fixed::class(sup).get();   // UNDEF or a class
     let existing = const_get_at(c, outer, name).or_else(|| if outer == vm().c_object.get() { None } else { None });
     let existing = match existing {
         Some(v) => Some(v),
@@ -1580,15 +1621,25 @@ pub fn srb_sclass(c: &mut Ctx, recv: Value, is: &'static Iseq, _fp: Fp) -> RV {
 }
 
 pub fn srb_alias(c: &mut Ctx, newname: Value, oldname: Value) -> RV {
-    let klass = def_class(c)?;
-    crate::builtins::object::alias_method(c, klass, newname.as_sym(), oldname.as_sym())?;
+    let (newname, oldname) = (newname.as_sym(), oldname.as_sym());   // Symbols, read before def_class collects
+    let klass = crate::args::Fixed::class(def_class(c)?).get();
+    crate::builtins::object::alias_method(c, klass, newname, oldname)?;
     Ok(NIL)
 }
 
 pub fn srb_undef(c: &mut Ctx, v: Value) -> Result<(), Esc> {
-    let klass = def_class(c)?;
-    let mid =if v.is_sym() { v.as_sym() } else { c.str_to_sym(v).as_sym() };
-    crate::builtins::object::undef_method(c, klass, mid)
+    if v.is_sym() {
+        let mid = v.as_sym();
+        let klass = crate::args::Fixed::class(def_class(c)?).get();
+        return crate::builtins::object::undef_method(c, klass, mid);
+    }
+    // a dynamic name (a String): parked across def_class
+    c.park(1, |c, p| {
+        p.set(0, v);
+        let klass = crate::args::Fixed::class(def_class(c)?).get();
+        let mid = c.str_to_sym(p.get(0)).as_sym();
+        crate::builtins::object::undef_method(c, klass, mid)
+    })
 }
 
 // ---- multiple assignment ------------------------------------------------------------------
