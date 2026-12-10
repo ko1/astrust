@@ -609,10 +609,18 @@ cfa!(exc_cause, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), s::cause)) });
 cfa!(exc_eq, |c, a, _b| {
     let o = a.arg(0);
     if a.recv().v(c) == o.v(c) { return Ok(TRUE); }
-    if real_class_of(c, a.recv().v(c)) != real_class_of(c, o.v(c)) { return Ok(FALSE); }
     // each step runs Ruby code: 0 self, 1 other, 2 / 3 the pair being compared
     c.park(4, |c, p| {
         p.set(0, a.recv().v(c)); p.set(1, o.v(c));
+        if real_class_of(c, p.get(0)) != real_class_of(c, p.get(1)) {
+            // another class: its #exception result is compared instead; a StandardError there is false
+            match crate::string::check_funcall(c, p.get(1), intern(b"exception")) {
+                Ok(Some(x)) => p.set(1, x),
+                Ok(None) => return Ok(FALSE),
+                Err(e) => { if c.esc == EscKind::Raise && crate::rt::srb_is_standard_error(c, c.esc_val) { c.esc = EscKind::None; c.esc_val = NIL; return Ok(FALSE); } return Err(e); }
+            }
+            if real_class_of(c, p.get(0)) != real_class_of(c, p.get(1)) { return Ok(FALSE); }
+        }
         p.set(2, funcall(c, p.get(0), s::message, &[], std::ptr::null())?);
         p.set(3, funcall(c, p.get(1), s::message, &[], std::ptr::null())?);
         let e = funcall(c, p.get(2), s::eq, &[p.get(3)], std::ptr::null())?;
