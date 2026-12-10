@@ -1,0 +1,5 @@
+# Integer("1\0") is an invalid value (not the null-byte error)
+p((Integer("1\0") rescue [$!.class, $!.message]))
+p((Integer("1\0", 10) rescue [$!.class, $!.message]))
+p Integer("1\0", exception: false)
+p((Integer("12") rescue 0), (Integer("0x1f", 16) rescue 0))
