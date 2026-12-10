@@ -262,6 +262,9 @@ fn rec_list(c: &mut Ctx, tag: Sym) -> RV {
     })
 }
 /// recursion_enter that also keeps the Hash above when it is observable.
+/// No recursion guard is active and `tag`'s is not observable: entering `tag`'s guard now or at any later point
+/// that runs no Ruby code is the same.
+pub fn rec_idle(tag: Sym) -> bool { !rec_hash_on(tag) && crate::vm::vm().recursive_guard.borrow().is_empty() }
 pub fn rec_enter(c: &mut Ctx, v: Value, tag: Sym) -> Result<bool, Esc> {
     if !rec_hash_on(tag) { return Ok(recursion_enter(v, tag)); }
     rec_enter_observable(c, v, tag)

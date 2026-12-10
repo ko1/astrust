@@ -85,6 +85,8 @@ pub const R_INT_SUCC: u64 = 1 << 56;
 pub const R_INT_COERCE: u64 = 1 << 57;
 // Array#size: each_slice / each_cons ask for it (limit_by_enum_size)
 pub const R_ARY_SIZE: u64 = 1 << 58;
+// Symbol#<=> (Array#<=> compares Symbol pairs inline)
+pub const R_SYM_CMP: u64 = 1 << 59;
 
 pub static REDEF: AtomicU64 = AtomicU64::new(0);
 pub static BOOTED: AtomicBool = AtomicBool::new(false);
@@ -142,7 +144,7 @@ pub fn redef_note(c: &Ctx, klass: Value, mid: Sym) -> bool {
         (nil, s::not, R_IMM_NOT), (tru, s::not, R_IMM_NOT), (fal, s::not, R_IMM_NOT), (int, s::not, R_IMM_NOT),
         (flo, s::not, R_IMM_NOT), (sym, s::not, R_IMM_NOT),
         (int, s::to_s, R_IMM_TO_S), (sym, s::to_s, R_IMM_TO_S), (nil, s::to_s, R_IMM_TO_S),
-        (int, s::cmp, R_INT_CMP), (flo, s::cmp, R_FLO_CMP), (str, s::cmp, R_STR_CMP),
+        (int, s::cmp, R_INT_CMP), (flo, s::cmp, R_FLO_CMP), (str, s::cmp, R_STR_CMP), (sym, s::cmp, R_SYM_CMP),
         (int, s::inspect, R_IMM_INSPECT), (nil, s::inspect, R_IMM_INSPECT),
         (hash, s::default, R_HASH_DEFAULT), (str, s::freeze, R_STR_FREEZE), (str, s::uminus, R_STR_UMINUS),
         (sym, s::to_proc, R_SYM_TO_PROC), (ary, s::each, R_ARY_EACH), (ary, s::max, R_ARY_MAX), (ary, s::min, R_ARY_MIN), (vm.c_range.get(), s::each, R_RANGE_EACH),
