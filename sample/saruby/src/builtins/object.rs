@@ -82,8 +82,9 @@ cfa!(bo_instance_exec, |c, a, b| {
 cfa!(bo_method_missing, |c, a, _b| {
     if a.is_empty() { return arg_err(c, "no method name given"); }
     if !a.arg(0).v(c).is_sym() { return arg_err(c, format!("method name must be a Symbol but {} is given", class_name_for_err(c, a.arg(0).v(c)))); }
-    if let Some(v) = crate::vm::mm_reason_take() { return crate::vm::visibility_raise(c, v, a.arg(0).v(c).as_sym(), a.recv().v(c)); }
-    no_method_error_args(c, a.recv().v(c), a.arg(0).v(c).as_sym(), 0, &a.from(1).vals(c))
+    let (visi, fcall) = crate::vm::mm_reason_take();
+    if let Some(v) = visi { return crate::vm::visibility_raise(c, v, a.arg(0).v(c).as_sym(), a.recv().v(c)); }
+    no_method_error_args(c, a.recv().v(c), a.arg(0).v(c).as_sym(), if fcall { CF_FCALL } else { 0 }, &a.from(1).vals(c))
 });
 cfa!(bo_singleton_method_added, |_c, _a, _b| { Ok(NIL) });
 
