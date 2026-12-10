@@ -423,6 +423,7 @@ cfa!(method_parameters, |c, a, _b| {
     let bmethod_noiseq = matches!(c.me_ref(me).map(|m| m.kind), Some(MKind::Bmethod));
     match me_sig(c, me) {
         Sig::Iseq(is) => Ok(params_list(c, is, true)),
+        Sig::Arity(_) if bmethod_noiseq && matches!(c.proc_data(c.me_ref(me).map_or(NIL, |m| m.body.get())).blk.kind, BlockKind::Sym(_)) => Ok(rows_to_ary(c, vec![vec![sym_value("req")], vec![sym_value("rest")]])),
         Sig::Arity(_) if bmethod_noiseq => Ok(c.ary_new()),
         Sig::Arity(1) if matches!(c.me_ref(me).map(|m| m.kind), Some(MKind::AttrWriter(_))) => Ok(rows_to_ary(c, vec![vec![sym_value("req")]])),
         Sig::Arity(a) if matches!(c.me_ref(me).map(|m| m.kind), Some(MKind::Cfunc(..))) => {

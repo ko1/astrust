@@ -685,14 +685,16 @@ fn chomp_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> Result<Vec<u8>, Esc
         let rs = global_get("$/");
         if !(is_string(rs) && c.str_bytes(rs) == b"\n") { return chomp_impl(c, slf, &[rs]); }
     }
-    if a.is_empty() || (a[0] != NIL && is_string(a[0]) && is_newline(c, a[0])) {
+    // convert once: an object whose to_str is "\n" is the default separator too
+    let a0 = if !a.is_empty() && a[0] != NIL { expect_str(c, a[0])? } else { NIL };
+    if a.is_empty() || (a0 != NIL && is_newline(c, a0)) {
         let v = c.str_bytes(slf.v(c));
         if v.ends_with(b"\r\n") { return Ok(v[..v.len() - 2].to_vec()); }
         if v.ends_with(b"\n") || v.ends_with(b"\r") { return Ok(v[..v.len() - 1].to_vec()); }
         return Ok(v.to_vec());
     }
     if a[0] == NIL { return Ok(c.str_bytes(slf.v(c)).to_vec()); }
-    let suf = expect_str(c, a[0])?;
+    let suf = a0;
     // read self after the conversion: to_str may have changed it
     let (v, sb) = (c.str_bytes(slf.v(c)), c.str_bytes(suf));
     if sb.is_empty() { let mut e = v.len(); while e > 0 && v[e - 1] == b'\n' { e -= 1; if e > 0 && v[e - 1] == b'\r' { e -= 1; } } return Ok(v[..e].to_vec()); }
@@ -1618,6 +1620,7 @@ cfa!(s_slice_b, |c, a, b_| {
         let (st, ln) = (num_to_long(c, x.v(c))?, num_to_long(c, a.arg(1).v(c))?);
         match subpos(c, a.recv().v(c), st, ln) { Some(r) => r, None => return Ok(NIL) }
     } else if is_string(x.v(c)) {
+        compat(c, a.recv().v(c), x.v(c))?;   // raises even when the arg is absent
         let p = match find_on_boundary(c, a.recv().v(c), x.v(c), 0) { Some(p) => p, None => return Ok(NIL) };
         res = c.str_copy(x.v(c));
         (p, p + c.str_len(x.v(c)))
