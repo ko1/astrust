@@ -390,6 +390,25 @@ fn en_each_with_index_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) 
 }
 cfa!(en_each_with_object, |c, a, blk| {
     if blk.is_null() { return no_blk(c, a.recv().v(c), "each_with_object", &a.vals(c)); }
+    let r = a.recv().v(c);
+    // Array / Fixnum Range / Hash with the builtin #each: a native loop stepping a BlockLoop with [elem, memo]
+    if ary_direct(c, r) {
+        let mut bl = BlockLoop::new(c, blk, 2);
+        let mut i = 0;
+        while let Some(&x) = c.ary(a.recv().v(c)).get(i) { bl.step(c, &[x, a.arg(0).v(c)])?; i += 1; }
+        return Ok(a.arg(0).v(c));
+    }
+    if let Some((lo, hi)) = int_range(c, r) {
+        let mut bl = BlockLoop::new(c, blk, 2);
+        let mut i = lo;
+        while i <= hi { bl.step(c, &[Value::fix(i), a.arg(0).v(c)])?; i += 1; }
+        return Ok(a.arg(0).v(c));
+    }
+    if hash_direct(c, r) {
+        let mut bl = BlockLoop::new(c, blk, 2);
+        hm::each_entry(c, a.recv(), |c, k, v| { let p = c.ary_new_from(&[k.get(), v.get()]); bl.step(c, &[p, a.arg(0).v(c)])?; Ok(true) })?;
+        return Ok(a.arg(0).v(c));
+    }
     run_each(c, a.recv(), |c, ba, _, o| with_dv(c, ba, |c, m, v| yield_block(c, o, &[v.get(), m.get()])), a.slots().first().unwrap(), &[], blk)?;
     Ok(a.arg(0).v(c))
 });
