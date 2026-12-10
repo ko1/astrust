@@ -1545,7 +1545,14 @@ pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
     })
 }
 
-cfa!(c_allocate, |c, _a, _b| { alloc_instance(c, _a.recv().v(c)) });
+cfa!(c_allocate, |c, _a, _b| {
+    let k = _a.recv().v(c);
+    // CRuby 4.1 has no uninitialized classes (Class.new allocates through alloc_instance)
+    // Data is defined by the prelude (lazy constant): found by its name
+    if k == c.vm().c_struct.get() || c.class(k).name.is_some_and(|n| c.str_bytes(n) == b"Data") { return type_err(c, format!("allocator undefined for {}", class_path(c, k))); }
+    if c.class(k).alloc == AllocKind::Class && !c.class(k).is_singleton { return type_err(c, format!("allocator undefined for {}", class_path(c, k))); }
+    alloc_instance(c, k)
+});
 cfa!(c_new, |c, a, b| {
     // the class does not move (non-moving space)
     let slf = crate::args::Fixed::class(a.recv().raw());
