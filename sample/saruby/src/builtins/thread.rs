@@ -285,9 +285,9 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     let me = cur(c);
     check_interrupt(c, me)?;
     let id = blop::submit(c, op, deadline, deadlockable);
-    let r = park(c, me, id);
-    // feature precise: this thread again from its root (`me` may have moved while it was switched out)
-    let me = if crate::gc::PRECISE { cur(c) } else { me };
+    let r = park(c, id);
+    // this thread again from its root (`me` may have moved while it was switched out)
+    let me = cur(c);
     let out = blop::take(c, id);
     // a notify_one this thread got but will not act on goes to the next waiter
     if r.is_err() || th(c, me).interrupted(c) { if let (Some(Op::Wake(k)), Ok(_)) = &out { pass_on(c, *k); } }
@@ -295,24 +295,24 @@ pub fn wait(c: &mut Ctx, op: Op, deadline: Option<Instant>, deadlockable: bool) 
     check_interrupt(c, me)?;
     Ok(out)
 }
-/// Feature precise: `me` (the current thread) is read again from CURRENT after every switch (a moving collection may
-/// have moved it; the default build's machine-stack scan pins it).
-fn park(c: &mut Ctx, me: Value, id: Id) -> Result<(), Esc> {
+/// The current thread is read again from CURRENT after every switch (a moving collection may have moved it).
+fn park(c: &mut Ctx, id: Id) -> Result<(), Esc> {
     if !is_main(c) {
-        let mut me = me;
-        while !blop::is_done(c, id) && !th(c, me).interrupted(c) {
+        while !blop::is_done(c, id) && !{ let me = cur(c); th(c, me).interrupted(c) } {
+            let me = cur(c);
             let r = th_mut(c, me);
             r.blop = Some(id); r.waiting = true;
             crate::fiber::thread_switch_out(c);
-            if crate::gc::PRECISE { me = cur(c); }
+            let me = cur(c);
             let r = th_mut(c, me);
             r.blop = None; r.waiting = false;
         }
         return Ok(());
     }
+    let me = cur(c);
     th_mut(c, me).waiting = true;
     let r = schedule(c, id);
-    let me = if crate::gc::PRECISE { cur(c) } else { me };
+    let me = cur(c);
     th_mut(c, me).waiting = false;
     r
 }
@@ -1128,6 +1128,8 @@ pub fn key_sym(c: &mut Ctx, k: Value) -> RV {
         type_err(c, format!("{} is not a symbol nor a string", d))
     })
 }
+/// key_sym as the Symbol's id: an immediate, so it is not a Value held across the calls that follow.
+fn key_id(c: &mut Ctx, k: Value) -> Result<Sym, Esc> { Ok(key_sym(c, k)?.as_sym()) }
 /// Thread#[] is fiber-local: the fiber the thread is running (a root fiber's are the Thread's own).
 fn locals(c: &mut Ctx, t: Value) -> RV {
     thr(c, t)?;
@@ -1141,20 +1143,20 @@ pub fn current_locals(c: &mut Ctx) -> RV { let t = cur(c); locals(c, t) }
 fn tvars(c: &mut Ctx, t: Value) -> RV { thr(c, t)?; Ok(th(c, t).tvars) }
 fn hash_keys(c: &mut Ctx, h: Value) -> Value { let v: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).collect(); c.ary_from_vec(v) }
 cfa!(th_aref, |c, a, _b| {
-    let k = key_sym(c, a.arg(0).v(c))?;
-    if k == recursive_key() && a.recv().v(c) == cur(c) { return crate::builtins::kernel::rec_outer(c); }
-    let h = locals(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL))
+    let k = key_id(c, a.arg(0).v(c))?;
+    if Value::sym(k) == recursive_key() && a.recv().v(c) == cur(c) { return crate::builtins::kernel::rec_outer(c); }
+    let h = locals(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, Value::sym(k))?.unwrap_or(NIL))
 });
 /// :__recursive_key__ (the recursion guard's Hash) is hidden from key? and keys, as in CRuby
 fn recursive_key() -> Value { Value::sym(crate::symbol::intern(b"__recursive_key__")) }
 cfa!(th_aset, |c, a, _b| {
-    let k = key_sym(c, a.arg(0).v(c))?;
+    let k = key_id(c, a.arg(0).v(c))?;
     if is_frozen(a.recv().v(c)) { return Err(frozen_locals(c, a.recv())); }
     let h = locals(c, a.recv().v(c))?;
-    if a.arg(1).v(c) == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a.arg(1).v(c))?; }
+    if a.arg(1).v(c) == NIL { hash_delete(c, h, Value::sym(k))?; } else { hash_set(c, h, Value::sym(k), a.arg(1).v(c))?; }
     Ok(a.arg(1).v(c))
 });
-cfa!(th_key_p, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; if k == recursive_key() { return Ok(FALSE); } let h = locals(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) });
+cfa!(th_key_p, |c, a, _b| { let k = key_id(c, a.arg(0).v(c))?; if Value::sym(k) == recursive_key() { return Ok(FALSE); } let h = locals(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, Value::sym(k))?.is_some())) });
 cfa!(th_keys, |c, _a, _b| {
     let h = locals(c, _a.recv().v(c))?;
     let v: Vec<Value> = c.hash_pairs(h).into_iter().map(|p| p.0).filter(|&k| k != recursive_key()).collect();
@@ -1163,24 +1165,24 @@ cfa!(th_keys, |c, _a, _b| {
 cfa!(th_fetch, |c, a, b| {
     a.check_argc(c, 1, 2)?;
     if !b.is_null() && a.len() == 2 { gvar_warn(c, "block supersedes default value argument", false)?; }
-    let k = key_sym(c, a.arg(0).v(c))?;
+    let k = key_id(c, a.arg(0).v(c))?;
     let h = locals(c, a.recv().v(c))?;
-    match hash_get_opt(c, h, k)? {
+    match hash_get_opt(c, h, Value::sym(k))? {
         Some(v) => Ok(v),
         None if !b.is_null() => yield1(c, b, a.arg(0).v(c)),
         None if a.len() > 1 => Ok(a.arg(1).v(c)),
-        None => { let d = inspect_str(c, k)?; err(c, c.vm().c_key_error.get(), format!("key not found: {}", d)) }
+        None => { let d = inspect_str(c, Value::sym(k))?; err(c, c.vm().c_key_error.get(), format!("key not found: {}", d)) }
     }
 });
-cfa!(th_tv_get, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, k)?.unwrap_or(NIL)) });
+cfa!(th_tv_get, |c, a, _b| { let k = key_id(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(hash_get_opt(c, h, Value::sym(k))?.unwrap_or(NIL)) });
 cfa!(th_tv_set, |c, a, _b| {
-    let k = key_sym(c, a.arg(0).v(c))?;
+    let k = key_id(c, a.arg(0).v(c))?;
     if is_frozen(a.recv().v(c)) { return Err(frozen_locals(c, a.recv())); }
     let h = tvars(c, a.recv().v(c))?;
-    if a.arg(1).v(c) == NIL { hash_delete(c, h, k)?; } else { hash_set(c, h, k, a.arg(1).v(c))?; }
+    if a.arg(1).v(c) == NIL { hash_delete(c, h, Value::sym(k))?; } else { hash_set(c, h, Value::sym(k), a.arg(1).v(c))?; }
     Ok(a.arg(1).v(c))
 });
-cfa!(th_tv_p, |c, a, _b| { let k = key_sym(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, k)?.is_some())) });
+cfa!(th_tv_p, |c, a, _b| { let k = key_id(c, a.arg(0).v(c))?; let h = tvars(c, a.recv().v(c))?; Ok(Value::bool(hash_lookup(c, h, Value::sym(k))?.is_some())) });
 cfa!(th_tvs, |c, _a, _b| { let h = tvars(c, _a.recv().v(c))?; Ok(hash_keys(c, h)) });
 cfa!(th_name, |c, _a, _b| { thr(c, _a.recv().v(c))?; Ok(th(c, _a.recv().v(c)).name) });
 cfa!(th_set_name, |c, a, _b| {

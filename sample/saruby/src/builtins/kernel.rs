@@ -14,7 +14,7 @@ use crate::string::*;
 use crate::symbol::{intern, intern_str, s, sym_bytes, sym_str};
 use crate::value::*;
 use crate::vm::*;
-use crate::gc::{kept, result_slot};
+use crate::gc::result_slot;
 use crate::args::{Args, Rooted};
 use crate::cfa;
 use std::io::Write;
@@ -97,12 +97,13 @@ fn warning_write_cat(c: &mut Ctx, b: &[u8], cat: Value) -> Result<(), Esc> {
     let sw = singleton_class(c, w);
     let me = search_method(c, sw, intern(b"warn"));
     if crate::builtins::proc::method_arity(c, me) == 1 { return warning_write(c, b); }
-    // the message parked while the keywords Hash is made
-    c.park(1, |c, q| {
+    // the message and the keywords Hash parked across the Hash's growth
+    c.park(2, |c, q| {
         q.set(0, c.str_new(b));
         let h = c.hash_new();
-        hash_set(c, h, sym_value("category"), cat)?;
-        funcall_kw(c, w, intern(b"warn"), &[q.get(0), h], std::ptr::null(), true)?;
+        q.set(1, h);
+        hash_set(c, q.get(1), sym_value("category"), cat)?;
+        funcall_kw(c, w, intern(b"warn"), &[q.get(0), q.get(1)], std::ptr::null(), true)?;
         Ok(())
     })
 }
@@ -273,12 +274,15 @@ fn rec_enter_observable(c: &mut Ctx, v: Value, tag: Sym) -> Result<bool, Esc> {
 pub fn rec_leave(c: &mut Ctx, v: Value, tag: Sym) {
     recursion_leave(v, tag);
     if !rec_hash_on(tag) { return; }
-    // identity Hashes: no Ruby code runs here
-    let Ok(loc) = crate::builtins::thread::current_locals(c) else { return };
-    let key = Value::sym(intern(b"__recursive_key__"));
-    if let Ok(Some(h)) = hash_get_opt(c, loc, key) {
-        if is_hash(h) { if let Ok(Some(l)) = hash_get_opt(c, h, Value::sym(tag)) { if is_hash(l) { let _ = hash_delete(c, l, v); } } }
-    }
+    // identity Hashes: no Ruby code runs here; v in a slot all the same (the locals Hash may be made)
+    let _ = crate::args::rooted(c, v, |c, vs| {
+        let Ok(loc) = crate::builtins::thread::current_locals(c) else { return Ok(()) };
+        let key = Value::sym(intern(b"__recursive_key__"));
+        if let Ok(Some(h)) = hash_get_opt(c, loc, key) {
+            if is_hash(h) { if let Ok(Some(l)) = hash_get_opt(c, h, Value::sym(tag)) { if is_hash(l) { let _ = hash_delete(c, l, vs.get()); } } }
+        }
+        Ok(())
+    });
 }
 
 // ---- puts / print / p -------------------------------------------------------------------
@@ -316,22 +320,15 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
             Ok(())
         });
     }
-    if v.is_heap() {
-        // v in a slot: #to_ary / respond_to? run Ruby code before to_s
-        return c.park(1, |c, p| {
-            p.set(0, v);
-            if let Some(a) = crate::array::check_array(c, p.get(0))? { return puts_one(c, a, out); }
-            let s = to_s_value(c, p.get(0))?;
-            out.extend_from_slice(&c.str_bytes(s));
-            if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
-            Ok(())
-        });
-    }
-    if let Some(a) = crate::array::check_array(c, v)? { return puts_one(c, a, out); }
-    let s = to_s_value(c, v)?;
-    out.extend_from_slice(&c.str_bytes(s));
-    if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
-    Ok(())
+    // v in a slot (an immediate too: Integer#to_ary may be defined): #to_ary / respond_to? run Ruby code before to_s
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if let Some(a) = crate::array::check_array(c, p.get(0))? { return puts_one(c, a, out); }
+        let s = to_s_value(c, p.get(0))?;
+        out.extend_from_slice(&c.str_bytes(s));
+        if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
+        Ok(())
+    })
 }
 
 pub fn puts_bytes(c: &mut Ctx, args: &[Value]) -> Result<Vec<u8>, Esc> {
@@ -407,7 +404,7 @@ fn p_dyn(c: &mut Ctx, a: Args<'_>) -> RV {
             s0.set(s);
             let rs = c.str_new_enc(b"\n", ENC_ASCII);
             s1.set(rs);
-            let w = [kept(s0, s), kept(s1, rs)];
+            let w = [s0.get(), s1.get()];
             let o = so(c);
             if is_io && !io::dyn_write(c, o) { funcall(c, o, intern(b"write"), &w, std::ptr::null())?; } else { io::writev_dyn(c, o, &w)?; }
             Ok(())
@@ -1215,7 +1212,7 @@ pub fn gvar_set(c: &mut Ctx, shown: Sym, v: Value) -> RV {
         _ => {}
     }
     c.vm().globals.borrow_mut().insert(name, v);
-    if TRACING.load(std::sync::atomic::Ordering::Relaxed) { run_traces(c, name, v)?; }
+    if TRACING.load(std::sync::atomic::Ordering::Relaxed) { return crate::args::rooted(c, v, |c, vs| { run_traces(c, name, vs.get())?; Ok(vs.get()) }); }
     Ok(v)
 }
 

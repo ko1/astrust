@@ -157,7 +157,7 @@ fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     }
     if let Some((b, en_, st, excl)) = en.arith {
         if b.is_fixnum() && en_.is_fixnum() && st.is_fixnum() && crate::rt::redef(crate::rt::R_INT_EQ | crate::rt::R_INT_LT | crate::rt::R_INT_GE | crate::rt::R_INT_COERCE) {
-            arith_each_calls(c, b, en_, st, excl, blk)?;
+            arith_each_calls(c, b.as_fix(), en_.as_fix(), st.as_fix(), excl, blk)?;
             return Ok(e.v(c));
         }
         // the block's Proc first: a caller's stack Block on no frame yet (collect_all) is not visited, so it is
@@ -194,20 +194,20 @@ fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
 }
 
 /// enumerator.c arith_seq_each on Integers once ==, <, >= or coerce is redefined: the calls it makes.
-fn arith_each_calls(c: &mut Ctx, b: Value, e: Value, st: Value, x: bool, blk: Blk) -> RV {
+fn arith_each_calls(c: &mut Ctx, bi: i64, ei: i64, si: i64, x: bool, blk: Blk) -> RV {
     let eq0 = |c: &mut Ctx, v: Value| -> Result<bool, Esc> { Ok(v == Value::fix(0) || (crate::rt::redef(crate::rt::R_INT_EQ) && funcall(c, v, s::eq, &[Value::fix(0)], std::ptr::null())?.truthy())) };
-    // b, e and st are Fixnums (immediates); q0 the last value, q1 the current one
-    if eq0(c, st)? { loop { yield1(c, blk, b)?; } }
-    let (bi, ei, si) = (b.as_fix() as i128, e.as_fix() as i128, st.as_fix() as i128);
-    let d = ei - bi;
-    let len_1 = d / si - if d % si != 0 && ((d < 0) != (si < 0)) { 1 } else { 0 };
+    // the bounds and step are Fixnums, passed as integers (an immediate is rebuilt where it is used, never held across a GC point); q0 the last value, q1 the current one
+    if eq0(c, Value::fix(si))? { loop { yield1(c, blk, Value::fix(bi))?; } }
+    let d = ei as i128 - bi as i128;
+    let si128 = si as i128;
+    let len_1 = d / si128 - if d % si128 != 0 && ((d < 0) != (si128 < 0)) { 1 } else { 0 };
     c.park(2, |c, q| {
-        q.set(0, c.int_from_i64((bi + si * len_1) as i64));
-        if x && (q.get(0) == e || (crate::rt::redef(crate::rt::R_INT_EQ) && funcall(c, q.get(0), s::eq, &[e], std::ptr::null())?.truthy())) {
-            q.set(0, c.int_from_i64((bi + si * (len_1 - 1)) as i64));
+        q.set(0, c.int_from_i64((bi as i128 + si128 * len_1) as i64));
+        if x && (q.get(0) == Value::fix(ei) || (crate::rt::redef(crate::rt::R_INT_EQ) && funcall(c, q.get(0), s::eq, &[Value::fix(ei)], std::ptr::null())?.truthy())) {
+            q.set(0, c.int_from_i64((bi as i128 + si128 * (len_1 - 1)) as i64));
         }
-        let neg = if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, st, s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { si < 0 };
-        q.set(1, b);
+        let neg = if crate::rt::redef(crate::rt::R_INT_LT) { funcall(c, Value::fix(si), s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() } else { si < 0 };
+        q.set(1, Value::fix(bi));
         loop {
             let (p, r) = if neg { (q.get(1), q.get(0)) } else { (q.get(0), q.get(1)) };
             // NUM_GE: rb_num_coerce_relop asks r.coerce(p), then [0] >= [1]
@@ -217,7 +217,7 @@ fn arith_each_calls(c: &mut Ctx, b: Value, e: Value, st: Value, x: bool, blk: Bl
             if !crate::args::rooted(c, q2, |c, q2| { funcall(c, p2, s::ge, &[q2.get()], std::ptr::null()) })?.truthy() { break; }
             yield1(c, blk, q.get(1))?;
             let cur = q.get(1);
-            let nx = if cur.is_fixnum() { c.int_from_i64(cur.as_fix() + si as i64) } else { funcall(c, cur, s::plus, &[st], std::ptr::null())? };
+            let nx = if cur.is_fixnum() { c.int_from_i64(cur.as_fix() + si) } else { funcall(c, cur, s::plus, &[Value::fix(si)], std::ptr::null())? };
             q.set(1, nx);
         }
         Ok(NIL)
@@ -740,9 +740,10 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, c.vm().c_enumerator.get()) {
         if crate::builtins::inherits(c, klass, c.vm().c_arith_seq.get()) { return type_err(c, format!("allocator undefined for {}", class_path(c, klass))); }
+        let lazy = crate::builtins::inherits(c, klass, c.vm().c_lazy.get());   // before the allocation: klass is not read after it
         let e = new_enum(c, klass, NIL, s::each, &[], NIL);
         renum_mut(c, e).init = false;
-        if crate::builtins::inherits(c, klass, c.vm().c_lazy.get()) { renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT; }
+        if lazy { renum_mut(c, e).lz = crate::builtins::lazy::LZ_UNINIT; }
         return Ok(Some(e));
     }
     Ok(None)

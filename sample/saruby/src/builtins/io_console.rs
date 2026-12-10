@@ -207,7 +207,7 @@ fn mode_get(c: &mut Ctx, v: Value) -> Result<Term, Esc> {
 /// Returns the object (the String allocation may move it).
 fn mode_put(c: &mut Ctx, v: Value, t: &Term) -> Value {
     // the object in a slot: the String is allocated first
-    c.park(1, |c, p| { p.set(0, v); let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, p.get(0), term_sym(), s); Ok(p.get(0)) }).unwrap_or(v)
+    c.park(1, |c, p| { p.set(0, v); let s = c.str_new_enc(t, crate::object::ENC_BINARY); ivar_set_raw(c, p.get(0), term_sym(), s); Ok(p.get(0)) }).unwrap_or(NIL)
 }
 fn mode_new(c: &mut Ctx, k: Value, t: &Term) -> RV { let v = crate::builtins::object::alloc_instance(c, k)?; Ok(mode_put(c, v, t)) }
 cfa!(mode_init_copy, |c, a, _b| { mode_get(c, a.recv().v(c))?; let t = mode_get(c, a.arg(0).v(c))?; mode_put(c, a.recv().v(c), &t); Ok(a.recv().v(c)) });
@@ -367,27 +367,29 @@ cfa!(m_clear_screen, |c, _a, _b| {
 cfa!(m_hide_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25l")?; Ok(_a.recv().v(c)) });
 cfa!(m_show_cursor, |c, _a, _b| { write_str(c, _a.recv().v(c), "\x1b[?25h")?; Ok(_a.recv().v(c)) });
 /// read_vt_response: "\e[" numbers separated by ';' and a final byte.
-fn read_vt_response(c: &mut Ctx, io: Value, query: &str) -> RV {
-    if io::is_io(c, io) { write_str(c, io, query)?; funcall(c, io, intern(b"flush"), &[], Blk::NONE)?; } else { return Ok(NIL); }
-    let gb = |c: &mut Ctx| funcall(c, io, intern(b"getbyte"), &[], Blk::NONE);
-    if gb(c)? != Value::fix(0x1b) { return Ok(NIL); }
-    if gb(c)? != Value::fix(b'[' as i64) { return Ok(NIL); }
-    let res = c.ary_new();
-    let mut num: i64 = 0;
-    let mut last = NIL;
-    loop {
-        let b = gb(c)?;
-        if b == NIL { break; }
-        let ch = b.as_fix() as u8;
-        if ch == b';' { c.ary_push(res, Value::fix(num)); num = 0; }
-        else if ch.is_ascii_digit() { num = num * 10 + (ch - b'0') as i64; }
-        else { c.ary_push(res, Value::fix(num)); last = c.str_new(&[ch]); break; }
-    }
-    c.ary_push(res, last);
-    Ok(res)
+fn read_vt_response(c: &mut Ctx, io: impl Rooted, query: &str) -> RV {
+    if io::is_io(c, io.v(c)) { write_str(c, io.v(c), query)?; funcall(c, io.v(c), intern(b"flush"), &[], Blk::NONE)?; } else { return Ok(NIL); }
+    if funcall(c, io.v(c), intern(b"getbyte"), &[], Blk::NONE)? != Value::fix(0x1b) { return Ok(NIL); }
+    if funcall(c, io.v(c), intern(b"getbyte"), &[], Blk::NONE)? != Value::fix(b'[' as i64) { return Ok(NIL); }
+    // q0 the response Array, q1 the final byte's String: both live across the getbyte calls and allocations
+    c.park(2, |c, q| {
+        let res = c.ary_new();
+        q.set(0, res);
+        let mut num: i64 = 0;
+        loop {
+            let b = funcall(c, io.v(c), intern(b"getbyte"), &[], Blk::NONE)?;
+            if b == NIL { break; }
+            let ch = b.as_fix() as u8;
+            if ch == b';' { c.ary_push(q.get(0), Value::fix(num)); num = 0; }
+            else if ch.is_ascii_digit() { num = num * 10 + (ch - b'0') as i64; }
+            else { c.ary_push(q.get(0), Value::fix(num)); let t = c.str_new(&[ch]); q.set(1, t); break; }
+        }
+        c.ary_push(q.get(0), q.get(1));
+        Ok(q.get(0))
+    })
 }
 cfa!(m_cursor, |c, _a, _b| {
-    let resp = ttymode(c, _a.recv(), Setter::Raw(None), |c| read_vt_response(c, _a.recv().v(c), "\x1b[6n"))?;
+    let resp = ttymode(c, _a.recv(), Setter::Raw(None), |c| read_vt_response(c, _a.recv(), "\x1b[6n"))?;
     if !is_array(resp) || c.ary_len(resp) != 3 { return Ok(NIL); }
     let term = c.ary_get(resp, 2);
     if !is_string(term) || c.str_bytes(term) != b"R" { return Ok(NIL); }
@@ -412,23 +414,23 @@ cfa!(m_winsize_changed, |c, _a, _b| not_impl(c, "check_winsize_changed"));
 // ---- getpass, ttyname, IO.console -----------------------------------------------------------
 
 fn default_rs(c: &mut Ctx) -> Value { c.str_new_enc(b"\n", crate::object::ENC_ASCII) }
+fn getpass_wio(c: &Ctx, recv: impl Rooted) -> Value { if recv.v(c) == c.vm().stdin.get() { c.vm().stderr.get() } else { recv.v(c) } }
 cfa!(m_getpass, |c, a, _b| {
     a.check_argc(c, 0, 1)?;
     // the write IO (STDIN prompts on STDERR) is read from the receiver at each use
-    let wio = |c: &Ctx| if a.recv().v(c) == c.vm().stdin.get() { c.vm().stderr.get() } else { a.recv().v(c) };
     if let Some(p) = a.get(0).filter(|p| p.v(c) != NIL) {
         let s = expect_str(c, p.v(c))?;
         if c.str_bytes(s).contains(&0) { return arg_err(c, "string contains null byte"); }
-        funcall(c, wio(c), intern(b"write"), &[s], Blk::NONE)?;
+        funcall(c, getpass_wio(c, a.recv()), intern(b"write"), &[s], Blk::NONE)?;
     }
-    funcall(c, wio(c), intern(b"flush"), &[], Blk::NONE)?;
+    funcall(c, getpass_wio(c, a.recv()), intern(b"flush"), &[], Blk::NONE)?;
     let r = ttymode(c, a.recv(), Setter::NoEcho, |c| funcall(c, a.recv().v(c), intern(b"gets"), &[], Blk::NONE));
     // the line (0) and the newline (1) are parked across the writes
     c.park(2, |c, q| {
         if let Ok(v) = r { q.set(0, v); }
         let rs = default_rs(c);
         q.set(1, rs);
-        funcall(c, wio(c), intern(b"write"), &[q.get(1)], Blk::NONE)?;
+        funcall(c, getpass_wio(c, a.recv()), intern(b"write"), &[q.get(1)], Blk::NONE)?;
         r?;
         if q.get(0) != NIL { funcall(c, q.get(0), intern(b"chomp!"), &[q.get(1)], Blk::NONE)?; }
         Ok(q.get(0))

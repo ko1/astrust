@@ -106,3 +106,7 @@ src/builtins/ractor.rs
 src/builtins/io_buffer.rs
 src/builtins/lazy.rs
 src/builtins/zlib.rs
+src/builtins/enumerator.rs
+src/builtins/io_console.rs
+src/builtins/thread.rs
+src/builtins/kernel.rs
