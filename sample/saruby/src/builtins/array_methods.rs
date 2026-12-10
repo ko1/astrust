@@ -1966,7 +1966,7 @@ cfa!(a_inject, |c, a, blk| {
         while let Some(&x) = c.ary(slf.v(c)).get(i) {
             let acc = q.get(0);
             let r = match op {
-                Some(m) => { if m == s::plus && acc.is_fixnum() && x.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { i += 1; q.set(0, Value::fix(r)); continue; } } } funcall(c, acc, m, &[x], std::ptr::null())? }
+                Some(m) => { if m == s::plus && acc.is_fixnum() && x.is_fixnum() && !crate::rt::redef(crate::rt::R_INT_PLUS) { if let Some(r) = acc.as_fix().checked_add(x.as_fix()) { if Value::fixable(r) { i += 1; q.set(0, Value::fix(r)); continue; } } } crate::vm::funcall_public(c, acc, m, &[x], std::ptr::null())? }
                 None => yield_block(c, blk, &[acc, x])?,
             };
             q.set(0, r);
