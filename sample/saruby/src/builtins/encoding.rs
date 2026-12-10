@@ -249,7 +249,7 @@ pub fn precise_len(enc: u8, b: &[u8], i: usize) -> Option<usize> {
         }
         Dbcs => { if x < 0x80 { Some(1) } else if (0xa1..=0xfe).contains(&x) && tr(1, 0xa1, 0xfe) { Some(2) } else { None } }
         Big5 => { if x < 0x80 { Some(1) } else if (0x81..=0xfe).contains(&x) && (tr(1, 0x40, 0x7e) || tr(1, 0xa1, 0xfe)) { Some(2) } else { None } }
-        Gbk => { if x < 0x80 { Some(1) } else if (0x81..=0xfe).contains(&x) && (tr(1, 0x40, 0x7e) || tr(1, 0x80, 0xfe)) { Some(2) } else { None } }
+        Gbk => { if x <= 0x80 { Some(1) } else if (0x81..=0xfe).contains(&x) && (tr(1, 0x40, 0x7e) || tr(1, 0x80, 0xfe)) { Some(2) } else { None } }
         Gb18030 => {
             if x < 0x80 { Some(1) }
             else if (0x81..=0xfe).contains(&x) {

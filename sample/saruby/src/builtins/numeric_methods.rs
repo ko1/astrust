@@ -676,7 +676,9 @@ cfa!(int_idiv, |c, a, blk| {
     if is_float(a.arg(0).v(c)) {
         let y = float_val(a.arg(0).v(c));
         if y == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-        return Ok(f64_to_int(c, (c.num_to_f64(a.recv().v(c)).unwrap() / y).floor()));
+        let q = (c.num_to_f64(a.recv().v(c)).unwrap() / y).floor();
+        if !q.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(q)); }
+        return Ok(f64_to_int(c, q));
     }
     if !is_integer(a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), intern(b"div"), false); }
     int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div)

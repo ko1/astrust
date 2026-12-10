@@ -678,6 +678,7 @@ cfa!(k_loop, |c, a, blk| {
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
 cfa!(k_catch, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
     let tag = if a.is_empty() { new_object(c, c.vm().c_object.get()) } else { a.arg(0).v(c) };
     if !crate::gc::PRECISE {
         // the machine stack is scanned: the locals are enough

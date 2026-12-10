@@ -1599,7 +1599,7 @@ cfa!(a_dig, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     let v = ary_aref(c, a.recv().v(c), &a.first_n(1).vals(c))?;
     if a.len() == 1 || v == NIL { return Ok(v); }
-    if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", class_name_for_err(c, v))); }
+    if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", { let k = real_class_of(c, v); class_path(c, k) })); }
     funcall(c, v, intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
 });
 cfa!(a_first_n_compat, |c, a, blk| Ok(NIL));

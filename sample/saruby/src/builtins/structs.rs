@@ -304,7 +304,7 @@ cfa!(st_dig, |c, a, _b| {
     if a.len() == 1 || v == NIL { return Ok(v); }
     c.park(1, |c, p| {
     p.set(0, v);
-    if !respond_to(c, p.get(0), intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", class_name_for_err(c, p.get(0)))); }
+    if !respond_to(c, p.get(0), intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", { let k = real_class_of(c, p.get(0)); class_path(c, k) })); }
     funcall(c, p.get(0), intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
     })
 });
