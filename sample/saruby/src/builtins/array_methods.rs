@@ -1470,6 +1470,12 @@ cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.v
 cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
 // Precise: p = self and the arguments, each replaced by its converted Array (a fresh #to_ary or
 // take_items result is referenced by nothing else); q0 = the result.
+/// A lambda block of only 2+ required parameters takes a yielded row spread (vm_callee_setup_block_arg on rb_yield(ary)).
+#[cold]
+#[inline(never)]
+fn zip_lambda_spread(c: &Ctx, blk: Blk) -> bool {
+    crate::vm::is_lambda_block(c, blk) && c.block_params(blk).is_some_and(|p| p.lead.len() > 1 && p.opt.is_empty() && p.rest.is_none() && p.post.is_empty() && p.kw.is_empty() && p.kwrest.is_none())
+}
 cfa!(a_zip, |c, a, blk| {
     if c.ary_len(a.recv().v(c)) == 0 { return Ok(if blk.is_null() { c.ary_new() } else { NIL }); }
     c.precise_cfunc(a.recv().v(c), &a.vals(c), |c, p| c.park(1, |c, q| {
@@ -1487,10 +1493,11 @@ cfa!(a_zip, |c, a, blk| {
         }
         let out = c.ary_new();
         q.set(0, out);
+        let spread = !blk.is_null() && zip_lambda_spread(c, blk);
         for i in 0..c.ary_len(p.get(0)) {
             let row = c.ary_new_from(&[c.ary_get(p.get(0), i)]);
             for j in 1..=m { let o = p.get(j); c.ary_push(row, c.ary_get(o, i)); }
-            if blk.is_null() { c.ary_push(q.get(0), row); } else { crate::gc::eval(c, |c| yield1(c, blk, row))?; }
+            if blk.is_null() { c.ary_push(q.get(0), row); } else if spread { let v = c.ary(row).to_vec(); crate::gc::eval(c, |c| yield_block(c, blk, &v))?; } else { crate::gc::eval(c, |c| yield1(c, blk, row))?; }
         }
         Ok(if blk.is_null() { q.get(0) } else { NIL })
     }))
