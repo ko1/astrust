@@ -1077,7 +1077,7 @@ fn parse(c: &mut Ctx, cfg: &Config, src: Value) -> RV {
     #[cfg(feature = "precise")]
     { return crate::gc::result_slot(c, |c, ro| crate::gc::result_slot(c, |c, rd| { ro.set(cfg.on_load); rd.set(cfg.decimal_class); parse_in(c, cfg, src, ro, rd) })); }
     #[cfg(not(feature = "precise"))]
-    { let (ro, rd) = (Slot::new(NIL), Slot::new(NIL)); parse_in(c, cfg, src, &ro, &rd) }
+    { let (ro, rd) = (Slot::stack_scanned(NIL), Slot::stack_scanned(NIL)); parse_in(c, cfg, src, &ro, &rd) } // slot-audit: non-precise builds scan the machine stack
 }
 #[inline(always)]
 fn parse_in(c: &mut Ctx, cfg: &Config, src: Value, ro: &Slot, rd: &Slot) -> RV {

@@ -862,7 +862,7 @@ pub fn kept(slot: &crate::slots::Slot, v: Value) -> Value { if PRECISE { slot.ge
 /// that nothing reads (a park there cost mapreduce --plain 0.4 % instructions).
 #[inline(always)]
 pub fn result_slot<R>(c: &mut Ctx, f: impl FnOnce(&mut Ctx, &crate::slots::Slot) -> Result<R, crate::vm::Esc>) -> Result<R, crate::vm::Esc> {
-    if PRECISE { c.park(1, |c, p| f(c, p.slot(0))) } else { let s = crate::slots::Slot::new(NIL); f(c, &s) }
+    if PRECISE { c.park(1, |c, p| f(c, p.slot(0))) } else { let s = crate::slots::Slot::stack_scanned(NIL); f(c, &s) } // slot-audit: non-precise builds scan the machine stack
 }
 
 /// A value of node code held across GC points: in a staged slot under feature `precise`, else nothing (the

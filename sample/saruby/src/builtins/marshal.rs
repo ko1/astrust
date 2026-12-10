@@ -1259,7 +1259,7 @@ fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
         ps.set(5, if year_iv != NIL { year_iv } else { Value::fix(((p >> 14) & 0xffff) as i64 + 1900) });
         if b.len() > 8 {
             // only reads bytes: the slots stay nil
-            let nils = [Slot::new(NIL), Slot::new(NIL), Slot::new(NIL), Slot::new(NIL)];
+            let nils = [Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted()]; // slot-audit: only read, never stored to
             let mut l = Loader { src: &nils[0], data: b[8..].to_vec(), io: false, pos: 0, syms: vec![], objs: &nils[1], partial: &nils[2], proc_: &nils[3], freeze: false };
             let ys = l.long(c)?;
             if ys < 0 || ys as usize > l.data.len() - l.pos { return type_err(c, "marshaled time format differ"); }
