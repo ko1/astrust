@@ -29,7 +29,10 @@ cfa!(r_initialize, |c, a, blk| {
     range_check(c, a.arg(0).v(c), a.arg(1).v(c))?;
     c.range_set(slf.v(c), a.arg(0).v(c), a.arg(1).v(c), a.len() > 2 && a.arg(2).v(c).truthy());
     obj_set_flags(slf.v(c), FL_RANGE_INIT);
-    if obj_klass(slf.v(c)) == c.vm().c_range.get() { obj_set_flags(slf.v(c), FL_FROZEN); }
+    // range.c: RBASIC_CLASS == rb_cRange; instance_eval's own (still empty) singleton class counts as Range
+    let k = obj_klass(slf.v(c));
+    let kd = c.class(k);
+    if k == c.vm().c_range.get() || (kd.is_singleton && kd.superclass == c.vm().c_range.get() && kd.mtbl.is_empty() && kd.includes.is_empty() && kd.prepends.is_empty() && kd.consts.is_empty()) { obj_set_flags(slf.v(c), FL_FROZEN); }
     Ok(NIL)
 });
 cfa!(r_begin, |c, a, blk| Ok(c.range_parts(a.recv().v(c)).0));
