@@ -248,14 +248,18 @@ fn num_exact(c: &mut Ctx, v: Value) -> RV {
 /// the object cases of num_exact: v is read again after each call into Ruby
 fn num_exact_obj(c: &mut Ctx, v: impl Rooted) -> RV {
     if v.v(c) != NIL && !is_string(v.v(c)) && v.v(c).is_heap() {
-        if respond_to(c, v.v(c), intern(b"to_r"), true) {
-            if respond_to(c, v.v(c), s::to_int, true) {
-                let r = funcall(c, v.v(c), intern(b"to_r"), &[], std::ptr::null())?;
+        // rb_check_funcall: a respond_to_missing? / method_missing (a delegator) answers too
+        if let Some(r) = crate::string::check_funcall(c, v.v(c), intern(b"to_r"))? {
+            let ok = crate::args::rooted(c, r, |c, rr| -> RV {
+                // to_int availability rejects non-Numeric objects that have a to_r (String, Time)
+                if !funcall(c, v.v(c), s::respond_to_p, &[Value::sym(s::to_int), TRUE], std::ptr::null())?.truthy() { return Ok(UNDEF); }
+                let r = rr.v(c);
                 if is_integer(r) { return Ok(r); }
                 if is_rational(c, r) { return Ok(ex_canon(c, r)); }
-            }
-        } else if respond_to(c, v.v(c), s::to_int, true) {
-            let r = funcall(c, v.v(c), s::to_int, &[], std::ptr::null())?;
+                Ok(UNDEF)
+            })?;
+            if ok != UNDEF { return Ok(ok); }
+        } else if let Some(r) = crate::string::check_funcall(c, v.v(c), s::to_int)? {
             if is_integer(r) { return Ok(r); }
         }
     }
