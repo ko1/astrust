@@ -134,7 +134,7 @@ module Enumerable
   end
   def slice_before(*pat, &b)
     if b
-      raise ArgumentError, "both pattern and block are given" unless pat.empty?
+      __saruby__.__argc(pat.size, 0, 0) unless pat.empty?
     else
       __saruby__.__argc(pat.size, 1, 1) if pat.size != 1
     end
