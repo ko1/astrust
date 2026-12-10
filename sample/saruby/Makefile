@@ -25,8 +25,16 @@ endif
 
 all: $(if $(COVERAGE),$(COVDIR)/saruby,saruby)
 
-$(GEN): node.def saruby_gen.rb ../../lib/astrustgen.rb
-	ruby saruby_gen.rb --input=node.def --output-dir=src
+# Regenerate when the content hash of the generator inputs differs from the stamp (timestamps can lie, e.g. git archive).
+# tools/gen.sh rewrites only the files whose content changed, so cargo is not woken by an unchanged result.
+GENHASH := $(shell cat node.def saruby_gen.rb ../../lib/astrustgen.rb | sha256sum | cut -d' ' -f1)
+.gen-stamp: FORCE
+	@echo '$(GENHASH)' | cmp -s - $@ || { tools/gen.sh update && echo '$(GENHASH)' > $@; }
+
+# fail if src/node_*.rs differ from a fresh generation (hand edit, or not regenerated); never modifies src/
+gen-check:
+	@tools/gen.sh check
+.PHONY: gen-check
 
 src/prism_ast.rs: tools/gen_prism_ast.rb vendor/prism/config.yml
 	ruby tools/gen_prism_ast.rb
@@ -41,13 +49,13 @@ FEATURES ?=
 	@echo '$(FEATURES) $(ROOTS)' | cmp -s - $@ || echo '$(FEATURES) $(ROOTS)' > $@
 FORCE:
 
-saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) target/.gc-$(GC) .features
+saruby: .gen-stamp src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) target/.gc-$(GC) .features
 	cargo build --$(PROFILE) --features "$(GCFEAT) $(FEATURES)"
 	cp target/$(PROFILE)/saruby target/$(PROFILE)/libsaruby.so .
 
 # make COVERAGE=1: source-coverage build (tools/coverage.sh).  Own target dir and output dir, so
 # ./saruby and target/ are never touched.  RUSTFLAGS replaces .cargo/config.toml's, so repeat it.
-$(COVDIR)/saruby: $(GEN) src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) .features
+$(COVDIR)/saruby: .gen-stamp src/prism_ast.rs build.rs tools/prism_serialize.c $(shell find src ../astrogre/src -name '*.rs') ../astrogre/node.def prelude/core.rb $(wildcard prelude/lib/*.rb prelude/lib/*/*.rb prelude/lib/*/*/*.rb prelude/lib/*/*/*/*.rb) $(wildcard ../../runtime/*.rs) $(wildcard ../../runtime/gc/*.rs) .features
 	CARGO_TARGET_DIR=$(COVTARGET) RUSTFLAGS="-C prefer-dynamic -C target-cpu=native $(COVFLAGS)" cargo build --$(PROFILE) --features "$(GCFEAT) $(FEATURES)"
 	mkdir -p $(COVDIR) && cp $(COVTARGET)/$(PROFILE)/saruby $(COVTARGET)/$(PROFILE)/libsaruby.so $(COVDIR)/
 
