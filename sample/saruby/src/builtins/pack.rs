@@ -31,7 +31,7 @@ fn is_space(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c
 fn unknown_directive<T>(c: &mut Ctx, mode: &str, ty: u8, fmt: &[u8]) -> Result<T, Esc> {
     let t = if (0x20..0x7f).contains(&ty) { (ty as char).to_string() } else { format!("\\x{:02x}", ty) };
     let f = if fmt.iter().all(|&b| (0x20..0x7f).contains(&b)) { String::from_utf8_lossy(fmt).into_owned() } else {
-        let s = inspect_bytes(fmt, crate::object::ENC_BINARY); s[1..s.len() - 1].to_string()
+        let s = inspect_bytes(fmt, crate::object::ENC_UTF8); s[1..s.len() - 1].replace("\\u0000", "\\0")
     };
     arg_err(c, format!("unknown {} directive '{}' in '{}'", mode, t, f))
 }

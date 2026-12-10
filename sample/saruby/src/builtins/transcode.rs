@@ -310,7 +310,7 @@ fn str_transcode0(c: &mut Ctx, slf: impl Rooted, pos: crate::args::Args<'_>, mut
         a
     } else { pos.arg(0).v(c) };
     let (dname, denc) = enc_arg(c, arg1)?;
-    let src = match pos.get(1) { None => None, Some(v) => Some(enc_arg(c, v.v(c))?) };
+    let src = match pos.get(1) { None => None, Some(v) if v.v(c) == NIL => None, Some(v) => Some(enc_arg(c, v.v(c))?) };
     transcode1_r(c, slf, dname, denc, src, ecflags, explicit_invalid, q)
 }
 /// rb_str_encode(str, to, ecflags, ecopts) for IO's do_writeconv: the converted bytes, None when they stay as they are.

@@ -75,9 +75,12 @@ pub fn must_ascii_compat(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
     Ok(())
 }
+#[cold]
+#[inline(never)]
+fn float_domain(c: &mut Ctx, f: f64) -> RV { err(c, c.vm().c_float_domain_error.get(), crate::numeric::float_to_s(f)) }
 pub fn to_integer(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
-    if is_float(v) { return Ok(f64_to_int(c, float_val(v))); }
+    if is_float(v) { let f = float_val(v); if !f.is_finite() { return float_domain(c, f); } return Ok(f64_to_int(c, f)); }
     if v.is_heap() {
         return c.park(1, |c, p| {
             p.set(0, v);
@@ -743,7 +746,7 @@ fn round_int(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
         let x = c.to_big(s);
         // int_round_zero_p: 10**-digits / 2 > |self|
         let bytes = if s.is_fixnum() { 8 } else { (x.mag.len() as i64 + 1) / 2 * 8 };
-        if (mode == b'r' || mode == b't') && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
+        if (mode == b'r' || mode == b't' || (mode == b'f' && !x.neg) || (mode == b'c' && x.neg)) && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
         if -digits as u64 * 4 > 1u64 << 34 {
             // floor / ceil toward 0 are 0; the other way is 10**-digits itself
             if (mode == b'f' && !x.neg) || (mode == b'c' && x.neg) || x.is_zero() { return Ok(Value::fix(0)); }
