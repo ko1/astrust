@@ -617,7 +617,7 @@ fn enum_fiber(c: &mut Ctx, e: Value) -> Value {
 /// later redefinition of #each, as the running Fiber would.  Some(the one value it yields) or Some(Err); None: not
 /// such an Enumerator (nothing changed).
 pub fn enum_fast_next(c: &mut Ctx, e: Value) -> Option<RV> {
-    let en = *renum(c, e);
+    let en = renum(c, e);
     if en.fiber != NIL || en.stop != NIL { return None; }
     if en.buf != TRUE {
         if en.gen != NIL || en.procs != NIL || en.lz != 0 || en.arith.is_some() || en.mid != crate::symbol::s::each || en.kw { return None; }
@@ -628,7 +628,8 @@ pub fn enum_fast_next(c: &mut Ctx, e: Value) -> Option<RV> {
         // the value #feed left is taken when the iteration resumes (next_ii)
         c.data_mut::<REnum>(e).expect("an Enumerator").feed = UNDEF;
     }
-    let (r, pos) = (en.recv, if en.buf == TRUE { en.pos } else { 0 });
+    let en = renum(c, e);
+    let (r, pos) = (en.recv, en.pos);
     let v = if is_array(r) {
         if pos < c.ary_len(r) { Some(c.ary_get(r, pos)) } else { None }
     } else {
@@ -676,6 +677,10 @@ pub fn enum_next_values(c: &mut Ctx, e: Value) -> RV {
         let v = r?;
         return c.park(1, |c, p| { p.set(0, v); Ok(c.ary_new_from(&[p.get(0)])) });
     }
+    enum_next_values_fiber(c, e)
+}
+/// enum_next_values by the Fiber.
+pub fn enum_next_values_fiber(c: &mut Ctx, e: Value) -> RV {
     // slot 0: the Enumerator; 1 - 3: what is kept across the allocations and the resume
     c.park(4, |c, p| {
         p.set(0, e);
