@@ -454,7 +454,13 @@ fn update_into(c: &mut Ctx, dst: impl Rooted, a: Args<'_>, blk: Blk) -> Result<(
         crate::args::rooted(c, o, |c, o| each_entry(c, o, |c, k, v| {
             let nv = if !blk.is_null() {
                 match hash_get_opt(c, dst.v(c), k.get())? {
-                    Some(old) => { c.hash_iter_enter(dst.v(c)); let r = yield_block(c, blk, &[k.get(), old, v.get()]); c.hash_iter_leave(dst.v(c)); r? }
+                    Some(old) => {
+                        c.hash_iter_enter(dst.v(c)); let r = yield_block(c, blk, &[k.get(), old, v.get()]); c.hash_iter_leave(dst.v(c));
+                        let r = r?;
+                        // the block deleted the entry (clear): st_update has nothing to assign to
+                        if hash_get_opt(c, dst.v(c), k.get())?.is_none() { return Ok(true); }
+                        r
+                    }
                     None => v.get(),
                 }
             } else { v.get() };
@@ -467,7 +473,7 @@ fn update_into(c: &mut Ctx, dst: impl Rooted, a: Args<'_>, blk: Blk) -> Result<(
 cfa!(h_clear, |c, a, blk| { modify(c, a.recv().v(c))?; c.hash_clear(a.recv().v(c)); Ok(a.recv().v(c)) });
 cfa!(h_replace, |c, a, blk| {
     modify(c, a.recv().v(c))?;
-    let o = match check_hash(c, a.arg(0).v(c))? { Some(o) => o, None => return type_err(c, "no implicit conversion into Hash") };
+    let o = match check_hash(c, a.arg(0).v(c))? { Some(o) => o, None => return type_err(c, format!("no implicit conversion of {} into Hash", crate::builtins::kernel::class_name_for_err(c, a.arg(0).v(c)))) };
     if o == a.recv().v(c) { return Ok(a.recv().v(c)); }
     if c.hash_iterating(a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "can't replace hash during iteration"); }
     let (d, others) = c.hash_mut_and(a.recv().raw());
@@ -631,6 +637,8 @@ cfa!(h_first, |c, a, blk| {
     })
 });
 cfa!(h_compare_by_identity, |c, a, blk| {
+    // an identity Hash answers self before the frozen check (rb_hash_compare_by_id)
+    if c.hash(a.recv().v(c)).identity { return Ok(a.recv().v(c)); }
     modify(c, a.recv().v(c))?;
     // before the flag changes: a failed rehash would leave the index on the old hash codes
     if c.hash_iterating(a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "compare_by_identity during iteration"); }

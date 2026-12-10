@@ -491,9 +491,12 @@ fn offset_kw(c: &mut Ctx, kw: Option<Value>) -> Result<Option<i64>, Esc> {
         Ok(Some(crate::builtins::numeric_methods::num_to_long(c, p.get(1))?))
     })
 }
-cfa!(a_index, |c, a, blk| {
+cfa!(a_index, |c, a, blk| index_impl(c, a, blk, b"index"));
+cfa!(a_find_index, |c, a, blk| index_impl(c, a, blk, b"find_index"));
+// `name` is the called method's, for the Enumerator's inspect
+fn index_impl(c: &mut Ctx, a: crate::args::Args<'_>, blk: Blk, name: &'static [u8]) -> RV {
     let (pos, kw) = a.kw_split(c);
-    if pos.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"index"), &a.vals(c), NIL); }
+    if pos.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(name), &a.vals(c), NIL); }
     pos.check_argc(c, 0, 1)?;
     let off = offset_kw(c, kw.map(|k| k.v(c)))?;
     warn_unused_block(c, &pos.vals(c), blk)?;
@@ -509,7 +512,7 @@ cfa!(a_index, |c, a, blk| {
         i += 1;
     }
     Ok(NIL)
-});
+}
 cfa!(a_rindex, |c, a, blk| {
     let (pos, kw) = a.kw_split(c);
     if pos.is_empty() && blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"rindex"), &a.vals(c), NIL); }
@@ -1891,11 +1894,19 @@ pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
         p.set(1, keys);
         let mut i = 0;
         while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| yield1(c, blk, x))?; c.ary_push(p.get(1), k); i += 1; }
-        let mut idx: Vec<Value> = (0..c.ary_len(p.get(1)).min(c.ary_len(p.get(0)))).map(|i| Value::fix(i as i64)).collect();
-        let src = c.ary_from_vec(c.ary(p.get(0)).to_vec());
+        sort_by_keys(c, p.get(1), p.get(0))
+    })
+}
+/// The elements of `vals` ordered by the parallel Array `keys` (a stable-enough sort of the indexes).
+pub fn sort_by_keys(c: &mut Ctx, keys: Value, vals: Value) -> RV {
+    // park: 0 keys, 1 vals, 2 the elements as they are now
+    c.park(3, |c, p| {
+        p.set(0, keys); p.set(1, vals);
+        let mut idx: Vec<Value> = (0..c.ary_len(p.get(0)).min(c.ary_len(p.get(1)))).map(|i| Value::fix(i as i64)).collect();
+        let src = c.ary_from_vec(c.ary(p.get(1)).to_vec());
         p.set(2, src);
-        if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(1)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(1)); idx.sort_by_key(|i| ks[i.as_fix() as usize].as_fix()); }
-        else { sort_values(c, &mut idx, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(1), x.as_fix() as usize), c.ary_get(p.get(1), y.as_fix() as usize)))?; }
+        if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(0)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(0)); idx.sort_by_key(|i| ks[i.as_fix() as usize].as_fix()); }
+        else { sort_values(c, &mut idx, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(0), x.as_fix() as usize), c.ary_get(p.get(0), y.as_fix() as usize)))?; }
         let out: Vec<Value> = idx.iter().map(|i| c.ary_get(p.get(2), i.as_fix() as usize)).collect();
         Ok(c.ary_from_vec(out))
     })
@@ -2010,7 +2021,7 @@ pub fn init(c: &mut Ctx, k: Value) {
     d(c, "each", a_each, 0); d(c, "each_index", a_each_index, 0); d(c, "reverse_each", a_reverse_each, 0);
     d(c, "map", a_map, 0); d(c, "collect", a_map, 0); d(c, "map!", a_map_b, 0); d(c, "collect!", a_map_b, 0); d(c, "select", a_select, 0); d(c, "filter", a_select, 0);
     d(c, "reject", a_reject, 0); d(c, "select!", a_select_b, 0); d(c, "filter!", a_select_b, 0); d(c, "keep_if", a_keep_if, 0); d(c, "reject!", a_reject_b, 0);
-    d(c, "delete_if", a_delete_if, 0); d(c, "index", a_index, -1); d(c, "find_index", a_index, -1); d(c, "rindex", a_rindex, -1); d(c, "include?", a_include, 1);
+    d(c, "delete_if", a_delete_if, 0); d(c, "index", a_index, -1); d(c, "find_index", a_find_index, -1); d(c, "rindex", a_rindex, -1); d(c, "include?", a_include, 1);
     d(c, "delete", a_delete, 1); d(c, "delete_at", a_delete_at, 1); d(c, "compact", a_compact, 0); d(c, "compact!", a_compact_b, 0);
     d(c, "flatten", a_flatten, -1); d(c, "flatten!", a_flatten_b, -1); d(c, "uniq", a_uniq, 0); d(c, "uniq!", a_uniq_b, 0); d(c, "sort", a_sort, 0); d(c, "sort!", a_sort_b, 0);
     d(c, "sort_by!", a_sort_by_b, 0); d(c, "reverse", a_reverse, 0); d(c, "reverse!", a_reverse_b, 0); d(c, "rotate", a_rotate, -1); d(c, "rotate!", a_rotate_b, -1);

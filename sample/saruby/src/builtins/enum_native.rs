@@ -105,8 +105,23 @@ cfa!(e_to_a, |c, a, blk| collect(c, a.arg(0), &[]));
 #[inline(never)]
 fn en_sort_by_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf.v(c), crate::symbol::intern(b"sort_by"), a); }
-    let acc = collect(c, slf, &[])?;
-    crate::builtins::array_methods::sort_by_body(c, acc, blk)
+    // the block runs inside #each (a Set#add there is an error), as enum.c sort_by_i does
+    let d = c.ary_new_from(&[NIL, NIL]);
+    with_slot(c, d, |c, ds| {
+        let keys = c.ary_new();
+        c.ary_mut(ds.get())[0] = keys;
+        let vals = c.ary_new();
+        c.ary_mut(ds.get())[1] = vals;
+        run_each(c, slf, |c, ba, _, o| { let n = ba.len(); with_dv(c, ba, |c, d, v| {
+            let k = enum_yield(c, o, n, v.get())?;
+            let (ks, vs) = (c.ary_get(d.get(), 0), c.ary_get(d.get(), 1));
+            c.ary_push(ks, k);
+            c.ary_push(vs, v.get());
+            Ok(NIL)
+        }) }, ds, &[], blk)?;
+        let (ks, vs) = (c.ary_get(ds.get(), 0), c.ary_get(ds.get(), 1));
+        crate::builtins::array_methods::sort_by_keys(c, ks, vs)
+    })
 }
 pub fn init_comparable(c: &mut Ctx, m: Value) {
     define_cfunc(c, m, ">", cmp_gt, 1); define_cfunc(c, m, ">=", cmp_ge, 1);
