@@ -157,7 +157,7 @@ pub fn r_each_loop(c: &mut Ctx, slf: impl Rooted, y: &mut impl FnMut(&mut Ctx, &
 cfa!(r_each, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, slf.v(c), s::each, &a.vals(c)); }
-    let mut bl = BlockLoop::new(c, blk.ptr(), 1);
+    let mut bl = BlockLoop::new(c, blk, 1);
     if let Some(r) = r_each_loop(c, slf, &mut |c, y| bl.step(c, y)) { return r; }
     range_each_r(c, slf, |c, v| { yield1(c, blk, v)?; Ok(true) })?;
     Ok(slf.v(c))

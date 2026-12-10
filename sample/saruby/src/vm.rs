@@ -109,6 +109,13 @@ impl<'a> Blk<'a> {
 #[inline(always)]
 pub(crate) fn vm_blk<'a>(p: *const Block) -> Blk<'a> { Blk(p, std::marker::PhantomData) }
 
+/// A call's block as a reference.
+#[inline(always)]
+fn blk_ref<'a>(p: *const Block) -> &'a Block {
+    // SAFETY: a frame's or a call's block (vm_blk), alive while the callee runs
+    unsafe { &*p }
+}
+
 /// What the block-taking VM entry points accept: a builtin's `Blk`, or the VM's own pointer.
 pub trait BlkArg: Copy { fn ptr(self) -> *const Block; }
 impl BlkArg for *const Block { #[inline(always)] fn ptr(self) -> *const Block { self } }
@@ -3312,7 +3319,7 @@ pub fn setup_params(c: &mut Ctx, is: &Iseq, base: Stk, argc: u32, blk: *const Bl
 pub fn block_to_proc(c: &mut Ctx, blk: impl BlkArg) -> RV { block_to_proc_raw(c, blk.ptr()) }
 pub fn block_to_proc_raw(c: &mut Ctx, blk: *const Block) -> RV {
     if blk.is_null() { return Ok(NIL); }
-    let b = unsafe { &*blk };
+    let b = blk_ref(blk);
     if b.proc_val.get() != UNDEF { return Ok(b.proc_val.get()); }
     if let BlockKind::Proc = b.kind { return Ok(b.data.get()); }
     // `blk` may be on no frame (a literal lambda, a funcall's Block): held while the outer's Proc allocates, before b is copied below
@@ -3353,7 +3360,7 @@ fn no_block_yield(c: &mut Ctx) -> RV { err(c, vm().c_local_jump_error.get(), "no
 pub fn yield_block_raw(c: &mut Ctx, blk: *const Block, args: &[Value]) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("yield: from a builtin (yield_block)");
     if blk.is_null() { return no_block_yield(c); }
-    let b = unsafe { &*blk };
+    let b = blk_ref(blk);
     if let Some(is) = block_fast(c, b, args.len()) {
         let base = c.top();
         stack_check(c, is.nlocals as usize + args.len() + 16)?;
@@ -3396,7 +3403,7 @@ pub fn yield1(c: &mut Ctx, blk: impl BlkArg, a: Value) -> RV { yield1_raw(c, blk
 pub fn yield1_raw(c: &mut Ctx, blk: *const Block, a: Value) -> RV {
     #[cfg(feature = "nodeprof")] crate::nodeprof::hit("yield: from a builtin, 1 arg (yield1)");
     if !blk.is_null() {
-        let b = unsafe { &*blk };
+        let b = blk_ref(blk);
         if let Some(is) = block_fast(c, b, 1) {
             let base = c.top();
             stack_check(c, is.nlocals as usize + 17)?;
@@ -3417,12 +3424,13 @@ pub struct BlockLoop { b: *const Block, body: NodePtr, nlocals: u32, nfill: u32,
 impl BlockLoop {
     /// `argc`: how many values every step yields.
     #[inline(always)]
-    pub fn new(c: &Ctx, blk: *const Block, argc: usize) -> BlockLoop {
+    pub fn new(c: &Ctx, blk: impl BlkArg, argc: usize) -> BlockLoop {
+        let blk = blk.ptr();
         let mut bl = BlockLoop { b: blk, body: std::ptr::null_mut(), nlocals: 0, nfill: 0, np: 0, argc: argc as u32, pos: Pos::info(&0), fr: FrameFull {
             h: Frame { prev: std::ptr::null_mut(), fp: head(c.bottom()), me: std::ptr::null(), blk: std::ptr::null(), id: 0, pos: Pos::info(&0), kind: FK_BLOCK, visi: VISI_PUBLIC, lite: false, pad: Cell::new(0) },
             cref: std::ptr::null(), iseq: std::ptr::null(), self_blk: blk, defined_class: NIL } };
         if blk.is_null() { return bl; }
-        let b = unsafe { &*blk };
+        let b = blk_ref(blk);
         if let Some(is) = block_fast(c, b, argc) {
             let e = crate::node::node_u::<crate::node::node_block_entry_struct>(is.bentry);
             if e.flags & (ME_ENV | ME_LAMBDA) == 0 {
@@ -3438,7 +3446,7 @@ impl BlockLoop {
     pub fn step(&mut self, c: &mut Ctx, args: &[Value]) -> RV {
         if self.body.is_null() { return yield_block_raw(c, self.b, args); }
         debug_assert!(args.len() == self.argc as usize);
-        let b = unsafe { &*self.b };
+        let b = blk_ref(self.b);
         let base = c.top();
         stack_check(c, self.nlocals as usize + args.len() + 16)?;
         put(base, 2, args);
@@ -3453,7 +3461,7 @@ impl BlockLoop {
         self.fr.defined_class = b.defined_class.get();
         c.frame = &mut self.fr.h;
         let body = self.body;
-        let mut r = unsafe { ((*body).head.dispatcher)(c, body, fp) };
+        let mut r = run_body(c, body, base);
         if r.is_err() && c.esc == EscKind::Redo { r = crate::rt::srb_block_redo(c, body, fp); }
         c.frame = prev;
         c.set_sp(base, 0);
@@ -3471,7 +3479,7 @@ pub fn yield_with_self_raw(c: &mut Ctx, blk: *const Block, args: &[Value], self_
 }
 /// yield_with_self passing `kw` on (instance_exec / class_exec: the running cfunc's kw_given).
 pub fn yield_with_self_kw(c: &mut Ctx, blk: impl BlkArg, args: &[Value], self_: Value, defined_class: Value, kw: bool) -> RV {
-    let b = unsafe { &*blk.ptr() };
+    let b = blk_ref(blk.ptr());
     #[allow(unused_mut)]   // as above
     let mut b2 = b.clone();
     b2.self_.set(self_);
