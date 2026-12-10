@@ -65,7 +65,7 @@ fn stat_md(c: &mut Ctx, v: Value) -> Result<std::fs::Metadata, Esc> {
 fn time_of(c: &mut Ctx, sec: i64, nsec: i64) -> Value {
     use crate::builtins::time::{RTime, LOCAL};
     let w = c.int_from_i128(sec as i128 * 1_000_000_000 + nsec as i128);
-    c.alloc_with(c.vm().c_time.get(), move || Body::Data(Box::new(RTime { w, mode: LOCAL, off: NIL, zone: NIL, dst: false })))
+    c.alloc_with(c.vm().c_time.get(), move || Body::Data(Box::new(RTime { w, mode: LOCAL, off: NIL, zone: NIL, dst: false, init: true })))
 }
 fn access_ok(md: &std::fs::Metadata, bit: u32, effective: bool) -> bool {
     let (uid, gid) = if effective { (sys::geteuid(), sys::getegid()) } else { (sys::getuid(), sys::getgid()) };
