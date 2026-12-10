@@ -201,7 +201,14 @@ pub fn class_name_for_err(c: &Ctx, v: Value) -> String {
 
 /// rb_respond_to: a redefined respond_to? is asked; Kernel#respond_to? answers from the
 /// method table (public methods), then respond_to_missing?.
+#[inline(always)]
 pub fn rb_respond_to(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
+    // no respond_to? / respond_to_missing? / method_missing was defined after boot: the table answers
+    if !crate::string::mm_redef() { return Ok(respond_to(c, v, mid, false)); }
+    rb_respond_to_slow(c, v, mid)
+}
+#[inline(never)]
+fn rb_respond_to_slow(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
     let basic = search_method(c, c.vm().m_kernel.get(), s::respond_to_p);
     if lookup_method(c, class_of(v), s::respond_to_p) != basic {
         return Ok(funcall(c, v, s::respond_to_p, &[Value::sym(mid)], std::ptr::null())?.truthy());
