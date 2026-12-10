@@ -479,8 +479,7 @@ fn make_sockaddr_un(c: &mut Ctx, path: &[u8], what: &str) -> Result<Vec<u8>, Esc
 
 // ---- constant arguments (constants.c) -------------------------------------------------------
 fn constant_arg(c: &mut Ctx, v: impl Rooted, g: &Grp, msg: &str) -> Result<i32, Esc> {
-    let v0 = v.v(c);
-    let name = if let Some(n) = sym_arg(v0) { Some(n) } else if is_string(v0) || (v0.is_heap() && respond_to(c, v0, s::to_str, true) && !is_integer(v0)) {
+    let name = if let Some(n) = sym_arg(v.v(c)) { Some(n) } else if is_string(v.v(c)) || (v.v(c).is_heap() && respond_to(c, v.v(c), s::to_str, true) && !is_integer(v.v(c))) {
         let s = expect_str(c, v.v(c))?; Some(c.str_bytes(s).to_vec())
     } else { None };
     match name {

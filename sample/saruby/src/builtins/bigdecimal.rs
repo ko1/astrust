@@ -1651,14 +1651,12 @@ fn rounding_mode_sym(name: &str) -> Option<u16> {
     })
 }
 fn check_rounding_mode(c: &mut Ctx, v: impl Rooted) -> Result<u16, Esc> {
-    let v0 = v.v(c);
-    if v0.is_sym() {
-        let v = v0;
-        if let Some(m) = rounding_mode_sym(&sym_str(v.as_sym())) { return Ok(m); }
-        return arg_err(c, format!("invalid rounding mode ({})", sym_str(v.as_sym())));
+    if v.v(c).is_sym() {
+        if let Some(m) = rounding_mode_sym(&sym_str(v.v(c).as_sym())) { return Ok(m); }
+        return arg_err(c, format!("invalid rounding mode ({})", sym_str(v.v(c).as_sym())));
     }
     // NUM2USHORT: rb_to_int's message for nil
-    let iv = if v0 == NIL { to_integer(c, v0)? } else { v.v(c) };
+    let iv = if v.v(c) == NIL { to_integer(c, v.v(c))? } else { v.v(c) };
     let n = num_to_long(c, iv)?;
     if n > u16::MAX as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too big to convert to 'unsigned short'", n)); }
     if n < i16::MIN as i64 { return err(c, c.vm().c_range_error.get(), format!("integer {} too small to convert to 'unsigned short'", n)); }
@@ -1747,9 +1745,8 @@ cfa!(s_interpret_loosely, |c, a, _b| {
 /// rb_convert_to_BigDecimal; digs None is "omitted" (SIZE_MAX).
 // `val` stays in the caller's slot; each use reads it fresh
 fn convert(c: &mut Ctx, val: impl Rooted, digs: Option<usize>, raise: bool) -> RV {
-    let v0 = val.v(c);
-    if v0 == NIL || v0 == TRUE || v0 == FALSE {
-        if raise { return type_err(c, format!("can't convert {} into BigDecimal", if v0 == NIL { "nil" } else if v0 == TRUE { "true" } else { "false" })); }
+    if val.v(c) == NIL || val.v(c) == TRUE || val.v(c) == FALSE {
+        if raise { return type_err(c, format!("can't convert {} into BigDecimal", if val.v(c) == NIL { "nil" } else if val.v(c) == TRUE { "true" } else { "false" })); }
         return Ok(NIL);
     }
     let env = env(c)?;
