@@ -527,7 +527,7 @@ pub fn int_times_loop(c: &mut Ctx, s: Value, y: &mut impl FnMut(&mut Ctx, &[Valu
 /// The fixnum loops of Integer#upto / #downto (dir 1 / -1); None: not two fixnums.
 #[inline(always)]
 pub fn int_upto_loop(c: &mut Ctx, s: Value, e: Value, dir: i64, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
-    if !s.is_fixnum() || !e.is_fixnum() { return None; }
+    if !s.is_fixnum() || !e.is_fixnum() || (dir > 0 && crate::rt::redef(crate::rt::R_INT_GT)) { return None; }   // master: Integer#upto is Ruby (`from > to`), the Fixnum downto stays C
     let mut i = s.as_fix(); let e = e.as_fix();
     while if dir > 0 { i <= e } else { i >= e } { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += dir; }
     Some(Ok(s))
@@ -594,6 +594,25 @@ pub fn interval_step_size(c: &mut Ctx, from: Value, to: Value, step: Value, excl
 }
 fn upto_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, a| { interval_step_size(c, d, a[0], Value::fix(1), false) }) }
 fn downto_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.with_vals(c, |c, d, a| { interval_step_size(c, d, a[0], Value::fix(-1), false) }) }
+/// upto / downto when Integer#> / #< is redefined: numeric.rb's `until from > to` calls it; nil is an ArgumentError (rb_cmperr).
+#[cold]
+#[inline(never)]
+fn upto_redef(c: &mut Ctx, slf: Value, to: Value, blk: Blk, op: Sym, p: crate::gc::Park<'_>) -> RV {
+    let d = if op == s::gt { 1 } else { -1 };
+    loop {
+        let r = funcall(c, p.get(0), op, &[to], std::ptr::null())?;
+        if r == NIL {
+            let bs = if !to.is_heap() || is_float(to) { inspect_str(c, to)? } else { class_path(c, real_class_of(c, to)) };
+            let fs = class_path(c, real_class_of(c, p.get(0)));
+            return arg_err(c, format!("comparison of {} with {} failed: comparator returned nil", fs, bs));
+        }
+        if r.truthy() { break; }
+        yield1(c, blk, p.get(0))?;
+        let n = int_arith(c, p.get(0), Value::fix(d), Op::Add)?;
+        p.set(0, n);
+    }
+    Ok(slf)
+}
 cfa!(int_upto, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, upto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::upto, &a.vals(c), sz); }
@@ -601,9 +620,11 @@ cfa!(int_upto, |c, a, blk| {
     // the counter parked: it becomes a Bignum
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
+        if crate::rt::redef(crate::rt::R_INT_GT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::gt, p); }
         if is_float(a.arg(0).v(c)) {
             let e = float_val(a.arg(0).v(c));
-            while c.num_to_f64(p.get(0)).unwrap() <= e { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?; p.set(0, n); }
+            // numeric.rb `until from > to`: a NaN end never stops
+            while !(c.num_to_f64(p.get(0)).unwrap() > e) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(1), Op::Add)?; p.set(0, n); }
             return Ok(slf.v(c));
         }
         loop {
@@ -621,6 +642,13 @@ cfa!(int_downto, |c, a, blk| {
     if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), -1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
+        if crate::rt::redef(crate::rt::R_INT_LT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::lt, p); }
+        if is_float(a.arg(0).v(c)) {
+            let e = float_val(a.arg(0).v(c));
+            // numeric.rb `until from < to`: a NaN end never stops
+            while !(c.num_to_f64(p.get(0)).unwrap() < e) { yield1(c, blk, p.get(0))?; let n = int_arith(c, p.get(0), Value::fix(-1), Op::Add)?; p.set(0, n); }
+            return Ok(slf.v(c));
+        }
         loop {
             match int_cmp_val(c, p.get(0), a.arg(0).v(c))? { Some(o) if o.is_ge() => {} Some(_) => break, None => return coerce_fail(c, slf.v(c), a.arg(0).v(c), true) }
             yield1(c, blk, p.get(0))?;
