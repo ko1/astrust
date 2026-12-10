@@ -449,8 +449,8 @@ cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c|
     while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = yield1(c, blk, x)?; c.ary_modify(a.recv().v(c))?; if i < c.ary_len(a.recv().v(c)) { c.ary_mut(a.recv().v(c))[i] = y; } i += 1; }
     Ok(a.recv().v(c))
 }));
-cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| yield1(c, blk, v[0])))));
-cfa!(a_reject, |c, a, blk| enum_or(c, a.recv().v(c), "reject", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), false, st, &mut |c, v| yield1(c, blk, v[0])))));
+cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk.ptr(), 1); crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| bl.step(c, v))) }));
+cfa!(a_reject, |c, a, blk| enum_or(c, a.recv().v(c), "reject", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk.ptr(), 1); crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), false, st, &mut |c, v| bl.step(c, v))) }));
 // Precise (docs/gc_moving.md 2.2): park p0 = self; q0 = the kept elements (an Array, not a Vec), q1 = the one tested.
 fn filter_in_place(c: &mut Ctx, slf: Value, blk: Blk, keep_truthy: bool) -> Result<bool, Esc> {
     c.ary_modify(slf)?;

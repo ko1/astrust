@@ -628,7 +628,8 @@ fn upto_redef(c: &mut Ctx, slf: impl crate::args::Rooted, to: impl crate::args::
 cfa!(int_upto, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, upto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::upto, &a.vals(c), sz); }
-    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), 1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    let mut bl = BlockLoop::new(c, blk.ptr(), 1);
+    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), 1, &mut |c, y| bl.step(c, y)) { return r; }
     // the counter parked: it becomes a Bignum
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
@@ -650,7 +651,8 @@ cfa!(int_upto, |c, a, blk| {
 cfa!(int_downto, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { let sz = if slf.v(c).is_fixnum() && a.arg(0).v(c).is_fixnum() { NIL } else { size_proc(c, downto_size, slf.v(c)) }; return crate::builtins::enumerator::enum_for(c, slf.v(c), s::downto, &a.vals(c), sz); }
-    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), -1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    let mut bl = BlockLoop::new(c, blk.ptr(), 1);
+    if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), -1, &mut |c, y| bl.step(c, y)) { return r; }
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
         if crate::rt::redef(crate::rt::R_INT_LT) { return upto_redef(c, slf, a.arg(0), blk, s::lt, p); }
