@@ -771,7 +771,9 @@ fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
     let got = crate::hash::hash_get_opt(c, h, crate::vm::sym_value("half"))?;
     // any other key is an error, so the walk below never returns Ok and `got` is not read after it
     if c.hash_len(h) > got.is_some() as usize {
-        crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+        let mut unk: Vec<String> = vec![];
+        crate::hash::hash_each(c, h, |c, k, _| { if k != crate::vm::sym_value("half") { unk.push(inspect_str(c, k)?); } Ok(()) })?;
+        return arg_err(c, format!("unknown keyword{}: {}", if unk.len() > 1 { "s" } else { "" }, unk.join(", ")));
     }
     if let Some(v) = got {
         if v == NIL { return Ok(0); }
