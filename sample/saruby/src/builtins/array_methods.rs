@@ -834,8 +834,18 @@ cfa!(a_eq, |c, a, blk| {
         if crate::builtins::kernel::rb_respond_to(c, o.v(c), s::to_ary)? { let r = funcall(c, o.v(c), s::eq, &[slf.v(c)], std::ptr::null())?; return Ok(Value::bool(r.truthy())); }
         return Ok(FALSE);
     }
+    // No guard active: the quick pairs have no effect, so the guard is entered at the first pair that needs a call
+    let mut start = 0;
+    if rec_idle(s::eq) {
+        let (sl, ol) = (slf.v(c), o.v(c));
+        let n = c.ary_len(sl).min(c.ary_len(ol));
+        while start < n {
+            match eq_quick(c, c.ary_get(sl, start), c.ary_get(ol, start)) { Some(true) => start += 1, Some(false) => return Ok(FALSE), None => break }
+        }
+        if start == n { return Ok(Value::bool(c.ary_len(sl) == c.ary_len(ol))); }
+    }
     if !rec_enter(c, slf.v(c), s::eq)? { return Ok(TRUE); }
-    let mut i = 0;
+    let mut i = start;
     let r: Result<bool, Esc> = (|| {
         loop {
             // one read of the roots per stretch without a GC point: eq_quick cannot collect
@@ -859,8 +869,18 @@ cfa!(a_eql, |c, a, blk| {
         if s.v() == o.v() { return Ok(TRUE); }
         if !is_array(o.v()) || c.ary_len(s.v()) != c.ary_len(o.v()) { return Ok(FALSE); }
     }
+    // No guard active: the quick pairs have no effect, so the guard is entered at the first pair that needs a call
+    let mut start = 0;
+    if rec_idle(s::eql_p) {
+        let (sl, ol) = (slf.v(c), o.v(c));
+        let n = c.ary_len(sl).min(c.ary_len(ol));
+        while start < n {
+            match eql_quick(c, c.ary_get(sl, start), c.ary_get(ol, start)) { Some(true) => start += 1, Some(false) => return Ok(FALSE), None => break }
+        }
+        if start == n { return Ok(Value::bool(c.ary_len(sl) == c.ary_len(ol))); }
+    }
     if !rec_enter(c, slf.v(c), s::eql_p)? { return Ok(TRUE); }
-    let mut i = 0;
+    let mut i = start;
     let r: Result<bool, Esc> = (|| {
         loop {
             let (s, o) = (slf.read(c), o.read(c));
@@ -895,6 +915,9 @@ fn cmp_quick(c: &Ctx, a: Value, b: Value) -> Option<Value> {
         if b.is_flonum() { return Some(x.partial_cmp(&b.flonum_val()).map(ord).unwrap_or(NIL)); }
         if b.is_fixnum() && b.as_fix().unsigned_abs() < (1 << 53) { return Some(x.partial_cmp(&(b.as_fix() as f64)).map(ord).unwrap_or(NIL)); }
         None
+    } else if a.is_sym() {
+        if r & R_SYM_CMP != 0 || !b.is_sym() { return None; }
+        Some(ord(crate::symbol::sym_bytes(a.as_sym()).cmp(crate::symbol::sym_bytes(b.as_sym()))))
     } else if is_string(a) && is_string(b) && r & R_STR_CMP == 0 && obj_klass(a) == c.vm().c_string.get() && obj_klass(b) == c.vm().c_string.get() {
         Some(ord(c.str_cmp(a, b)))
     } else { None }
@@ -902,13 +925,35 @@ fn cmp_quick(c: &Ctx, a: Value, b: Value) -> Option<Value> {
 cfa!(a_cmp, |c, a, blk| {
     let o = if is_array(a.arg(0).v(c)) { a.arg(0).v(c) } else if a.arg(0).v(c).is_heap() { match check_array(c, a.arg(0).v(c))? { Some(o) => o, None => return Ok(NIL) } } else { return Ok(NIL) };
     if a.recv().v(c) == o { return Ok(Value::fix(0)); }
+    // No guard active: the quick pairs have no effect, so the guard is entered at the first element that needs a call
+    // (the same state as entering it first).  `start`: the elements before it compared equal.
+    let mut start = 0;
+    if rec_idle(s::cmp) {
+        let (xs, ys) = (c.ary(a.recv().v(c)), c.ary(o));
+        let n = xs.len().min(ys.len());
+        let int_ok = crate::rt::redef_word() & crate::rt::R_INT_CMP == 0;
+        while start < n {
+            let (x, y) = (xs[start], ys[start]);
+            if int_ok && x.is_fixnum() && y.is_fixnum() {
+                if x != y { return Ok(Value::fix(x.as_fix().cmp(&y.as_fix()) as i64)); }
+                start += 1;
+                continue;
+            }
+            match cmp_quick(c, x, y) {
+                Some(r) if r == Value::fix(0) => start += 1,
+                Some(r) => return Ok(r),
+                None => break,
+            }
+        }
+        if start == n { return Ok(Value::fix((xs.len() as i64 - ys.len() as i64).signum())); }
+    }
     // the other Array in a slot: the element comparisons run Ruby code
     crate::gc::result_slot(c, |c, p| {
         p.set(o);
         // recursive_cmp under rb_exec_recursive_paired: a recursive pair compares by length
         if rec_enter(c, a.recv().v(c), s::cmp)? {
             let r = (|| -> RV {
-                let mut i = 0;
+                let mut i = start;
                 while i < c.ary_len(a.recv().v(c)) && i < c.ary_len(crate::gc::kept(p, o)) {
                     let (x, y) = (c.ary_get(a.recv().v(c), i), c.ary_get(crate::gc::kept(p, o), i));
                     let r = match cmp_quick(c, x, y) { Some(r) => r, None => funcall(c, x, s::cmp, &[y], std::ptr::null())? };
