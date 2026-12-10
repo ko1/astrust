@@ -298,6 +298,13 @@ fn ends_with_newline_enc(b: &[u8], enc: u8) -> bool {
     let mut i = 0; while i < b.len() - m { i += en::mbclen(enc, b, i); }
     i == b.len() - m && en::char_code(enc, e) == 10
 }
+/// puts of what #to_ary answered (slot 1) for the object in slot 0: guarded on that object, as rb_io_puts is
+fn puts_via_ary(c: &mut Ctx, p: &crate::gc::Park<'_>, out: &mut Vec<u8>) -> Result<(), Esc> {
+    if !rec_enter(c, p.get(0), s::puts)? { out.extend_from_slice(b"[...]\n"); return Ok(()); }
+    let r = puts_one(c, p.get(1), out);
+    rec_leave(c, p.get(0), s::puts);
+    r
+}
 fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
     if is_string(v) {
         let r = c.rstring(v);
@@ -316,18 +323,17 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
             Ok(())
         });
     }
-    if v.is_heap() {
+    if v.is_heap() || crate::rt::conv_target(v) {
         // v in a slot: #to_ary / respond_to? run Ruby code before to_s
-        return c.park(1, |c, p| {
+        return c.park(2, |c, p| {
             p.set(0, v);
-            if let Some(a) = crate::array::check_array(c, p.get(0))? { return puts_one(c, a, out); }
+            if let Some(a) = crate::array::check_array(c, p.get(0))? { p.set(1, a); return puts_via_ary(c, &p, out); }
             let s = to_s_value(c, p.get(0))?;
             out.extend_from_slice(&c.str_bytes(s));
             if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
             Ok(())
         });
     }
-    if let Some(a) = crate::array::check_array(c, v)? { return puts_one(c, a, out); }
     let s = to_s_value(c, v)?;
     out.extend_from_slice(&c.str_bytes(s));
     if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
