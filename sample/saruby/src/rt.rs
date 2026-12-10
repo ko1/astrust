@@ -1354,8 +1354,7 @@ pub fn class_modify_check(c: &mut Ctx, klass: Value) -> Result<(), Esc> {
 }
 
 /// The visibility of the class body / top level a block frame comes from (public: a method's, or gone).
-fn home_scope_visi(c: &Ctx) -> u8 {
-    let f = c.frame();
+pub fn home_scope_visi(c: &Ctx, f: &crate::vm::Frame) -> u8 {
     let home = c.block_copy(f.self_blk()).map_or(f.id, |b| b.home_id);
     let mut p = c.prev_frame(f);
     while let Some(pf) = p {
@@ -1419,7 +1418,7 @@ pub fn srb_def(c: &mut Ctx, mid: Sym, is: &'static Iseq, _fp: Fp) -> RV {
     let f = c.frame();
     let mut visi = if f.kind == FK_CLASS || f.kind == FK_TOP || f.kind == FK_EVAL || (f.kind == FK_BLOCK && f.defined_class() == klass) { f.visi } else { VISI_PUBLIC };
     // a block (or lambda) run where it was made: the scope visibility of its class body / top level
-    if (f.kind == FK_BLOCK || f.kind == FK_LAMBDA) && f.defined_class() == NIL && f.visi == VISI_PUBLIC { visi = home_scope_visi(c); }
+    if (f.kind == FK_BLOCK || f.kind == FK_LAMBDA) && f.defined_class() == NIL && f.visi == VISI_PUBLIC { visi = home_scope_visi(c, f); }
     // eval at top level defines private methods; a def in a method body is public
     if klass == vm().c_object.get() && f.kind == FK_EVAL && unsafe { (*f.cref()).prev.is_null() } { visi = VISI_PRIVATE; }
     class_modify_check(c, klass)?;
