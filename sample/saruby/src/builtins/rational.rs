@@ -624,6 +624,8 @@ fn read_num(b: &[u8], i: &mut usize) -> Option<(BigInt, i128)> {
         }
     }
     if !ok { return None; }
+    // an `r` suffix ends the operand (no exponent after it)
+    if *i < b.len() && (b[*i] == b'r' || b[*i] == b'R') { *i += 1; return Some((n, nexp)); }
     if *i + 1 < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
         let save = *i;
         *i += 1;
