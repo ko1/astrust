@@ -1459,9 +1459,11 @@ cfa!(a_take, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { re
 cfa!(a_drop, |c, a, blk| { let n = num_to_long(c, a.arg(0).v(c))?; if n < 0 { return arg_err(c, "attempt to drop negative size"); } Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().skip(n as usize).copied().collect())) });
 cfa!(a_take_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "take_while", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, po| crate::gc::result_slot(c, |c, px| {
     // po the result, px the element the block has just seen (slots under feature precise only)
-    po.set(c.ary_new());
+    let n = c.ary_len(a.recv().v(c));
+    po.set(c.ary_new_capa(n));   // one allocation: the result is at most the receiver's length
+    let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !yield1(c, blk, x)?.truthy() { break; } c.ary_push(po.get(), px.get()); i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { px.set(x); if !bl.step(c, &[x])?.truthy() { break; } c.ary_push(po.get(), px.get()); i += 1; }
     Ok(po.get())
 }))));
 cfa!(a_drop_while, |c, a, blk| enum_unsized(c, a.recv().v(c), "drop_while", &a.vals(c), blk, |c| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if !yield1(c, blk, x)?.truthy() { break; } i += 1; } Ok(c.ary_from_vec(c.ary(a.recv().v(c))[i.min(c.ary_len(a.recv().v(c)))..].to_vec())) }));
