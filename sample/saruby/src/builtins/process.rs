@@ -625,7 +625,7 @@ fn check_hash(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         if !respond_to(c, p.get(0), intern(b"to_hash"), true) { return Ok(None); }
         let h = funcall(c, p.get(0), intern(b"to_hash"), &[], std::ptr::null())?;
         if h == NIL { return Ok(None); }
-        if !is_hash(h) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", k, k, class_path(c, real_class_of(c, h)))); }
+        if !is_hash(h) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Hash ({}#to_hash gives {})", k, k, class_name_for_err(c, h))); }
         Ok(Some(h))
     })
 }
@@ -956,7 +956,7 @@ fn name_arg(c: &mut Ctx, v: Value) -> Result<Option<Vec<u8>>, Esc> {
         if !respond_to(c, p.get(0), intern(b"to_str"), true) { return Ok(None); }
         let s = funcall(c, p.get(0), intern(b"to_str"), &[], std::ptr::null())?;
         if s == NIL { return Ok(None); }
-        if !is_string(s) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, class_path(c, real_class_of(c, s)))); }
+        if !is_string(s) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into String ({}#to_str gives {})", k, k, class_name_for_err(c, s))); }
         Ok(Some(c.str_bytes(s).to_vec()))
     })
 }
@@ -978,7 +978,7 @@ fn rlim_num(c: &mut Ctx, v: Value) -> Result<u64, Esc> {
             p.set(0, v);
             if !respond_to(c, p.get(0), intern(b"to_int"), true) { return Ok(Err(num_to_long(c, p.get(0))? as u64)); }
             let r = funcall(c, p.get(0), intern(b"to_int"), &[], std::ptr::null())?;
-            if !is_integer(r) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_path(c, real_class_of(c, r)))); }
+            if !is_integer(r) { let k = class_name_for_err(c, p.get(0)); return type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", k, k, class_name_for_err(c, r))); }
             Ok(Ok(r))
         })?;
         match r { Ok(r) => r, Err(n) => return Ok(n) }
