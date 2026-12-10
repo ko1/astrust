@@ -809,6 +809,8 @@ pub fn visit_roots<V: crate::gc::EdgeVisitor<crate::gc::Saruby> + ?Sized>(m: &mu
 fn scope_visi(c: &Ctx, m: Value) -> u8 {
     let Some(p) = c.caller_frame() else { return VISI_PUBLIC };
     if p.fp[0].get() != m { return VISI_PUBLIC; }
+    // a plain block run where it was made (each { define_method }): its class body's default; a class_eval block has its own
+    if (p.kind == FK_BLOCK || p.kind == FK_LAMBDA) && p.defined_class() == NIL && p.visi == VISI_PUBLIC { return crate::rt::home_scope_visi(c, p); }
     let in_m = if p.kind == FK_BLOCK { p.defined_class() == m } else { c.cref_ref(p.cref()).map_or(c.vm().c_object.get(), |r| r.klass.get()) == m };
     if !in_m { return VISI_PUBLIC; }
     if p.kind != FK_BLOCK || p.visi != VISI_PUBLIC { return p.visi; }
@@ -1133,6 +1135,8 @@ fn const_path(c: &mut Ctx, slf: Value, a: &[Value], defined: bool) -> RV {
     if rest.starts_with(b"::") { cur = c.vm().c_object.get(); rest = &rest[2..]; top = false; if rest.is_empty() { return Err(wrong_const_name(c, slf, &name)); } }
     let parts: Vec<&[u8]> = { let mut v = vec![]; let mut r = rest; loop { match r.windows(2).position(|w| w == b"::") { Some(i) => { v.push(&r[..i]); r = &r[i + 2..]; } None => { v.push(r); break; } } } v };
     for (i, p) in parts.iter().enumerate() {
+        // a trailing "::" is a wrong name before this segment is looked up
+        if i + 2 == parts.len() && parts[i + 1].is_empty() { return Err(wrong_const_name(c, slf, &name)); }
         if !is_const_name(p) { return Err(wrong_const_name(c, slf, if p.is_empty() { &name } else { p })); }
         if !is_class_or_module(cur) { return type_err(c, format!("{} does not refer to class/module", String::from_utf8_lossy(&name))); }
         let sym = intern(p);

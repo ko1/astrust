@@ -201,7 +201,14 @@ pub fn class_name_for_err(c: &Ctx, v: Value) -> String {
 
 /// rb_respond_to: a redefined respond_to? is asked; Kernel#respond_to? answers from the
 /// method table (public methods), then respond_to_missing?.
+#[inline(always)]
 pub fn rb_respond_to(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
+    // no respond_to? / respond_to_missing? / method_missing was defined after boot: the table answers
+    if !crate::string::mm_redef() { return Ok(respond_to(c, v, mid, false)); }
+    rb_respond_to_slow(c, v, mid)
+}
+#[inline(never)]
+fn rb_respond_to_slow(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
     let basic = search_method(c, c.vm().m_kernel.get(), s::respond_to_p);
     if lookup_method(c, class_of(v), s::respond_to_p) != basic {
         return Ok(funcall(c, v, s::respond_to_p, &[Value::sym(mid)], std::ptr::null())?.truthy());
@@ -884,7 +891,7 @@ fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
         if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
         let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
         if is_integer(r) { return Ok(r); }
-        let rn = class_path(c, real_class_of(c, r));
+        let rn = class_name_for_err(c, r);
         type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
     })
 }
@@ -1142,6 +1149,7 @@ pub fn gvar_get(c: &mut Ctx, name: Sym) -> RV {
         b"$<" => return argf(c),
         b"$FILENAME" => { let a = argf(c)?; return funcall(c, a, intern(b"filename"), &[], std::ptr::null()); }
         b"$VERBOSE" => return Ok(c.vm().verbose.get()),
+        b"$-W" => { let v = c.vm().verbose.get(); return Ok(Value::fix(if v == NIL { 0 } else if v.truthy() { 2 } else { 1 })); }
         b"$DEBUG" => return Ok(*c.vm().globals.borrow().get(&name).unwrap_or(&Value::bool(c.vm().debug_flag.get()))),
         b"$?" => return Ok(crate::builtins::process::last_status(c)),
         b"$." => return Ok(*c.vm().globals.borrow().get(&name).unwrap_or(&Value::fix(0))),
