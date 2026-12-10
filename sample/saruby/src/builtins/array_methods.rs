@@ -436,12 +436,13 @@ pub fn a_inject_loop(c: &mut Ctx, slf: impl Rooted, a: &[Value], st: &Slot, y: &
 }
 cfa!(a_each, |c, a, blk| {
     if blk.is_null() { return crate::builtins::enumerator::enum_for_sized(c, a.recv().v(c), s::each, &a.vals(c)); }
-    a_each_loop(c, a.recv(), &mut |c, v| yield1(c, blk, v[0]))
+    let mut bl = BlockLoop::new(c, blk.ptr(), 1);
+    a_each_loop(c, a.recv(), &mut |c, v| bl.step(c, v))
 });
 cfa!(a_each_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_index", &a.vals(c), blk, |c| { let mut i = 0; while i < c.ary_len(a.recv().v(c)) { yield1(c, blk, Value::fix(i as i64))?; i += 1; } Ok(a.recv().v(c)) }));
-cfa!(a_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| a_each_wi_loop(c, a.recv(), &mut |c, v| yield_block(c, blk, v))));
+cfa!(a_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk.ptr(), 2); a_each_wi_loop(c, a.recv(), &mut |c, v| bl.step(c, v)) }));
 cfa!(a_reverse_each, |c, a, blk| enum_or(c, a.recv().v(c), "reverse_each", &a.vals(c), blk, |c| { let mut i = c.ary_len(a.recv().v(c)); while i > 0 { i -= 1; if i >= c.ary_len(a.recv().v(c)) { i = c.ary_len(a.recv().v(c)); continue; } let x = c.ary_get(a.recv().v(c), i); yield1(c, blk, x)?; } Ok(a.recv().v(c)) }));
-cfa!(a_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| crate::gc::result_slot(c, |c, st| a_map_loop(c, a.recv(), st, &mut |c, v| yield1(c, blk, v[0])))));
+cfa!(a_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk.ptr(), 1); crate::gc::result_slot(c, |c, st| a_map_loop(c, a.recv(), st, &mut |c, v| bl.step(c, v))) }));
 cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c| {
     c.ary_modify(a.recv().v(c))?;
     let mut i = 0;
@@ -1873,7 +1874,7 @@ cfa!(a_inject, |c, a, blk| {
     let slf = a.recv();
     // q0: the accumulator (the block and #+ collect)
     c.park(1, |c, q| {
-        if !blk.is_null() { if let Some(r) = a_inject_loop(c, slf, &a.vals(c), q.slot(0), &mut |c, x| yield_block(c, blk, x)) { return r; } }
+        if !blk.is_null() { let mut bl = BlockLoop::new(c, blk.ptr(), 2); if let Some(r) = a_inject_loop(c, slf, &a.vals(c), q.slot(0), &mut |c, x| bl.step(c, x)) { return r; } }
         let (mut i, op) = match (a.len(), blk.is_null()) {
             (0, _) => { if c.ary_len(slf.v(c)) == 0 { return Ok(NIL); } q.set(0, c.ary_get(slf.v(c), 0)); (1, None) }
             (1, false) => { q.set(0, a.arg(0).v(c)); (0, None) }

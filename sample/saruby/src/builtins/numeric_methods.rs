@@ -546,7 +546,8 @@ pub fn int_upto_loop(c: &mut Ctx, s: Value, e: Value, dir: i64, y: &mut impl FnM
 cfa!(int_times, |c, a, blk| {
     let slf = a.recv();
     if blk.is_null() { return crate::builtins::enumerator::enum_for(c, slf.v(c), s::times, &[], NIL); }
-    if let Some(r) = int_times_loop(c, slf.v(c), &mut |c, y| yield1(c, blk, y[0])) { return r; }
+    let mut bl = BlockLoop::new(c, blk.ptr(), 1);
+    if let Some(r) = int_times_loop(c, slf.v(c), &mut |c, y| bl.step(c, y)) { return r; }
     // the counter parked: it becomes a Bignum
     c.park(1, |c, p| {
         p.set(0, Value::fix(0));

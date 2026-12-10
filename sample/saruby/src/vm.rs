@@ -3409,6 +3409,61 @@ pub fn yield1_raw(c: &mut Ctx, blk: *const Block, a: Value) -> RV {
     yield_block(c, blk, &[a])
 }
 
+/// A block prepared for one builtin loop: the block's frame header and sizes decoded once (what node_block_entry
+/// rebuilds at every yield), so a step stores the arguments, resets the few fields a step changes and runs the body.
+/// Only for what block_fast takes whose entry has no heap env and is no lambda; else `body` is null and a step is a yield.
+/// Holds no Value across steps (a step re-reads self / env / defined_class from the Block, which the caller keeps rooted).
+pub struct BlockLoop { b: *const Block, body: NodePtr, nlocals: u32, nfill: u32, np: u32, argc: u32, pos: Pos, fr: FrameFull }
+impl BlockLoop {
+    /// `argc`: how many values every step yields.
+    #[inline(always)]
+    pub fn new(c: &Ctx, blk: *const Block, argc: usize) -> BlockLoop {
+        let mut bl = BlockLoop { b: blk, body: std::ptr::null_mut(), nlocals: 0, nfill: 0, np: 0, argc: argc as u32, pos: Pos::info(&0), fr: FrameFull {
+            h: Frame { prev: std::ptr::null_mut(), fp: head(c.bottom()), me: std::ptr::null(), blk: std::ptr::null(), id: 0, pos: Pos::info(&0), kind: FK_BLOCK, visi: VISI_PUBLIC, lite: false, pad: Cell::new(0) },
+            cref: std::ptr::null(), iseq: std::ptr::null(), self_blk: blk, defined_class: NIL } };
+        if blk.is_null() { return bl; }
+        let b = unsafe { &*blk };
+        if let Some(is) = block_fast(c, b, argc) {
+            let e = crate::node::node_u::<crate::node::node_block_entry_struct>(is.bentry);
+            if e.flags & (ME_ENV | ME_LAMBDA) == 0 {
+                bl.body = e.body; bl.nlocals = e.nlocals; bl.nfill = e.nfill; bl.np = e.nparams;
+                bl.pos = LineAt(crate::node::node_head_line(is.bentry)).pos();
+                bl.fr.h.me = b.me; bl.fr.h.blk = b.outer_blk; bl.fr.h.id = b.home_id; bl.fr.cref = b.cref;
+            }
+        }
+        bl
+    }
+    /// One step with `args` (argc of them): what yield_block does for a block_fast block.
+    #[inline(always)]
+    pub fn step(&mut self, c: &mut Ctx, args: &[Value]) -> RV {
+        if self.body.is_null() { return yield_block_raw(c, self.b, args); }
+        debug_assert!(args.len() == self.argc as usize);
+        let b = unsafe { &*self.b };
+        let base = c.top();
+        stack_check(c, self.nlocals as usize + args.len() + 16)?;
+        put(base, 2, args);
+        let fp = frame(c, base)?;
+        fp[0].set(b.self_.get());
+        fp[1].set(b.env.get());
+        let mut i = 2 + (args.len() as u32).min(self.np);
+        while i < self.nfill { slot(fp, i).set(NIL); i += 1; }
+        enter_base(c, fp, self.nlocals)?;
+        let prev = c.frame;
+        self.fr.h.prev = prev; self.fr.h.fp = head(fp); self.fr.h.pos = self.pos;
+        self.fr.defined_class = b.defined_class.get();
+        c.frame = &mut self.fr.h;
+        let body = self.body;
+        let mut r = unsafe { ((*body).head.dispatcher)(c, body, fp) };
+        if r.is_err() && c.esc == EscKind::Redo { r = crate::rt::srb_block_redo(c, body, fp); }
+        c.frame = prev;
+        c.set_sp(base, 0);
+        match r {
+            Err(e) => if c.esc == EscKind::Next { c.esc = EscKind::None; Ok(c.esc_val) } else { Err(e) },
+            r => r,
+        }
+    }
+}
+
 #[inline(always)]
 pub fn yield_with_self(c: &mut Ctx, blk: impl BlkArg, args: &[Value], self_: Value, defined_class: Value) -> RV { yield_with_self_raw(c, blk.ptr(), args, self_, defined_class) }
 pub fn yield_with_self_raw(c: &mut Ctx, blk: *const Block, args: &[Value], self_: Value, defined_class: Value) -> RV {
