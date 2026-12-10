@@ -394,13 +394,19 @@ fn run_main(o: Opts) -> i32 {
         if builtins::kernel::require_feature(&mut c, s, false).is_err() { let e = c.esc_val; report_exception(&mut c, e); return 1; }
     }
     let r = run_top_iseq(&mut c, is, vm.main_obj.get());
-    let status = finish(&mut c, r.is_err());
+    let mut status = finish(&mut c, r.is_err());
     #[cfg(feature = "nodeprof")] nodeprof::report();
     if o.aot {
         match aot::bake(&o.store) {
             Ok(n) => if o.verbose_astro || !o.quiet { eprintln!("saruby: baked {} new items into {}/all.so", n, o.store); },
-            Err(e) => { eprintln!("saruby: AOT bake failed:\n{}", e); }
+            // a failed bake must not look like a baked run (it used to exit 0 and run plain)
+            Err(e) => { eprintln!("saruby: AOT bake failed:\n{}", e); if status == 0 { status = 70; } }
         }
+    }
+    // SARUBY_REQUIRE_AOT=1: the run must have used baked code of the program, else it is a plain run in disguise
+    if !o.aot && std::env::var_os("SARUBY_REQUIRE_AOT").is_some_and(|v| v != "0" && !v.is_empty()) && aot::program_hits() == 0 {
+        eprintln!("saruby: SARUBY_REQUIRE_AOT: no baked entry of the program was used ({}; store {})", if o.plain { "--plain" } else { "store has no matching entry" }, o.store);
+        if status == 0 { status = 70; }
     }
     if o.verbose_astro {
         let st = gc::stats();

@@ -59,6 +59,10 @@ thread_local! {
     static BLOCKS: std::cell::RefCell<Vec<&'static Iseq>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Baked entries of the program (not the prelude) found in the store; SARUBY_REQUIRE_AOT checks it at exit.
+static PROGRAM_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn program_hits() -> usize { PROGRAM_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+
 static SD_NAMES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub fn register_iseq(is: &'static Iseq, src_key: &dyn Fn() -> u64) { with_store(|st| register_in(st, is, src_key)); }
@@ -86,6 +90,7 @@ fn register_in(st: &mut TieredStore, is: &'static Iseq, src_key: &dyn Fn() -> u6
                 unsafe { (*body).head.dispatcher = std::mem::transmute::<*const std::os::raw::c_void, DispatchFn>(p); }
             }
             vm().sd_hits.set(vm().sd_hits.get() + 1);
+            if !prelude { PROGRAM_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
         }
     };
     reg(if is.entry.is_null() { is.body } else { is.entry }, 0, "");
