@@ -25,7 +25,8 @@ pub fn num_to_long(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     if is_bignum(v) { return match c.big(v).to_i64() { Some(i) => Ok(i), None => err(c, c.vm().c_range_error.get(), format!("bignum too big to convert into 'long'")) }; }
     if is_float(v) {
         let f = float_val(v);
-        if f.is_nan() || f.is_infinite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
+        // rb_num2long: NaN and Inf are out of range too (RangeError, not FloatDomainError)
+        if f.is_nan() || f.is_infinite() { let s = if f.is_nan() { "NaN" } else if f < 0.0 { "-Inf" } else { "Inf" }; return err(c, c.vm().c_range_error.get(), format!("float {} out of range of integer", s)); }
         // FIXABLE range of rb_num2long: -2**63 <= f < 2**63
         if !(f >= -9223372036854775808.0 && f < 9223372036854775808.0) { return err(c, c.vm().c_range_error.get(), format!("float {} out of range of integer", crate::builtins::sprintf::fmt_g10(f))); }
         return Ok(f as i64);
@@ -675,7 +676,9 @@ cfa!(int_idiv, |c, a, blk| {
     if is_float(a.arg(0).v(c)) {
         let y = float_val(a.arg(0).v(c));
         if y == 0.0 { return err(c, c.vm().c_zero_div_error.get(), "divided by 0"); }
-        return Ok(f64_to_int(c, (c.num_to_f64(a.recv().v(c)).unwrap() / y).floor()));
+        let q = (c.num_to_f64(a.recv().v(c)).unwrap() / y).floor();
+        if !q.is_finite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(q)); }
+        return Ok(f64_to_int(c, q));
     }
     if !is_integer(a.arg(0).v(c)) { return coerce_bin(c, a.recv().v(c), a.arg(0).v(c), intern(b"div"), false); }
     int_arith(c, a.recv().v(c), a.arg(0).v(c), Op::Div)

@@ -678,6 +678,7 @@ cfa!(k_loop, |c, a, blk| {
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
 cfa!(k_catch, |c, a, blk| {
+    a.check_argc(c, 0, 1)?;
     let tag = if a.is_empty() { new_object(c, c.vm().c_object.get()) } else { a.arg(0).v(c) };
     if !crate::gc::PRECISE {
         // the machine stack is scanned: the locals are enough
@@ -879,6 +880,7 @@ cfa!(k_integer, |c, a, blk| {
     let args = a.first_n(n);
     args.check_argc(c, 1, 2)?;
     let base0 = if args.len() > 1 && args.arg(1).v(c) != NIL { crate::builtins::numeric_methods::num_to_long(c, args.arg(1).v(c))? } else { 0 };
+    let bad_radix = std::cell::Cell::new(false);
     let r: RV = (|| {
         // the argument is read from its slot at each use (#to_int, the allocations)
         if is_string(args.arg(0).v(c)) {
@@ -890,7 +892,7 @@ cfa!(k_integer, |c, a, blk| {
                 let t = t.strip_prefix(b"+").or_else(|| t.strip_prefix(b"-")).unwrap_or(t);
                 if t.len() > 1 && t[0] == b'0' { 0 } else { -base0 }
             } else if base0 <= 0 { 0 } else { base0 };
-            if base == 1 || base > 36 { return arg_err(c, format!("invalid radix {}", base)); }
+            if base == 1 || base > 36 { bad_radix.set(true); return arg_err(c, format!("invalid radix {}", base)); }
             let base = base as u32;
             match str_to_inum(c, &b, base, true) {
                 Some(x) => Ok(x),
@@ -908,7 +910,7 @@ cfa!(k_integer, |c, a, blk| {
             integer_conv(c, args.arg(0).v(c), blk)
         }
     })();
-    match r { Err(e) if !exc && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
+    match r { Err(e) if !exc && !bad_radix.get() && c.esc == EscKind::Raise => { let _ = e; c.esc = EscKind::None; Ok(NIL) } r => r }
 });
 
 /// Digits of `radix` with single underscores between them, from b[i]; (end, digits seen).

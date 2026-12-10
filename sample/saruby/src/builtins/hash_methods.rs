@@ -646,7 +646,7 @@ cfa!(h_filter_keys_dig, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     let v = hash_aref(c, a.recv().v(c), a.arg(0).v(c))?;
     if a.len() == 1 || v == NIL { return Ok(v); }
-    if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", class_name_for_err(c, v))); }
+    if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", { let k = real_class_of(c, v); class_path(c, k) })); }
     funcall(c, v, intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
 });
 cfa!(h_shift, |c, a, blk| {
