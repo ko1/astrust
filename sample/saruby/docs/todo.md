@@ -321,10 +321,10 @@ rubyspec は 3763 ファイル（32717 例）、失敗 26 + エラー 185 は 67
 - [ ] [P1][M] ABI の面で変換を仕上げる（review §5-2）: CBlockFn を slots の規約に、`&[Value]` を受ける may-GC の API を Args / [Slot] に、その後 with_args / ArgVals / by-value の wrapper / BI_SLOTS / pair table を消す 要確認（stale?）: `BI_SLOTS`・`with_args`（`dup_with_args` を除く）・pair table は今の sample/saruby/src に無い（abi-remove agent で済み）。`ArgVals` は args.rs に残る。
 - [ ] [P1][S] ただの Cell<Value> が根として型検査を通る穴を、collector が発行する根の newtype で塞ぐ
   根の型を閉じる（review §1-7・§2）: `impl Rooted for &Slot` だと、ただの `Cell<Value>` が根として型検査を通る（docs/gc_moving_1c.md も認めている穴）。collector が発行する根の newtype にする。`NoGc<'c>` の leaf API、`.read(c) -> Local` を既定に 要確認（stale?）: `NoGc<'c>` は repo 内に定義が無い（提案の名前の可能性）。
-- [ ] [P1][M] iter_loop から呼ぶ *_loop の中で c.park しない決まりを、heap_audit の lint で機械的に弾く
+- [x] [P1][M] iter_loop から呼ぶ *_loop の中で c.park しない決まりを、heap_audit の lint で機械的に弾く 済み 2026-11-28 743d0b43（2026-12-10 確認: heap_audit.rb が iter_loop の本体から `*_loop` 名を拾い、park / park_low / rooted を弾く。ループから呼ぶ別関数の中は未検査）
   phase 1c の決まり: 事前コンパイル版が使うループ（inline_iter.rs の iter_loop から呼ぶ `*_loop`）の中で `c.park` しない。ブロックのフレームの中で回り、1 回ごとに sp を戻すので、park のスロットがブロックの変数と重なる（2026-11-28 lead: Hash#each で発生、bench hashiter の AOT + STRESS が gc_check で停止。h_each_loop を park なしにして修正。a_inject_loop / r_each_loop は Opus の枝で site のスロットを使う形に修正）。heap_audit の lint で機械的に弾けるようにする（未着手）
   - 統合（2026-11-30 todo 整理）: 次の項目（旧「heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`」、2026-11-28）は同じ lint の話なので統合した。原文は以下のまま。
-    - [ ] [P1][S] heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`（2 回破られた: Hash#each、Array#inject。2026-11-28）
+    - [x] [P1][S] heap_audit の lint に足す: inline_iter.rs の iter_loop から呼ぶ `*_loop` 関数の中の `c.park`（2 回破られた: Hash#each、Array#inject。2026-11-28）
 - [ ] [P1][L] 見出しの数字（終わりの形）2336 / 2530 から、crash 128 本・timeout 66 本を減らす
   2026-11-30 13:20 lead: master b00704a で、走査をビルドから外した構成（`make GC=copy FEATURES="gc_check precise no_stack_scan"`、終わりの形）の見出しの数字 = 2336 / 2530（crash 128、timeout 66、手元 8 並列・60 s、load 14）。0bead4e（PRECISE_ALL の構成）は 2307 / 2515（crash 146）。落ちる組の一覧は trials/2026-11-28-saruby-phase1c-cfunc-abi/README.md「Crash worklist 2026-11-30b」
 - [ ] [P1][L] 見出しの数字（終わりの形）2457 / 2565 から、crash 32 本・timeout 76 本を減らす
