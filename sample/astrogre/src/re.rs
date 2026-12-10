@@ -383,6 +383,8 @@ impl CClass {
     fn raw(&self, c: u32, fold: bool) -> bool {
         for part in &self.parts {
             if part.is_empty() {
+                // an empty side of && is the empty set (Onigmo)
+                if self.parts.len() > 1 { return false; }
                 continue;
             }
             let hit = part.iter().any(|it| match it {
