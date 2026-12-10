@@ -447,7 +447,7 @@ cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c|
     c.ary_modify(a.recv().v(c))?;
     let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = bl.step(c, &[x])?; c.ary_modify(a.recv().v(c))?; if i < c.ary_len(a.recv().v(c)) { c.ary_mut(a.recv().v(c))[i] = y; } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = bl.step(c, &[x])?; let av = c.ary_modify(a.recv().v(c))?; if let Some(slot) = av.get_mut(i) { *slot = y; } i += 1; }
     Ok(a.recv().v(c))
 }));
 cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| bl.step(c, v))) }));

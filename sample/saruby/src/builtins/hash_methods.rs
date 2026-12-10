@@ -21,7 +21,7 @@ fn enum_or<F: FnOnce(&mut Ctx) -> RV>(c: &mut Ctx, slf: Value, mid: &str, a: &[V
     f(c)
 }
 /// Iterate live entries by slot index (tolerates mutation during iteration); `f` gets the pair in slots.
-fn each_entry(c: &mut Ctx, h: impl Rooted, mut f: impl FnMut(&mut Ctx, &Slot, &Slot) -> Result<bool, Esc>) -> Result<(), Esc> {
+pub(crate) fn each_entry(c: &mut Ctx, h: impl Rooted, mut f: impl FnMut(&mut Ctx, &Slot, &Slot) -> Result<bool, Esc>) -> Result<(), Esc> {
     c.park(2, |c, q| {
         c.hash_iter_enter(h.v(c));
         let mut i = c.hash_first_slot(h.v(c));
@@ -252,6 +252,8 @@ cfa!(h_each_value, |c, a, blk| enum_or(c, a.recv().v(c), "each_value", &a.vals(c
 cfa!(h_each_with_index, |c, a, blk| enum_or(c, a.recv().v(c), "each_with_index", &a.vals(c), blk, |c| {
     let mut bl = BlockLoop::new(c, blk, 2);
     let mut i = 0;
+    // a destructuring block |(k, v), i| is not block_fast: yield directly, as before BlockLoop
+    if !bl.fast() { each_entry(c, a.recv(), |c, k, v| { let p = c.ary_new_from(&[k.get(), v.get()]); yield_block(c, blk, &[p, Value::fix(i)])?; i += 1; Ok(true) })?; return Ok(a.recv().v(c)); }
     each_entry(c, a.recv(), |c, k, v| { let p = c.ary_new_from(&[k.get(), v.get()]); bl.step(c, &[p, Value::fix(i)])?; i += 1; Ok(true) })?; Ok(a.recv().v(c))
 }));
 cfa!(h_map, |c, a, blk| enum_or(c, a.recv().v(c), "map", &a.vals(c), blk, |c| c.park(1, |c, p| {

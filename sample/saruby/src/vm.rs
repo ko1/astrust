@@ -3444,6 +3444,9 @@ impl BlockLoop {
         }
         bl
     }
+    /// False: every step is a yield_block (a destructuring or lambda block, a failed stack check): a caller may loop on yield_block itself.
+    #[inline(always)]
+    pub fn fast(&self) -> bool { !self.body.is_null() }
     /// One step with `args` (argc of them): what yield_block does for a block_fast block.
     #[inline(always)]
     pub fn step(&mut self, c: &mut Ctx, args: &[Value]) -> RV {
