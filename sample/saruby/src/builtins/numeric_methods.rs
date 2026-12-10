@@ -743,7 +743,7 @@ fn round_int(c: &mut Ctx, s: Value, a: &[Value], mode: u8) -> RV {
         let x = c.to_big(s);
         // int_round_zero_p: 10**-digits / 2 > |self|
         let bytes = if s.is_fixnum() { 8 } else { (x.mag.len() as i64 + 1) / 2 * 8 };
-        if (mode == b'r' || mode == b't') && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
+        if (mode == b'r' || mode == b't' || (mode == b'f' && !x.neg) || (mode == b'c' && x.neg)) && -0.415241 * digits as f64 - 0.125 > bytes as f64 { return Ok(Value::fix(0)); }
         if -digits as u64 * 4 > 1u64 << 34 {
             // floor / ceil toward 0 are 0; the other way is 10**-digits itself
             if (mode == b'f' && !x.neg) || (mode == b'c' && x.neg) || x.is_zero() { return Ok(Value::fix(0)); }
