@@ -1140,14 +1140,21 @@ fn zsuper_me(c: &Ctx, zs: *const MethodEntry, me: *const MethodEntry) -> *const 
 }
 
 /// Lookup with the global method cache; undefined entries come back null.
-#[inline]
+#[inline(always)]
 pub fn lookup_method(c: &Ctx, klass: Value, mid: Sym) -> *const MethodEntry {
+    let vm = vm();
+    let k = klass.raw();
+    let line = &vm.mcache_front[((k >> 4) as usize ^ (mid.0 as usize).wrapping_mul(0x9E37)) & (MCACHE_FRONT_N - 1)];
+    let (lk, lm, ls, lme) = line.get();
+    if lk == k && lm == mid.0 && ls == method_serial() { return lme; }
+    lookup_method_slow(c, klass, mid)
+}
+#[inline(never)]
+fn lookup_method_slow(c: &Ctx, klass: Value, mid: Sym) -> *const MethodEntry {
     let vm = vm();
     let k = klass.raw();
     let ser = method_serial();
     let line = &vm.mcache_front[((k >> 4) as usize ^ (mid.0 as usize).wrapping_mul(0x9E37)) & (MCACHE_FRONT_N - 1)];
-    let (lk, lm, ls, lme) = line.get();
-    if lk == k && lm == mid.0 && ls == ser { return lme; }
     if let Some(&me) = vm.mcache.borrow().get(&(k, mid)) { line.set((k, mid.0, ser, me)); return me; }
     let mut me = search_method(c, klass, mid);
     if !me.is_null() { if let MKind::Undef = unsafe { (*me).kind } { me = std::ptr::null(); } }
