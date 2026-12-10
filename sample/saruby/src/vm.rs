@@ -1870,12 +1870,11 @@ pub fn raise_frozen_or_locked(c: &mut Ctx, v: Value) -> Esc {
 
 pub fn frame_label(c: &Ctx, f: &Frame) -> String { frame_label_of(c, f.kind, f.me, f.iseq()) }
 
-/// The class a method entry counts as defined in (labels, Method#inspect): an alias of a module's method
-/// stays the module's; an alias of a class's method is a copy in the aliasing class (CRuby's rb_alias).
+/// The class a backtrace label names for a method entry: an alias keeps the defining class of the original.
 pub fn alias_def_class(c: &Ctx, me: *const MethodEntry) -> Value {
     let Some(m) = c.me_ref(me) else { return NIL };
     if m.owner != m.orig_owner && vm().alias_names.borrow().contains_key(&(me as usize))
-        && is_class_or_module(m.orig_owner) && c.class(m.orig_owner).is_module { return m.orig_owner; }
+        && is_class_or_module(m.orig_owner) { return m.orig_owner; }
     m.owner
 }
 pub fn frame_label_of(c: &Ctx, kind: u8, fme: *const MethodEntry, iseq: *const Iseq) -> String {
