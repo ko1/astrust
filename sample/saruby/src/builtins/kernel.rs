@@ -320,7 +320,9 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
             Ok(())
         });
     }
-    // v in a slot (an immediate too: Integer#to_ary may be defined): #to_ary / respond_to? run Ruby code before to_s
+    // no #to_ary can run (an immediate, none defined for one): no slot (a park here cost +3.6% on puts of Integers)
+    if !crate::rt::conv_target(v) { return puts_to_s(c, v, out); }
+    // v in a slot: #to_ary / respond_to? run Ruby code before to_s
     c.park(1, |c, p| {
         p.set(0, v);
         if let Some(a) = crate::array::check_array(c, p.get(0))? { return puts_one(c, a, out); }
@@ -329,6 +331,14 @@ fn puts_one(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
         if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
         Ok(())
     })
+}
+
+// v is read once: to_s is the first call
+fn puts_to_s(c: &mut Ctx, v: Value, out: &mut Vec<u8>) -> Result<(), Esc> {
+    let s = to_s_value(c, v)?;
+    out.extend_from_slice(&c.str_bytes(s));
+    if !c.str_bytes(s).ends_with(b"\n") { out.push(b'\n'); }
+    Ok(())
 }
 
 pub fn puts_bytes(c: &mut Ctx, args: &[Value]) -> Result<Vec<u8>, Esc> {
