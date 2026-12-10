@@ -162,7 +162,7 @@ cfa!(io_wait, |c, a, _b| {
             if given { return arg_err(c, "timeout given more than once"); }
             given = true;
             // rb_time_interval
-            if !crate::numeric::is_numeric(a.arg(i).v(c)) { return type_err(c, format!("can't convert {} into time interval", class_path(c, real_class_of(c, a.arg(i).v(c))))); }
+            if !crate::numeric::is_numeric(a.arg(i).v(c)) { return type_err(c, format!("can't convert {} into time interval", crate::builtins::kernel::class_name_for_err(c, a.arg(i).v(c)))); }
             if crate::builtins::numeric_methods::to_f(c, a.arg(i).v(c))? < 0.0 { return arg_err(c, "time interval must not be negative"); }
             timeout = a.arg(i).v(c);
         }

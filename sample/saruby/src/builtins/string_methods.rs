@@ -1245,8 +1245,44 @@ fn tr_impl(c: &mut Ctx, a: Args<'_>, squeeze: bool) -> Result<(Vec<u8>, bool), E
     }
     Ok((out, hit))
 }
-cfa!(s_tr, |c, a, b_| { let (v, _) = tr_impl(c, a, false)?; Ok(c.str_new_like(a.recv().v(c), v)) });
-cfa!(s_tr_b, |c, a, b_| { let (v, hit) = tr_impl(c, a, false)?; check_frozen(c, a.recv().v(c))?; if !hit { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
+/// String#tr(hash): each key (one character) maps to its value String (empty deletes); the
+/// pairs are copied into an Array so the to_str conversions can run Ruby code.
+fn tr_hash_impl(c: &mut Ctx, a: Args<'_>) -> Result<(Vec<u8>, bool), Esc> {
+    let table: std::collections::HashMap<u32, Vec<u8>> = c.park(2, |c, q| {
+        let arr = c.ary_new();
+        q.set(0, arr);
+        for (k, v) in c.hash_pairs(a.arg(0).v(c)) { c.ary_push(q.get(0), k); c.ary_push(q.get(0), v); }
+        let mut t = std::collections::HashMap::new();
+        for i in 0..c.ary_len(q.get(0)) / 2 {
+            let k = c.ary_get(q.get(0), 2 * i);
+            let ks = expect_str(c, k)?; q.set(1, ks);
+            let v = c.ary_get(q.get(0), 2 * i + 1);
+            let vs = expect_str(c, v)?;
+            let cps = codes_of(c, q.get(1));
+            if cps.len() != 1 { return arg_err(c, "keys must be of size 1"); }
+            t.insert(cps[0].0, c.str_bytes(vs).to_vec());
+        }
+        Ok(t)
+    })?;
+    if c.str_bytes(a.recv().v(c)).is_empty() { return Ok((vec![], false)); }
+    check_valid(c, a.recv().v(c))?;
+    let mut out = Vec::with_capacity(c.str_bytes(a.recv().v(c)).len());
+    let mut hit = false;
+    for (cp, s, e) in codes_of(c, a.recv().v(c)) {
+        match table.get(&cp) { Some(r) => { hit = true; out.extend_from_slice(r); } None => out.extend_from_slice(&c.str_bytes(a.recv().v(c))[s..e]) }
+    }
+    Ok((out, hit))
+}
+fn tr_args(c: &mut Ctx, a: Args<'_>) -> Result<(Vec<u8>, bool), Esc> {
+    if a.len() == 1 {
+        if !is_hash(a.arg(0).v(c)) { return type_err(c, format!("wrong argument type {} (expected Hash)", class_name_for_err(c, a.arg(0).v(c)))); }
+        return tr_hash_impl(c, a);
+    }
+    if a.len() != 2 { return argc_err(c, a.len(), 1, 2); }
+    tr_impl(c, a, false)
+}
+cfa!(s_tr, |c, a, b_| { let (v, _) = tr_args(c, a)?; Ok(c.str_new_like(a.recv().v(c), v)) });
+cfa!(s_tr_b, |c, a, b_| { let (v, hit) = tr_args(c, a)?; check_frozen(c, a.recv().v(c))?; if !hit { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 cfa!(s_tr_s, |c, a, b_| { let (v, _) = tr_impl(c, a, true)?; Ok(c.str_new_like(a.recv().v(c), v)) });
 cfa!(s_tr_s_b, |c, a, b_| { let (v, hit) = tr_impl(c, a, true)?; check_frozen(c, a.recv().v(c))?; if !hit { return Ok(NIL); } c.str_modify(a.recv().v(c))?.set_bytes(v.into()); Ok(a.recv().v(c)) });
 fn in_sets(ch: u32, sets: &[TrSet]) -> bool { sets.iter().all(|(neg, s)| s.contains(&ch) != *neg) }
@@ -2153,7 +2189,7 @@ pub fn init(c: &mut Ctx, k: Value) {
     d(c, "chomp", w_chomp, -1); d(c, "chomp!", w_chomp_b, -1); d(c, "chop", w_chop, 0); d(c, "chop!", w_chop_b, 0); d(c, "chr", s_chr, 0);
     d(c, "chars", s_chars, 0); d(c, "each_char", s_each_char, 0); d(c, "bytes", s_bytes, 0); d(c, "each_byte", s_each_byte, 0);
     d(c, "lines", w_lines, -1); d(c, "each_line", w_each_line, -1); d(c, "split", s_split, -1); d(c, "sub", s_sub, -1); d(c, "gsub", s_gsub, -1);
-    d(c, "sub!", s_sub_b, -1); d(c, "gsub!", s_gsub_b, -1); d(c, "scan", s_scan, 1); d(c, "tr", s_tr, 2); d(c, "tr!", s_tr_b, 2); d(c, "tr_s", s_tr_s, 2);
+    d(c, "sub!", s_sub_b, -1); d(c, "gsub!", s_gsub_b, -1); d(c, "scan", s_scan, 1); d(c, "tr", s_tr, -1); d(c, "tr!", s_tr_b, -1); d(c, "tr_s", s_tr_s, 2);
     d(c, "delete", s_delete, -1); d(c, "delete!", s_delete_b, -1); d(c, "count", s_count, -1); d(c, "squeeze", s_squeeze, -1); d(c, "squeeze!", s_squeeze_b, -1);
     d(c, "ljust", w_ljust, -1); d(c, "rjust", w_rjust, -1); d(c, "center", w_center, -1); d(c, "empty?", s_empty, 0); d(c, "replace", s_replace, 1);
     define_private_cfunc(c, k, "initialize_copy", s_replace, 1); d(c, "clear", s_clear, 0); d(c, "insert", s_insert, 2); d(c, "prepend", s_prepend, -1); d(c, "ord", s_ord, 0); d(c, "sum", s_sum, -1);
