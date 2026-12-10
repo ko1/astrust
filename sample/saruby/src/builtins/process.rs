@@ -127,6 +127,7 @@ pub fn signo_arg(c: &mut Ctx, v: Value) -> Result<i32, Esc> {
             Ok(String::from_utf8_lossy(c.str_bytes(s)).into_owned())
         })?
     };
+    if name.contains('\0') { return arg_err(c, "signal name with null byte"); }
     let (neg, n) = match name.strip_prefix('-') { Some(r) => (true, r), None => (false, name.as_str()) };
     let n = n.strip_prefix("SIG").unwrap_or(n);
     match SIGNALS.iter().find(|s| s.0 == n) {
@@ -183,14 +184,16 @@ fn signal_trap_in(c: &mut Ctx, p: crate::gc::Park<'_>, alen: usize, blk: Blk) ->
             "EXIT" => (c.str_new(b"EXIT"), sys::SigAction::Catch(on_signal), F_RUBY),
             // another String is Ruby code the handler evals (rb_eval_cmd_kw)
             _ if is_string(cmd) => { let d = c.str_dup(cmd); (d, sys::SigAction::Catch(on_signal), F_RUBY) }
-            _ => return arg_err(c, format!("wrong trap - {}", sname)),
+            // a Symbol is taken as its String
+            _ => { let d = c.str_new(sname.as_bytes()); (d, sys::SigAction::Catch(on_signal), F_RUBY) }
         }
     } else { (cmd, sys::SigAction::Catch(on_signal), F_RUBY) };
     let h = HANDLERS.get(c);
     while c.ary_len(h) <= sig as usize { c.ary_push(h, UNDEF); }
     let old = c.ary_get(h, sig as usize);
     c.ary_mut(h)[sig as usize] = store;
-    if sig == 0 { return Ok(if old == UNDEF { NIL } else { old }); }
+    // EXIT has no OS handler: CRuby reports nil for an unset or IGNOREd one
+    if sig == 0 { return Ok(if old == UNDEF || (is_string(old) && c.str_bytes(old) == b"IGNORE") { NIL } else { old }); }
     let os_old = sys::signal(sig, action);
     let oldf = swap_func(sig, func, os_old);
     // a command other than these strings is returned as it is (nil too)
