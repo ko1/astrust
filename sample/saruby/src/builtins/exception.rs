@@ -177,26 +177,25 @@ pub fn errno_class(c: &mut Ctx, no: i64) -> Value {
 }
 
 pub fn raise_errno(c: &mut Ctx, no: i64, detail: &str) -> Esc {
-    let k = errno_class(c, no);
     let base = errno_text(Value::fix(no));
     let msg = if detail.is_empty() { base } else { format!("{} @ {}", base, detail) };
-    errno_exc(c, k, no, &msg)
+    errno_exc(c, no, &msg)
 }
 
 // the message made first: make_exception_with parks it while the exception is allocated
-fn errno_exc(c: &mut Ctx, k: Value, no: i64, msg: &str) -> Esc {
+fn errno_exc(c: &mut Ctx, no: i64, msg: &str) -> Esc {
     let m = c.str_new_enc(msg.as_bytes(), crate::builtins::io::errno_msg_enc(msg.as_bytes(), ENC_UTF8));
-    let e = crate::vm::make_exception_with(c, k, m);
+    // the class lookup can define it (allocate): the message is parked meanwhile
+    let e = c.park_low(1, |c, p| { p.set(0, m); let k = errno_class(c, no); crate::vm::make_exception_with(c, k, p.get(0)) });
     ivar_set_raw(c, e, s::errno, Value::fix(no));
     raise_exc(c, e)
 }
 
 /// Errno with CRuby's rb_sys_fail text: "<strerror> - <detail>".
 pub fn raise_errno_plain(c: &mut Ctx, no: i64, detail: &str) -> Esc {
-    let k = errno_class(c, no);
     let base = errno_text(Value::fix(no));
     let msg = format!("{} - {}", base, detail);
-    errno_exc(c, k, no, &msg)
+    errno_exc(c, no, &msg)
 }
 
 pub fn io_err_to_errno(e: &std::io::Error) -> i64 { e.raw_os_error().map(|x| x as i64).unwrap_or(5) }
@@ -747,11 +746,11 @@ fn error_write_p(c: &mut Ctx, highlight: bool, reverse: bool, protect: bool, sho
 pub fn full_message(c: &mut Ctx, e: Value) -> Result<String, Esc> {
     let hl = stderr_tty();
     // e (the caller's local) parked while opt is made
-    let o = c.park(1, |c, p| {
+    let o = c.park(2, |c, p| {
         p.set(0, e);
-        let opt = c.hash_new();
-        crate::hash::hash_set(c, opt, sym_value("highlight"), Value::bool(hl))?;
-        error_write(c, p.get(0), opt, hl, false, true)
+        p.set(1, c.hash_new());
+        crate::hash::hash_set(c, p.get(1), sym_value("highlight"), Value::bool(hl))?;
+        error_write(c, p.get(0), p.get(1), hl, false, true)
     })?;
     Ok(String::from_utf8_lossy(&o).into_owned())
 }
