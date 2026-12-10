@@ -781,7 +781,7 @@ cfa!(a_to_h, |c, a, blk| {
     while let Some(&x) = c.ary(a.recv().v(c)).get(i) {
         let pair = if blk.is_null() { x } else { yield1(c, blk, x)? };
         q.set(1, pair);
-        let p = match check_array(c, pair)? { Some(p) => p, None => return type_err(c, format!("wrong element type {} at {} (expected array)", class_name_for_err(c, q.get(1)), i)) };
+        let p = match check_array(c, pair)? { Some(p) => p, None => { let k = real_class_of(c, q.get(1)); return type_err(c, format!("wrong element type {} at {} (expected array)", class_path(c, k), i)) } };
         q.set(1, p);
         if c.ary_len(p) != 2 { return arg_err(c, format!("wrong array length at {} (expected 2, was {})", i, c.ary_len(p))); }
         hash_aset(c, q.get(0), c.ary_get(p, 0), c.ary_get(p, 1))?;

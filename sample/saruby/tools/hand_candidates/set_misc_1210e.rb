@@ -29,3 +29,6 @@ t("to_h_nil") { Set[1].to_h { nil } }
 t("to_h_true") { Set[1].to_h { true } }
 t("to_h_int") { Set[1].to_h { 5 } }
 t("to_h_sym") { [1].each.to_h { :a } }
+t("ary_to_h_nil") { [1].to_h { nil } }
+t("ary_to_h_nil2") { [nil].to_h }
+t("ary_to_h_int") { [1].to_h }
