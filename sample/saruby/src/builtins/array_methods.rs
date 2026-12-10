@@ -357,7 +357,7 @@ cfa!(a_shift, |c, a, blk| {
     let head: Vec<Value> = v.drain(..k).collect();
     Ok(c.ary_from_vec(head))
 });
-cfa!(a_unshift, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; v.splice(0..0, a.slots().iter().map(std::cell::Cell::get)); Ok(a.recv().v(c)) });
+cfa!(a_unshift, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; v.splice(0..0, a.slots().iter().map(crate::slots::Slot::get)); Ok(a.recv().v(c)) });
 cfa!(a_insert, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
     c.ary_modify(a.recv().v(c))?;
@@ -373,7 +373,7 @@ cfa!(a_insert, |c, a, blk| {
     let pos = pos as usize;
     let v = c.ary_mut(a.recv().v(c));
     if pos > v.len() { v.resize(pos, NIL); }
-    v.splice(pos..pos, a.slots()[1..].iter().map(std::cell::Cell::get));
+    v.splice(pos..pos, a.slots()[1..].iter().map(crate::slots::Slot::get));
     Ok(a.recv().v(c))
 });
 cfa!(#[inline] a_length, |c, a, blk| Ok(Value::fix(c.ary_len(a.recv().v(c)) as i64)));

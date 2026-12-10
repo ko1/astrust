@@ -55,7 +55,7 @@ impl AVec {
     pub fn small(n: usize, w: [Value; INLINE]) -> AVec { AVec::Inline(Len::of(n), w) }
     /// The values of stack slots (an Array literal).
     #[inline(always)]
-    pub fn from_slots(s: &[std::cell::Cell<Value>]) -> AVec {
+    pub fn from_slots(s: &[crate::slots::Slot]) -> AVec {
         match s {
             [] => AVec::new(),
             [a] => AVec::Inline(Len::L1, [a.get(), NIL, NIL]),
