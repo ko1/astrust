@@ -110,6 +110,15 @@ cfa!(st_s_new, |c, a, blk| {
     Ok(k)
     })
 });
+/// A non-Symbol key of a keyword Struct.new: a String names a member, anything else is a member index (rb_struct_pos).
+/// Returns (the member, "") or (a placeholder, the text of an out-of-range index).
+fn kw_key_slot(c: &mut Ctx, key: Value, names: &[Sym]) -> Result<(Sym, String), Esc> {
+    if is_string(key) { return Ok((crate::builtins::object::to_sym_arg(c, key)?, String::new())); }
+    let i = crate::builtins::numeric_methods::num_to_long(c, key)?;
+    let len = names.len() as i64;
+    let j = if i < 0 { i + len } else { i };
+    if (0..len).contains(&j) { Ok((names[j as usize], String::new())) } else { Ok((intern(b""), i.to_string())) }
+}
 cfa!(st_initialize, |c, a, _b| {
     let slf = a.recv();
     let k = real_class_of(c, slf.v(c));
@@ -126,8 +135,9 @@ cfa!(st_initialize, |c, a, _b| {
         while let Some((key, v)) = c.hash_entry_at(a.arg(0).v(c), i) {
             i += 1;
             if key == UNDEF { continue; }
-            let (ks, v) = if key.is_sym() { (key.as_sym(), v) } else { c.park(1, |c, p| { p.set(0, v); let ks = crate::builtins::object::to_sym_arg(c, key)?; Ok((ks, p.get(0))) })? };
-            if !names.contains(&ks) { unknown.push(sym_str(ks)); continue; }
+            let (ks, nm, v) = if key.is_sym() { (key.as_sym(), String::new(), v) } else { c.park(1, |c, p| { p.set(0, v); let (ks, nm) = kw_key_slot(c, key, &names)?; Ok((ks, nm, p.get(0))) })? };
+            if !nm.is_empty() { unknown.push(nm); continue; }
+            if !names.contains(&ks) { unknown.push(sym_str(ks).to_string()); continue; }
             ivar_set_raw(c, slf.v(c), ks, v);
         }
         if !unknown.is_empty() { return arg_err(c, format!("unknown keywords: {}", unknown.join(", "))); }
