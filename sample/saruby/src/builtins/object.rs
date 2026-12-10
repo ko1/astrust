@@ -332,7 +332,7 @@ fn clone_singleton(c: &mut Ctx, k: Value, n: Value) {
         p.set(0, n);
         let sk = singleton_class(c, n);
         // entries owned by the copy (rb_singleton_class_clone: Method#owner is the new singleton class)
-        let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter().filter_map(|(a, b)| c.me_ref(*b).map(|o| (*a, o.derive(sk, o.visi, if o.orig_owner == k { sk } else { o.orig_owner })))).collect();
+        let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter().filter_map(|(a, b)| c.me_ref(*b).map(|o| (*a, o.derive(sk, o.visi.get(), if o.orig_owner.get() == k { sk } else { o.orig_owner.get() })))).collect();
         let nt = &mut c.class_mut(sk).mtbl;
         for (m, e) in mt { nt.insert(m, Box::into_raw(Box::new(e))); }
         let inc = c.class(k).includes.clone();
@@ -416,11 +416,11 @@ cfa!(k_display, |c, a, _b| {
 cfa!(k_hash, |c, a, b| { obj_hash(c, a.recv().v(c), &a.vals(c), b) });
 
 fn me_kind(c: &Ctx, me: *const MethodEntry) -> Option<MKind> { c.me_ref(me).map(|m| m.kind) }
-fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL, |m| m.owner) }
-fn me_visi(c: &Ctx, me: *const MethodEntry) -> u8 { c.me_ref(me).map_or(VISI_PUBLIC, |m| m.visi) }
+fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL, |m| m.owner.get()) }
+fn me_visi(c: &Ctx, me: *const MethodEntry) -> u8 { c.me_ref(me).map_or(VISI_PUBLIC, |m| m.visi.get()) }
 /// A copy of an entry, to define under another owner / name.
 fn me_copy(c: &Ctx, me: *const MethodEntry) -> Option<MethodEntry> {
-    c.me_ref(me).map(|o| o.derive(o.owner, o.visi, o.orig_owner))
+    c.me_ref(me).map(|o| o.derive(o.owner.get(), o.visi.get(), o.orig_owner.get()))
 }
 /// The lexical scope the running builtin was called under.
 fn cur_cref(c: &Ctx) -> *const Cref { c.cur_frame().map_or(std::ptr::null(), |f| f.cref()) }
@@ -442,7 +442,7 @@ pub fn method_list(c: &mut Ctx, slf_class: Value, filter: impl Fn(u8) -> bool, i
             if !seen.insert(n) { continue; }
             let Some(me) = c.me_ref(me) else { continue };
             if matches!(me.kind, MKind::Undef) { continue; }
-            if filter(me.visi) { c.ary_push(a, Value::sym(n)); }
+            if filter(me.visi.get()) { c.ary_push(a, Value::sym(n)); }
         }
         if !inherit && k == slf_class { break; }
     }
@@ -468,7 +468,7 @@ fn obj_method_list(c: &mut Ctx, slf: Value, filter: impl Fn(u8) -> bool, recur: 
         for (n, me) in names {
             if !seen.insert(n) { continue; }
             let Some(me) = c.me_ref(me) else { continue };
-            if !matches!(me.kind, MKind::Undef) && filter(me.visi) { c.ary_push(a, Value::sym(n)); }
+            if !matches!(me.kind, MKind::Undef) && filter(me.visi.get()) { c.ary_push(a, Value::sym(n)); }
         }
         if !c.class(m).is_singleton && !c.class(m).is_module { break; }
     }
@@ -592,10 +592,10 @@ pub fn alias_method(c: &mut Ctx, klass: Value, newname: Sym, oldname: Sym) -> Re
         let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(oldname), klass)?;
         return Err(raise_exc(c, e));
     }
-    let Some(mut o) = me_copy(c, me) else { return Ok(()) };
-    if is_special_private(newname) { o.visi = VISI_PRIVATE; }
+    let Some(o) = me_copy(c, me) else { return Ok(()) };
+    if is_special_private(newname) { o.visi.set(VISI_PRIVATE); }
     // the alias belongs to klass (Method#owner); super still searches from the original's class (orig_owner)
-    o.owner = klass;
+    o.owner.set(klass);
     let oname = o.name;
     let n = Box::into_raw(Box::new(o)) as *const MethodEntry;
     if newname != oname { c.vm().alias_names.borrow_mut().insert(n as usize, newname); }
@@ -763,7 +763,7 @@ fn set_visibility(c: &mut Ctx, slf: Value, a: crate::args::Args<'_>, visi: u8) -
             // a private Integer#+ leaves the fast path too (CRuby raises NoMethodError)
             crate::rt::note_redefinition(c, slf, m);
             if visi == VISI_MODFUNC {
-                let n = Box::into_raw(Box::new(o.derive(slf, VISI_PRIVATE, o.orig_owner)));
+                let n = Box::into_raw(Box::new(o.derive(slf, VISI_PRIVATE, o.orig_owner.get())));
                 keep_alias_name(c, me, n);
                 define_method_me(c, slf, m, n);   // its own entry turns private in place: no redefinition
                 let sk = singleton_class(c, slf);
@@ -774,11 +774,11 @@ fn set_visibility(c: &mut Ctx, slf: Value, a: crate::args::Args<'_>, visi: u8) -
                 continue;
             }
             // rb_export_method: the entry found first (a ZSuper one included) changes in place when it is slf's own
-            if o.owner == slf { c.me_set_visi(me, visi); bump_method_serial(); c.vm().mcache.borrow_mut().clear(); }
-            else if o.visi == visi { continue; }   // an inherited one already so is left alone
+            if o.owner.get() == slf { c.me_set_visi(me, visi); bump_method_serial(); c.vm().mcache.borrow_mut().clear(); }
+            else if o.visi.get() == visi { continue; }   // an inherited one already so is left alone
             else if c.class(slf).refined {
                 // in a refinement: a copy with the new visibility (refined lookups do not follow ZSuper entries)
-                let n = Box::into_raw(Box::new(o.derive(slf, visi, o.orig_owner)));
+                let n = Box::into_raw(Box::new(o.derive(slf, visi, o.orig_owner.get())));
                 keep_alias_name(c, me, n);
                 define_method_me(c, slf, m, n);
             } else {
@@ -846,9 +846,9 @@ cfa!(m_define_method, |c, a, b| {
             new_bmethod_me(mid, a.recv().v(c), visi, body.v(c))
         } else if is_method_obj(body.v(c)) {
             let Some(o) = me_copy(c, c.method_obj(body.v(c)).me) else { return type_err(c, "bad method object") };
-            if !c.class(o.owner).is_module && !is_kind_of_class(c, a.recv().v(c), o.owner) {
-                if c.class(o.owner).is_singleton { return type_err(c, "can't bind singleton method to a different class"); }
-                return type_err(c, format!("bind argument must be a subclass of {}", class_path(c, o.owner)));
+            if !c.class(o.owner.get()).is_module && !is_kind_of_class(c, a.recv().v(c), o.owner.get()) {
+                if c.class(o.owner.get()).is_singleton { return type_err(c, "can't bind singleton method to a different class"); }
+                return type_err(c, format!("bind argument must be a subclass of {}", class_path(c, o.owner.get())));
             }
             // like an alias: __method__ stays the original name, __callee__ is the new one
             let n = Box::into_raw(Box::new(o.derive(a.recv().v(c), visi, a.recv().v(c))));
@@ -1519,7 +1519,7 @@ cfa!(refinement_import_methods, |c, a, _b| {
                 MKind::Iseq(_) | MKind::Bmethod | MKind::AttrReader(_) | MKind::AttrWriter(_) => {
                     // the copies run under the refine block's scope (its refinements are active)
                     let cref = if c.caller_frame().is_none() { me.cref } else { caller_cref(c) };
-                    let n = new_me_cref_body(name, a.recv().v(c), me.visi, me.kind, cref, me.body.get());
+                    let n = new_me_cref_body(name, a.recv().v(c), me.visi.get(), me.kind, cref, me.body.get());
                     crate::rt::note_redefinition(c, a.recv().v(c), name);
                     define_user_method(c, a.recv().v(c), name, n);
                 }

@@ -728,7 +728,7 @@ pub fn srb_has_custom_not(c: &Ctx, v: Value) -> bool {
     // a refined ! is not in the class's table: the call finds it
     if crate::vm::refinements_on() { return true; }
     let me = lookup_method(c, class_of(v), s::not);
-    !me.is_null() && unsafe { (*me).owner } != vm().c_basic_object.get()
+    !me.is_null() && unsafe { (*me).owner.get() } != vm().c_basic_object.get()
 }
 
 #[cold]
@@ -998,7 +998,7 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
             let slf = fp[0].get();
             if respond_to(c, slf, name, true) { return yes(c, b"method"); }
             let rm = lookup_method(c, class_of(slf), s::respond_to_missing_p);
-            if !rm.is_null() && unsafe { (*rm).owner } != vm().c_object.get() && unsafe { (*rm).owner } != vm().m_kernel.get() {
+            if !rm.is_null() && unsafe { (*rm).owner.get() } != vm().c_object.get() && unsafe { (*rm).owner.get() } != vm().m_kernel.get() {
                 let t = funcall(c, slf, s::respond_to_missing_p, &[Value::sym(name), TRUE], std::ptr::null())?;
                 if t.truthy() { return yes(c, b"method"); }
             }
@@ -1017,16 +1017,16 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
                     let asked = if rm.is_null() { Ok(false) } else if !crate::string::mm_redef() { Ok(true) } else { check_respond_basic(c, r.get(), s::respond_to_missing_p) };
                     let asked = match asked { Ok(b) => b, Err(e) => { if c.esc != EscKind::Raise { return Err(e); } c.esc = EscKind::None; return Ok(NIL); } };
                     if asked
-                        && unsafe { (*rm).owner } != vm().c_object.get() && unsafe { (*rm).owner } != vm().m_kernel.get() {
+                        && unsafe { (*rm).owner.get() } != vm().c_object.get() && unsafe { (*rm).owner.get() } != vm().m_kernel.get() {
                         let t = funcall(c, r.get(), s::respond_to_missing_p, &[Value::sym(name), FALSE], std::ptr::null())?;
                         if t.truthy() { return yes(c, b"method"); }
                     }
                     Ok(NIL)
                 });
             }
-            let visi = unsafe { (*me).visi };
+            let visi = unsafe { (*me).visi.get() };
             if visi == VISI_PUBLIC { return yes(c, b"method"); }
-            if visi == VISI_PROTECTED && is_kind_of(c, fp[0].get(), unsafe { (*me).owner }) { return yes(c, b"method"); }
+            if visi == VISI_PROTECTED && is_kind_of(c, fp[0].get(), unsafe { (*me).owner.get() }) { return yes(c, b"method"); }
             Ok(NIL)
         }
         DEF_YIELD => if unsafe { !(*c.frame).blk.is_null() } { yes(c, b"yield") } else { Ok(NIL) },
@@ -1034,7 +1034,7 @@ pub fn srb_defined<D: Disp>(c: &mut Ctx, _n: NodePtr, fp: Fp, kind: u32, name: S
             let f = c.frame();
             if f.me.is_null() { return Ok(NIL); }
             let me = unsafe { &*f.me };
-            let sm = super_method(c, class_of(fp[0].get()), me.orig_owner, me.name);
+            let sm = super_method(c, class_of(fp[0].get()), me.orig_owner.get(), me.name);
             if sm.is_null() { Ok(NIL) } else { yes(c, b"super") }
         }
         _ => yes(c, b"expression"),
@@ -1213,7 +1213,7 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
     let slf = fp[0].get();
     let klass = class_of(slf);
     // the defining method's owner, whatever self / cref the block runs under (instance_eval sets defined_class to the singleton class)
-    let owner = me.orig_owner;
+    let owner = me.orig_owner.get();
     let sm = super_method(c, klass, owner, me.name);
     let fblk = f.blk;
     let n = c.ary(tmp).len();
@@ -1239,7 +1239,7 @@ pub fn srb_super(c: &mut Ctx, base: Stk, tmp: Value, kw: Value, blkv: Value, ci:
     let r = if sm.is_null() {
         if !c.class(owner).is_module && !is_kind_of(c, slf, owner) { return srb_super_wrong_type(c, slf, owner); }
         let mm = lookup_method(c, klass, s::method_missing);
-        if !mm.is_null() && unsafe { (*mm).owner } != vm().c_basic_object.get() {
+        if !mm.is_null() && unsafe { (*mm).owner.get() } != vm().c_basic_object.get() {
             method_missing(c, slf, me.name, base, total as u32, blk, fl)
         } else {
             no_method_error(c, slf, me.name, CF_SUPER)
@@ -1337,7 +1337,7 @@ pub fn srb_lambda(c: &mut Ctx, is: &'static Iseq, fp: Fp) -> RV {
     if LAMBDA_REDEF.load(Relaxed) && !is.arrow.get() {
         let slf = fp[0].get();
         let me = lookup_method(c, class_of(slf), s::lambda);
-        if c.me_ref(me).is_some_and(|m| m.owner != vm().m_kernel.get()) { return with_block_held(c, &b, |c| funcall(c, slf, s::lambda, &[], &b)); }
+        if c.me_ref(me).is_some_and(|m| m.owner.get() != vm().m_kernel.get()) { return with_block_held(c, &b, |c| funcall(c, slf, s::lambda, &[], &b)); }
     }
     let p = block_to_proc(c, &b)?;
     c.proc_data_mut(p).is_lambda = true;
@@ -1652,7 +1652,7 @@ pub fn check_respond(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
     if respond_to(c, v, mid, true) { return Ok(true); }
     // check_funcall_missing: a redefined respond_to_missing? may answer for method_missing
     let rm = lookup_method(c, class_of(v), s::respond_to_missing_p);
-    if c.me_ref(rm).is_some_and(|m| m.owner != vm().c_object.get() && m.owner != vm().m_kernel.get()) {
+    if c.me_ref(rm).is_some_and(|m| m.owner.get() != vm().c_object.get() && m.owner.get() != vm().m_kernel.get()) {
         return Ok(funcall(c, v, s::respond_to_missing_p, &[Value::sym(mid), TRUE], std::ptr::null())?.truthy());
     }
     Ok(false)
@@ -1768,7 +1768,7 @@ fn special_deconstruct(c: &mut Ctx, v: Value) -> RV {
             if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
             return Ok(r);
         }
-        if is_array(v) && c.me_ref(lookup_method(c, class_of(v), mid)).is_some_and(|m| m.owner == vm().c_array.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(v); }
+        if is_array(v) && c.me_ref(lookup_method(c, class_of(v), mid)).is_some_and(|m| m.owner.get() == vm().c_array.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(v); }
         if pm_responds(c, v, b"deconstruct")? {
             let r = funcall(c, p.get(0), intern(b"deconstruct"), &[], std::ptr::null())?;
             if !is_array(r) { return type_err(c, "deconstruct must return Array"); }
@@ -1790,7 +1790,7 @@ fn special_deconstruct_keys(c: &mut Ctx, v: Value) -> RV {
             if !is_hash(r) { return type_err(c, "deconstruct_keys must return Hash"); }
             return Ok(r);
         }
-        if is_hash(subj) && c.me_ref(lookup_method(c, class_of(subj), mid)).is_some_and(|m| m.owner == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(subj); }
+        if is_hash(subj) && c.me_ref(lookup_method(c, class_of(subj), mid)).is_some_and(|m| m.owner.get() == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) { return Ok(subj); }
         if pm_responds(c, subj, b"deconstruct_keys")? {
             let (subj, keys) = (c.ary_get(p.get(0), 0), c.ary_get(p.get(0), 1));
             let r = funcall(c, subj, intern(b"deconstruct_keys"), &[keys], std::ptr::null())?;
@@ -1863,7 +1863,7 @@ pub fn srb_special<D: Disp>(c: &mut Ctx, _n: NodePtr, _fp: Fp, kind: u32, arg: L
             if !is_hash(h) { return Ok(FALSE); }
             // a #key? of its own (a Hash subclass from deconstruct_keys) is called, as CRuby's send
             let kq = intern(b"key?");
-            if !c.me_ref(lookup_method(c, class_of(h), kq)).is_some_and(|m| m.owner == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) {
+            if !c.me_ref(lookup_method(c, class_of(h), kq)).is_some_and(|m| m.owner.get() == vm().c_hash.get() && matches!(m.kind, MKind::Cfunc(..))) {
                 return Ok(Value::bool(funcall(c, h, kq, &[k], std::ptr::null())?.truthy()));
             }
             Ok(Value::bool(hash_get_opt(c, h, k)?.is_some()))

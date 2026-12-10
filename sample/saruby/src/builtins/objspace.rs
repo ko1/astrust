@@ -50,7 +50,7 @@ pub fn allocated(c: &mut Ctx, v: Value, generation: usize) {
     let mut g = Some(fr);
     while let Some(x) = g { if x.kind != FK_CFUNC && frame_file(x) != PRELUDE_FILE && frame_file(x) != "-" { break; } g = c.prev_frame(x); }
     let (file, line) = g.map_or((frame_file(fr), fr.line()), |x| (frame_file(x), x.line()));
-    let (mid, owner) = c.me_ref(fr.me).map_or((None, NIL), |m| (Some(m.name), m.owner));
+    let (mid, owner) = c.me_ref(fr.me).map_or((None, NIL), |m| (Some(m.name), m.owner.get()));
     let path = if owner.is_heap() && is_class_or_module(owner) && !c.class(owner).is_singleton {
         c.class(owner).name.filter(|&n| is_string(n)).map(|n| {
             let s = String::from_utf8_lossy(c.str_bytes(n));
@@ -64,7 +64,7 @@ pub fn allocated(c: &mut Ctx, v: Value, generation: usize) {
 /// A builtin that CRuby runs as a specialized instruction (opt_plus, opt_aref, ...): no frame of its own.
 fn opt_insn(c: &Ctx, m: &MethodEntry) -> bool {
     let vmr = c.vm();
-    let (k, n) = (m.owner, sym_bytes(m.name));
+    let (k, n) = (m.owner.get(), sym_bytes(m.name));
     // the receivers each opt_ instruction of CRuby 4.0 handles itself
     if k == vmr.c_integer.get() || k == vmr.c_float.get() {
         matches!(n, b"+" | b"-" | b"*" | b"/" | b"%" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=" | b"&" | b"|" | b"succ")

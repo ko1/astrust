@@ -37,7 +37,7 @@ fn mo(c: &Ctx, v: Value) -> MethodObj {
     let m = c.method_obj(v);
     MethodObj { recv: m.recv, me: m.me, name: m.name, unbound: m.unbound, owner: m.owner, via_super: m.via_super }
 }
-fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL, |m| m.owner) }
+fn me_owner(c: &Ctx, me: *const MethodEntry) -> Value { c.me_ref(me).map_or(NIL, |m| m.owner.get()) }
 
 pub fn sym_to_proc(c: &mut Ctx, sym: Value) -> RV {
     if let Some(&p) = c.vm().symproc_cache.borrow().get(&sym.as_sym()) { return Ok(p); }
@@ -348,7 +348,7 @@ pub fn method_object(c: &mut Ctx, recv: Value, mid: Sym, public_only: bool) -> R
 }
 fn method_object_r(c: &mut Ctx, recv: impl Rooted, mid: Sym, public_only: bool) -> RV {
     let me = if c.refinements_on() { lookup_method_refined(c, c.cur_frame().map_or(std::ptr::null(), |f| f.cref()), class_of(recv.v(c)), mid) } else { lookup_method(c, class_of(recv.v(c)), mid) };
-    if c.me_ref(me).is_none_or(|m| public_only && m.visi != VISI_PUBLIC) {
+    if c.me_ref(me).is_none_or(|m| public_only && m.visi.get() != VISI_PUBLIC) {
         // respond_to_missing? → a method that goes through method_missing
         if respond_to(c, recv.v(c), s::respond_to_missing_p, true) {
             let r = funcall(c, recv.v(c), s::respond_to_missing_p, &[Value::sym(mid), Value::bool(!public_only)], std::ptr::null())?;
@@ -378,7 +378,7 @@ pub fn unbound_method_object(c: &mut Ctx, klass: Value, mid: Sym, public_only: b
     // refinements active where instance_method is called
     let me = if c.refinements_on() { lookup_method_refined(c, c.caller_frame().map_or(std::ptr::null(), |f| f.cref()), klass, mid) } else { std::ptr::null() };
     let me = if me.is_null() { search_method(c, klass, mid) } else { me };
-    if c.me_ref(me).is_none_or(|m| matches!(m.kind, MKind::Undef) || (public_only && m.visi != VISI_PUBLIC)) {
+    if c.me_ref(me).is_none_or(|m| matches!(m.kind, MKind::Undef) || (public_only && m.visi.get() != VISI_PUBLIC)) {
         let kind = if c.class(klass).is_module { "module" } else { "class" };
         let e = make_name_error(c, c.vm().c_name_error.get(), &format!("undefined method '{}' for {} '{}'", sym_str(mid), kind, class_path(c, klass)), Value::sym(mid), klass)?;
         return Err(raise_exc(c, e));
@@ -503,7 +503,7 @@ cfa!(meth_inspect, |c, a, _b| {
     let m = mo(c, slf.v(c));
     // an alias shows the class of the method it names (method_inspect's defined_class)
     let is_alias = c.vm().alias_names.borrow().contains_key(&(m.me as usize));
-    let (owner, me_name) = match c.me_ref(m.me) { Some(me) => (if is_alias { me.orig_owner } else { me.owner }, me.name), None => (NIL, m.name) };
+    let (owner, me_name) = match c.me_ref(m.me) { Some(me) => (if is_alias { me.orig_owner.get() } else { me.owner.get() }, me.name), None => (NIL, m.name) };
     let sig = meth_sig(c, slf.v(c))?;
     let nm = if me_name != m.name { format!("{}({})", sym_str(m.name), sym_str(me_name)) } else { sym_str(m.name).to_string() };
     let s = if m.unbound {
@@ -557,7 +557,7 @@ cfa!(meth_super_method, |c, a, _b| {
     let m = mo(c, slf.v(c));
     let klass = if m.unbound { m.recv } else { class_of(m.recv) };
     // an alias searches past the class that defined the original method (CRuby: P4 `alias m2 m` of P1#m has no super_method)
-    let from = c.me_ref(m.me).map_or(NIL, |e| e.orig_owner);
+    let from = c.me_ref(m.me).map_or(NIL, |e| e.orig_owner.get());
     let mid = c.me_ref(m.me).map_or(m.name, |e| e.name);   // an alias searches for the original name
     let sm = super_method(c, klass, from, mid);
     if sm.is_null() { return Ok(NIL); }

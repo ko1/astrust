@@ -411,7 +411,7 @@ impl Ctx {
     /// write: no reference is made; `me_ref` borrows are excluded by `&mut self`.
     #[inline(always)]
     pub fn me_set_visi(&mut self, me: *const MethodEntry, visi: u8) {
-        if !me.is_null() { unsafe { (*(me as *mut MethodEntry)).visi = visi; } }   // SAFETY: entries are never freed
+        if let Some(m) = self.me_ref(me) { m.visi.set(visi); }
     }
     /// Default visibility of the caller's frame (`private` with no arguments): a place write.
     #[inline(always)]

@@ -23,7 +23,7 @@ fn clone_class_into(c: &mut Ctx, k: Value, n: crate::args::Fixed) -> RV {
     if is_module { obj_set_klass(n.v(c), obj_klass(k)); }
     // entries are rebuilt for the new owner; plain data and Values are copied (no allocation until written)
     let mt: Vec<(Sym, MethodEntry)> = c.class(k).mtbl.iter()
-        .filter_map(|(m, me)| c.me_ref(*me).map(|o| (*m, o.derive(n.v(c), o.visi, if o.orig_owner == k { n.v(c) } else { o.orig_owner }))))
+        .filter_map(|(m, me)| c.me_ref(*me).map(|o| (*m, o.derive(n.v(c), o.visi.get(), if o.orig_owner.get() == k { n.v(c) } else { o.orig_owner.get() }))))
         .collect();
     let cd = c.class(k);
     let autoload = cd.autoload.clone();
