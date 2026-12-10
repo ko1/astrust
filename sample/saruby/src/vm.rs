@@ -989,11 +989,16 @@ pub fn define_methods_me(c: &mut Ctx, klass: Value, ents: &[(Sym, *const MethodE
 }
 /// define_method_me for a definition made by Ruby code (def, alias, attr_*, define_method, module_function,
 /// import_methods): the redefinition warning and Coverage's method entries (boot definitions skip both).
-pub fn define_user_method(c: &mut Ctx, klass: Value, name: Sym, me: *const MethodEntry) {
+/// Some Ruby code defined a respond_to?: conversions (String(), Integer()) then ask it as rb_check_funcall does.
+pub static RESPOND_TO_USER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The entry is in the table before a redefinition warning runs: a Warning.warn that raises leaves the new definition in place (as CRuby).
+pub fn define_user_method(c: &mut Ctx, klass: Value, name: Sym, me: *const MethodEntry) -> Result<(), Esc> {
+    if name == s::respond_to_p { RESPOND_TO_USER.store(true, std::sync::atomic::Ordering::Relaxed); }
+    let mut pending = Ok(());
     if crate::builtins::misc::warning_category_enabled(2) {
         // the warning allocates before `me` is in a table the collector visits: its body (a Proc) is parked meanwhile
         let body = c.me_ref(me).map_or(NIL, |m| m.body.get());
-        let _ = c.park(1, |c, p| {
+        pending = c.park(1, |c, p| {
             p.set(0, body);
             let r = warn_opt_redefinition(c, klass, name, me);
             if let Some(m) = c.me_ref(me) { m.body.restore_parked(c.wb(klass), p.get(0)); }
@@ -1001,11 +1006,12 @@ pub fn define_user_method(c: &mut Ctx, klass: Value, name: Sym, me: *const Metho
         });
     }
     let old = c.class_mut(klass).mtbl.insert(name, me);
-    if let Some(old) = old { if vm().verbose.get() == TRUE { warn_redefined(c, klass, name, old, me); } }
     if crate::builtins::coverage::setup() { crate::builtins::coverage::on_me(c, me); }
     let vm = vm();
     bump_method_serial();
     vm.mcache.borrow_mut().clear();
+    if let Some(old) = old { if pending.is_ok() && vm.verbose.get() == TRUE { pending = warn_redefined(c, klass, name, old, me); } }
+    pending
 }
 
 /// CRuby's vm_opt_method_def_table (4.0.10, probed by `def`): [class, its operators that warn on redefinition].
@@ -1042,12 +1048,12 @@ pub fn warn_opt_redefinition(c: &mut Ctx, klass: Value, name: Sym, new: *const M
 
 /// rb_method_entry_make's "method redefined" warning: not for an alias, an aliased body, undef / ZSuper.
 #[inline(never)]
-fn warn_redefined(c: &mut Ctx, klass: Value, name: Sym, old: *const MethodEntry, new: *const MethodEntry) {
-    let (Some(o), Some(n)) = (c.me_ref(old), c.me_ref(new)) else { return };
-    if matches!(n.kind, MKind::Undef) || matches!(o.kind, MKind::Undef | MKind::ZSuper) || vm().alias_names.borrow().contains_key(&(old as usize)) { return; }
+fn warn_redefined(c: &mut Ctx, klass: Value, name: Sym, old: *const MethodEntry, new: *const MethodEntry) -> Result<(), Esc> {
+    let (Some(o), Some(n)) = (c.me_ref(old), c.me_ref(new)) else { return Ok(()) };
+    if matches!(n.kind, MKind::Undef) || matches!(o.kind, MKind::Undef | MKind::ZSuper) || vm().alias_names.borrow().contains_key(&(old as usize)) { return Ok(()); }
     let (ok, obody) = (o.kind, o.body.get());
     let shared = |x: &MethodEntry| match (x.kind, ok) { (MKind::Iseq(a), MKind::Iseq(b)) => std::ptr::eq(a, b), (MKind::Bmethod, MKind::Bmethod) => x.body.get() == obody, _ => false };
-    if c.class(klass).mtbl.iter().any(|(&m, &e)| m != name && c.me_ref(e).is_some_and(|x| shared(x))) { return; }
+    if c.class(klass).mtbl.iter().any(|(&m, &e)| m != name && c.me_ref(e).is_some_and(|x| shared(x))) { return Ok(()); }
     let prev = match ok {
         MKind::Iseq(is) => c.iseq_ref(is).map(|i| (i.info.file, i.info.line)),
         MKind::Bmethod => match c.proc_data(obody).blk.kind { BlockKind::Iseq(is) => c.iseq_ref(is).map(|i| (i.info.file, i.info.line)), _ => None },
@@ -1055,10 +1061,10 @@ fn warn_redefined(c: &mut Ctx, klass: Value, name: Sym, old: *const MethodEntry,
     };
     // saruby's own lazy stubs replacing themselves
     let internal = |k: MKind| matches!(k, MKind::Iseq(is) if c.iseq_ref(is).is_some_and(|i| i.info.file.starts_with("<internal:")));
-    if internal(ok) || internal(n.kind) { return; }
+    if internal(ok) || internal(n.kind) { return Ok(()); }
     // one message, as rb_method_entry_make's two warnings reach Warning.warn
     let tail = prev.map_or(String::new(), |(f, l)| format!("{}:{}: warning: previous definition of {} was here\n", f, l, sym_str(name)));
-    let _ = crate::builtins::kernel::warn_with_tail(c, &format!("method redefined; discarding old {}", sym_str(name)), &tail);
+    crate::builtins::kernel::warn_with_tail(c, &format!("method redefined; discarding old {}", sym_str(name)), &tail)
 }
 pub fn define_cfunc(c: &mut Ctx, klass: Value, name: &str, f: CFunc, arity: i32) {
     let s = intern_str(name);
@@ -1333,9 +1339,10 @@ pub fn const_set_here(c: &mut Ctx, klass: Value, name: Sym, val: Value) -> Resul
         if let Some(prev) = c.class(klass).const_loc_of(name) {
             msg.push_str(&format!("{}warning: previous definition of {} was here\n", at(Some(prev)), sym_str(name)));
         }
-        // the value rooted across Warning.warn
-        let v = crate::args::rooted(c, val, |c, v| { crate::builtins::kernel::warning_write(c, msg.as_bytes())?; Ok(v.get()) })?;
+        // the value rooted across Warning.warn; a Warning.warn that raises leaves the constant assigned (as CRuby)
+        let (v, warned) = crate::args::rooted(c, val, |c, v| { let r = crate::builtins::kernel::warning_write(c, msg.as_bytes()); Ok((v.get(), r)) })?;
         const_set_at(c, klass, name, v, loc);
+        warned?;
         return call_const_added(c, klass, name);
     }
     const_set_at(c, klass, name, val, loc);

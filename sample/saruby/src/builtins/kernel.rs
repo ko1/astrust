@@ -695,7 +695,7 @@ cfa!(k_loop, |c, a, blk| {
     }
 });
 
-// (Ruby thread, tag): a throw only reaches a catch of its own thread
+// (fiber, tag): a throw only reaches a catch of its own fiber (CRuby: per execution context; a Ruby thread's root fiber is its own), else UncaughtThrowError
 thread_local! { static CATCH_TAGS: std::cell::RefCell<Vec<(Value, Value)>> = const { std::cell::RefCell::new(vec![]) }; }
 
 #[cold]
@@ -706,10 +706,10 @@ cfa!(k_catch, |c, a, blk| {
     let tag = if a.is_empty() { new_object(c, c.vm().c_object.get()) } else { a.arg(0).v(c) };
     if !crate::gc::PRECISE {
         // the machine stack is scanned: the locals are enough
-        let th = crate::builtins::thread::current_thread(c);
-        CATCH_TAGS.with(|t| t.borrow_mut().push((th, tag)));
+        let fb = crate::fiber::current(c);
+        CATCH_TAGS.with(|t| t.borrow_mut().push((fb, tag)));
         let r = yield_block(c, blk, &[tag]);
-        CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); if let Some(i) = t.iter().rposition(|&x| x == (th, tag)) { t.remove(i); } });
+        CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); if let Some(i) = t.iter().rposition(|&x| x == (fb, tag)) { t.remove(i); } });
         return match r {
             Err(e) => {
                 if c.esc == EscKind::Throw && c.esc_tag_v == tag { c.esc = EscKind::None; return Ok(c.esc_val); }
@@ -718,11 +718,10 @@ cfa!(k_catch, |c, a, blk| {
             ok => ok,
         };
     }
-    // 0 the thread, 1 the tag: re-read after the block (CATCH_TAGS is a root, these locals are not)
+    // 0 the fiber, 1 the tag: re-read after the block (CATCH_TAGS is a root, these locals are not)
     c.park(2, |c, p| {
         p.set(1, tag);
-        let th = crate::builtins::thread::current_thread(c);
-        p.set(0, th);
+        p.set(0, crate::fiber::current(c));
         CATCH_TAGS.with(|t| t.borrow_mut().push((p.get(0), p.get(1))));
         let r = yield_block(c, blk, &[p.get(1)]);
         CATCH_TAGS.with(|t| { let mut t = t.borrow_mut(); let me = (p.get(0), p.get(1)); if let Some(i) = t.iter().rposition(|&x| x == me) { t.remove(i); } });
@@ -741,8 +740,8 @@ cfa!(k_catch, |c, a, blk| {
 
 cfa!(k_throw, |c, a, _b| {
     a.check_argc(c, 1, 2)?;
-    let th = crate::builtins::thread::current_thread(c);
-    let found = CATCH_TAGS.with(|t| t.borrow().iter().any(|&x| x == (th, a.arg(0).v(c))));
+    let fb = crate::fiber::current(c);
+    let found = CATCH_TAGS.with(|t| t.borrow().iter().any(|&x| x == (fb, a.arg(0).v(c))));
     if !found {
         // tag, value and the exception parked: making the exception and setting its ivars allocate
         let val = if a.len() > 1 { a.arg(1).v(c) } else { NIL };
@@ -876,11 +875,25 @@ pub fn warn_str(c: &mut Ctx, msg: &str) { if c.vm().verbose.get() != NIL { err_w
 
 use crate::builtins::rational::kw_exception;
 
+/// Whether `v` responds to `mid` for a conversion, as rb_check_funcall asks: an overridden respond_to? is called (mid, true).  v is parked by the caller.
+#[inline(always)]
+fn conv_responds(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
+    if !crate::vm::RESPOND_TO_USER.load(std::sync::atomic::Ordering::Relaxed) { return Ok(respond_to(c, v, mid, true)); }
+    conv_responds_slow(c, v, mid)
+}
+#[cold]
+#[inline(never)]
+fn conv_responds_slow(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
+    let rt = lookup_method(c, class_of(v), s::respond_to_p);
+    if c.me_ref(rt).is_some_and(|m| m.owner != c.vm().m_kernel.get()) { return crate::string::ask_respond_to(c, v, rt, mid); }
+    Ok(respond_to(c, v, mid, true))
+}
+
 /// rb_convert_to_integer: to_int (its errors ignored), then to_str, then to_i.  v parked: #to_int runs Ruby code.
 #[inline(never)]
 fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
     crate::args::rooted(c, v, |c, vs| {
-        if respond_to(c, vs.get(), s::to_int, true) {
+        if conv_responds(c, vs.get(), s::to_int)? {
             match funcall(c, vs.get(), s::to_int, &[], std::ptr::null()) {
                 Ok(r) if is_integer(r) => return Ok(r),
                 Err(_) if c.esc == EscKind::Raise => { c.esc = EscKind::None; c.esc_val = NIL; }
@@ -888,11 +901,13 @@ fn integer_conv(c: &mut Ctx, v: Value, b: Blk) -> RV {
                 _ => {}
             }
         }
-        let v = vs.get();
-        if v.is_heap() && respond_to(c, v, s::to_str, true) { let sv = expect_str(c, v)?; return k_integer::call(c, NIL, &[sv], b); }
-        let cn = class_path(c, real_class_of(c, v));
-        if !respond_to(c, v, s::to_i, true) { return type_err(c, format!("can't convert {} into Integer", cn)); }
-        let r = funcall(c, v, s::to_i, &[], std::ptr::null())?;
+        // rb_check_string_type: one respond_to? / to_str; a non-String result falls through to to_i
+        if vs.get().is_heap() {
+            if let Some(sv) = crate::string::check_funcall(c, vs.get(), s::to_str)? { if is_string(sv) { return k_integer::call(c, NIL, &[sv], b); } }
+        }
+        let cn = class_path(c, real_class_of(c, vs.get()));
+        if !conv_responds(c, vs.get(), s::to_i)? { return type_err(c, format!("can't convert {} into Integer", cn)); }
+        let r = funcall(c, vs.get(), s::to_i, &[], std::ptr::null())?;
         if is_integer(r) { return Ok(r); }
         let rn = class_name_for_err(c, r);
         type_err(c, format!("can't convert {} into Integer ({}#to_i gives {})", cn, cn, rn))
@@ -1038,7 +1053,7 @@ cfa!(k_string, |c, args, _b| {
     // the argument in a slot: respond_to? / to_str / to_s run Ruby code
     c.park(1, |c, p| {
         p.set(0, v.v(c));
-        if crate::rt::conv_target(v.v(c)) && respond_to(c, p.get(0), s::to_str, true) { return funcall(c, p.get(0), s::to_str, &[], std::ptr::null()); }
+        if crate::rt::conv_target(v.v(c)) && conv_responds(c, p.get(0), s::to_str)? { return funcall(c, p.get(0), s::to_str, &[], std::ptr::null()); }
         // convert_type_with_id: rb_check_funcall (a respond_to? / method_missing of its own count)
         if let Some(r) = crate::string::check_funcall(c, p.get(0), s::to_s)? {
             if !is_string(r) { return type_err(c, format!("can't convert {} into String ({}#to_s gives {})", class_name_for_err(c, p.get(0)), class_name_for_err(c, p.get(0)), class_name_for_err(c, r))); }

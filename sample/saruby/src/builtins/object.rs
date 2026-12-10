@@ -602,14 +602,27 @@ pub fn alias_method(c: &mut Ctx, klass: Value, newname: Sym, oldname: Sym) -> Re
     let n = Box::into_raw(Box::new(o)) as *const MethodEntry;
     if newname != oname { c.vm().alias_names.borrow_mut().insert(n as usize, newname); }
     crate::rt::note_redefinition(c, klass, newname);
-    define_user_method(c, klass, newname, n);
+    define_user_method(c, klass, newname, n)?;
     call_method_added(c, klass, newname)?;
     Ok(())
 }
 
+/// rb_undef / remove_method: object_id, __send__ and initialize warn (rb_warn: a Warning.warn that raises stops the call).
+#[inline]
+fn serious_problems_warn(c: &mut Ctx, what: &str, mid: Sym) -> Result<(), Esc> {
+    if mid == s::object_id || mid == s::__send__ || mid == s::initialize { return serious_problems_warn_cold(c, what, mid); }
+    Ok(())
+}
+#[cold]
+#[inline(never)]
+fn serious_problems_warn_cold(c: &mut Ctx, what: &str, mid: Sym) -> Result<(), Esc> {
+    // saruby's lazily loaded stdlib (CRuby has it loaded at boot, before any $VERBOSE)
+    if c.cur_frame().is_some_and(|f| frame_file(f).starts_with("<internal:")) { return Ok(()); }
+    crate::builtins::kernel::gvar_warn(c, &format!("{} '{}' may cause serious problems", what, sym_str(mid)), false)
+}
 pub fn undef_method(c: &mut Ctx, klass: Value, mid: Sym) -> Result<(), Esc> {
     let klass = crate::args::Fixed::class(klass).get();   // a class / module: non-moving space
-    if crate::rt::booted() { check_frozen(c, klass)?; }
+    if crate::rt::booted() { check_frozen(c, klass)?; serious_problems_warn(c, "undefining", mid)?; }
     let mut me = search_method(c, klass, mid);
     // a refinement may undef a method of the class it refines
     if me.is_null() && c.class(klass).refined { me = search_method(c, c.class(klass).attached, mid); }
@@ -642,6 +655,7 @@ cfa!(m_remove_method, |c, a, _b| {
     for i in 0..a.len() {
         let m = to_sym_arg(c, a.arg(i).v(c))?;
         check_frozen(c, a.recv().v(c))?;
+        serious_problems_warn(c, "removing", m)?;
         if crate::builtins::misc::warning_category_enabled(2) { warn_opt_redefinition(c, a.recv().v(c), m, std::ptr::null())?; }
         // an `undef`ed name is not a method of the class to remove (CRuby: "not defined", the undef stays)
         let undefd = c.class(a.recv().v(c)).mtbl.get(&m).is_some_and(|&me| matches!(me_kind(c, me), Some(MKind::Undef)));
@@ -675,11 +689,11 @@ fn def_attr(c: &mut Ctx, k: Value, n: Sym, reader: bool, writer: bool) -> Result
     let k = crate::args::Fixed::class(k).get();   // a class / module: non-moving space
     let visi = match scope_visi(c, k) { VISI_MODFUNC => VISI_PRIVATE, v => v };
     let iv = intern(format!("@{}", sym_str(n)).as_bytes());
-    if reader { crate::rt::note_redefinition(c, k, n); define_user_method(c, k, n, new_me(n, k, visi, MKind::AttrReader(iv))); call_method_added(c, k, n)?; }
+    if reader { crate::rt::note_redefinition(c, k, n); define_user_method(c, k, n, new_me(n, k, visi, MKind::AttrReader(iv)))?; call_method_added(c, k, n)?; }
     if writer {
         let w = intern(format!("{}=", sym_str(n)).as_bytes());
         crate::rt::note_redefinition(c, k, w);
-        define_user_method(c, k, w, new_me(w, k, visi, MKind::AttrWriter(iv)));
+        define_user_method(c, k, w, new_me(w, k, visi, MKind::AttrWriter(iv)))?;
         call_method_added(c, k, w)?;
     }
     Ok(())
@@ -771,7 +785,7 @@ fn set_visibility(c: &mut Ctx, slf: Value, a: crate::args::Args<'_>, visi: u8) -
                 let sk = singleton_class(c, slf);
                 let n2 = Box::into_raw(Box::new(o.derive(sk, VISI_PUBLIC, sk)));
                 keep_alias_name(c, me, n2);
-                define_user_method(c, sk, m, n2);
+                define_user_method(c, sk, m, n2)?;
                 call_method_added(c, sk, m)?;
                 continue;
             }
@@ -868,7 +882,7 @@ cfa!(m_define_method, |c, a, b| {
         new_bmethod_me(mid, a.recv().v(c), visi, np)
     };
     crate::rt::note_redefinition(c, a.recv().v(c), mid);
-    define_user_method(c, a.recv().v(c), mid, me);
+    define_user_method(c, a.recv().v(c), mid, me)?;
     if modfunc {
         // the singleton class is made first: me_copy's body (the proc) is a Value in a Rust local
         let sk = singleton_class(c, a.recv().v(c));
@@ -876,7 +890,7 @@ cfa!(m_define_method, |c, a, b| {
         let n =Box::into_raw(Box::new(o.derive(sk, VISI_PUBLIC, sk)));
         keep_alias_name(c, me, n);
         crate::rt::note_redefinition(c, sk, mid);
-        define_user_method(c, sk, mid, n);
+        define_user_method(c, sk, mid, n)?;
     }
     call_method_added(c, a.recv().v(c), mid)?;
     Ok(Value::sym(mid))
@@ -1272,6 +1286,7 @@ cfa!(m_s_constants, |c, a, b| {
 });
 cfa!(m_remove_const, |c, a, _b| {
     let n = to_sym_arg(c, a.arg(0).v(c))?;
+    check_frozen(c, a.recv().v(c))?;
     let removed = match c.class_mut(a.recv().v(c)).consts.remove(&n) {
         Some(v) => Some(v),
         None => c.class_mut(a.recv().v(c)).autoload.remove(&n).map(|_| NIL),   // an autoload: nil
@@ -1286,7 +1301,6 @@ cfa!(m_remove_const, |c, a, _b| {
             Ok(v)
         }
         None => {
-    check_frozen(c, a.recv().v(c))?;
             let e = make_name_error(c, c.vm().c_name_error.get(), &format!("constant {}::{} not defined", class_path(c, a.recv().v(c)), sym_str(n)), Value::sym(n), a.recv().v(c))?;
             Err(raise_exc(c, e))
         }
@@ -1524,7 +1538,7 @@ cfa!(refinement_import_methods, |c, a, _b| {
                     let cref = if c.caller_frame().is_none() { me.cref } else { caller_cref(c) };
                     let n = new_me_cref_body(name, a.recv().v(c), me.visi, me.kind, cref, me.body.get());
                     crate::rt::note_redefinition(c, a.recv().v(c), name);
-                    define_user_method(c, a.recv().v(c), name, n);
+                    define_user_method(c, a.recv().v(c), name, n)?;
                 }
                 _ => return arg_err(c, format!("Can't import method which is not defined with Ruby code: {}#{}", class_path(c, m.v(c)), sym_str(name))),
             }
