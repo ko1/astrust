@@ -1488,6 +1488,7 @@ cfa!(m_using, |c, a, _b| {
     if !is_class_or_module(m.v(c)) || !c.class(m.v(c)).is_module { return type_err(c, format!("wrong argument type {} (expected Module)", class_name_for_err(c, m.v(c)))); }
     let Some(pkind) = c.caller_frame().map(|f| f.kind) else { return Ok(a.recv().v(c)) };
     if pkind == FK_METHOD { return err(c, c.vm().c_runtime_error.get(), "Module#using is not permitted in methods"); }
+    if c.caller_frame().is_some_and(|f| f.fp[0].get() != a.recv().v(c)) { return err(c, c.vm().c_runtime_error.get(), "Module#using is not called on self"); }
     let old = caller_cref(c);
     let outer = cref_refinements(old);
     let mut v = if outer != NIL && is_array(outer) { c.ary(outer).to_vec() } else { vec![] };
