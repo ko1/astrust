@@ -314,7 +314,13 @@ cfa!(e_next_values, |c, a, blk| {
     if l != UNDEF { renum_mut(c, slf.raw()).look = UNDEF; return Ok(l); }
     crate::fiber::enum_next_values(c, slf.v(c))
 });
-cfa!(e_next, |c, a, blk| { let vs = e_next_values::call(c, a.recv().v(c), &[], blk)?; Ok(ary2sv(c, vs, false)) });
+cfa!(e_next, |c, a, blk| {
+    // a plain Array / Range `each`: the value itself, no packed Array (fiber.rs enum_fast_next)
+    if obj_flags(a.recv().v(c)) & FL_FROZEN == 0 && renum(c, a.recv().v(c)).look == UNDEF {
+        if let Some(r) = crate::fiber::enum_fast_next(c, a.recv().v(c)) { return r; }
+    }
+    let vs = e_next_values::call(c, a.recv().v(c), &[], blk)?; Ok(ary2sv(c, vs, false))
+});
 fn set_look(c: &mut Ctx, e: Value, vs: Value) { renum_mut(c, e).look = vs; }
 fn peek_values(c: &mut Ctx, slf: impl Rooted) -> RV {
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
