@@ -39,7 +39,7 @@ pub fn slots_new(n: usize) -> &'static [Slot] {
         let mut p = p.borrow_mut();
         p.iter().rposition(|s| s.0.len() == n).map(|i| p.swap_remove(i))
     });
-    let old = old.map(|(s, e)| { if e != EPOCH.get() { crate::fiber_os::slots_clear(s, 0, NIL); } s });
+    let old = old.map(|(s, e)| { if e != EPOCH.get() { crate::fiber_os::slots_clear_pooled(s); } s });
     old.or_else(|| if n >= LAZY { crate::fiber_os::nil_slots(n) } else { None })
         .unwrap_or_else(|| Box::leak((0..n).map(|_| Slot::new(NIL)).collect::<Vec<_>>().into_boxed_slice()))
 }

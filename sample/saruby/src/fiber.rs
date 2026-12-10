@@ -612,8 +612,75 @@ fn enum_fiber(c: &mut Ctx, e: Value) -> Value {
     })
 }
 
+/// Fiber-free #next for an `each` of a plain Array or Range: the steps of the builtin loop taken from the cursor
+/// `pos`, the Array's length read again at each (as the loop does).  buf == TRUE marks a live cursor: it outlives a
+/// later redefinition of #each, as the running Fiber would.  Some(the one value it yields) or Some(Err); None: not
+/// such an Enumerator (nothing changed).
+pub fn enum_fast_next(c: &mut Ctx, e: Value) -> Option<RV> {
+    let en = renum(c, e);
+    if en.fiber != NIL || en.stop != NIL { return None; }
+    if en.buf != TRUE {
+        if en.gen != NIL || en.procs != NIL || en.lz != 0 || en.arith.is_some() || en.mid != crate::symbol::s::each || en.kw { return None; }
+        if !is_array(en.args) || c.ary_len(en.args) != 0 || !fast_each_recv(c, en.recv) { return None; }
+        let m = c.data_mut::<REnum>(e).expect("an Enumerator");
+        m.buf = TRUE; m.pos = 0;
+    } else if en.pos > 0 {
+        // the value #feed left is taken when the iteration resumes (next_ii)
+        c.data_mut::<REnum>(e).expect("an Enumerator").feed = UNDEF;
+    }
+    let en = renum(c, e);
+    let (r, pos) = (en.recv, en.pos);
+    let v = if is_array(r) {
+        if pos < c.ary_len(r) { Some(c.ary_get(r, pos)) } else { None }
+    } else {
+        let (b, l, x) = c.range_parts(r);
+        let i = b.as_fix() + pos as i64;
+        if l.is_fixnum() { let l = l.as_fix(); if i < l || (!x && i == l) { Some(Value::fix(i)) } else { None } } else { Some(c.int_from_i64(i)) }
+    };
+    match v {
+        Some(v) => { c.data_mut::<REnum>(e).expect("an Enumerator").pos = pos + 1; Some(Ok(v)) }
+        None => Some(enum_stop(c, e)),
+    }
+}
+/// A receiver whose builtin `each` the cursor can run: an Array, or a Range of a Fixnum begin up to a Fixnum, nil or Float::INFINITY.
+fn fast_each_recv(c: &Ctx, r: Value) -> bool {
+    use crate::rt::{redef, R_ARY_EACH, R_RANGE_EACH, R_INT_SUCC, R_INT_CMP, R_FLO_CMP};
+    let vmr = c.vm();
+    if is_array(r) { return obj_klass(r) == vmr.c_array.get() && !redef(R_ARY_EACH); }
+    if !is_range(r) || obj_klass(r) != vmr.c_range.get() || redef(R_RANGE_EACH) { return false; }
+    let (b, e, _) = c.range_parts(r);
+    b.is_fixnum() && (e.is_fixnum() || e == NIL
+        || (crate::heap::is_float(e) && crate::heap::float_val(e) == f64::INFINITY && !redef(R_INT_SUCC | R_INT_CMP | R_FLO_CMP)))
+}
+/// The end of a cursor iteration: the StopIteration (result: the receiver, what `each` returns) kept for #next.
+#[cold]
+#[inline(never)]
+fn enum_stop(c: &mut Ctx, e: Value) -> RV {
+    // slot 0: the Enumerator, 1: the exception
+    c.park(2, |c, q| {
+        q.set(0, e);
+        let k = c.vm().c_stop_iteration.get();
+        let ex = make_exception_rb(c, k, "iteration reached an end");
+        q.set(1, ex);
+        let rv = renum(c, q.get(0)).recv;
+        ivar_set_raw(c, q.get(1), crate::symbol::intern(b"result"), rv);
+        let (ex, e) = (q.get(1), q.get(0));
+        let en = c.data_mut::<REnum>(e).expect("an Enumerator");
+        en.stop = ex; en.buf = NIL; en.look = UNDEF; en.feed = UNDEF;
+        Err(raise_exc(c, ex))
+    })
+}
+
 /// get_next_values: the next yielded values (an Array); a fiber ended by an exception starts over.
 pub fn enum_next_values(c: &mut Ctx, e: Value) -> RV {
+    if let Some(r) = enum_fast_next(c, e) {
+        let v = r?;
+        return c.park(1, |c, p| { p.set(0, v); Ok(c.ary_new_from(&[p.get(0)])) });
+    }
+    enum_next_values_fiber(c, e)
+}
+/// enum_next_values by the Fiber.
+pub fn enum_next_values_fiber(c: &mut Ctx, e: Value) -> RV {
     // slot 0: the Enumerator; 1 - 3: what is kept across the allocations and the resume
     c.park(4, |c, p| {
         p.set(0, e);
@@ -645,7 +712,7 @@ pub fn enum_next_values(c: &mut Ctx, e: Value) -> RV {
     })
 }
 /// Enumerator `e` is between #next calls (CRuby's e->fib, cleared when the iteration ended).
-pub fn enum_fiber_live(c: &Ctx, e: Value) -> bool { let f = renum(c, e).fiber; f != NIL && !fd(c, f).done }
+pub fn enum_fiber_live(c: &Ctx, e: Value) -> bool { let en = renum(c, e); (en.fiber != NIL && !fd(c, en.fiber).done) || en.buf == TRUE }
 
 pub fn init(c: &mut Ctx) {
     let vmr = c.vm();

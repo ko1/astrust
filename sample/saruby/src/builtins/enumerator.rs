@@ -314,7 +314,15 @@ cfa!(e_next_values, |c, a, blk| {
     if l != UNDEF { renum_mut(c, slf.raw()).look = UNDEF; return Ok(l); }
     crate::fiber::enum_next_values(c, slf.v(c))
 });
-cfa!(e_next, |c, a, blk| { let vs = e_next_values::call(c, a.recv().v(c), &[], blk)?; Ok(ary2sv(c, vs, false)) });
+cfa!(e_next, |c, a, blk| {
+    let slf = a.recv();
+    if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
+    if renum(c, slf.v(c)).look != UNDEF { let vs = e_next_values::call(c, slf.v(c), &[], blk)?; return Ok(ary2sv(c, vs, false)); }
+    // a plain Array / Range `each`: the value itself, no packed Array (fiber.rs enum_fast_next)
+    if let Some(r) = crate::fiber::enum_fast_next(c, slf.v(c)) { return r; }
+    let vs = crate::fiber::enum_next_values_fiber(c, slf.v(c))?;
+    Ok(ary2sv(c, vs, false))
+});
 fn set_look(c: &mut Ctx, e: Value, vs: Value) { renum_mut(c, e).look = vs; }
 fn peek_values(c: &mut Ctx, slf: impl Rooted) -> RV {
     if obj_flags(slf.v(c)) & FL_FROZEN != 0 { return Err(raise_frozen(c, slf.v(c))); }
