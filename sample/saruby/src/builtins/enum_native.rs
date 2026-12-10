@@ -310,7 +310,8 @@ pub fn en_map_range_loop(c: &mut Ctx, slf: Value, st: &crate::slots::Slot, y: &m
 #[inline(never)]
 fn en_map_gen(c: &mut Ctx, slf: impl Rooted, a: &[Value], blk: Blk) -> RV {
     if blk.is_null() { return no_blk(c, slf.v(c), "map", a); }
-    let r = c.park(1, |c, p| Ok(en_map_range_loop(c, slf.v(c), p.slot(0), &mut |c, a| yield_block(c, blk, a))))?;
+    let mut bl = BlockLoop::new(c, blk, 1);
+    let r = c.park(1, |c, p| Ok(en_map_range_loop(c, slf.v(c), p.slot(0), &mut |c, a| bl.step(c, a))))?;
     if let Some(r) = r { return r; }
     let d = c.ary_new();
     with_slot(c, d, |c, ds| { run_each(c, slf, map_blk, ds, &[], blk)?; Ok(ds.get()) })
