@@ -827,13 +827,20 @@ cfa!(e_set_merge, |c, a, blk| {
 cfa!(e_set_eq, |c, a, blk| {
     let (h1, h2) = (a.arg(0), a.arg(1));
     if c.hash_len(h1.v(c)) != c.hash_len(h2.v(c)) || c.hash(h1.v(c)).identity != c.hash(h2.v(c)).identity { return Ok(FALSE); }
-    let mut slot = 0;
-    while let Some((k, _)) = c.hash_entry_at(h1.v(c), slot) {
-        slot += 1;
-        if k == UNDEF { continue; }
-        if crate::hash::hash_lookup(c, h2.v(c), k)?.is_none() { return Ok(FALSE); }
-    }
-    Ok(TRUE)
+    // rb_exec_recursive_paired: a pair met again (sets reaching themselves) compares equal
+    let tag = crate::symbol::intern(b"__set_eq");
+    if !crate::legacy::recursion_enter_paired(h1.v(c), h2.v(c), tag) { return Ok(TRUE); }
+    let r: Result<bool, Esc> = (|| {
+        let mut slot = 0;
+        while let Some((k, _)) = c.hash_entry_at(h1.v(c), slot) {
+            slot += 1;
+            if k == UNDEF { continue; }
+            if crate::hash::hash_lookup(c, h2.v(c), k)?.is_none() { return Ok(false); }
+        }
+        Ok(true)
+    })();
+    crate::legacy::recursion_leave_paired(h1.v(c), h2.v(c), tag);
+    Ok(Value::bool(r?))
 });
 
 fn define_enumerable_natives(c: &mut Ctx, m: Value) {
