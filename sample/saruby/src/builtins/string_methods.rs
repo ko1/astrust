@@ -685,14 +685,16 @@ fn chomp_impl(c: &mut Ctx, slf: impl Rooted, a: &[Value]) -> Result<Vec<u8>, Esc
         let rs = global_get("$/");
         if !(is_string(rs) && c.str_bytes(rs) == b"\n") { return chomp_impl(c, slf, &[rs]); }
     }
-    if a.is_empty() || (a[0] != NIL && is_string(a[0]) && is_newline(c, a[0])) {
+    // convert once: an object whose to_str is "\n" is the default separator too
+    let a0 = if !a.is_empty() && a[0] != NIL { expect_str(c, a[0])? } else { NIL };
+    if a.is_empty() || (a0 != NIL && is_newline(c, a0)) {
         let v = c.str_bytes(slf.v(c));
         if v.ends_with(b"\r\n") { return Ok(v[..v.len() - 2].to_vec()); }
         if v.ends_with(b"\n") || v.ends_with(b"\r") { return Ok(v[..v.len() - 1].to_vec()); }
         return Ok(v.to_vec());
     }
     if a[0] == NIL { return Ok(c.str_bytes(slf.v(c)).to_vec()); }
-    let suf = expect_str(c, a[0])?;
+    let suf = a0;
     // read self after the conversion: to_str may have changed it
     let (v, sb) = (c.str_bytes(slf.v(c)), c.str_bytes(suf));
     if sb.is_empty() { let mut e = v.len(); while e > 0 && v[e - 1] == b'\n' { e -= 1; if e > 0 && v[e - 1] == b'\r' { e -= 1; } } return Ok(v[..e].to_vec()); }
