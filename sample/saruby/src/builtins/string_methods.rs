@@ -1620,6 +1620,7 @@ cfa!(s_slice_b, |c, a, b_| {
         let (st, ln) = (num_to_long(c, x.v(c))?, num_to_long(c, a.arg(1).v(c))?);
         match subpos(c, a.recv().v(c), st, ln) { Some(r) => r, None => return Ok(NIL) }
     } else if is_string(x.v(c)) {
+        compat(c, a.recv().v(c), x.v(c))?;   // raises even when the arg is absent
         let p = match find_on_boundary(c, a.recv().v(c), x.v(c), 0) { Some(p) => p, None => return Ok(NIL) };
         res = c.str_copy(x.v(c));
         (p, p + c.str_len(x.v(c)))
