@@ -160,8 +160,8 @@ fn rows_to_ary(c: &mut Ctx, rows: Vec<Vec<Value>>) -> Value {
 }
 
 cfa!(proc_call, |c, a, b| {
-    let kw = kw_arg(c, &a.vals(c)).is_some();
-    call_proc_kw(c, a.recv().v(c), &a.vals(c), b, kw)
+    // 0-3 arguments on the machine stack, one copy (the values go straight on to call_proc_kw's staging)
+    a.with_vals(c, |c, p, args| { let kw = kw_arg(c, args).is_some(); call_proc_kw(c, p, args, b, kw) })
 });
 cfa!(proc_arity_m, |c, a, _b| Ok(Value::fix(proc_arity(c, a.recv().v(c)))));
 cfa!(proc_lambda_p, |c, a, _b| Ok(Value::bool(c.proc_data(a.recv().v(c)).is_lambda)));
