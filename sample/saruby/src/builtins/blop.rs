@@ -281,6 +281,8 @@ impl Blop {
     }
 }
 
+/// Make the VM's blop state (and its wake eventfd) now, so a first trap / sleep opens no descriptor later.
+pub fn boot(c: &mut Ctx) { with(c, |_| ()); }
 /// The engine's name ("poll" / "epoll").
 pub fn engine_name(c: &mut Ctx) -> &'static str { with(c, |b| b.engine.name()) }
 /// Enter `op` into the slab. `deadlockable`: only another thread can end it (deadlock detection).

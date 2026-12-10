@@ -2666,10 +2666,12 @@ fn find_end_marker(src: &[u8]) -> Option<usize> {
 
 pub fn init(c: &mut Ctx) {
     let vmr = c.vm();
-    // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): taking two here
-    // gives a program the same fd numbers (IO.pipe is [5, 6] in both)
+    // CRuby holds two descriptors from boot (its timer thread's eventfd and epoll fd): the wake eventfd
+    // and one held descriptor give a program the same fd numbers (IO.pipe is [5, 6] in both)
+    crate::builtins::blop::boot(c);
     let mut held = [0; 2];
     sys::pipe2(&mut held, sys::O_CLOEXEC);
+    sys::close(held[1]);
     let io = define_class(c, "IO", vmr.c_object.get());
     class_set_alloc(c, io, AllocKind::None);
     include_module(c, io, vmr.m_enumerable.get());
