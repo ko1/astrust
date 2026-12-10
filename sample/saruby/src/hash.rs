@@ -260,21 +260,6 @@ thread_local! {
     static HASH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static HASH_RECURSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// rb_exec_recursive_outer for #hash of `v`: a recursion met anywhere inside makes the outermost
-/// call answer `rec`, so equal recursive structures hash alike.
-pub fn hash_outer(c: &mut Ctx, v: Value, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
-    crate::args::rooted(c, v, |c, r| hash_outer_r(c, r, rec, f))
-}
-pub fn hash_outer_r(c: &mut Ctx, v: impl Rooted, rec: u64, f: impl FnOnce(&mut Ctx) -> Result<u64, Esc>) -> Result<u64, Esc> {
-    if !crate::builtins::kernel::rec_enter(c, v.v(c), s::hash)? { HASH_RECURSED.with(|r| r.set(true)); return Ok(rec); }
-    let d = HASH_DEPTH.with(|x| { let d = x.get(); x.set(d + 1); d });
-    let r = f(c);
-    HASH_DEPTH.with(|x| x.set(d));
-    crate::builtins::kernel::rec_leave(c, v.v(c), s::hash);
-    if d == 0 && HASH_RECURSED.with(|x| x.replace(false)) { return r.map(|_| rec); }
-    r
-}
-
 /// key_eql where no Ruby code runs; None: it has to call #eql?.
 #[inline]
 fn key_eql_quick(c: &Ctx, a: Value, b: Value) -> Option<bool> {

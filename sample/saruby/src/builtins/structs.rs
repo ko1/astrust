@@ -211,15 +211,13 @@ cfa!(st_hash, |c, a, _b| {
     let slf = a.recv();
     // the class's bits as a number (not a root read; braces keep heap_audit's `let` lint off it)
     let seed = { real_class_of(c, slf.v(c)).raw() };
-    // a recursive struct hashes by its class alone (rb_exec_recursive_outer)
-    let h = crate::hash::hash_outer(c, slf.v(c), seed, |c| {
-        c.park(1, |c, p| {
+    // a recursion inside is cut by the member's rb_hash (hash_of_obj), as for Array#hash
+    let h = c.park(1, |c, p| {
         p.set(0, st_to_a::call(c, slf.v(c), &[], Blk::NONE)?);
         let mut h = seed;
         let mut i = 0;
         while i < c.ary_len(p.get(0)) { let x = c.ary_get(p.get(0), i); h = crate::astrust::hash_merge(h, crate::hash::ruby_hash(c, x)?); i += 1; }
         Ok(h)
-        })
     })?;
     Ok(Value::fix((h >> 2) as i64))
 });
