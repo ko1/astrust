@@ -158,6 +158,16 @@ pub fn tn_redefined(c: &mut Ctx, keep: Value) -> Value {
     v
 }
 
+// gc.rs Held: `get(v)` ignores v under `precise` (the slot is read), so v is not a stale read
+pub struct Held(Cell<Value>);
+impl Held {
+    pub fn get(&self, _v: Value) -> Value { self.0.get() }
+}
+pub fn tn_held_get_arg(c: &mut Ctx, hd: &Held, acc: Value) -> Value {
+    c.str_new(b"x");
+    hd.get(acc) // TN: acc only as Held::get's argument (param_after_gc must not report it)
+}
+
 pub fn tp_and_tn_push(c: &mut Ctx) -> Value {
     let a = c.ary_new();
     let s = c.str_new(b"s");

@@ -720,6 +720,7 @@ pub fn alloc_class(c: &mut Ctx, meta: Value, superclass: Value, is_module: bool,
 
 /// Create a class with its metaclass (superclass's metaclass as the metaclass's super).
 pub fn new_class(c: &mut Ctx, superclass: Value) -> Value {
+    let superclass = crate::args::Fixed::class(superclass).get();   // classes never move
     let vm = vm();
     let alloc = if superclass == NIL { AllocKind::Object } else { c.class(superclass).alloc };
     let k = alloc_class(c, vm.c_class.get(), superclass, false, alloc);
@@ -763,6 +764,7 @@ pub fn singleton_class(c: &mut Ctx, v: Value) -> Value {
     c.park_low(1, |c, p| { p.set(0, v); singleton_class_new(c, p, k) })
 }
 fn singleton_class_new(c: &mut Ctx, p: crate::gc::Park<'_>, k: Value) -> Value {
+    let k = crate::args::Fixed::class(k).get();   // classes never move
     let v = p.get(0);
     let vm = vm();
     let is_class = is_class_or_module(v) && !c.class(v).is_module;
@@ -836,6 +838,8 @@ pub fn name_class(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
     c.park_low(1, |c, p| { p.set(0, k); name_class_in(c, k, outer, name) })
 }
 fn name_class_in(c: &mut Ctx, k: Value, outer: Value, name: Sym) {
+    let outer = crate::args::Fixed::class(outer).get();   // classes never move
+    let k = crate::args::Fixed::class(k).get();   // classes never move
     if has_perm_name(c, k) { return; }
     let vm = vm();
     let perm = outer == vm.c_object.get() || outer == NIL || has_perm_name(c, outer);
@@ -1320,6 +1324,7 @@ pub fn ivar_list(c: &Ctx, v: Value) -> Vec<(Sym, Value)> {
 pub fn const_set(c: &mut Ctx, klass: Value, name: Sym, val: Value) { const_set_at(c, klass, name, val, None) }
 /// const_set from Ruby code: remembers where (Module#const_source_location), warns on a redefinition.
 pub fn const_set_here(c: &mut Ctx, klass: Value, name: Sym, val: Value) -> Result<(), Esc> {
+    let klass = crate::args::Fixed::class(klass).get();   // classes never move
     let loc = if crate::rt::booted() { source_location(c) } else { None };
     if c.class(klass).consts.contains_key(&name) && vm().verbose.get() != NIL {
         let at = |l: Option<SrcLoc>| l.map_or(String::new(), |(f, n)| format!("{}:{}: ", f, n));
@@ -1389,6 +1394,7 @@ pub fn const_get_at(c: &Ctx, klass: Value, name: Sym) -> Option<Value> { c.class
 /// `klass::Name`: klass's ancestors, but one found in Object itself is not found unless klass is Object
 /// (rb_const_search_from, exclude).
 pub fn const_get_scoped(c: &mut Ctx, klass: Value, name: Sym) -> Result<Option<Value>, Esc> {
+    let klass = crate::args::Fixed::class(klass).get();   // classes never move
     let o = vm().c_object.get();
     for &k in ancestors(c, klass).iter() {
         if k == o && klass != o { if has_const(c, o, name) { return Ok(None); } continue; }
@@ -1403,6 +1409,7 @@ pub fn const_owner_scoped(c: &Ctx, klass: Value, name: Sym) -> Option<Value> {
     ancestors(c, klass).iter().copied().find(|&k| has_const(c, k, name)).filter(|&k| k != o || klass == o)
 }
 pub fn const_get_inherit(c: &mut Ctx, klass: Value, name: Sym) -> Result<Option<Value>, Esc> {
+    let klass = crate::args::Fixed::class(klass).get();   // classes never move
     for &k in ancestors(c, klass).iter() {
         if let Some(v) = const_get_at(c, k, name) { return Ok(Some(v)); }
         if c.class(k).autoload.contains_key(&name) { if let Some(v) = do_autoload(c, k, name)? { return Ok(Some(v)); } }
@@ -1452,6 +1459,7 @@ fn autoload_key(k: Value, name: Sym) -> u64 { (k.raw() as u64) ^ ((name.0 as u64
 
 /// Run the autoload of k::name (rb_autoload_load): one thread loads, the others wait for it.
 pub fn do_autoload(c: &mut Ctx, k: Value, name: Sym) -> Result<Option<Value>, Esc> {
+    let k = crate::args::Fixed::class(k).get();   // classes never move
     let path = loop {
         // the thread is read again each round: waiting runs other threads and may collect
         let me = crate::builtins::thread::current_thread(c);
@@ -1697,8 +1705,12 @@ fn implicit_cause(c: &mut Ctx, e: Value) {
 #[cold]
 #[inline(never)]
 fn raise_hooks(c: &mut Ctx, e: Value) {
-    if vm().debug_flag.get() { debug_report(c, e); }
-    if trace_mask() & EV_RAISE != 0 { crate::builtins::tracepoint::trace_raise(c, e); }
+    // e parked: debug_report may collect, trace_raise then reads it again
+    c.park_low(1, |c, p| {
+        p.set(0, e);
+        if vm().debug_flag.get() { debug_report(c, p.get(0)); }
+        if trace_mask() & EV_RAISE != 0 { crate::builtins::tracepoint::trace_raise(c, p.get(0)); }
+    })
 }
 /// Vm::raise_hooks after $DEBUG or the trace mask changed.
 pub fn update_raise_hooks() { let v = vm(); v.raise_hooks.set(v.debug_flag.get() || trace_mask() & EV_RAISE != 0); }
@@ -1729,6 +1741,7 @@ pub fn is_kind_of(c: &Ctx, v: Value, k: Value) -> bool {
 }
 
 pub fn make_exception(c: &mut Ctx, klass: Value, msg: &str) -> Value {
+    let klass = crate::args::Fixed::class(klass).get();   // classes never move
     let m = c.str_new(msg.as_bytes());
     exc_with_mesg(c, klass, m)
 }
@@ -1749,6 +1762,7 @@ pub fn str_new_rb(c: &mut Ctx, s: &str) -> Value { c.str_new_enc(s.as_bytes(), i
 
 /// rb_raise's message: ASCII text is BINARY (NameError's lazily built message: US-ASCII), else UTF-8.
 pub fn make_exception_rb(c: &mut Ctx, klass: Value, msg: &str) -> Value {
+    let klass = crate::args::Fixed::class(klass).get();   // classes never move
     let enc = if !msg.is_ascii() { ENC_UTF8 }
         else if klass == vm().c_name_error.get() || klass == vm().c_no_method_error.get() { ENC_ASCII } else { ENC_BINARY };
     let m = c.str_new_enc(msg.as_bytes(), enc);
@@ -1942,8 +1956,12 @@ pub fn make_backtrace(c: &mut Ctx, skip: usize) -> Value {
 }
 fn lines_to_array(c: &mut Ctx, lines: Vec<String>) -> Value {
     let a = c.ary_new_capa(lines.len());
-    for l in lines { let s = c.str_new(l.as_bytes()); c.ary_push(a, s); }
-    a
+    // a parked: each str_new may collect
+    c.park_low(1, |c, p| {
+        p.set(0, a);
+        for l in lines { let s = c.str_new(l.as_bytes()); c.ary_push(p.get(0), s); }
+        p.get(0)
+    })
 }
 
 /// One frame of a captured backtrace: what frame_label needs, plus where it is: its Pos, read (line, node id)
