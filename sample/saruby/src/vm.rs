@@ -2976,11 +2976,67 @@ pub fn invoke_untraced_raw(c: &mut Ctx, me: *const MethodEntry, recv: Value, bas
 // out of line: inlined into invoke_untraced's callers it changed call_slow's register allocation (+2 instructions per call)
 #[inline(never)]
 fn invoke_bmethod(c: &mut Ctx, me: *const MethodEntry, p: Value, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
+    // the common body (lead params only, no heap env, exact arity, no keywords): run in the caller's slots, as invoke_iseq
+    if let BlockKind::Iseq(isp) = c.proc_data(p).blk.kind {
+        let is: &'static Iseq = unsafe { &*isp };
+        if flags & CF_KW == 0 && is.lead_only && is.env_size == 0 && argc as usize == is.params.lead.len() {
+            return invoke_bmethod_simple(c, me, p, is, recv, base, argc, blk);
+        }
+    }
+    invoke_bmethod_general(c, me, p, recv, base, argc, blk, flags)
+}
+
+#[inline(never)]
+fn invoke_bmethod_general(c: &mut Ctx, me: *const MethodEntry, p: Value, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
     #[allow(unused_mut)]   // Member::set takes &mut under gc-copy-gen
     let mut fr_blk = c.proc_data(p).blk.clone();
     fr_blk.self_.set(recv);
     let args = to_vec(&base[2..2 + argc as usize]);
     invoke_block_full(c, &fr_blk, &args, blk, recv, true, me, flags & CF_KW != 0)
+}
+
+/// invoke_bmethod's exact-arity, lead-only case: run_block_iseq's `fast` path with the arguments already in place.
+#[inline(always)]
+fn invoke_bmethod_simple(c: &mut Ctx, me: *const MethodEntry, p: Value, is: &'static Iseq, recv: Value, base: Stk, argc: u32, blkarg: *const Block) -> RV {
+    #[allow(unused_mut)]   // Member::set takes &mut under gc-copy-gen
+    let mut bb = c.proc_data(p).blk.clone();
+    bb.self_.set(recv);
+    let b = &bb;
+    stack_check(c, is.nlocals as usize + 16)?;
+    if !is.bentry.is_null() { is.body_used.set(true); }
+    let mut fr = Frame::empty(base);
+    fr.prev = c.frame;
+    fr.me = me;
+    // a bmethod's frame holds the call's block (break targets it); one that yields sees the defining scope's
+    fr.blk = if !is.uses_block { blkarg } else { b.outer_blk };
+    fr.cref = b.cref;
+    fr.iseq = is;
+    fr.kind = FK_LAMBDA;
+    fr.visi = VISI_PUBLIC;
+    fr.id = c.next_serial();
+    fr.self_blk = b;
+    fr.pos = Pos::info(&is.info.line);
+    fr.defined_class = b.defined_class.get();
+    base[0].set(recv);
+    base[1].set(b.env.get());
+    let n = is.nlocals as usize;
+    nil_fill(base, 2 + argc as usize, n);
+    c.set_sp(base, n);
+    c.frame = &mut fr.h;
+    let mut r = run_iseq_body(c, is, base, EV_B_CALL, EV_B_RETURN);
+    // redo: run the body again with the same arguments
+    while r.is_err() && c.esc == EscKind::Redo { c.esc = EscKind::None; r = run_body(c, is.body, base); }
+    c.frame = fr.prev;
+    c.set_sp(base, 0);
+    match r {
+        Ok(v) => Ok(v),
+        Err(e) => match c.esc {
+            EscKind::Next => { c.esc = EscKind::None; Ok(c.esc_val) }
+            EscKind::Return if c.esc_tag == fr.id => { c.esc = EscKind::None; Ok(c.esc_val) }
+            EscKind::Break if c.esc_tag == b.tag => { c.esc = EscKind::None; Ok(c.esc_val) }
+            _ => Err(e),
+        },
+    }
 }
 
 #[inline]
