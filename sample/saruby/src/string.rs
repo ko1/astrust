@@ -690,7 +690,8 @@ fn enc_succ_alnum_char(p: &mut [u8], enc: u8, carry: &mut Vec<u8>) -> Nb {
 pub fn succ_enc(src: &[u8], enc: u8) -> Vec<u8> {
     use crate::builtins::encoding as en;
     if src.is_empty() { return vec![]; }
-    if en::ascii_compat(enc) && is_ascii(src) { return succ_bytes(src); }
+    // 0x7f has no successor of its own length in a non-BINARY encoding: it wraps with a carry
+    if en::ascii_compat(enc) && is_ascii(src) && (enc == ENC_BINARY || !src.contains(&0x7f)) { return succ_bytes(src); }
     let mut s = src.to_vec();
     let off = char_offsets_of(src, enc);
     let mut carry: Vec<u8> = vec![1];
