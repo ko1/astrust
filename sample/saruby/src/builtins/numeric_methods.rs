@@ -378,7 +378,9 @@ fn int_aref2(c: &mut Ctx, num: Value, beg: Value, len: Value) -> RV {
 }
 /// rb_fix_aref / rb_big_aref: one bit
 fn int_bit(c: &mut Ctx, s: Value, idx: Value) -> RV {
-    if s.is_fixnum() || idx.is_fixnum() { let idx = rb_to_int(c, idx)?; return int_bit_i(c, s, idx); }
+    // an immediate never moves: a Fixnum idx is already an Integer, a Fixnum receiver is re-made from its bits
+    if idx.is_fixnum() { return int_bit_i(c, s, idx); }
+    if s.is_fixnum() { let sv = s.as_fix(); let idx = rb_to_int(c, idx)?; return int_bit_i(c, Value::fix(sv), idx); }
     // rb_to_int may collect: the receiver is parked
     c.park(1, |c, p| { p.set(0, s); let idx = rb_to_int(c, idx)?; int_bit_i(c, p.get(0), idx) })
 }
@@ -522,15 +524,15 @@ pub fn int_times_loop(c: &mut Ctx, s: Value, y: &mut impl FnMut(&mut Ctx, &[Valu
     let n = s.as_fix();
     let mut i = 0;
     while i < n { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += 1; }
-    Some(Ok(s))
+    Some(Ok(Value::fix(n)))
 }
 /// The fixnum loops of Integer#upto / #downto (dir 1 / -1); None: not two fixnums.
 #[inline(always)]
 pub fn int_upto_loop(c: &mut Ctx, s: Value, e: Value, dir: i64, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     if !s.is_fixnum() || !e.is_fixnum() { return None; }
-    let mut i = s.as_fix(); let e = e.as_fix();
+    let s0 = s.as_fix(); let mut i = s0; let e = e.as_fix();
     while if dir > 0 { i <= e } else { i >= e } { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += dir; }
-    Some(Ok(s))
+    Some(Ok(Value::fix(s0)))
 }
 cfa!(int_times, |c, a, blk| {
     let slf = a.recv();
@@ -866,8 +868,11 @@ cfa!(flo_cmp, |c, a, blk| {
         let r = funcall(c, a.arg(0).v(c), intern(b"infinite?"), &[], std::ptr::null())?;
         if !r.truthy() { return Ok(Value::fix(if x > 0.0 { 1 } else { -1 })); }
         // flo_cmp: both infinite; equal when the signs agree (rb_cmpint of infinite?)
-        let j = if r.is_fixnum() { r.as_fix().signum() } else if funcall(c, r, s::gt, &[Value::fix(0)], std::ptr::null())?.truthy() { 1 }
-            else if funcall(c, r, s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() { -1 } else { 0 };
+        let j = if r.is_fixnum() { r.as_fix().signum() } else { c.park(1, |c, p| {
+            p.set(0, r);
+            Ok(if funcall(c, p.get(0), s::gt, &[Value::fix(0)], std::ptr::null())?.truthy() { 1 }
+               else if funcall(c, p.get(0), s::lt, &[Value::fix(0)], std::ptr::null())?.truthy() { -1 } else { 0 })
+        })? };
         return Ok(Value::fix(if x > 0.0 { if j > 0 { 0 } else { 1 } } else if j < 0 { 0 } else { -1 }));
     }
     match flo_cmp_val(c, a.recv().v(c), a.arg(0).v(c))? {
@@ -1063,10 +1068,11 @@ pub fn float_step_size(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
 pub fn num_step_loop(c: &mut Ctx, s: Value, lim: Value, st: Value, y: &mut impl FnMut(&mut Ctx, &[Value]) -> RV) -> Option<RV> {
     if !s.is_fixnum() || !lim.is_fixnum() || !st.is_fixnum() || st == Value::fix(0) { return None; }
     let (mut i, d, e) = (s.as_fix(), st.as_fix(), lim.as_fix());
+    let s0 = i;
     // the count of steps first: one test per step, whichever the direction (|i|, |d|, |e| < 2^62: no overflow)
     let mut n = if d > 0 { if i > e { 0 } else { (e - i) / d + 1 } } else if i < e { 0 } else { (i - e) / -d + 1 };
     while n > 0 { if let Err(e) = y(c, &[Value::fix(i)]) { return Some(Err(e)); } i += d; n -= 1; }
-    Some(Ok(s))
+    Some(Ok(Value::fix(s0)))
 }
 cfa!(num_step, |c, a, blk| {
     let slf = a.recv();
@@ -1220,20 +1226,15 @@ cfa!(num_divmod, |c, a, blk| {
     let q = funcall(c, a.recv().v(c), intern(b"div"), &[a.arg(0).v(c)], std::ptr::null())?;
     pair_after(c, q, move |c| funcall(c, a.recv().v(c), s::modulo, &[a.arg(0).v(c)], std::ptr::null()))
 });
-/// [a, b()] with `a` in a slot while b is made: a park under feature precise; the default build's stack scan roots
-/// it, and its code is the plain pair (result_slot's local slot cost num_divmod +0.10 / +0.16 %).
+/// [a, b()] with `a` in a slot while b is made.
 #[inline(always)]
 pub fn pair_after(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> RV) -> RV {
-    if crate::gc::PRECISE { return c.park(1, |c, q| { q.set(0, a); let b = b(c)?; Ok(c.ary_new_from(&[q.get(0), b])) }); }
-    let b = b(c)?;
-    Ok(c.ary_new_from(&[a, b]))
+    c.park(1, |c, q| { q.set(0, a); let b = b(c)?; Ok(c.ary_new_from(&[q.get(0), b])) })
 }
 /// pair_after for a second value that cannot fail (the Result's test changed Float#divmod's code: num_divmod +0.1 %).
 #[inline(always)]
 pub fn pair_after_v(c: &mut Ctx, a: Value, b: impl FnOnce(&mut Ctx) -> Value) -> Value {
-    if crate::gc::PRECISE { return c.park_low(1, |c, q| { q.set(0, a); let b = b(c); c.ary_new_from(&[q.get(0), b]) }); }
-    let b = b(c);
-    c.ary_new_from(&[a, b])
+    c.park_low(1, |c, q| { q.set(0, a); let b = b(c); c.ary_new_from(&[q.get(0), b]) })
 }
 fn cmp_zero(c: &mut Ctx, v: Value, op: Sym) -> Result<bool, Esc> {
     // respond_to may collect
