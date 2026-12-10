@@ -25,7 +25,8 @@ pub fn num_to_long(c: &mut Ctx, v: Value) -> Result<i64, Esc> {
     if is_bignum(v) { return match c.big(v).to_i64() { Some(i) => Ok(i), None => err(c, c.vm().c_range_error.get(), format!("bignum too big to convert into 'long'")) }; }
     if is_float(v) {
         let f = float_val(v);
-        if f.is_nan() || f.is_infinite() { return err(c, c.vm().c_float_domain_error.get(), float_to_s(f)); }
+        // rb_num2long: NaN and Inf are out of range too (RangeError, not FloatDomainError)
+        if f.is_nan() || f.is_infinite() { let s = if f.is_nan() { "NaN" } else if f < 0.0 { "-Inf" } else { "Inf" }; return err(c, c.vm().c_range_error.get(), format!("float {} out of range of integer", s)); }
         // FIXABLE range of rb_num2long: -2**63 <= f < 2**63
         if !(f >= -9223372036854775808.0 && f < 9223372036854775808.0) { return err(c, c.vm().c_range_error.get(), format!("float {} out of range of integer", crate::builtins::sprintf::fmt_g10(f))); }
         return Ok(f as i64);
