@@ -27,7 +27,7 @@ pub const ZONE: u8 = 3;
 
 /// LOCAL with `off` set: the system zone's offset / abbreviation / dst cached as CRuby's vtm (tm_got)
 #[derive(Clone, Copy)]
-pub struct RTime { pub w: Value, pub mode: u8, pub off: Value, pub zone: Value, pub dst: bool }
+pub struct RTime { pub w: Value, pub mode: u8, pub off: Value, pub zone: Value, pub dst: bool, pub init: bool }
 impl RData for RTime {
     fn visit(&mut self, m: &mut crate::gc::Visitor) { m.visit(&mut self.w); m.visit(&mut self.off); m.visit(&mut self.zone); }
     fn as_any(&self) -> &dyn std::any::Any { self }
@@ -47,7 +47,7 @@ fn imm(v: Value) -> Sx<'static> { debug_assert!(!v.is_heap()); Sx::I(v) }
 fn rt_mut(c: &mut Ctx, v: Value) -> &mut RTime { c.data_mut::<RTime>(v).expect("a Time") }
 fn is_time(c: &Ctx, v: Value) -> bool { c.data::<RTime>(v).is_some() }
 fn new_time(c: &mut Ctx, klass: Value, w: Value, mode: u8, off: Value) -> Value {
-    c.alloc_with(klass, move || Body::Data(Box::new(RTime { w, mode, off, zone: NIL, dst: false })))
+    c.alloc_with(klass, move || Body::Data(Box::new(RTime { w, mode, off, zone: NIL, dst: false, init: true })))
 }
 /// whole seconds of w (ns); a Fixnum w allocates nothing
 fn secs_of(c: &mut Ctx, w: Value) -> Value {
@@ -248,14 +248,18 @@ fn num_exact(c: &mut Ctx, v: Value) -> RV {
 /// the object cases of num_exact: v is read again after each call into Ruby
 fn num_exact_obj(c: &mut Ctx, v: impl Rooted) -> RV {
     if v.v(c) != NIL && !is_string(v.v(c)) && v.v(c).is_heap() {
-        if respond_to(c, v.v(c), intern(b"to_r"), true) {
-            if respond_to(c, v.v(c), s::to_int, true) {
-                let r = funcall(c, v.v(c), intern(b"to_r"), &[], std::ptr::null())?;
+        // rb_check_funcall: a respond_to_missing? / method_missing (a delegator) answers too
+        if let Some(r) = crate::string::check_funcall(c, v.v(c), intern(b"to_r"))? {
+            let ok = crate::args::rooted(c, r, |c, rr| -> RV {
+                // to_int availability rejects non-Numeric objects that have a to_r (String, Time)
+                if !funcall(c, v.v(c), s::respond_to_p, &[Value::sym(s::to_int), TRUE], std::ptr::null())?.truthy() { return Ok(UNDEF); }
+                let r = rr.v(c);
                 if is_integer(r) { return Ok(r); }
                 if is_rational(c, r) { return Ok(ex_canon(c, r)); }
-            }
-        } else if respond_to(c, v.v(c), s::to_int, true) {
-            let r = funcall(c, v.v(c), s::to_int, &[], std::ptr::null())?;
+                Ok(UNDEF)
+            })?;
+            if ok != UNDEF { return Ok(ok); }
+        } else if let Some(r) = crate::string::check_funcall(c, v.v(c), s::to_int)? {
             if is_integer(r) { return Ok(r); }
         }
     }
@@ -671,7 +675,10 @@ fn init_parse_in(c: &mut Ctx, slf: impl Rooted, sv: impl Rooted, zone: impl Root
     let a = Fields { year, mon: 1, mday: 1, hour: 0, min: 0, sec: 0, isdst: None };
     init_vtm(c, slf, a, sub, zone)
 }
+#[cold] #[inline(never)]
+fn already_init(c: &mut Ctx, v: Value) -> RV { let k = class_path(c, real_class_of(c, v)); type_err(c, format!("already initialized {}", k)) }
 cfa!(t_initialize, |c, a, _b| {
+    { let t = rt_mut(c, a.recv().v(c)); if t.init { let v = a.recv().v(c); return already_init(c, v); } t.init = true; }
     let (a, kw) = a.kw_split(c);
     if a.len() > 7 { return arg_err(c, format!("wrong number of arguments (given {}, expected 0..7)", a.len())); }
     // slots: the zone (the sixth argument or `in:`), a String's to_str / the subsecond
@@ -1224,7 +1231,7 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     })
 }
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
-    if crate::builtins::inherits(c, klass, c.vm().c_time.get()) { return Ok(Some(new_time(c, klass, Value::fix(0), LOCAL, NIL))); }
+    if crate::builtins::inherits(c, klass, c.vm().c_time.get()) { let t = new_time(c, klass, Value::fix(0), LOCAL, NIL); rt_mut(c, t).init = false; return Ok(Some(t)); }
     Ok(None)
 }
 /// Boot: defines Time (returned).
