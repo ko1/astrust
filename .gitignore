@@ -15,3 +15,4 @@ preload_store/
 /.claude/
 /sample/astrogre/are
 /sample/astrogre/libastrogre.rlib
+/sample/saruby/.gen-stamp
