@@ -8,6 +8,7 @@ class Enumerator
         raise ArgumentError, "unknown keyword#{kw.size > 1 ? 's' : ''}: #{ks}"
       end
       @__enums = enums.freeze
+      __saruby__.__enum_inited(self)
       self
     end
     def initialize_copy(o)
@@ -19,6 +20,13 @@ class Enumerator
       self
     end
     private :initialize_copy
+    # enumerator_ptr rejects a Product (another typed-data type) when the block runs
+    %i[with_index each_with_index with_object each_with_object].each do |m|
+      define_method(m) do |*args, &b|
+        return enum_for(m, *args) unless b
+        raise TypeError, "wrong argument type product (expected enumerator)"
+      end
+    end
     def each(&b)
       return self unless b
       __saruby__.product_rec(@__enums, 0, [], &b)

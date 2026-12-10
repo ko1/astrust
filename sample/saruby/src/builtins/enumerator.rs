@@ -754,9 +754,12 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
 });
 cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first::call(c, a.recv().v(c), &a.vals(c), b) });
 
+#[cold] #[inline(never)]
+fn arith_nodup(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> { type_err(c, format!("allocator undefined for {}", class_path(c, klass))) }
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
     if let Some(&e) = c.data::<REnum>(v) {
         // enumerator_init_copy
+        if crate::builtins::inherits(c, obj_klass(v), c.vm().c_arith_seq.get()) { return arith_nodup(c, obj_klass(v)); }
         if e.lz & crate::builtins::lazy::LZ_UNINIT != 0 { return Err(uninit_err(c)); }
         if crate::fiber::enum_fiber_live(c, v) { return type_err(c, "can't copy execution context"); }
         let lz = if e.procs != NIL { e.lz | crate::builtins::lazy::LZ_DUP } else { e.lz };
@@ -771,6 +774,10 @@ pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
         return Ok(Some(n));
     }
     Ok(None)
+}
+/// Enumerator::Product#initialize: the subclass keeps its own state, so it is no longer "uninitialized".
+pub fn mark_inited(c: &mut Ctx, v: Value) {
+    if c.data::<REnum>(v).is_some() { let e = renum_mut(c, v); e.lz &= !crate::builtins::lazy::LZ_UNINIT; }
 }
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
     if crate::builtins::inherits(c, klass, c.vm().c_enumerator.get()) {

@@ -130,6 +130,7 @@ pub fn init_comparable(c: &mut Ctx, m: Value) {
 }
 
 // Enumerable.__ivget / __ivset: hidden (non-@) instance slots for Data members; set ignores frozen.
+cfa!(e_enum_inited, |c, a, _b| { crate::builtins::enumerator::mark_inited(c, a.arg(0).v(c)); Ok(NIL) });
 cfa!(e_ivget, |c, a, _b| { Ok(ivar_get(c, a.arg(0).v(c), a.arg(1).v(c).as_sym())) });
 fn ivset_do(c: &mut Ctx, a: crate::args::Args) -> RV {
     if !a.arg(0).v(c).is_heap() || !a.arg(1).v(c).is_sym() { return type_err(c, "bad hidden ivar"); }
@@ -915,6 +916,7 @@ pub fn init(c: &mut Ctx, m: Value) {
     define_singleton_cfunc(c, m, "__to_a_n", e_to_a_n, -1);
     define_singleton_cfunc(c, m, "__range_sum", e_range_sum, 2);
     define_singleton_cfunc(c, m, "__ivget", e_ivget, 2);
+    define_singleton_cfunc(c, m, "__enum_inited", e_enum_inited, 1);
     define_singleton_cfunc(c, m, "__ivinit", e_ivinit, 3);
     define_singleton_cfunc(c, m, "__set_init", e_set_init, 2);
     define_singleton_cfunc(c, m, "__each", e_each, -1);
