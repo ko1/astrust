@@ -418,7 +418,7 @@ pub fn hash_aset_at(c: &mut Ctx, h: Value, k: Value, v: Value, line: impl AtLine
 }
 fn hash_aset_rest(c: &mut Ctx, h: Value, k: Value, v: Value) -> RV {
     if obj_flags(h) & FL_FROZEN != 0 { return Err(raise_frozen(c, h)); }
-    if is_string(k) && obj_flags(k) & FL_FROZEN == 0 && !c.hash(h).identity {
+    if is_string(k) && obj_flags(k) & FL_FROZEN == 0 && !c.hash(h).identity && obj_klass(k) == c.vm().c_string.get() {   // a subclass key is stored as it is (hash_aset)
         // a String's hash and eql? call nothing: only the frozen copy of a new key allocates
         let hc = c.str_hash(k);
         match lookup_quick(c, h, k, hc) {

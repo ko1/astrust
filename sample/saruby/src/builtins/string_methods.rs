@@ -512,13 +512,21 @@ fn case_opts(c: &mut Ctx, a: &[Value], fold_ok: bool) -> Result<(bool, bool, boo
     if is(a[0], b"fold") { return if fold_ok { Ok((false, false, true)) } else { arg_err(c, "option :fold only allowed for downcasing") }; }
     arg_err(c, "invalid option")
 }
+/// ASCII-only case mapping: in an ASCII-compatible multibyte encoding (Shift_JIS) a trail byte that looks like a letter is not one.
+fn ascii_case_map(b: &[u8], enc: u8, f: impl Fn(u8) -> u8) -> Vec<u8> {
+    if enc == ENC_UTF8 || enc_single(b, enc) || !crate::builtins::encoding::ascii_compat(enc) { return b.iter().map(|&x| f(x)).collect(); }
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() { let l = enc_char_len(b, i, enc).max(1); if l == 1 { out[i] = f(b[i]); } i += l; }
+    out
+}
 fn case_apply(b: &[u8], enc: u8, which: u8, o: (bool, bool, bool)) -> Vec<u8> {
     if o.0 || enc != ENC_UTF8 {
         return match which {
-            b'u' => b.iter().map(|x| x.to_ascii_uppercase()).collect(),
-            b'd' => b.iter().map(|x| x.to_ascii_lowercase()).collect(),
-            b's' => b.iter().map(|&x| if x.is_ascii_uppercase() { x.to_ascii_lowercase() } else { x.to_ascii_uppercase() }).collect(),
-            _ => { let mut v: Vec<u8> = b.iter().map(|x| x.to_ascii_lowercase()).collect(); if let Some(f) = v.first_mut() { *f = f.to_ascii_uppercase(); } v }
+            b'u' => ascii_case_map(b, enc, |x| x.to_ascii_uppercase()),
+            b'd' => ascii_case_map(b, enc, |x| x.to_ascii_lowercase()),
+            b's' => ascii_case_map(b, enc, |x| if x.is_ascii_uppercase() { x.to_ascii_lowercase() } else { x.to_ascii_uppercase() }),
+            _ => { let mut v = ascii_case_map(b, enc, |x| x.to_ascii_lowercase()); if !b.is_empty() && enc_char_len(b, 0, enc) == 1 { v[0] = v[0].to_ascii_uppercase(); } v }
         };
     }
     if o.2 { return fold_case(b, enc); }

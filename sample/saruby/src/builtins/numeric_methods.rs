@@ -770,13 +770,15 @@ pub fn round_half_mode(c: &mut Ctx, a: &[Value]) -> Result<u8, Esc> {
     match kw_arg(c, a) { Some(h) => round_half_kw(c, h), None => Ok(0) }
 }
 fn round_half_kw(c: &mut Ctx, h: Value) -> Result<u8, Esc> {
-    // the hash parked: the unknown-key walk may run inspect; `half` is read after it
+    // the hash parked: the unknown-key walk runs inspect
     let got = c.park(1, |c, p| {
         p.set(0, h);
         let half = crate::vm::sym_value("half");
         let has = crate::hash::hash_get_opt(c, p.get(0), half)?.is_some();
         if c.hash_len(p.get(0)) > has as usize {
-            crate::hash::hash_each(c, p.get(0), |c, k, _| { if k != half { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+            let mut unk: Vec<String> = vec![];
+            crate::hash::hash_each(c, p.get(0), |c, k, _| { if k != half { unk.push(inspect_str(c, k)?); } Ok(()) })?;
+            return arg_err(c, format!("unknown keyword{}: {}", if unk.len() > 1 { "s" } else { "" }, unk.join(", ")));
         }
         crate::hash::hash_get_opt(c, p.get(0), half)
     })?;

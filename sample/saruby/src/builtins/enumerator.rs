@@ -496,7 +496,7 @@ cfa!(e_inspect, |c, a, blk| {
                 if let Some(h) = kw { q.set(1, h); }
                 for i in 0..n { parts.push(inspect_str(c, c.ary_get(q.get(0), i))?); }
                 if kw.is_some() {
-                    crate::hash::hash_each(c, q.get(1), |c, k, v| { let vs = inspect_str(c, v)?; parts.push(format!("{}: {}", sym_str(k.as_sym()), vs)); Ok(()) })?;
+                    crate::hash::hash_each(c, q.get(1), |c, k, v| { let vs = { let r = to_s_value(c, v)?; String::from_utf8_lossy(c.str_bytes(r)).into_owned() }; parts.push(format!("{}: {}", sym_str(k.as_sym()), vs)); Ok(()) })?;   // arith_seq_inspect prints the keyword values with to_s (nil is empty)
                 }
                 Ok(())
             })?;

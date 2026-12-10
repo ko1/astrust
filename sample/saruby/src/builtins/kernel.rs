@@ -907,7 +907,6 @@ cfa!(k_integer, |c, a, blk| {
         // the argument is read from its slot at each use (#to_int, the allocations)
         if is_string(args.arg(0).v(c)) {
             let b = c.str_bytes(args.arg(0).v(c)).to_vec();
-            if b.contains(&0) { return arg_err(c, "string contains null byte"); }
             // rb_int_parse_cstr: base <= 0 detects a prefix ("0..." included); below -1 the default is -base
             let base = if base0 < -1 {
                 let t = b.trim_ascii_start();
