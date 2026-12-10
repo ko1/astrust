@@ -885,7 +885,7 @@ fn conv_responds(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
 #[inline(never)]
 fn conv_responds_slow(c: &mut Ctx, v: Value, mid: Sym) -> Result<bool, Esc> {
     let rt = lookup_method(c, class_of(v), s::respond_to_p);
-    if c.me_ref(rt).is_some_and(|m| m.owner != c.vm().m_kernel.get()) { return crate::string::ask_respond_to(c, v, rt, mid); }
+    if c.me_ref(rt).is_some_and(|m| m.owner.get() != c.vm().m_kernel.get()) { return crate::string::ask_respond_to(c, v, rt, mid); }
     Ok(respond_to(c, v, mid, true))
 }
 
