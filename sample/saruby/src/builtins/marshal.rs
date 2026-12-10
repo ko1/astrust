@@ -137,14 +137,14 @@ pub fn path_to_class(c: &mut Ctx, path: &[u8]) -> RV {
             if path.len() - p < 2 || path[p + 1] != b':' { return undefined(c, end); }
             p += 2;
         }
-        if id.is_empty() { return undefined(c, end); }
+        if id.is_empty() { return undefined(c, p); }
         let name = intern(id);
         let v = match const_get_at(c, k, name) {
             Some(v) => Some(v),
             None if c.class(k).autoload.contains_key(&name) => do_autoload(c, k, name)?,
             None => None,
         };
-        let Some(v) = v else { return undefined(c, end) };
+        let Some(v) = v else { return undefined(c, p) };
         if !is_class_or_module(v) { return type_err(c, format!("{} does not refer to class/module", ps(path))); }
         k = v;
     }
