@@ -600,12 +600,12 @@ fn downto_size(c: &mut Ctx, a: crate::args::Args, _b: Blk, _o: Blk) -> RV { a.wi
 /// upto / downto when Integer#> / #< is redefined: numeric.rb's `until from > to` calls it; nil is an ArgumentError (rb_cmperr).
 #[cold]
 #[inline(never)]
-fn upto_redef(c: &mut Ctx, slf: Value, to: Value, blk: Blk, op: Sym, p: crate::gc::Park<'_>) -> RV {
+fn upto_redef(c: &mut Ctx, slf: impl crate::args::Rooted, to: impl crate::args::Rooted, blk: Blk, op: Sym, p: crate::gc::Park<'_>) -> RV {
     let d = if op == s::gt { 1 } else { -1 };
     loop {
-        let r = funcall(c, p.get(0), op, &[to], std::ptr::null())?;
+        let r = funcall(c, p.get(0), op, &[to.v(c)], std::ptr::null())?;
         if r == NIL {
-            let bs = if !to.is_heap() || is_float(to) { inspect_str(c, to)? } else { class_path(c, real_class_of(c, to)) };
+            let bs = if !to.v(c).is_heap() || is_float(to.v(c)) { inspect_str(c, to.v(c))? } else { class_path(c, real_class_of(c, to.v(c))) };
             let fs = class_path(c, real_class_of(c, p.get(0)));
             return arg_err(c, format!("comparison of {} with {} failed: comparator returned nil", fs, bs));
         }
@@ -614,7 +614,7 @@ fn upto_redef(c: &mut Ctx, slf: Value, to: Value, blk: Blk, op: Sym, p: crate::g
         let n = int_arith(c, p.get(0), Value::fix(d), Op::Add)?;
         p.set(0, n);
     }
-    Ok(slf)
+    Ok(slf.v(c))
 }
 cfa!(int_upto, |c, a, blk| {
     let slf = a.recv();
@@ -623,7 +623,7 @@ cfa!(int_upto, |c, a, blk| {
     // the counter parked: it becomes a Bignum
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
-        if crate::rt::redef(crate::rt::R_INT_GT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::gt, p); }
+        if crate::rt::redef(crate::rt::R_INT_GT) { return upto_redef(c, slf, a.arg(0), blk, s::gt, p); }
         if is_float(a.arg(0).v(c)) {
             let e = float_val(a.arg(0).v(c));
             // numeric.rb `until from > to`: a NaN end never stops
@@ -645,7 +645,7 @@ cfa!(int_downto, |c, a, blk| {
     if let Some(r) = int_upto_loop(c, slf.v(c), a.arg(0).v(c), -1, &mut |c, y| yield1(c, blk, y[0])) { return r; }
     c.park(1, |c, p| {
         p.set(0, slf.v(c));
-        if crate::rt::redef(crate::rt::R_INT_LT) { return upto_redef(c, slf.v(c), a.arg(0).v(c), blk, s::lt, p); }
+        if crate::rt::redef(crate::rt::R_INT_LT) { return upto_redef(c, slf, a.arg(0), blk, s::lt, p); }
         if is_float(a.arg(0).v(c)) {
             let e = float_val(a.arg(0).v(c));
             // numeric.rb `until from < to`: a NaN end never stops
