@@ -892,7 +892,13 @@ fn method_defined_impl(c: &mut Ctx, slf: Value, a: &[Value], f: impl Fn(u8) -> b
     if me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef)) { return Ok(FALSE); }
     Ok(Value::bool(f(me_visi(c, me))))
 }
-cfa!(m_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v != VISI_PRIVATE) });
+// method_defined?(name, inherit = true, include_private = false)
+cfa!(m_method_defined, |c, a, _b| {
+    let v = a.vals(c);
+    check_argc(c, &v, 1, 3)?;
+    let priv_too = v.len() == 3 && v[2].truthy();
+    method_defined_impl(c, a.recv().v(c), &v[..v.len().min(2)], |vi| priv_too || vi != VISI_PRIVATE)
+});
 cfa!(m_public_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PUBLIC) });
 cfa!(m_private_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PRIVATE) });
 cfa!(m_protected_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PROTECTED) });
