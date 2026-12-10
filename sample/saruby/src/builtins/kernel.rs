@@ -1965,6 +1965,7 @@ pub fn init(c: &mut Ctx) {
     mf(c, "catch", k_catch, -1);
     mf(c, "throw", k_throw, -1);
     mf(c, "block_given?", k_block_given, 0);
+    mf(c, "iterator?", k_block_given, 0);
     mf(c, "lambda", k_lambda, 0);
     mf(c, "proc", k_proc, 0);
     mf(c, "__method__", k_method_name, 0);

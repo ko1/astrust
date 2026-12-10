@@ -32,6 +32,11 @@ cfa!(m_deprecate_constant, |c, a, _b| {
     }
     Ok(s.v(c))
 });
+fn cvar_seen_from(c: &Ctx, k: Value, n: Sym) -> bool {
+    let cd = c.class(k);
+    let base = if cd.is_singleton && is_class_or_module(cd.attached) { cd.attached } else { k };
+    crate::rt::cvar_lookup(c, base, n).is_some()
+}
 cfa!(m_remove_cvar, |c, a, _b| {
     let n = to_sym_arg(c, a.arg(0).v(c))?;
     if !sym_bytes(n).starts_with(b"@@") {
@@ -40,7 +45,12 @@ cfa!(m_remove_cvar, |c, a, _b| {
     }
     match c.class_mut(a.recv().v(c)).cvars.remove(&n) {
         Some(v) => Ok(v),
-        None => { let e = make_name_error(c, c.vm().c_name_error.get(), &format!("class variable {} not defined for {}", sym_str(n), class_path(c, a.recv().v(c))), Value::sym(n), a.recv().v(c))?; Err(raise_exc(c, e)) }
+        None => {
+            // a cvar seen from here but held by an ancestor (or the attached class of a singleton) cannot be removed from here
+            let held = cvar_seen_from(c, a.recv().v(c), n);
+            let msg = if held { format!("cannot remove {} for {}", sym_str(n), class_path(c, a.recv().v(c))) } else { format!("class variable {} not defined for {}", sym_str(n), class_path(c, a.recv().v(c))) };
+            let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(n), a.recv().v(c))?; Err(raise_exc(c, e))
+        }
     }
 });
 cfa!(m_undefined_instance_methods, |c, a, _b| {

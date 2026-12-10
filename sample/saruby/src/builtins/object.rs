@@ -641,7 +641,9 @@ cfa!(m_remove_method, |c, a, _b| {
         let m = to_sym_arg(c, a.arg(i).v(c))?;
         check_frozen(c, a.recv().v(c))?;
         if crate::builtins::misc::warning_category_enabled(2) { warn_opt_redefinition(c, a.recv().v(c), m, std::ptr::null())?; }
-        if c.class_mut(a.recv().v(c)).mtbl.remove(&m).is_none() {
+        // an `undef`ed name is not a method of the class to remove (CRuby: "not defined", the undef stays)
+        let undefd = c.class(a.recv().v(c)).mtbl.get(&m).is_some_and(|&me| matches!(me_kind(c, me), Some(MKind::Undef)));
+        if undefd || c.class_mut(a.recv().v(c)).mtbl.remove(&m).is_none() {
             let msg = format!("method '{}' not defined in {}", sym_str(m), class_path(c, a.recv().v(c)));
             let e = make_name_error(c, c.vm().c_name_error.get(), &msg, Value::sym(m), a.recv().v(c))?;
             return Err(raise_exc(c, e));
@@ -895,7 +897,13 @@ fn method_defined_impl(c: &mut Ctx, slf: Value, a: &[Value], f: impl Fn(u8) -> b
     if me.is_null() || matches!(me_kind(c, me), Some(MKind::Undef)) { return Ok(FALSE); }
     Ok(Value::bool(f(me_visi(c, me))))
 }
-cfa!(m_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v != VISI_PRIVATE) });
+// method_defined?(name, inherit = true, include_private = false)
+cfa!(m_method_defined, |c, a, _b| {
+    let v = a.vals(c);
+    check_argc(c, &v, 1, 3)?;
+    let priv_too = v.len() == 3 && v[2].truthy();
+    method_defined_impl(c, a.recv().v(c), &v[..v.len().min(2)], |vi| priv_too || vi != VISI_PRIVATE)
+});
 cfa!(m_public_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PUBLIC) });
 cfa!(m_private_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PRIVATE) });
 cfa!(m_protected_method_defined, |c, a, _b| { method_defined_impl(c, a.recv().v(c), &a.vals(c), |v| v == VISI_PROTECTED) });
@@ -1555,7 +1563,16 @@ pub fn alloc_instance(c: &mut Ctx, klass: Value) -> RV {
     })
 }
 
-cfa!(c_allocate, |c, _a, _b| { alloc_instance(c, _a.recv().v(c)) });
+// CRuby 4.1 has no uninitialized classes (Class.new allocates through alloc_instance); Struct and Data have no allocator.
+// Data is defined by the prelude (lazy constant): found by its name.
+fn no_allocator(c: &Ctx, k: Value) -> bool {
+    k == c.vm().c_struct.get() || c.class(k).name.is_some_and(|n| c.str_bytes(n) == b"Data")
+        || (c.class(k).alloc == AllocKind::Class && !c.class(k).is_singleton)
+}
+cfa!(c_allocate, |c, _a, _b| {
+    if no_allocator(c, _a.recv().v(c)) { return type_err(c, format!("allocator undefined for {}", class_path(c, _a.recv().v(c)))); }
+    alloc_instance(c, _a.recv().v(c))
+});
 cfa!(c_new, |c, a, b| {
     // the class does not move (non-moving space)
     let slf = crate::args::Fixed::class(a.recv().raw());
@@ -1803,6 +1820,9 @@ pub fn init(c: &mut Ctx) -> InitIds {
     define_private_cfunc(c, vmr.c_module.get(), "initialize", m_initialize, -1);
     // Class.new / Module.new are Class#new: allocate, then #initialize (rb_class_initialize / rb_mod_initialize)
     define_singleton_cfunc(c, kc, "allocate", c_allocate, 0);
+    // Module.allocate (and a Module subclass's): undefined, as rb_undef_alloc_func + rb_undef_method(Module singleton)
+    let msk = singleton_class(c, vmr.c_module.get());
+    define_method_me(c, msk, intern(b"allocate"), new_me(intern(b"allocate"), msk, VISI_PUBLIC, MKind::Undef));
 
     let main = vmr.main_obj.get();
     define_singleton_cfunc(c, main, "to_s", main_to_s, 0);

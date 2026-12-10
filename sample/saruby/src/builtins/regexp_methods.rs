@@ -44,7 +44,16 @@ fn reg_init_args(c: &mut Ctx, a: Args) -> Result<(Vec<u8>, u8, u32, Option<f64>)
     if n == 0 || n > 2 { return argc_err(c, n, 1, 2); }
     let mut timeout = None;
     if kw {
-        if let Some(t) = crate::hash::hash_get_opt(c, a.arg(n).v(c), sym_value("timeout"))? { if t != NIL { timeout = Some(crate::builtins::numeric_methods::to_f(c, t)?); } }
+        crate::hash::hash_each(c, a.arg(n).v(c), |c, k, _| { if k != sym_value("timeout") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); } Ok(()) })?;
+        if let Some(t) = crate::hash::hash_get_opt(c, a.arg(n).v(c), sym_value("timeout"))? {
+            if t != NIL {
+                if !is_kind_of(c, t, c.vm().c_numeric.get()) { let k = class_path(c, real_class_of(c, t)); return type_err(c, format!("no implicit conversion of {} into Float", k)); }
+                let f = crate::builtins::numeric_methods::to_f(c, t)?;
+                // the Float conversion may allocate: the keyword value is read again from the (rooted) hash
+                if !(f > 0.0) { let t = crate::hash::hash_get_opt(c, a.arg(n).v(c), sym_value("timeout"))?.unwrap_or(NIL); let s = inspect_str(c, t)?; return arg_err(c, format!("invalid timeout: {}", s)); }
+                timeout = Some(f);
+            }
+        }
     }
     let opt = |c: &Ctx| if n > 1 { a.arg(1).v(c) } else { NIL };
     if is_regexp(c, a.arg(0).v(c)) {

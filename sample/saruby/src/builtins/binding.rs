@@ -188,6 +188,14 @@ pub fn binding_of_proc_r(c: &mut Ctx, p: impl Rooted) -> RV {
         let b = c.proc_data(p.v(c)).blk.clone();
         let (names, file, line) = match b.kind {
             BlockKind::Iseq(is) => match c.iseq_ref(is) { Some(i) => (iseq_names(c, is, false), i.info.file, i.info.line), None => (vec![], "(binding)", 0) },
+            // Method#to_proc: the method's own def (a C method has none: CRuby says line 1)
+            BlockKind::Method => {
+                let me = c.method_obj(b.data.get()).me;
+                match c.me_ref(me).map(|m| m.kind) {
+                    Some(MKind::Iseq(is)) => match c.iseq_ref(is) { Some(i) => (vec![], i.info.file, i.info.line), None => (vec![], "(binding)", 1) },
+                    _ => (vec![], "(binding)", 1),
+                }
+            }
             _ => (vec![], "(binding)", 0),
         };
         Ok(new_binding(c, RBinding { self_: b.self_.get(), env: b.env.get(), names: vec![names], cref: b.cref, me: b.me, file, line, dc: b.defined_class.get(), svar: b.home_id, ret: b.home_id, blk: k.get(0), visi: VISI_PUBLIC, implicit: vec![], fkind: (FK_TOP, std::ptr::null()) }))

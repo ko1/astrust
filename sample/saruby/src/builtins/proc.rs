@@ -170,11 +170,24 @@ cfa!(proc_parameters, |c, a, _b| {
     let kwp = kw_arg(c, &a.vals(c)).is_some();
     { let n = a.len() - kwp as usize; if n > 0 { return argc_err(c, n, 0, 0); } }
     let (mut lambda, kind) = { let pd = c.proc_data(slf.v(c)); (pd.is_lambda, pd.blk.kind) };
-    if kwp { if let Some(v) = crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } } }
+    if kwp {
+        // any keyword but lambda: is unknown
+        let mut unknown: Vec<String> = vec![];
+        crate::hash::hash_each(c, a.arg(a.len() - 1).v(c), |c, k, _| { if k != sym_value("lambda") { unknown.push(inspect_str(c, k)?); } Ok(()) })?;
+        if !unknown.is_empty() { return arg_err(c, format!("unknown keyword{}: {}", if unknown.len() > 1 { "s" } else { "" }, unknown.join(", "))); }
+        if let Some(v) = crate::hash::hash_get_opt(c, a.arg(a.len() - 1).v(c), sym_value("lambda"))? { if v != NIL { lambda = v.truthy(); } }
+    }
     match kind {
         BlockKind::Iseq(is) => Ok(params_list(c, is, lambda)),
         BlockKind::Sym(_) => Ok(rows_to_ary(c, vec![vec![sym_value("req")], vec![sym_value("rest")]])),
-        BlockKind::Method => method_parameters::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE),
+        BlockKind::Method => {
+            let r = method_parameters::call(c, c.proc_data(slf.v(c)).blk.data.get(), &[], Blk::NONE)?;
+            if lambda { return Ok(r); }
+            // a non-lambda view: required parameters are optional (rows hold Symbols only)
+            let req = sym_value("req");
+            let rows: Vec<Vec<Value>> = c.ary(r).to_vec().into_iter().map(|row| { let mut v = c.ary(row).to_vec(); if v.first() == Some(&req) { v[0] = sym_value("opt"); } v }).collect();
+            Ok(rows_to_ary(c, rows))
+        }
         _ => Ok(rows_to_ary(c, vec![vec![sym_value("rest")]])),
     }
 });
@@ -494,7 +507,7 @@ cfa!(meth_inspect, |c, a, _b| {
     let sig = meth_sig(c, slf.v(c))?;
     let nm = if me_name != m.name { format!("{}({})", sym_str(m.name), sym_str(me_name)) } else { sym_str(m.name).to_string() };
     let s = if m.unbound {
-        format!("#<UnboundMethod: {}#{}{}>", class_path(c, owner), nm, sig)
+        format!("#<UnboundMethod: {}#{}{}>", inspect_str(c, owner)?, nm, sig)
     } else if is_class_or_module(owner) && c.class(owner).is_singleton {
         let r = inspect_str(c, c.method_obj(slf.v(c)).recv)?;
         format!("#<Method: {}.{}{}>", r, nm, sig)
@@ -502,8 +515,10 @@ cfa!(meth_inspect, |c, a, _b| {
         // method_inspect's mklass: a class / module receiver is shown by its singleton class
         let rc = if is_class_or_module(c.method_obj(slf.v(c)).recv) { singleton_class(c, c.method_obj(slf.v(c)).recv) } else { real_class_of(c, c.method_obj(slf.v(c)).recv) };
         // super_method found in an included / prepended module: CRuby labels it by the module alone
-        if rc == owner || (m.via_super && c.class(owner).is_module) { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
-        else { format!("#<Method: {}({})#{}{}>", class_path(c, rc), class_path(c, owner), nm, sig) }
+        // the receiver's class goes through its #inspect (a class may override it), a differing owner by name
+        if rc == owner { format!("#<Method: {}#{}{}>", inspect_str(c, owner)?, nm, sig) }
+        else if m.via_super && c.class(owner).is_module { format!("#<Method: {}#{}{}>", class_path(c, owner), nm, sig) }
+        else { format!("#<Method: {}({})#{}{}>", inspect_str(c, rc)?, class_path(c, owner), nm, sig) }
     };
     Ok(str_new_rb(c, &s))
 });
@@ -541,10 +556,8 @@ cfa!(meth_super_method, |c, a, _b| {
     let slf = a.recv();
     let m = mo(c, slf.v(c));
     let klass = if m.unbound { m.recv } else { class_of(m.recv) };
-    // CRuby: an alias of a class's method is a copy defined in the aliasing class (unlike `super` itself)
-    let (owner, orig) = c.me_ref(m.me).map_or((NIL, NIL), |e| (e.owner, e.orig_owner));
-    let is_alias = c.vm().alias_names.borrow().contains_key(&(m.me as usize));
-    let from = if is_alias && is_class_or_module(orig) && !c.class(orig).is_module { owner } else { orig };
+    // an alias searches past the class that defined the original method (CRuby: P4 `alias m2 m` of P1#m has no super_method)
+    let from = c.me_ref(m.me).map_or(NIL, |e| e.orig_owner);
     let mid = c.me_ref(m.me).map_or(m.name, |e| e.name);   // an alias searches for the original name
     let sm = super_method(c, klass, from, mid);
     if sm.is_null() { return Ok(NIL); }
