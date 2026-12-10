@@ -816,7 +816,7 @@ fn set_merge_one(c: &mut Ctx, h: impl Rooted, e: impl Rooted, blk: Blk) -> RV {
         Ok(NIL)
     });
     // enum_method_id: #each_entry when it responds (Enumerable's own is #each with the same packing)
-    if has_ee && !c.me_ref(lookup_method(c, class_of(e.v(c)), ee)).is_some_and(|m| m.owner == c.vm().m_enumerable.get()) {
+    if has_ee && !c.me_ref(lookup_method(c, class_of(e.v(c)), ee)).is_some_and(|m| m.owner.get() == c.vm().m_enumerable.get()) {
         let b = Block::cfunc_for(c, f, h.v(c), blk);
         funcall(c, e.v(c), ee, &[], &b)?;
     } else { with_slot(c, h.v(c), |c, hs| run_each(c, e, f, hs, &[], blk))?; }

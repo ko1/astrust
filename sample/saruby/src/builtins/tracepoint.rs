@@ -127,7 +127,7 @@ fn method_of(c: &Ctx, me: *const MethodEntry) -> (Option<Sym>, Option<Sym>, Valu
             let orig = match m.kind { MKind::Iseq(is) => c.iseq_ref(is).map(|i| i.name).filter(|n| n.0 != 0).unwrap_or(m.name), _ => m.name };
             // an alias' entry is a copy of the original under its own name (object::alias_method)
             let called = c.vm().alias_names.borrow().get(&(me as usize)).copied().unwrap_or(m.name);
-            (Some(orig), Some(called), m.owner)
+            (Some(orig), Some(called), m.owner.get())
         }
         None => (None, None, NIL),
     }
@@ -286,7 +286,7 @@ pub fn run_traced_body(c: &mut Ctx, is: &'static Iseq, base: Stk, call_ev: u32, 
 #[inline(never)]
 pub fn invoke_traced(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: Blk, flags: u32) -> RV {
     let Some(m) = c.me_ref(me) else { return invoke_untraced(c, me, recv, base, argc, blk, flags) };
-    let (kind, name, owner, body) = (m.kind, m.name, m.owner, m.body.get());
+    let (kind, name, owner, body) = (m.kind, m.name, m.owner.get(), m.body.get());
     let (call_ev, ret_ev) = match kind {
         MKind::Iseq(is) => match c.iseq_ref(is) {
             Some(i) if i.traced => return invoke_untraced(c, me, recv, base, argc, blk, flags),

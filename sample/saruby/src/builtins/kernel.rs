@@ -1839,7 +1839,7 @@ cfa!(m_ruby2_keywords, |c, args, _b| {
         }
         let wloc = match c.caller_frame() { Some(pf) => format!("{}:{}: warning: Skipping set of ruby2_keywords flag for {} ", frame_file(pf), pf.line(), sym_str(nm)), None => String::new() };
         let Some(me) = c.me_ref(me) else { continue };
-        if me.owner != kf(c) {
+        if me.owner.get() != kf(c) {
             warning_write(c, format!("{}(can only set in method defining module)\n", wloc).as_bytes())?;
             continue;
         }

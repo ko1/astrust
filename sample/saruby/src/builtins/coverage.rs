@@ -53,7 +53,7 @@ pub fn hit(c: &Ctx, id: u32) {
         if i >= g.counts.len() { return; }
         // a method counts per entry called (a module_function's copy, define_method's)
         if let Slot::Method(..) = g.slots[i] {
-            let o = c.cur_frame().and_then(|f| c.me_ref(f.me)).map_or(NIL, |m| m.owner);
+            let o = c.cur_frame().and_then(|f| c.me_ref(f.me)).map_or(NIL, |m| m.owner.get());
             *g.mcounts.entry((id, o)).or_insert(0) += 1;
             return;
         }
@@ -127,7 +127,7 @@ pub fn bind_iseq(is: usize, slot: u32) { COV.with(|cv| { cv.borrow_mut().iseq_sl
 pub fn setup() -> bool { SETUP.load(Relaxed) }
 #[inline(never)]
 pub fn on_me(c: &mut Ctx, me: *const MethodEntry) {
-    let Some((is, klass, name, orig)) = c.me_ref(me).and_then(|m| match m.kind { MKind::Iseq(is) => c.iseq_ref(is).map(|i| (is as usize, m.owner, m.name, i.name)), _ => None }) else { return };
+    let Some((is, klass, name, orig)) = c.me_ref(me).and_then(|m| match m.kind { MKind::Iseq(is) => c.iseq_ref(is).map(|i| (is as usize, m.owner.get(), m.name, i.name)), _ => None }) else { return };
     let found = COV.with(|cv| {
         let mut g = cv.borrow_mut();
         let Some(&s) = g.iseq_slot.get(&is) else { return false };

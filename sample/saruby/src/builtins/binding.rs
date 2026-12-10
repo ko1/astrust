@@ -143,7 +143,7 @@ fn frameless_cfunc(c: &Ctx, f: &Frame) -> bool {
     let n = crate::symbol::sym_bytes(m.name);
     match n {
         b"send" | b"__send__" | b"public_send" => true,
-        b"call" | b"()" | b"yield" | b"===" | b"[]" => m.owner == c.vm().c_proc.get() || m.owner == c.vm().c_method.get(),
+        b"call" | b"()" | b"yield" | b"===" | b"[]" => m.owner.get() == c.vm().c_proc.get() || m.owner.get() == c.vm().c_method.get(),
         _ => false,
     }
 }

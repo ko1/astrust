@@ -70,7 +70,7 @@ pub fn init(c: &Ctx) {
         let klass = [v.c_integer.get(), v.c_float.get(), v.c_array.get(), v.c_hash.get(), v.c_string.get(), v.c_range.get()][k as usize];
         let m = c.method_entry(klass, intern(name.as_bytes()))?;
         // an iterator may be inherited (Numeric#step, Enumerable#map): the class is then checked in cache_key
-        (matches!(m.kind, MKind::Cfunc(..)) && (m.owner == klass || body >= IT_FIRST)).then_some((m as *const MethodEntry as usize, body, klass))
+        (matches!(m.kind, MKind::Cfunc(..)) && (m.owner.get() == klass || body >= IT_FIRST)).then_some((m as *const MethodEntry as usize, body, klass))
     }).collect();
     let _ = BI_ME.set(t);
     let me = |k: Value, n: &str| c.method_entry(k, intern(n.as_bytes())).map_or(0, |m| m as *const MethodEntry as usize);

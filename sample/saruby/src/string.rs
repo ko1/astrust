@@ -510,19 +510,19 @@ fn check_funcall_parked(c: &mut Ctx, p: &crate::gc::Park<'_>, mid: Sym, n: usize
     let rt = lookup_method(c, k, s::respond_to_p);
     // a NoMethodError from method_missing is raised when respond_to? / respond_to_missing? said yes
     let mut said_yes = false;
-    if c.me_ref(rt).is_some_and(|m| m.owner != c.vm().m_kernel.get()) {
+    if c.me_ref(rt).is_some_and(|m| m.owner.get() != c.vm().m_kernel.get()) {
         if !ask_respond_to(c, p.get(0), rt, mid)? { return Ok(None); }
         said_yes = true;
     }
     if respond_to(c, p.get(0), mid, true) { let a = args_now(p); return funcall(c, p.get(0), mid, &a, std::ptr::null()).map(Some); }
     // check_funcall_missing: a respond_to_missing? of its own is asked first
     let rm = lookup_method(c, k, s::respond_to_missing_p);
-    if c.me_ref(rm).is_some_and(|m| m.owner != c.vm().c_object.get() && m.owner != c.vm().m_kernel.get() && m.owner != c.vm().c_basic_object.get()) {
+    if c.me_ref(rm).is_some_and(|m| m.owner.get() != c.vm().c_object.get() && m.owner.get() != c.vm().m_kernel.get() && m.owner.get() != c.vm().c_basic_object.get()) {
         if !funcall(c, p.get(0), s::respond_to_missing_p, &[Value::sym(mid), TRUE], std::ptr::null())?.truthy() { return Ok(None); }
         said_yes = true;
     }
     let mm = lookup_method(c, k, s::method_missing);
-    if !c.me_ref(mm).is_some_and(|m| m.owner != c.vm().c_basic_object.get()) { return Ok(None); }
+    if !c.me_ref(mm).is_some_and(|m| m.owner.get() != c.vm().c_basic_object.get()) { return Ok(None); }
     let mut ma = vec![Value::sym(mid)]; ma.extend(args_now(p));
     match funcall(c, p.get(0), s::method_missing, &ma, std::ptr::null()) {
         Ok(r) => Ok(Some(r)),

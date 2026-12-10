@@ -175,8 +175,8 @@ pub enum MKind { Iseq(*const Iseq), Cfunc(CFunc, i32), AttrReader(Sym), AttrWrit
 
 /// `body`: a Bmethod's Proc (NIL otherwise), a Member so the collector updates it through a shared reference.
 /// It is written only before the entry is published (a class table's insert, which barriers the class): its
-/// setters pass that class's `Wb`.  `owner` / `orig_owner` are classes, which do not move.
-pub struct MethodEntry { pub name: Sym, pub owner: Value, pub visi: u8, pub kind: MKind, pub orig_owner: Value, pub cref: *const Cref, pub body: MeBody }
+/// setters pass that class's `Wb`.  `owner` / `orig_owner` are classes (non-moving) in Cells the collector can still update.
+pub struct MethodEntry { pub name: Sym, pub owner: std::cell::Cell<Value>, pub visi: std::cell::Cell<u8>, pub kind: MKind, pub orig_owner: std::cell::Cell<Value>, pub cref: *const Cref, pub body: MeBody }   // wb-audit: owner / orig_owner are classes, never young (alloc_fixed)
 /// MethodEntry.body: given when the entry is made; no setter outside this file, and the one here restores a parked
 /// copy (the same Proc) in an entry not yet published.
 #[repr(transparent)]
@@ -189,25 +189,25 @@ impl MeBody {
 impl MethodEntry {
     /// A copy for another owner (alias, visibility change, class dup ...): kind, cref and body carried over.
     pub fn derive(&self, owner: Value, visi: u8, orig_owner: Value) -> MethodEntry {
-        MethodEntry { name: self.name, owner, visi, kind: self.kind, orig_owner, cref: self.cref, body: MeBody::new(self.body.get()) }
+        MethodEntry { name: self.name, owner: owner.into(), visi: visi.into(), kind: self.kind, orig_owner: orig_owner.into(), cref: self.cref, body: MeBody::new(self.body.get()) }
     }
     /// The Proc of a Bmethod entry.
     #[inline] pub fn bmethod(&self) -> Option<Value> { matches!(self.kind, MKind::Bmethod).then(|| self.body.get()) }
 }
 
 pub fn new_me(name: Sym, owner: Value, visi: u8, kind: MKind) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref: std::ptr::null(), body: MeBody::new(NIL) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner: owner.into(), visi: visi.into(), kind, orig_owner: owner.into(), cref: std::ptr::null(), body: MeBody::new(NIL) }))
 }
 pub fn new_me_cref(name: Sym, owner: Value, visi: u8, kind: MKind, cref: *const Cref) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref, body: MeBody::new(NIL) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner: owner.into(), visi: visi.into(), kind, orig_owner: owner.into(), cref, body: MeBody::new(NIL) }))
 }
 /// new_me_cref with a body (Refinement#import_methods' copies).
 pub fn new_me_cref_body(name: Sym, owner: Value, visi: u8, kind: MKind, cref: *const Cref, body: Value) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind, orig_owner: owner, cref, body: MeBody::new(body) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner: owner.into(), visi: visi.into(), kind, orig_owner: owner.into(), cref, body: MeBody::new(body) }))
 }
 /// A define_method entry whose body is Proc `p`.
 pub fn new_bmethod_me(name: Sym, owner: Value, visi: u8, p: Value) -> *const MethodEntry {
-    Box::into_raw(Box::new(MethodEntry { name, owner, visi, kind: MKind::Bmethod, orig_owner: owner, cref: std::ptr::null(), body: MeBody::new(p) }))
+    Box::into_raw(Box::new(MethodEntry { name, owner: owner.into(), visi: visi.into(), kind: MKind::Bmethod, orig_owner: owner.into(), cref: std::ptr::null(), body: MeBody::new(p) }))
 }
 
 // ---- lexical scope -------------------------------------------------------------------------
@@ -1110,11 +1110,11 @@ pub fn zsuper_owner(me: *const MethodEntry) -> Option<Value> { ZSUPER_OWNER.with
 #[inline(never)]
 fn zsuper_me(c: &Ctx, zs: *const MethodEntry, me: *const MethodEntry) -> *const MethodEntry {
     let (Some(z), Some(m)) = (c.me_ref(zs), c.me_ref(me)) else { return me };
-    let key = (zs as usize, me as usize, z.visi);   // visibility: the ZSuper entry may change in place
+    let key = (zs as usize, me as usize, z.visi.get());   // visibility: the ZSuper entry may change in place
     if let Some(p) = ZSUPER_MES.with(|t| t.borrow().get(&key).copied()) { return p as *const MethodEntry; }
-    let p = Box::into_raw(Box::new(m.derive(m.owner, z.visi, m.orig_owner))) as *const MethodEntry;
+    let p = Box::into_raw(Box::new(m.derive(m.owner.get(), z.visi.get(), m.orig_owner.get()))) as *const MethodEntry;
     ZSUPER_MES.with(|t| t.borrow_mut().insert(key, p as usize));
-    ZSUPER_OWNER.with(|t| t.borrow_mut().insert(p as usize, z.owner));
+    ZSUPER_OWNER.with(|t| t.borrow_mut().insert(p as usize, z.owner.get()));
     p
 }
 
@@ -1198,7 +1198,7 @@ pub fn super_method(c: &Ctx, klass: Value, owner: Value, mid: Sym) -> *const Met
 pub fn respond_to(c: &Ctx, v: Value, mid: Sym, include_private: bool) -> bool {
     let me = lookup_method(c, class_of(v), mid);
     if me.is_null() { return false; }
-    include_private || unsafe { (*me).visi } == VISI_PUBLIC
+    include_private || unsafe { (*me).visi.get() } == VISI_PUBLIC
 }
 
 // ---- instance variables --------------------------------------------------------------------
@@ -1346,7 +1346,7 @@ pub fn call_const_added(c: &mut Ctx, klass: Value, name: Sym) -> Result<(), Esc>
     let mid = intern(b"const_added");
     let me = lookup_method(c, class_of(klass), mid);
     match c.me_ref(me) {
-        Some(m) if !(m.owner == vm().c_module.get() && matches!(m.kind, MKind::Cfunc(..))) => { funcall(c, klass, mid, &[Value::sym(name)], std::ptr::null())?; Ok(()) }
+        Some(m) if !(m.owner.get() == vm().c_module.get() && matches!(m.kind, MKind::Cfunc(..))) => { funcall(c, klass, mid, &[Value::sym(name)], std::ptr::null())?; Ok(()) }
         _ => Ok(()),
     }
 }
@@ -1888,8 +1888,8 @@ pub fn frame_label(c: &Ctx, f: &Frame) -> String { frame_label_of(c, f.kind, f.m
 pub fn alias_def_class(c: &Ctx, me: *const MethodEntry) -> Value {
     let Some(m) = c.me_ref(me) else { return NIL };
     if m.owner != m.orig_owner && vm().alias_names.borrow().contains_key(&(me as usize))
-        && is_class_or_module(m.orig_owner) { return m.orig_owner; }
-    m.owner
+        && is_class_or_module(m.orig_owner.get()) { return m.orig_owner.get(); }
+    m.owner.get()
 }
 pub fn frame_label_of(c: &Ctx, kind: u8, fme: *const MethodEntry, iseq: *const Iseq) -> String {
     unsafe {
@@ -1925,7 +1925,7 @@ pub fn frame_label_of(c: &Ctx, kind: u8, fme: *const MethodEntry, iseq: *const I
 }
 
 fn real_class_of_for_label(c: &Ctx, recv: Value, me: *const MethodEntry) -> String {
-    let owner = if me.is_null() { real_class_of(c, recv) } else { unsafe { (*me).owner } };
+    let owner = if me.is_null() { real_class_of(c, recv) } else { unsafe { (*me).owner.get() } };
     let cd = c.class(owner);
     if cd.is_singleton {
         if is_class_or_module(cd.attached) { return format!("{}.", class_path(c, cd.attached)); }
@@ -2020,7 +2020,7 @@ fn capture_frames(c: &Ctx) -> Vec<RawFrame> {
         while !f.is_null() {
             let fr = &*f;
             let iseq = fr.iseq();
-            if fr.me.is_null() || (*fr.me).owner != im { frames.push(RawFrame { kind: fr.kind, me: fr.me, iseq, file: frame_file(fr), pos: fr.pos, at: iseq }); }
+            if fr.me.is_null() || (*fr.me).owner.get() != im { frames.push(RawFrame { kind: fr.kind, me: fr.me, iseq, file: frame_file(fr), pos: fr.pos, at: iseq }); }
             f = fr.prev;
         }
     }
@@ -2066,7 +2066,7 @@ fn format_frames_n(c: &Ctx, frames: &[RawFrame], skip: usize, n: usize, no_inter
             // CRuby's send/__send__ and Proc#call/yield/===/[] do not push a frame
             if fr.kind == FK_CFUNC && (fr.me.is_null() == false && ((*fr.me).name == s::send || (*fr.me).name == s::__send__)) { continue; }
             if fr.kind == FK_CFUNC && fr.me == vm().ids.c_new.get() { continue; }   // CRuby 4.0 has no Class#new frame
-            if fr.kind == FK_CFUNC && !fr.me.is_null() && (*fr.me).owner == vm().c_proc.get() && matches!(sym_str((*fr.me).name).as_ref(), "call" | "yield" | "===" | "[]") { continue; }
+            if fr.kind == FK_CFUNC && !fr.me.is_null() && (*fr.me).owner.get() == vm().c_proc.get() && matches!(sym_str((*fr.me).name).as_ref(), "call" | "yield" | "===" | "[]") { continue; }
             // a cfunc frame takes its caller's file; only eval'd source counts as internal here, not saruby's own prelude
             if no_internal_eval && fr.file.starts_with("<internal:") && in_eval(c, if fr.at.is_null() { fr.iseq } else { fr.at }) { continue; }
             vis.push(*fr);
@@ -2102,7 +2102,7 @@ fn is_define_method_body(c: &Ctx, f: &RawFrame) -> bool {
     if f.kind == FK_CFUNC { return false; }
     let Some(me) = c.me_ref(f.me) else { return false };
     let Some(p) = me.bmethod() else { return false };
-    if !c.class(me.owner).is_singleton { return false; }
+    if !c.class(me.owner.get()).is_singleton { return false; }
     matches!(c.proc_data(p).blk.kind, BlockKind::Iseq(is) if std::ptr::eq(is, f.iseq))
 }
 
@@ -2126,7 +2126,7 @@ fn collapse_internal<'a>(c: &Ctx, v: &'a [RawFrame]) -> std::borrow::Cow<'a, [Ra
             let caller = &v[j];
             let last = run.len() - 1;
             // under an Enumerable method (C in CRuby) its own #each call has a frame of its own (a cfunc here, or a prelude Method)
-            let enum_outer = c.me_ref(run[last].me).is_some_and(|m| m.owner == c.vm().m_enumerable.get() || (m.name == s::each && class_path(c, m.owner) == "Enumerator::Chain"));
+            let enum_outer = c.me_ref(run[last].me).is_some_and(|m| m.owner.get() == c.vm().m_enumerable.get() || (m.name == s::each && class_path(c, m.owner.get()) == "Enumerator::Chain"));
             for (k, f) in run.iter().enumerate() {
                 let c_like = is_define_method_body(c, f);
                 let named = |n| c.me_ref(f.me).is_some_and(|m| m.name == n);
@@ -2231,7 +2231,7 @@ pub fn funcall_flags_raw(c: &mut Ctx, recv: Value, mid: Sym, args: &[Value], blk
         method_missing(c, recv, mid, base, args.len() as u32, blk, flags)
     } else {
         unsafe {
-            if (*me).visi != VISI_PUBLIC && flags & CF_FCALL == 0 {
+            if (*me).visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 {
                 visibility_error(c, me, recv, base, args.len() as u32, blk, flags)
             } else {
                 invoke(c, me, recv, base, args.len() as u32, blk, flags)
@@ -2249,8 +2249,8 @@ pub fn funcall_refined_raw(c: &mut Ctx, cref: *const Cref, recv: Value, mid: Sym
     // null: the current frame's scope (a cfunc frame carries its caller's cref)
     let cref = if cref.is_null() { unsafe { (*c.frame).cref() } } else { cref };
     let me = lookup_method_refined(c, cref, class_of(recv), mid);
-    if me.is_null() || !c.class(unsafe { (*me).owner }).refined { return None; }
-    if unsafe { (*me).visi } != VISI_PUBLIC && flags & CF_FCALL == 0 { return None; }
+    if me.is_null() || !c.class(unsafe { (*me).owner.get() }).refined { return None; }
+    if unsafe { (*me).visi.get() } != VISI_PUBLIC && flags & CF_FCALL == 0 { return None; }
     let base = match stage(c, 2 + args.len()) { Ok(b) => b, Err(e) => return Some(Err(e)) };
     base[0].set(recv);
     base[1].set(NIL);
@@ -2596,7 +2596,7 @@ pub fn call_slow(c: &mut Ctx, cc: &CallCache, mid: Sym, base: Stk, argc: u32, bl
         return r;
     }
     unsafe {
-        if (*me).visi != VISI_PUBLIC && flags & CF_FCALL == 0 {
+        if (*me).visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 {
             let r = visibility_error(c, me, recv, base, argc, blk, flags);
             c.set_sp(base, 0);
             return r;
@@ -2641,7 +2641,7 @@ pub const KW_DENSE: u32 = 1 << 30;
 #[inline(never)]
 pub fn kw_dense_fill(cc: &CallCache, me: *const MethodEntry, npos: usize, names: &[Sym], flags: u32) {
     let m = unsafe { &*me };
-    if m.visi != VISI_PUBLIC && flags & CF_FCALL == 0 { return; }
+    if m.visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 { return; }
     let MKind::Iseq(is) = m.kind else { return };
     let is = unsafe { &*is };
     if is.kentry.is_null() || is.params.lead.len() != npos || is.params.kw.len() != names.len()
@@ -2655,7 +2655,7 @@ pub fn kw_dense_fill(cc: &CallCache, me: *const MethodEntry, npos: usize, names:
 /// Can the staged literal keywords go straight into the callee's slots?
 pub fn kw_direct_ok(me: *const MethodEntry, npos: usize, names: &[Sym], flags: u32) -> bool {
     let m = unsafe { &*me };
-    if m.visi != VISI_PUBLIC && flags & CF_FCALL == 0 { return false; }
+    if m.visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 { return false; }
     let MKind::Iseq(is) = m.kind else { return false };
     let is = unsafe { &*is };
     let p = &is.params;
@@ -2718,7 +2718,7 @@ fn fill_cc(c: &mut Ctx, cc: &CallCache, recv: Value, klass: Value, me: *const Me
     if trace_mask() & EV_CALLS != 0 { cc.serial.set(0); return; }
     if me.is_null() { return; }
     let m = unsafe { &*me };
-    if m.visi != VISI_PUBLIC && flags & CF_FCALL == 0 { return; }
+    if m.visi.get() != VISI_PUBLIC && flags & CF_FCALL == 0 { return; }
     match m.kind {
         MKind::Iseq(is) => {
             let is = unsafe { &*is };
@@ -2832,17 +2832,17 @@ pub fn invoke_iseq_simple_raw(c: &mut Ctx, me: *const MethodEntry, is: &'static 
 #[inline(never)]
 fn visibility_error(c: &mut Ctx, me: *const MethodEntry, recv: Value, base: Stk, argc: u32, blk: *const Block, flags: u32) -> RV {
     let me_r = unsafe { &*me };
-    if me_r.visi == VISI_PROTECTED && flags & CF_PUBLIC_SEND == 0 {
+    if me_r.visi.get() == VISI_PROTECTED && flags & CF_PUBLIC_SEND == 0 {
         let slf = c.self_val();
-        let owner = if c.class(me_r.owner).is_module { me_r.owner } else { me_r.owner };
+        let owner = me_r.owner.get();
         if is_kind_of(c, slf, owner) { return invoke(c, me, recv, base, argc, blk, flags); }
     }
     // private setters may be called with self as explicit receiver
-    if me_r.visi == VISI_PRIVATE && flags & CF_SUPER != 0 { return invoke(c, me, recv, base, argc, blk, flags); }
+    if me_r.visi.get() == VISI_PRIVATE && flags & CF_SUPER != 0 { return invoke(c, me, recv, base, argc, blk, flags); }
     // a user method_missing gets the call (vm_call_method's MISSING_PRIVATE / PROTECTED); its `super` reports the visibility
     let mm = lookup_method(c, class_of(recv), s::method_missing);
-    if c.me_ref(mm).is_some_and(|m| m.owner != vm().c_basic_object.get()) { return method_missing_why(c, recv, me_r.name, base, argc, blk, flags, me_r.visi | MM_VISI); }
-    visibility_raise(c, me_r.visi, me_r.name, recv)
+    if c.me_ref(mm).is_some_and(|m| m.owner.get() != vm().c_basic_object.get()) { return method_missing_why(c, recv, me_r.name, base, argc, blk, flags, me_r.visi.get() | MM_VISI); }
+    visibility_raise(c, me_r.visi.get(), me_r.name, recv)
 }
 const MM_VISI: u8 = 0x80;
 thread_local! {
@@ -2871,7 +2871,7 @@ pub fn method_missing_raw(c: &mut Ctx, recv: Value, mid: Sym, base: Stk, argc: u
 fn method_missing_why(c: &mut Ctx, recv: Value, mid: Sym, base: Stk, argc: u32, blk: *const Block, flags: u32, why: u8) -> RV {
     let klass = class_of(recv);
     let mm = lookup_method(c, klass, s::method_missing);
-    if !mm.is_null() && unsafe { (*mm).owner } != vm().c_basic_object.get() {
+    if !mm.is_null() && unsafe { (*mm).owner.get() } != vm().c_basic_object.get() {
         MM_REASON.with(|m| m.set(why));
         // shift args up by one to insert the method name
         let argc = argc as usize;
@@ -3687,8 +3687,7 @@ pub fn visit_me<V: EdgeVisitor<Saruby> + ?Sized>(m: &mut V, me: *const MethodEnt
     if me.is_null() { return; }
     // SAFETY: entries are leaked Boxes nothing frees; only the Cell is written through the shared reference
     let me = unsafe { &*me };
-    // classes do not move (docs/gc_moving.md 4): marked through copies
-    for o in [me.owner, me.orig_owner] { let mut v = o; m.visit(&mut v); debug_assert!(v == o, "a class moved"); }
+    for o in [&me.owner, &me.orig_owner] { let mut v = o.get(); m.visit(&mut v); o.set(v); }
     me.body.0.visit_unless(m, NIL);
 }
 
