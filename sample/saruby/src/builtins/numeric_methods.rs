@@ -75,9 +75,12 @@ pub fn must_ascii_compat(c: &mut Ctx, v: Value) -> Result<(), Esc> {
     if !crate::builtins::encoding::ascii_compat(e) { return err(c, c.vm().c_compat_error.get(), format!("ASCII incompatible encoding: {}", crate::builtins::encoding::enc_name(e))); }
     Ok(())
 }
+#[cold]
+#[inline(never)]
+fn float_domain(c: &mut Ctx, f: f64) -> RV { err(c, c.vm().c_float_domain_error.get(), crate::numeric::float_to_s(f)) }
 pub fn to_integer(c: &mut Ctx, v: Value) -> RV {
     if is_integer(v) { return Ok(v); }
-    if is_float(v) { return Ok(f64_to_int(c, float_val(v))); }
+    if is_float(v) { let f = float_val(v); if !f.is_finite() { return float_domain(c, f); } return Ok(f64_to_int(c, f)); }
     if v.is_heap() {
         return c.park(1, |c, p| {
             p.set(0, v);
