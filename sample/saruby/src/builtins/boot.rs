@@ -217,48 +217,56 @@ pub fn lazy_consts(c: &mut Ctx, owner: Value, names: &[&str], feature: &str) { b
 
 /// dup/clone of built-in Data objects.
 pub fn dup_data(c: &mut Ctx, v: Value) -> Result<Option<Value>, Esc> {
-    if rational::is_rational(c, v) || complex::is_complex(c, v) { return Ok(Some(v)); }
-    if let Some(r) = misc::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = regexp_methods::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = time::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = random::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = enumerator::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = io::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = file::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = binding::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = digest::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = stringio::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = strscan::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = zlib::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = json_generator::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = io_buffer::dup_data(c, v)? { return Ok(Some(r)); }
-    if let Some(r) = thread::dup_lock(c, v) { return Ok(Some(r)); }
-    Ok(None)
+    // the argument is parked: a candidate that allocates must not leave a stale copy for the next one
+    c.park(1, |c, p| {
+        p.set(0, v);
+        if rational::is_rational(c, p.get(0)) || complex::is_complex(c, p.get(0)) { return Ok(Some(p.get(0))); }
+        if let Some(r) = misc::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = regexp_methods::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = time::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = random::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = enumerator::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = io::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = file::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = binding::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = digest::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = stringio::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = strscan::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = zlib::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = json_generator::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = io_buffer::dup_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = thread::dup_lock(c, p.get(0)) { return Ok(Some(r)); }
+        Ok(None)
+    })
 }
 
 /// Allocation of instances of built-in Data classes (and their subclasses).
 pub fn alloc_data(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> {
-    if let Some(r) = misc::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = time::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = random::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = enumerator::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = regexp_methods::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = file::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = io::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = strscan::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = psych::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = socket::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = transcode::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = tracepoint::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = thread::alloc_lock(c, klass) { return Ok(Some(r)); }
-    if let Some(r) = thread::alloc_queue(c, klass) { return Ok(Some(r)); }
-    if let Some(r) = digest::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = stringio::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = zlib::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = json_parser::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = json_generator::alloc_data(c, klass)? { return Ok(Some(r)); }
-    if let Some(r) = io_buffer::alloc_data(c, klass)? { return Ok(Some(r)); }
-    Ok(None)
+    // the argument is parked: a candidate that allocates must not leave a stale copy for the next one
+    c.park(1, |c, p| {
+        p.set(0, klass);
+        if let Some(r) = misc::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = time::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = random::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = enumerator::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = regexp_methods::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = file::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = io::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = strscan::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = psych::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = socket::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = transcode::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = tracepoint::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = thread::alloc_lock(c, p.get(0)) { return Ok(Some(r)); }
+        if let Some(r) = thread::alloc_queue(c, p.get(0)) { return Ok(Some(r)); }
+        if let Some(r) = digest::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = stringio::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = zlib::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = json_parser::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = json_generator::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        if let Some(r) = io_buffer::alloc_data(c, p.get(0))? { return Ok(Some(r)); }
+        Ok(None)
+    })
 }
 
 /// Is klass (or an ancestor) the given built-in class?
