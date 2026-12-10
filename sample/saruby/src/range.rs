@@ -36,9 +36,8 @@ pub fn range_check(c: &mut Ctx, b: Value, e: Value) -> Result<(), Esc> {
     Ok(())
 }
 pub fn range_new_checked(c: &mut Ctx, b: Value, e: Value, excl: bool) -> RV {
-    // precise: b / e are read again after a #<=> of their own (not in the other builds: the stack scan keeps them)
-    if crate::gc::PRECISE && !range_ends_plain(b, e) { return range_new_cmp(c, b, e, excl); }
-    range_check(c, b, e)?;
+    // not plain: a #<=> of their own (Ruby code) runs, b / e are read again after it, so they are parked
+    if !range_ends_plain(b, e) { return range_new_cmp(c, b, e, excl); }
     let r = c.range_new(b, e, excl);
     obj_set_flags(r, FL_FROZEN);
     Ok(r)
