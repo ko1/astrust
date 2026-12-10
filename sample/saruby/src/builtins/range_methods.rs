@@ -824,6 +824,8 @@ cfa!(r_overlap, |c, a, blk| {
     if empty(c, b1, e1, x1)? { return Ok(FALSE); }
     let (b2, e2, x2) = ro(c);
     if empty(c, b2, e2, x2)? { return Ok(FALSE); }
+    // range.c: begins that are not comparable never overlap
+    if b1 != NIL && b2 != NIL && funcall(c, b1, s::cmp, &[b2], std::ptr::null())? == NIL { return Ok(FALSE); }
     let ((_, e1, x1), (b2, _, _)) = (rs(c), ro(c));
     if !lt(c, b2, e1, x1)? { return Ok(FALSE); }
     let ((b1, _, _), (_, e2, x2)) = (rs(c), ro(c));
