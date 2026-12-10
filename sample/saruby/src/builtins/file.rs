@@ -21,7 +21,7 @@ use crate::args::Rooted;
 use crate::vm::*;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 
 pub struct RStat { pub md: Option<std::fs::Metadata> }
 impl RData for RStat {
@@ -1095,19 +1095,23 @@ cfa!(d_s_pwd, |c, _a, _b| {
     match std::env::current_dir() { Ok(d) => Ok(c.str_from_vec_enc(d.as_os_str().as_bytes().to_vec(), fs)), Err(e) => Err(os_err(c, &e, "rb_dir_getwd")) }
 });
 static CHDIR_DEPTH: AtomicI32 = AtomicI32::new(0);
+static CHDIR_OWNER: AtomicU64 = AtomicU64::new(0);
+#[cold]
+fn chdir_conflict(c: &mut Ctx) -> RV { let e = make_exception(c, c.vm().c_runtime_error.get(), "conflicting chdir during another chdir block"); Err(raise_exc(c, e)) }
 fn chdir_to(c: &mut Ctx, p: &PathArg) -> Result<(), Esc> {
     if sys::chdir(&p.cstr()) < 0 { return Err(last_err_at(c, "chdir_path - ", p)); }
     Ok(())
 }
 cfa!(d_s_chdir, |c, a, blk| {
-    let p = match a.get(0) { Some(v) => path_arg(c, v.v(c))?, None => PathArg::sys(home_of(c, "")?) };
-    if blk.is_null() {
-        if CHDIR_DEPTH.load(Relaxed) > 0 { crate::builtins::kernel::warn_str(c, "warning: conflicting chdir during another chdir block\n"); }
-        chdir_to(c, &p)?; return Ok(Value::fix(0));
+    let p = match a.get(0) { Some(v) => path_arg(c, v.v(c))?, None => match std::env::var_os("HOME").or_else(|| std::env::var_os("LOGDIR")) { Some(h) => PathArg::sys(h.into_vec()), None => return arg_err(c, "HOME/LOGDIR not set") } };
+    if CHDIR_DEPTH.load(Relaxed) > 0 {
+        if CHDIR_OWNER.load(Relaxed) != crate::builtins::thread::current_serial(c) { return chdir_conflict(c); }
+        if blk.is_null() { crate::builtins::kernel::gvar_warn(c, "conflicting chdir during another chdir block", false)?; }
     }
+    if blk.is_null() { chdir_to(c, &p)?; return Ok(Value::fix(0)); }
     let old = PathArg::sys(cwd());
     chdir_to(c, &p)?;
-    CHDIR_DEPTH.fetch_add(1, Relaxed);
+    if CHDIR_DEPTH.fetch_add(1, Relaxed) == 0 { CHDIR_OWNER.store(crate::builtins::thread::current_serial(c), Relaxed); }
     let arg = c.str_new(p.as_bytes());
     // the block's result (0) and the pending exception (1) are parked across the chdir back
     c.park(2, |c, q| {
@@ -1134,6 +1138,14 @@ cfa!(d_s_rmdir, |c, a, _b| {
 });
 /// The `encoding:` keyword of Dir methods, or the filesystem encoding.
 fn dir_enc(c: &mut Ctx, opts: Option<Value>) -> Result<u8, Esc> {
+    if let Some(h) = opts {
+        // only encoding: is known
+        let mut i = 0;
+        while let Some((k, _)) = c.hash_entry_at(h, i) {
+            i += 1;
+            if k != UNDEF && k != sym_value("encoding") { let ks = inspect_str(c, k)?; return arg_err(c, format!("unknown keyword: {}", ks)); }
+        }
+    }
     if let Some(h) = opts { if let Some(e) = crate::hash::hash_get_opt(c, h, sym_value("encoding"))? { if e != NIL { return crate::builtins::encoding::to_enc(c, e); } } }
     Ok(crate::builtins::encoding::default_external())
 }
