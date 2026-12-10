@@ -174,8 +174,9 @@ class SarubyNodeDef < ASTrustGen::NodeDef
 
   # a node's line (@hole `line`), at offset 0: a frame's Pos to a node is the node's address
   def head_lead_fields = "    pub line: u32,"
-  # each laid lit_obj node is registered to be filled after the parse (compile.rs lit_laid)
-  def laid_stmt = "if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); }"
+  # each laid lit_obj node is registered to be filled after the parse (compile.rs lit_laid);
+  # a copied node_const drops its filled cache: the copy is not in vm.const_caches (vm.rs visit_roots)
+  def laid_stmt = "if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); } if std::ptr::eq(k, &KIND_node_const) { node_u::<node_const_struct>(d).cc.reset(); }"
   def head_extra_inits = "line: 0,"
 end
 

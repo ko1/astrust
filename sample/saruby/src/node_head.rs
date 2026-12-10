@@ -99,9 +99,7 @@ pub fn layout_tree(root: NodePtr) -> NodePtr {
         unsafe { std::ptr::copy_nonoverlapping(n as *const u8, d, k.size); }
         *at = d.wrapping_add(k.size);
         let d = d as NodePtr;
-        // the copy is not in vm.const_caches: it must not carry the original's filled cache
-        if std::ptr::eq(k, &KIND_node_const) { node_u::<node_const_struct>(d).cc.reset(); }
-        node_set_flags(d, node_flags(d) | NF_LAID); if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); }
+        node_set_flags(d, node_flags(d) | NF_LAID); if std::ptr::eq(k, &KIND_node_lit_obj) { crate::compile::lit_laid(d); } if std::ptr::eq(k, &KIND_node_const) { node_u::<node_const_struct>(d).cc.reset(); }
         (k.children)(d, true, &mut |c| if !c.is_null() { *c = copy(*c, at); });
         d
     }
