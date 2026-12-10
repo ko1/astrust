@@ -238,6 +238,8 @@ fn pack_r(c: &mut Ctx, ary: impl Rooted, a: Args) -> RV {
     let mut p = 0;
     macro_rules! nextfrom { () => {{ if idx >= c.ary_len(ary.v(c)) { return arg_err(c, TOO_FEW); } let v = c.ary_get(ary.v(c), idx); idx += 1; v }}; }
     while let Some(d) = next_dir(c, &fmt, &mut p)? {
+        // the template String changed length while an element's to_int / to_str ran
+        { let fs = a.arg(0).v(c); if is_string(fs) && c.str_bytes(fs).len() != fmt.len() { return err(c, c.vm().c_runtime_error.get(), "format string modified"); } }
         let ty = d.ty;
         let mut len = if d.star {
             if b"@Xxu".contains(&ty) { 0 } else if b"PMm".contains(&ty) { 1 } else { c.ary_len(ary.v(c)).saturating_sub(idx) }
@@ -591,7 +593,9 @@ fn unpack_r(c: &mut Ctx, str: impl Rooted, a: Args, blk: Blk, one: bool) -> RV {
                 let v = c.str_from_vec_enc(out, crate::object::ENC_BINARY); push!(v);
             }
             b'x' | b'@' if d.align => {
-                let r = s % len;
+                // x! counts from the offset: keyword, @! from the string start
+                let base = if ty == b'x' { offset as usize } else { 0 };
+                let r = (s - base) % len;
                 let ns = if r == 0 { s } else { s.saturating_add(len - r) };
                 if ns > send { return arg_err(c, if ty == b'x' { "x outside of string" } else { "@ outside of string" }); }
                 s = ns;

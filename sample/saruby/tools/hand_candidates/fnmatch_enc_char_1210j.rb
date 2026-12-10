@@ -1,0 +1,5 @@
+# File.fnmatch steps characters of the pattern encoding (EUC-JP, Shift_JIS)
+a = "あ".encode("EUC-JP")
+p File.fnmatch("?".encode("EUC-JP"), a), File.fnmatch("??".encode("EUC-JP"), a), File.fnmatch("*".encode("EUC-JP"), a)
+p File.fnmatch("?".encode("Shift_JIS"), "あ".encode("Shift_JIS")), File.fnmatch("??".encode("Shift_JIS"), "あ".encode("Shift_JIS"))
+p File.fnmatch("?", "あ"), File.fnmatch("??", "あ")

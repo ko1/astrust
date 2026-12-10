@@ -27,7 +27,7 @@ pub const LZ_ANY: u8 = LZ_HIDE | LZ_GEN | LZ_UNINIT | LZ_DUP;
 pub const SIZE_EXACT: u8 = 16; // no size function (to_enum without a block): #size is the size value only
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Map, FlatMap, Select, FilterMap, Reject, Grep, GrepIter, GrepV, GrepVIter, Zip, ZipArrays, Take, TakeWhile, Drop, DropWhile, Uniq, UniqIter, Compact, WithIndex }
+enum Kind { Map, FlatMap, Select, FilterMap, Reject, Grep, GrepIter, GrepV, GrepVIter, Zip, ZipArrays, Take, TakeWhile, Drop, DropWhile, Uniq, UniqIter, Compact, WithIndex, Tap }
 
 /// struct proc_entry: the stage's block, its argument (`memo`), and @method / @arguments for #inspect and #size.
 #[derive(Clone, Copy)]
@@ -175,6 +175,7 @@ fn stage(c: &mut Ctx, st: &Slot, tag: &Slot, i: usize, m: &mut Memo, out: Blk) -
     let kind = ent(c, st, i).kind;
     match kind {
         Kind::Map => { let r = yield_values(c, ent(c, st, i).proc_, m)?; m.v.set(r); m.packed = false; Ok(true) }
+        Kind::Tap => { yield_values(c, ent(c, st, i).proc_, m)?; Ok(true) }
         Kind::Select => Ok(call1(c, ent(c, st, i).proc_, m.v.get())?.truthy()),
         Kind::Reject => Ok(!call1(c, ent(c, st, i).proc_, m.v.get())?.truthy()),
         Kind::FilterMap => {
@@ -476,6 +477,7 @@ macro_rules! need_block {
 cfa!(lazy_map, |c, _a, blk| { need_block!(c, blk, "map"); add(c, _a.recv(), Kind::Map, blk, NIL, FALSE, "map") });
 cfa!(lazy_flat_map, |c, _a, blk| { need_block!(c, blk, "flat_map"); add(c, _a.recv(), Kind::FlatMap, blk, NIL, FALSE, "flat_map") });
 cfa!(lazy_select, |c, _a, blk| { need_block!(c, blk, "select"); add(c, _a.recv(), Kind::Select, blk, NIL, FALSE, "select") });
+cfa!(lazy_tap_each, |c, _a, blk| { need_block!(c, blk, "tap_each"); add(c, _a.recv(), Kind::Tap, blk, NIL, FALSE, "tap_each") });
 cfa!(lazy_filter_map, |c, _a, blk| { need_block!(c, blk, "filter_map"); add(c, _a.recv(), Kind::FilterMap, blk, NIL, FALSE, "filter_map") });
 cfa!(lazy_reject, |c, _a, blk| { need_block!(c, blk, "reject"); add(c, _a.recv(), Kind::Reject, blk, NIL, FALSE, "reject") });
 cfa!(lazy_take_while, |c, _a, blk| { need_block!(c, blk, "take_while"); add(c, _a.recv(), Kind::TakeWhile, blk, NIL, FALSE, "take_while") });
@@ -623,6 +625,7 @@ pub fn init(c: &mut Ctx, k: Value, enumerable: Value) {
     define_cfunc(c, k, "find_all", lazy_select, 0);
     define_cfunc(c, k, "filter", lazy_select, 0);
     define_cfunc(c, k, "filter_map", lazy_filter_map, 0);
+    define_cfunc(c, k, "tap_each", lazy_tap_each, 0);
     define_cfunc(c, k, "reject", lazy_reject, 0);
     define_cfunc(c, k, "grep", lazy_grep, 1);
     define_cfunc(c, k, "grep_v", lazy_grep_v, 1);
