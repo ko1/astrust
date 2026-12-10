@@ -509,11 +509,12 @@ cfa!(lazy_drop, |c, a, blk| {
 });
 cfa!(lazy_with_index, |c, a, blk| {
     a.check_argc(c, 0, 1)?;
-    let memo = |c: &Ctx| match a.get(0) { Some(m) if m.v(c) != NIL => m.v(c), _ => Value::fix(0) };
-    let args = c.ary_new_from(&[memo(c)]);
+    let args = c.ary_new_from(&[with_index_memo(c, a)]);
     // memo read again after the Array is made
-    add(c, a.recv(), Kind::WithIndex, blk, memo(c), args, "with_index")
+    add(c, a.recv(), Kind::WithIndex, blk, with_index_memo(c, a), args, "with_index")
 });
+// A fn, not a closure: a closure call is an indirect call to the GC analysis (CodeQL param / value rows), and this never allocates.
+fn with_index_memo(c: &Ctx, a: crate::args::Args<'_>) -> Value { match a.get(0) { Some(m) if m.v(c) != NIL => m.v(c), _ => Value::fix(0) } }
 // lazy_each_with_index (4.0.10): with_index(0) without a block, the eager super with one.
 cfa!(lazy_each_with_index, |c, _a, blk| {
     if !blk.is_null() { return lazy_super_call(c, _a.recv().v(c), intern(b"each_with_index"), &[], blk); }

@@ -175,8 +175,12 @@ fn experimental(c: &mut Ctx) -> Result<(), Esc> {
     crate::builtins::kernel::category_warn(c, "IO::Buffer is experimental and both the Ruby and C interface may change in the future!", 1, "experimental")
 }
 fn new_instance(c: &mut Ctx, klass: Value) -> RV {
-    experimental(c)?;
-    Ok(c.alloc(klass, Body::Data(Box::new(empty()))))
+    // the class is parked: the experimental warning allocates
+    c.park(1, |c, p| {
+        p.set(0, klass);
+        experimental(c)?;
+        Ok(c.alloc(p.get(0), Body::Data(Box::new(empty()))))
+    })
 }
 /// A locked buffer over `bytes` (rb_io_buffer_new(base, size, LOCKED[|READONLY])): what a Fiber
 /// scheduler's io_read / io_write is given.  Taken back with `take_locked`.
@@ -527,19 +531,21 @@ cfa!(s_size_of, |c, a, _b| {
 
 /// io_buffer_for_make_instance: a buffer on the String's own bytes.
 fn for_instance(c: &mut Ctx, klass: Value, s: Value, mut flags: u32) -> RV {
-    // the String in a slot while the Buffer is allocated (s_for's copy is held by nothing else; a park only under
-    // feature precise)
-    crate::gc::result_slot(c, |c, q| {
-        q.set(s);
+    // slot 0: the String while the Buffer is allocated (s_for's copy is held by nothing else); slot 1: the Buffer
+    // while str_modify can warn
+    c.park(2, |c, q| {
+        q.set(0, s);
         let inst = new_instance(c, klass)?;
-        let s = crate::gc::kept(q, s);
+        q.set(1, inst);
+        let s = q.get(0);
         flags |= EXTERNAL;
         if is_frozen(s) { flags |= READONLY; }
         if flags & READONLY == 0 { c.str_modify(s)?; }
+        let s = q.get(0);
         let (base, size) = { let b = c.str_bytes(s); (str_base(c, s), b.len()) };
-        let b = buf_mut(c, inst);
+        let b = buf_mut(c, q.get(1));
         b.base = base; b.size = size; b.flags = flags; b.source = s;
-        Ok(inst)
+        Ok(q.get(1))
     })
 }
 /// io_buffer_for_yield_instance with its ensure: the String is locked while the block runs.
@@ -555,8 +561,8 @@ fn for_yield(c: &mut Ctx, klass: Value, s: Value, blk: Blk) -> RV {
                 if obj_flags(s) & FL_TMPLOCK != 0 { return err(c, c.vm().c_runtime_error.get(), "temporal locking already locked string"); }
                 obj_set_flags(s, FL_TMPLOCK);
             }
-            let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, crate::gc::kept(qb, inst)) };
-            Ok(match r { Ok(v) => { free_checked(c, crate::gc::kept(qb, inst))?; v } Err(e) => { free_checked(c, crate::gc::kept(qb, inst))?; return Err(e); } })
+            let r = if blk.is_null() { err(c, c.vm().c_local_jump_error.get(), "no block given") } else { yield1(c, blk, qb.get()) };
+            Ok(match r { Ok(v) => { free_checked(c, qb.get())?; v } Err(e) => { free_checked(c, qb.get())?; return Err(e); } })
         })();
         let s = crate::gc::kept(qs, s);
         if !is_frozen(s) {

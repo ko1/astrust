@@ -101,3 +101,8 @@ src/builtins/misc.rs
 src/builtins/psych.rs
 src/builtins/exception.rs
 src/builtins/hash_methods.rs
+src/builtins/boot.rs
+src/builtins/ractor.rs
+src/builtins/io_buffer.rs
+src/builtins/lazy.rs
+src/builtins/zlib.rs
