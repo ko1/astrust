@@ -762,7 +762,7 @@ cfa!(enc_s_compatible_p, |c, a, _b| {
     }
     Ok(NIL)
 });
-cfa!(enc_dump, |c, a, _b| Ok(c.str_new(enc_name(id_of(c, a.recv().v(c))).as_bytes())));
+cfa!(enc_dump, |c, a, _b| Ok(c.str_new_enc(enc_name(id_of(c, a.recv().v(c))).as_bytes(), ENC_ASCII)));   // the name is US-ASCII (dumps as E false)
 cfa!(enc_s_load, |c, a, _b| { let e = to_enc(c, a.arg(0).v(c))?; Ok(encoding_value(c, e)) });
 
 /// Constant names for an encoding name (CRuby's set_encoding_const).
