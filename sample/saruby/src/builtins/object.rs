@@ -1360,6 +1360,8 @@ cfa!(m_cvars, |c, a, _b| {
 cfa!(m_freeze, |c, a, b| { k_freeze::call(c, a.recv().v(c), &a.vals(c), b) });
 // Module#initialize: the block runs as module_eval.
 cfa!(m_initialize, |c, a, b| {
+    // a Class receiver is rb_class_initialize (CRuby master has no Class#initialize of its own)
+    if uninit_class(c, a.recv().v(c)) { return c_initialize::call(c, a.recv().v(c), &a.vals(c), b); }
     // checked in its frame: the ArgumentError is Module#initialize's
     a.check_argc(c, 0, 0)?;
     if !b.is_null() { yield_with_self(c, b, &[a.recv().v(c)], a.recv().v(c), a.recv().v(c))?; }
@@ -1778,7 +1780,6 @@ pub fn init(c: &mut Ctx) -> InitIds {
     define_cfunc(c, kc, "superclass", c_superclass, 0);
     define_cfunc(c, kc, "subclasses", c_subclasses, 0);
     define_private_cfunc(c, kc, "inherited", c_inherited, 1);
-    define_private_cfunc(c, kc, "initialize", c_initialize, -1);
     define_private_cfunc(c, vmr.c_module.get(), "initialize", m_initialize, -1);
     // Class.new / Module.new are Class#new: allocate, then #initialize (rb_class_initialize / rb_mod_initialize)
     define_singleton_cfunc(c, kc, "allocate", c_allocate, 0);
