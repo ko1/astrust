@@ -65,6 +65,13 @@ files.each do |f|
   end
   statics = src.scan(/\bstatic\s+mut\s+\w+\s*:/).size
   rows << [rel, c, uns, converted ? true : (body_only ? :body : false), raw.include?('#![forbid(unsafe_code)]'), helpers, statics]
+  # a Value's pointer dereferenced outside heap.rs / gc.rs bypasses the gc_check freshness check (gc::live); `// live-audit:` says why not
+  unless %w[src/heap.rs src/gc.rs].include?(rel)
+    raw.each_line.with_index(1) do |l, i|
+      next if l.include?('// live-audit:')
+      bad << "#{rel}:#{i}: a heap pointer dereferenced without gc::live" if l.sub(%r{//.*}, '') =~ /\(\*\w+\.ptr\(\)\)|\*\w+\.ptr\(\)\)?\.(?:body|klass|flags)\b|\.ptr\(\)\)?\.write\(/
+    end
+  end
   # a store into a Block with no holder: on a machine stack only, said on the line (vm.rs / rt.rs)
   raw.each_line.with_index(1) do |l, i|
     next unless l.sub(%r{//.*}, '') =~ /\bno_holder\(\)/ && rel != 'src/heap.rs'
