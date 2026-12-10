@@ -288,3 +288,13 @@ pub fn slots_clear(s: &'static [Slot], from: usize, fill: Value) {
     // SAFETY: whole pages of a private view of the nil file (MAPPED): they read as nil again; Slots are Cells
     unsafe { madvise(lo as *mut u8, hi - lo, MADV_DONTNEED); }
 }
+
+/// Make a stack just taken from the pool read as nil.  A nil_slots stack was reset beyond its first NEAR slots when
+/// it was released (nil_slots_reset) and nothing wrote it since, so only those slots need stores: no madvise.
+pub fn slots_clear_pooled(s: &'static [Slot]) {
+    if MAPPED.with(|m| m.borrow().contains(&(s.as_ptr() as usize))) {
+        for x in &s[..s.len().min(NEAR)] { x.set(NIL); }
+    } else {
+        slots_clear(s, 0, NIL);
+    }
+}
