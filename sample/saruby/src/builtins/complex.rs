@@ -155,7 +155,7 @@ pub fn polar(c: &mut Ctx, x: Value, y: Value) -> RV {
             let arg = float_val(p.get(1));
             if arg == std::f64::consts::PI { let re = f_neg(c, p.get(0))?; p.set(2, re); let im = c.float_new(0.0); return Ok(cpx_raw(c, p.get(2), im)); }
             else if arg == std::f64::consts::FRAC_PI_2 { let re = c.float_new(0.0); p.set(2, re); return Ok(cpx_raw(c, p.get(2), p.get(0))); }
-            else if arg == -std::f64::consts::FRAC_PI_2 { let re = c.float_new(0.0); p.set(2, re); let im = f_neg(c, p.get(0))?; return Ok(cpx_raw(c, p.get(2), im)); }
+            else if arg == -std::f64::consts::FRAC_PI_2 || arg == std::f64::consts::FRAC_PI_2 + std::f64::consts::PI { let re = c.float_new(0.0); p.set(2, re); let im = f_neg(c, p.get(0))?; return Ok(cpx_raw(c, p.get(2), im)); }
             else if is_float(p.get(0)) { let a = float_val(p.get(0)); let re = c.float_new(a * arg.cos()); p.set(2, re); let im = c.float_new(a * arg.sin()); return Ok(cpx_raw(c, p.get(2), im)); }
             else { let sn = c.float_new(arg.sin()); let im = f_mul(c, p.get(0), sn)?; p.set(3, im); let cs = c.float_new(arg.cos()); let re = f_mul(c, p.get(0), cs)?; return Ok(cpx_raw(c, re, p.get(3))); }
         }
@@ -415,6 +415,11 @@ cfa!(cpx_pow, |c, a, blk| {
         });
     }
     if k_numeric(c, oe(c)) && f_real_p(c, oe(c))? {
+        if is_integer(oe(c)) && !oe(c).is_fixnum() && c.vm().verbose.get() != NIL {
+            // rb_warn: the Ruby caller's position
+            let loc = crate::vm::backtrace_lines(c, 0).first().map(|l| l.split(":in ").next().unwrap_or("").to_string()).unwrap_or_default();
+            crate::builtins::kernel::warning_write(c, format!("{}: warning: in a**b, b may be too big\n", loc).as_bytes())?;
+        }
         return c.park(3, |c, p| {
             let r = cpx_abs_v(c, slf)?; p.set(0, r);
             let theta = cpx_arg_v(c, slf)?; p.set(1, theta);
