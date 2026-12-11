@@ -894,19 +894,32 @@ cfa!(frozen_err_init, |c, a, _b| {
     Ok(NIL)
 });
 cfa!(stop_iter_result, |c, a, _b| { Ok(ivar_get(c, a.recv().v(c), intern(b"result"))) });
+// rb_check_to_int on the status candidate: None when it does not convert
+fn sysexit_status_arg(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
+    if is_integer(x) { return Ok(Some(x)); }
+    if is_float(x) { return crate::builtins::numeric_methods::rb_to_int(c, x).map(Some); }
+    if !x.is_heap() { return Ok(None); }
+    c.park(1, |c, p| {
+        p.set(0, x);
+        Ok(match crate::string::check_funcall(c, p.get(0), s::to_int)? { Some(r) if is_integer(r) => Some(r), _ => None })
+    })
+}
 cfa!(sysexit_init, |c, a, _b| {
     let mut st = 0;
     let mut i = 0;
     if let Some(x) = a.get(0) {
-        if x.v(c) == TRUE { st = 0; i = 1; } else if x.v(c) == FALSE { st = 1; i = 1; } else if x.v(c).is_fixnum() { st = x.v(c).as_fix(); i = 1; }
+        let xv = x.v(c);
+        if xv == TRUE { i = 1; } else if xv == FALSE { st = 1; i = 1; }
+        else if let Some(n) = sysexit_status_arg(c, xv)? { st = crate::builtins::numeric_methods::num_to_int32(c, n)?; i = 1; }
     }
+    a.from(i).check_argc(c, 0, 1)?;
     // none: the message is the class name, as CRuby
     ivar_set_raw(c, a.recv().v(c), s::mesg, a.get(i).map_or(NIL, |m| m.v(c)));
     ivar_set_raw(c, a.recv().v(c), s::status, Value::fix(st));
     Ok(NIL)
 });
 cfa!(sysexit_status, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(if v == NIL { Value::fix(0) } else { v }) });
-cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(Value::bool(v == NIL || v == Value::fix(0))) });
+cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(Value::bool(v == NIL || v == Value::fix(0) || v == Value::fix(i32::MIN as i64))) });
 // uncaught_throw_init: (tag, value, *exception's arguments)
 cfa!(uncaught_init, |c, a, b| {
     a.check_argc(c, 2, usize::MAX)?;

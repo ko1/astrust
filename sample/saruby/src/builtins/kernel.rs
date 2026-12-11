@@ -808,15 +808,17 @@ cfa!(k_caller, |c, args, _b| {
 });
 
 cfa!(k_exit, |c, a, _b| {
-    let st = match a.get(0) { None => 0, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_long(c, v.v(c))? };
+    a.check_argc(c, 0, 1)?;
+    let st = match a.get(0) { None => 0, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_int32(c, v.v(c))? };
     let e = make_exception(c, c.vm().c_system_exit.get(), "exit");
     ivar_set_raw(c, e, s::status, Value::fix(st));
     Err(raise_exc(c, e))
 });
 
 cfa!(k_exit_bang, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     // exit!(status = false): the default is 1
-    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_long(c, v.v(c))? };
+    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_int32(c, v.v(c))? };
     out_flush();
     crate::builtins::sys::_exit(st as i32)
 });
