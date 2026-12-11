@@ -908,9 +908,8 @@ cfa!(sysexit_init, |c, a, _b| {
     let mut st = 0;
     let mut i = 0;
     if let Some(x) = a.get(0) {
-        let xv = x.v(c);
-        if xv == TRUE { i = 1; } else if xv == FALSE { st = 1; i = 1; }
-        else if let Some(n) = sysexit_status_arg(c, xv)? { st = crate::builtins::numeric_methods::num_to_int32(c, n)?; i = 1; }
+        if x.v(c) == TRUE { i = 1; } else if x.v(c) == FALSE { st = 1; i = 1; }
+        else if let Some(n) = sysexit_status_arg(c, x.v(c))? { st = crate::builtins::numeric_methods::num_to_int32(c, n)?; i = 1; }
     }
     a.from(i).check_argc(c, 0, 1)?;
     // none: the message is the class name, as CRuby
