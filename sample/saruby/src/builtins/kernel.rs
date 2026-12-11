@@ -825,6 +825,7 @@ cfa!(k_exit_bang, |c, a, _b| {
 
 // the message parked: $stderr.puts and the SystemExit's allocation move it
 cfa!(k_abort, |c, a, _b| {
+    a.check_argc(c, 0, 1)?;
     c.park(1, |c, q| {
         if let Some(m) = a.get(0) {
             q.set(0, expect_str(c, m.v(c))?);
