@@ -692,19 +692,19 @@ cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a
 cfa!(a_sort, |c, a, blk| { let v = sorted_vec(c, c.ary(a.recv().v(c)).to_vec(), blk)?; Ok(c.ary_from_vec(v)) });
 cfa!(a_sort_b, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| {
     c.ary_modify(p.get(0))?;
-    let v = if blk.is_null() { sorted_vec(c, c.ary(p.get(0)).to_vec(), blk)? } else { {
-        // CRuby re-checks the frozen flag after each comparison (sort_returned); the receiver is re-read from its slot (a block may move it)
-        let mut v = c.ary(p.get(0)).to_vec();
-        sort_values(c, &mut v, &mut |c, a, b| {
-            let r = yield_cmp(c, blk, a, b).map(|x| x.cmp(&0));
-            if is_frozen(p.get(0)) { return Err(frozen_during_sort(c)); }
-            r
-        })?;
-        v
-    } };
+    let v = if blk.is_null() { sorted_vec(c, c.ary(p.get(0)).to_vec(), blk)? } else { sorted_vec_frozen_checked(c, c.ary(p.get(0)).to_vec(), blk, p.slot(0))? };
     *c.ary_modify(p.get(0))? = v.into();
     Ok(p.get(0))
 }));
+/// sort! with a block: CRuby re-checks the frozen flag after each comparison (sort_returned); `slf` is re-read from its slot
+fn sorted_vec_frozen_checked(c: &mut Ctx, mut v: Vec<Value>, blk: Blk, slf: impl crate::args::Rooted + Copy) -> Result<Vec<Value>, Esc> {
+    sort_values(c, &mut v, &mut |c, a, b| {
+        let r = yield_cmp(c, blk, a, b).map(|x| x.cmp(&0));
+        if is_frozen(slf.v(c)) { return Err(frozen_during_sort(c)); }
+        r
+    })?;
+    Ok(v)
+}
 #[cold] #[inline(never)]
 fn frozen_during_sort(c: &mut Ctx) -> Esc { raise_msg(c, c.vm().c_frozen_error.get(), "array frozen during sort") }
 cfa!(a_sort_by_b, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by!", &a.vals(c), blk, |c| {
