@@ -30,7 +30,8 @@ pub struct RIo {
     pub fd: i32, pub wfd: i32, pub path: Vec<u8>, pub path_enc: u8, pub rbuf: Vec<u8>, pub rpos: usize, pub eof: bool, pub wbuf: Vec<u8>,
     pub closed: bool, pub init: bool, pub lineno: i64, pub writable: bool, pub readable: bool, pub binmode: bool, pub sync: bool,
     pub pid: i32, pub enc: Option<u8>, pub enc2: Option<u8>, pub ecflags: u32, pub autoclose: bool, pub has_path: bool, pub data: bool, pub rerr: i64,
-    pub coop: bool, pub wouldblock: bool,   // coop: fill does not block, it sets wouldblock (other threads must run)
+    pub coop: bool, pub wouldblock: bool, pub tmo: bool,   // tmo: IO#timeout is set (a flush then waits for POLLOUT with it)
+      // coop: fill does not block, it sets wouldblock (other threads must run)
     pub ecrep: EcRep,   // replace: (ecopts)
     pub rcap: u32,   // CRuby's rbuf capacity once allocated (ungetbyte's limit); 0: not yet
     pub textmode: bool,   // FMODE_TEXTMODE
@@ -108,7 +109,7 @@ impl std::fmt::Display for PathArg {
 
 fn blank() -> RIo {
     RIo { fd: -1, wfd: -1, path: vec![], path_enc: ENC_UTF8, rbuf: vec![], rpos: 0, eof: false, wbuf: vec![], closed: false, init: false, lineno: 0, writable: false,
-          readable: false, binmode: false, sync: false, pid: 0, enc: None, enc2: None, ecflags: 0, autoclose: true, has_path: false, data: false, rerr: 0, coop: false, wouldblock: false,
+          readable: false, binmode: false, sync: false, pid: 0, enc: None, enc2: None, ecflags: 0, autoclose: true, has_path: false, data: false, rerr: 0, coop: false, wouldblock: false, tmo: false,
           ecrep: None, conv: None, rcap: 0, textmode: false, wc_need: false, rfull: true, tty: false }
 }
 fn opened(fd: i32, path: &[u8], r: bool, w: bool) -> RIo {
@@ -239,6 +240,7 @@ cfa!(io_set_timeout, |c, a, _b| {
         let ns = if t.v(c) == NIL { NIL } else { let f = crate::builtins::numeric_methods::to_f(c, t.v(c))?; Value::fix((f.min(1e9) * 1e9) as i64) };
         ivar_set_raw(c, a.recv().v(c), timeout_sym(), t.v(c));
         ivar_set_raw(c, a.recv().v(c), intern(b"__io_timeout_ns"), ns);
+        io_mut(c, a.recv().v(c)).tmo = t.v(c) != NIL;
     }
     Ok(t.v(c))
 });
@@ -372,7 +374,7 @@ fn buffer_write(io: &mut RIo, b: &[u8], coop: bool) -> Option<i64> {
     if fd == 2 { return err_write_io(b); }
     if !io.rbuf.is_empty() { discard_rbuf(io); }
     io.wbuf.extend_from_slice(b);
-    if io.wbuf.len() > 1 << 16 || io.sync || io.tty { return if coop { Some(FLUSH_COOP) } else { io_flush_one(io) }; }
+    if io.wbuf.len() > 1 << 16 || io.sync || io.tty { return if coop || io.tmo { Some(FLUSH_COOP) } else { io_flush_one(io) }; }
     None
 }
 /// Flush with other threads running while the fd is not writable (a full pipe would block them all).
@@ -391,6 +393,17 @@ fn coop_flush(c: &mut Ctx, io_v: impl Rooted) -> Result<(), Esc> {
             crate::builtins::thread::sched_io_wait(c, s, io_v.v(c), sys::POLLOUT, tv)?;
             check_open(c, io_v.v(c), true)?;
             continue;
+        }
+        if let Some(t) = io_timeout(c, io_v.v(c)) {
+            if !fd_ready(fd, sys::POLLOUT) {
+                let tv = io_timeout_value(c, io_v.v(c));
+                if wait_one(c, io_v.v(c), fd, sys::POLLOUT, Some(std::time::Instant::now() + t), tv)?.is_none() {
+                    let k = timeout_error_class(c);
+                    return err(c, k, "Blocking operation timed out!");
+                }
+                check_open(c, io_v.v(c), true)?;
+                continue;
+            }
         }
         let w = if fd_ready(fd, sys::POLLOUT) {
             let io = io_mut(c, io_v.v(c));
