@@ -1240,7 +1240,8 @@ cfa!(p_daemon, |c, a, _b| {
     Ok(Value::fix(0))
 });
 cfa!(p_exit_bang, |c, a, _b| {
-    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => num_to_long(c, v.v(c))? };
+    a.check_argc(c, 0, 1)?;
+    let st = match a.get(0) { None => 1, Some(v) if v.v(c) == TRUE => 0, Some(v) if v.v(c) == FALSE => 1, Some(v) => crate::builtins::numeric_methods::num_to_int32(c, v.v(c))? };
     out_flush();
     sys::_exit(st as i32)
 });
