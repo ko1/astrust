@@ -25,6 +25,8 @@ impl Ctx {
         let k = self.vm().c_array.get();
         self.alloc_with(k, move || Body::Array(AVec::with_capacity(n)))
     }
+    /// Sound for any slice: every backend's `alloc` runs make() (which reads `v`) before any collection, then
+    /// passes the built object as the pending root (runtime/gc/*.rs, mod.rs alloc_slow); malloc_increase only sets a flag.
     #[inline]
     pub fn ary_new_from(&mut self, v: &[Value]) -> Value {
         self.malloc_increase(v.len() * 8);
