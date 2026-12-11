@@ -211,15 +211,36 @@ module Enumerable
     n == 1
   end
   def zip(*others, &b)
-    # streaming (CRuby zip_i): the others are read by Array index or #next, so an abandoned one never runs its ensure
+    if b
+      # streaming: a break in the block stops #each (CRuby zip_i), the others read by Array index or #next
+      others = others.map do |o|
+        if (oa = Array.try_convert(o)) then oa
+        elsif o.respond_to?(:each) then o.to_enum(:each)
+        else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
+        end
+      end
+      i = 0
+      __saruby__.__each(self) do |v|
+        row = [v]
+        others.each do |o|
+          if o.is_a?(Array) then row << o[i]
+          else
+            row << (begin o.next; rescue StopIteration; nil end)
+          end
+        end
+        i += 1
+        b.call(row)
+      end
+      return nil
+    end
+    # the others are read by #next as CRuby zip_i does: an abandoned one never runs its ensure
     others = others.map do |o|
       if (oa = Array.try_convert(o)) then oa
       elsif o.respond_to?(:each) then o.to_enum(:each)
       else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
       end
     end
-    rows = b ? nil : []
-    i = 0
+    a = []; i = 0
     __saruby__.__each(self) do |v|
       row = [v]
       others.each do |o|
@@ -229,9 +250,9 @@ module Enumerable
         end
       end
       i += 1
-      b ? b.call(row) : rows << row
+      a << row
     end
-    rows
+    a
   end
   def uniq
     h = {}
