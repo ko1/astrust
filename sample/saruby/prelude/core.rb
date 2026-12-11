@@ -113,14 +113,14 @@ module Enumerable
       ck = nil; cur = nil
       __saruby__.__each(src) do |v|
         k = b.call(v)
-        if k.nil? || k == :_separator
+        if nil.equal?(k) || :_separator.equal?(k)
           y << [ck, cur] if cur
           ck = cur = nil
-        elsif k == :_alone
+        elsif :_alone.equal?(k)
           y << [ck, cur] if cur
           y << [k, [v]]
           ck = cur = nil
-        elsif k.is_a?(Symbol) && k.start_with?("_")
+        elsif Symbol === k && k.start_with?("_")
           raise RuntimeError, "symbols beginning with an underscore are reserved"
         elsif cur && ck == k
           cur << v
