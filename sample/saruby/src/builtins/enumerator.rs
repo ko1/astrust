@@ -126,7 +126,9 @@ fn arith_seq_slice_r(c: &mut Ctx, seq: &crate::slots::Slot, ary: &crate::slots::
     let mut len = (end - beg).max(0);
     if strict && (beg > alen || len > alen) { return oor(c); }
     // rb_ary_subseq_step
-    if beg > alen || beg < 0 || len < 0 { return Ok(NIL); }
+    let alen = c.ary_len(ary.get()) as i64;   // the conversions above may have resized it: CRuby re-reads the length here
+    if beg > alen { return Ok(c.ary_new()); }
+    if beg < 0 || len < 0 { return Ok(NIL); }
     if alen < len || alen < beg + len { len = alen - beg; }
     let out = c.ary_new();
     if len == 0 { return Ok(out); }
@@ -455,7 +457,13 @@ cfa!(e_size, |c, a, blk| {
     if mid == intern(b"each_slice") || mid == intern(b"each_cons") {
         if respond_to(c, recv, s::size, true) {
             let sz = funcall(c, recv, s::size, &[], std::ptr::null())?;
-            let k = c.ary_get(renum(c, slf.v(c)).args, 0).as_fix();
+            // sz is parked: the argument's #to_int may collect
+            let (sz, k) = c.park(1, |c, q| {
+                q.set(0, sz);
+                let av = c.ary_get(renum(c, slf.v(c)).args, 0);
+                let k = crate::builtins::numeric_methods::num_to_long(c, av)?;
+                Ok((q.get(0), k))
+            })?;
             if sz.is_fixnum() && k > 0 { let n = sz.as_fix(); return Ok(Value::fix(if mid == intern(b"each_slice") { (n + k - 1) / k } else { (n - k + 1).max(0) })); }
             return Ok(sz);
         }

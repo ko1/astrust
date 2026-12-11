@@ -199,7 +199,7 @@ fn ary_aref_slow(c: &mut Ctx, p: crate::gc::Park<'_>, argc: usize) -> RV {
     if x.is_fixnum() { return Ok(ary_entry(c, p.get(0), x.as_fix())); }
     if is_range(x) {
         return match crate::range::range_beg_len(c, x, n as i64, 0)? {
-            Some((st, l)) => { let n = c.ary_len(p.get(0)) as i64; if st > n { return Ok(NIL); } Ok(c.ary_from_vec(c.ary(p.get(0))[st as usize..(st + l).min(n) as usize].to_vec())) }
+            Some((st, l)) => { let n = c.ary_len(p.get(0)) as i64; if st > n { return Ok(c.ary_new()); } Ok(c.ary_from_vec(c.ary(p.get(0))[st as usize..(st + l).min(n) as usize].to_vec())) }
             None => Ok(NIL),
         };
     }
@@ -1677,13 +1677,28 @@ cfa!(a_transpose, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| c.park(
 })));
 cfa!(a_assoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { let r = c.park(1, |c, p| { p.set(0, x); Ok(if c.ary_len(x) > 0 && rb_eq(c, c.ary_get(x, 0), a.arg(0).v(c))? { p.get(0) } else { NIL }) })?; if r != NIL { return Ok(r); } } i += 1; } Ok(NIL) }); // the hit parked: rb_eq may collect (stale-Value writer: the returned `x`)
 cfa!(a_rassoc, |c, a, blk| { let mut i = 0; while let Some(&x) = c.ary(a.recv().v(c)).get(i) { if let Some(x) = check_array(c, x)? { let r = c.park(1, |c, p| { p.set(0, x); Ok(if c.ary_len(x) > 1 && rb_eq(c, c.ary_get(x, 1), a.arg(0).v(c))? { p.get(0) } else { NIL }) })?; if r != NIL { return Ok(r); } } i += 1; } Ok(NIL) }); // the hit parked: rb_eq may collect (stale-Value writer: the returned `x`)
-cfa!(a_values_at, |c, a, blk| c.park(1, |c, q| {
+/// rb_range_values on a duck-typed object (#begin / #end / #exclude_end?): a Range with those parts.
+#[cold] #[inline(never)]
+fn duck_range(c: &mut Ctx, x: Value) -> Result<Option<Value>, Esc> {
+    c.park(3, |c, q| {
+        q.set(0, x);
+        let nil = std::ptr::null();
+        for m in [&b"begin"[..], b"end", b"exclude_end?"] { if !respond_to(c, q.get(0), intern(m), true) { return Ok(None); } }
+        let b = funcall(c, q.get(0), intern(b"begin"), &[], nil)?; q.set(1, b);
+        let e = funcall(c, q.get(0), intern(b"end"), &[], nil)?; q.set(2, e);
+        let ex = funcall(c, q.get(0), intern(b"exclude_end?"), &[], nil)?;
+        Ok(Some(c.range_new(q.get(1), q.get(2), ex.truthy())))
+    })
+}
+cfa!(a_values_at, |c, a, blk| c.park(2, |c, q| {
     q.set(0, c.ary_new());
     for k in 0..a.len() {
-        if is_range(a.arg(k).v(c)) {
+        q.set(1, a.arg(k).v(c));   // the argument, or the Range made of a duck-typed one
+        if q.get(1).is_heap() && !is_range(q.get(1)) && !crate::builtins::enumerator::is_arith_seq(c, q.get(1)) { if let Some(r) = duck_range(c, q.get(1))? { q.set(1, r); } }
+        if is_range(q.get(1)) {
             // append_values_at_single: copy what exists, then rb_ary_store(result, prevlen + len - 1, nil)
             let n = c.ary_len(a.recv().v(c)) as i64;
-            let Some((beg, len)) = crate::range::range_beg_len(c, a.arg(k).v(c), n, 1)? else { continue };
+            let Some((beg, len)) = crate::range::range_beg_len(c, q.get(1), n, 1)? else { continue };
             if len > 0 {
                 let n = n.min(c.ary_len(a.recv().v(c)) as i64);
                 let prev = c.ary_len(q.get(0)) as i64;
@@ -1731,6 +1746,7 @@ cfa!(a_sample, |c, a, blk| {
     }
     let n = num_to_long(c, a.arg(0).v(c))?;
     if n < 0 { return arg_err(c, "negative sample number"); }
+    len = c.ary_len(q.get(0));   // the count's #to_int may have resized self
     let mut n = (n as usize).min(len);
     if n <= 10 {
         let mut rnds = [0usize; 10];
@@ -1966,7 +1982,7 @@ fn ary_size_call(c: &mut Ctx, slf: Value) -> Result<Option<Value>, Esc> {
 cfa!(a_each_slice, |c, a, blk| {
     let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, "invalid slice size"); }
-    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_slice"), &[nv], NIL); }
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_slice"), &[a.arg(0).v(c)], NIL); }
     ary_size_call(c, a.recv().v(c))?;
     let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
@@ -2039,7 +2055,7 @@ fn sort_by_keys_with(c: &mut Ctx, keys: Value, vals: Value, copy: bool) -> RV {
 cfa!(a_each_cons, |c, a, blk| {
     let n = num_to_long(c, a.arg(0).v(c))?;
     if n <= 0 { return arg_err(c, "invalid size"); }
-    if blk.is_null() { let nv = c.int_from_i64(n); return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_cons"), &[nv], NIL); }
+    if blk.is_null() { return crate::builtins::enumerator::enum_for(c, a.recv().v(c), intern(b"each_cons"), &[a.arg(0).v(c)], NIL); }
     let n = n as usize;
     if let Some(sz) = ary_size_call(c, a.recv().v(c))? { if sz.is_fixnum() && n as u64 > sz.as_fix() as u64 { return Ok(a.recv().v(c)); } }
     let mut i: usize = 0;
