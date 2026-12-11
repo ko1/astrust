@@ -263,7 +263,7 @@ fn run_each_stop(c: &mut Ctx, recv: impl Rooted, f: CBlockFn, ds: &Slot, blk: Bl
 /// rb_check_block_call reaches #each through a respond_to_missing? / method_missing too; called without a block here, so nothing is collected.
 #[cold] #[inline(never)]
 fn take_items_missing(c: &mut Ctx, obj: Value) -> Result<Option<Value>, Esc> {
-    if crate::string::check_funcall(c, obj, s::each)?.is_none() { return Ok(None); }
+    if crate::string::check_funcall_args(c, obj, s::each, &[])?.is_none() { return Ok(None); }
     Ok(Some(c.ary_new()))
 }
 /// Array#zip's take_items for a non-Array: the first n values of obj.each (packed); None if no #each.
