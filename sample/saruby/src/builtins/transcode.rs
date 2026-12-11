@@ -345,7 +345,7 @@ fn transcode1_r(c: &mut Ctx, slf: impl Rooted, dname: String, denc: Option<u8>, 
     } else {
         if let (Some(s), Some(d)) = (senc, denc) {
             if !en::ascii_compat(s) && !en::ascii_compat(d) {
-                src = transcode_loop(c, &src, &sname, "UTF-8", 0, &Opts::default()).unwrap_or(src);
+                src = transcode_loop(c, &src, &sname, "UTF-8", ecflags & ev::ERROR_HANDLER_MASK, &opts_of(q))?;
                 senc = Some(ENC_UTF8);
                 sname = "UTF-8".into();
                 sn = sname.clone();

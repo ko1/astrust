@@ -603,8 +603,8 @@ impl Econv {
         let b: &mut Buf = if n == 0 || encoder_last && n == 1 { self.in_buf.get_or_insert_with(Buf::default) }
                           else if encoder_last { &mut self.elems[n - 2].buf } else { &mut self.elems[n - 1].buf };
         b.compact();
-        b.data.extend_from_slice(s);
-        b.data.extend_from_slice(&tail);
+        // before the bytes still pending: the replacement stands where the invalid ones were
+        b.data.splice(b.start..b.start, s.iter().chain(tail.iter()).copied());
         if b.cap < b.data.len() { b.cap = b.data.len(); }
         true
     }
