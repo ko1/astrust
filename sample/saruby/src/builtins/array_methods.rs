@@ -230,11 +230,11 @@ pub fn ary_set_in(c: &mut Ctx, slf: Value, i: i64, v: Value) -> bool {
 /// Array#[]= of an Integer index (also the operator node's, which raises without a frame of its own, as CRuby).
 pub fn ary_store(c: &mut Ctx, slf: Value, i: i64, val: Value) -> RV {
     if ary_set_in(c, slf, i, val) { return Ok(val); }
-    c.ary_modify(slf)?;
     let n = c.ary_len(slf);
     let i2 = if i < 0 { i + n as i64 } else { i };
     if i2 < 0 { return err(c, c.vm().c_index_error.get(), format!("index {} too small for array; minimum: {}", i, -(n as i64))); }
     if i2 >= ARY_MAX { return err(c, c.vm().c_index_error.get(), format!("index {} too big", i)); }
+    c.ary_modify(slf)?;   // CRuby: the index errors come before the frozen check
     if i2 > n as i64 { alloc_check(c, i2 + 1)?; }
     let i2 = i2 as usize;
     let v = c.ary_mut(slf);
@@ -479,7 +479,7 @@ cfa!(a_map_b, |c, a, blk| enum_or(c, a.recv().v(c), "map!", &a.vals(c), blk, |c|
     c.ary_modify(a.recv().v(c))?;
     let mut bl = BlockLoop::new(c, blk, 1);
     let mut i = 0;
-    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = bl.step(c, &[x])?; let av = c.ary_modify(a.recv().v(c))?; if let Some(slot) = av.get_mut(i) { *slot = y; } i += 1; }
+    while let Some(&x) = c.ary(a.recv().v(c)).get(i) { let y = bl.step(c, &[x])?; let av = c.ary_modify(a.recv().v(c))?; if i >= av.len() { av.resize(i + 1, NIL); } av[i] = y; i += 1; }
     Ok(a.recv().v(c))
 }));
 cfa!(a_select, |c, a, blk| enum_or(c, a.recv().v(c), "select", &a.vals(c), blk, |c| { let mut bl = BlockLoop::new(c, blk, 1); crate::gc::result_slot(c, |c, st| a_select_loop(c, a.recv(), true, st, &mut |c, v| bl.step(c, v))) }));
@@ -615,8 +615,9 @@ cfa!(a_delete, |c, a, blk| c.precise_cfunc(a.recv().v(c), &a.first_n(1).vals(c),
 })));
 cfa!(a_delete_at, |c, a, blk| {
     let i = num_to_long(c, a.arg(0).v(c))?;
-    let v = c.ary_modify(a.recv().v(c))?;
-    match norm_index(i, v.len()) { Some(i) if i < v.len() => Ok(v.remove(i)), _ => Ok(NIL) }
+    // CRuby returns nil for an index out of range before the frozen check
+    let n = c.ary_len(a.recv().v(c));
+    match norm_index(i, n) { Some(i) if i < n => Ok(c.ary_modify(a.recv().v(c))?.remove(i)), _ => Ok(NIL) }
 });
 cfa!(a_compact, |c, a, blk| Ok(c.ary_from_vec(c.ary(a.recv().v(c)).iter().copied().filter(|x| *x != NIL).collect())));
 cfa!(a_compact_b, |c, a, blk| { let v = c.ary_modify(a.recv().v(c))?; let n = v.len(); v.retain(|x| *x != NIL); Ok(if v.len() == n { NIL } else { a.recv().v(c) }) });
@@ -691,10 +692,22 @@ cfa!(a_uniq_b, |c, a, blk| { c.ary_modify(a.recv().v(c))?; let r = uniq_ary(c, a
 cfa!(a_sort, |c, a, blk| { let v = sorted_vec(c, c.ary(a.recv().v(c)).to_vec(), blk)?; Ok(c.ary_from_vec(v)) });
 cfa!(a_sort_b, |c, a, blk| c.precise_cfunc(a.recv().v(c), &[], |c, p| {
     c.ary_modify(p.get(0))?;
-    let v = sorted_vec(c, c.ary(p.get(0)).to_vec(), blk)?;
+    let v = if blk.is_null() { sorted_vec(c, c.ary(p.get(0)).to_vec(), blk)? } else { sort_frozen_checked(c, p.get(0), blk)? };
     *c.ary_modify(p.get(0))? = v.into();
     Ok(p.get(0))
 }));
+/// sort! with a block: CRuby re-checks the frozen flag after each comparison (sort_returned).
+fn sort_frozen_checked(c: &mut Ctx, slf: Value, blk: Blk) -> Result<Vec<Value>, Esc> {
+    let mut v = c.ary(slf).to_vec();
+    sort_values(c, &mut v, &mut |c, a, b| {
+        let r = yield_cmp(c, blk, a, b).map(|x| x.cmp(&0));
+        if is_frozen(slf) { return Err(frozen_during_sort(c)); }
+        r
+    })?;
+    Ok(v)
+}
+#[cold] #[inline(never)]
+fn frozen_during_sort(c: &mut Ctx) -> Esc { raise_msg(c, c.vm().c_frozen_error.get(), "array frozen during sort") }
 cfa!(a_sort_by_b, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by!", &a.vals(c), blk, |c| {
     c.ary_modify(a.recv().v(c))?;
     let r = funcall(c, a.recv().v(c), s::sort_by, &[], blk)?;
@@ -1182,14 +1195,13 @@ cfa!(a_concat, |c, a, blk| {
 });
 cfa!(a_clear, |c, a, blk| { c.ary_modify(a.recv().v(c))?.clear(); Ok(a.recv().v(c)) });
 cfa!(a_replace, |c, a, blk| {
+    c.ary_modify(a.recv().v(c))?;   // CRuby checks frozen before converting the argument
     let o = expect_array(c, a.arg(0).v(c))?;
-    c.ary_modify(a.recv().v(c))?;
     let (dst, others) = c.ary_mut_and(a.recv().v(c));
     if let Some(src) = others.ary(o) { dst.clear(); dst.extend_from_slice(src); }
     Ok(a.recv().v(c))
 });
 cfa!(a_fill, |c, a, blk| {
-    c.ary_modify(a.recv().v(c))?;
     // the arguments are read from their slots at each use: to_int runs Ruby code
     let off = if blk.is_null() { a.check_argc(c, 1, 3)?; 1 } else { a.check_argc(c, 0, 2)?; 0 };
     let rlen = a.len() - off;
@@ -1197,7 +1209,7 @@ cfa!(a_fill, |c, a, blk| {
     let range = if rlen == 1 && is_range(a.arg(off).v(c)) { Some(crate::range::range_beg_len(c, a.arg(off).v(c), n, 1)?) } else { None };
     let (st, l) = match range {
         Some(Some((s2, l))) => (s2, l),
-        Some(None) => return Ok(a.recv().v(c)),
+        Some(None) => { c.ary_modify(a.recv().v(c))?; return Ok(a.recv().v(c)); }
         None if rlen == 0 => (0, n),
         None => {
             let s2 = if a.arg(off).v(c) == NIL { 0 } else { num_to_long(c, a.arg(off).v(c))? };
@@ -1206,14 +1218,16 @@ cfa!(a_fill, |c, a, blk| {
             (s2, l)
         }
     };
+    c.ary_modify(a.recv().v(c))?;
     if l < 0 { return Ok(a.recv().v(c)); }
     if st >= ARY_MAX || l > ARY_MAX - st { return arg_err(c, "argument too big"); }
     let e = st + l;
     if e > n { alloc_check(c, e)?; c.ary_mut(a.recv().v(c)).resize(e as usize, NIL); }
     for i in st..e {
         let v = if blk.is_null() { a.arg(0).v(c) } else { yield1(c, blk, Value::fix(i))? };
-        let arr = c.ary_mut(a.recv().v(c));
-        if i as usize >= arr.len() { arr.resize(i as usize + 1, NIL); }
+        // CRuby re-checks frozen after each block call and stops once the array is shorter than i
+        let arr = if blk.is_null() { c.ary_mut(a.recv().v(c)) } else { c.ary_modify(a.recv().v(c))? };
+        if i as usize >= arr.len() { if blk.is_null() { arr.resize(i as usize + 1, NIL); } else { break; } }
         arr[i as usize] = v;
     }
     Ok(a.recv().v(c))
@@ -1693,7 +1707,8 @@ cfa!(a_values_at, |c, a, blk| c.park(1, |c, q| {
 }));
 cfa!(a_dig, |c, a, blk| {
     if a.is_empty() { return argc_err(c, 0, 1, -1); }
-    let v = ary_aref(c, a.recv().v(c), &a.first_n(1).vals(c))?;
+    let i = num_to_long(c, a.arg(0).v(c))?;   // rb_ary_at: no Range / ArithmeticSequence
+    let v = ary_entry(c, a.recv().v(c), i);
     if a.len() == 1 || v == NIL { return Ok(v); }
     if !respond_to(c, v, intern(b"dig"), true) { return type_err(c, format!("{} does not have #dig method", { let k = real_class_of(c, v); class_path(c, k) })); }
     funcall(c, v, intern(b"dig"), &a.from(1).vals(c), std::ptr::null())
@@ -1986,23 +2001,35 @@ cfa!(a_inject, |c, a, blk| {
 cfa!(a_sort_by, |c, a, blk| enum_or(c, a.recv().v(c), "sort_by", &a.vals(c), blk, |c| sort_by_body(c, a.recv().v(c), blk)));
 /// The elements of slf ordered by the block's keys (sort_by_cmp: OPTIMIZED_CMP on the keys).
 pub fn sort_by_body(c: &mut Ctx, slf: Value, blk: Blk) -> RV {
-    // park: 0 slf, 1 keys, 2 the elements as they were after the last key was computed
-    c.precise_cfunc(slf, &[NIL, NIL], |c, p| {
+    // park: 0 slf, 1 keys, 2 the elements as read while iterating
+    c.precise_cfunc(slf, &[NIL, NIL, NIL], |c, p| {
         let keys = c.ary_new_capa(c.ary_len(p.get(0)));
         p.set(1, keys);
         let mut bl = BlockLoop::new(c, blk, 1);
         let mut i = 0;
-        while let Some(&x) = c.ary(p.get(0)).get(i) { let k = crate::gc::eval(c, |c| bl.step(c, &[x]))?; c.ary_push(p.get(1), k); i += 1; }
-        sort_by_keys(c, p.get(1), p.get(0))
+        // CRuby buffers (key, value) pairs: the elements are those read while iterating, not the array after a block mutated it.
+        // A copy taken before the first block call (an element replaced by a block is not seen: no per-element cost).
+        let vals = c.ary_from_vec(c.ary(p.get(0)).to_vec());
+        p.set(2, vals);
+        while let Some(&x) = c.ary(p.get(0)).get(i) {
+            let k = crate::gc::eval(c, |c| bl.step(c, &[x]))?; c.ary_push(p.get(1), k); i += 1;
+        }
+        // the block grew the array: the elements past the copy are read from the live one
+        let mut j = c.ary_len(p.get(2));
+        while j < c.ary_len(p.get(1)) { let x = c.ary_get(p.get(0), j); c.ary_push(p.get(2), x); j += 1; }
+        sort_by_keys_owned(c, p.get(1), p.get(2))
     })
 }
 /// The elements of `vals` ordered by the parallel Array `keys` (a stable-enough sort of the indexes).
-pub fn sort_by_keys(c: &mut Ctx, keys: Value, vals: Value) -> RV {
+pub fn sort_by_keys(c: &mut Ctx, keys: Value, vals: Value) -> RV { sort_by_keys_with(c, keys, vals, true) }
+/// `vals` is private to the caller (nothing else can change it while the keys are compared): no copy.
+fn sort_by_keys_owned(c: &mut Ctx, keys: Value, vals: Value) -> RV { sort_by_keys_with(c, keys, vals, false) }
+fn sort_by_keys_with(c: &mut Ctx, keys: Value, vals: Value, copy: bool) -> RV {
     // park: 0 keys, 1 vals, 2 the elements as they are now
     c.park(3, |c, p| {
         p.set(0, keys); p.set(1, vals);
         let n = c.ary_len(p.get(0)).min(c.ary_len(p.get(1)));
-        let src = c.ary_from_vec(c.ary(p.get(1)).to_vec());
+        let src = if copy { c.ary_from_vec(c.ary(p.get(1)).to_vec()) } else { p.get(1) };
         p.set(2, src);
         let idx: Vec<usize> = if !crate::rt::redef(crate::rt::R_INT_CMP) && c.ary(p.get(0)).iter().all(|k| k.is_fixnum()) { let ks = c.ary(p.get(0)); let mut idx: Vec<usize> = (0..n).collect(); idx.sort_by_key(|&i| ks[i].as_fix()); idx }
         else { sort_idx(c, n, &mut |c, x, y| rb_cmp(c, c.ary_get(p.get(0), x), c.ary_get(p.get(0), y)))? };
