@@ -76,7 +76,7 @@ files.each do |f|
   unless rel == 'src/slots.rs'
     raw.each_line.with_index(1) do |l, i|
       next if l.include?('// slot-audit:')
-      bad << "#{rel}:#{i}: Slot constructed (Slot::new / stack_scanned / nil_unrooted) without `// slot-audit:`" if l.sub(%r{//.*}, '') =~ /\bSlot::(?:new|stack_scanned|nil_unrooted)\b/
+      bad << "#{rel}:#{i}: Slot constructed (Slot::new / stack_scanned) without `// slot-audit:`" if l.sub(%r{//.*}, '') =~ /\bSlot::(?:new|stack_scanned)\b/
     end
   end
   # a store into a Block with no holder: on a machine stack only, said on the line (vm.rs / rt.rs)

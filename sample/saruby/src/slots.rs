@@ -12,8 +12,6 @@ impl Slot {
     #[inline(always)] const fn new(v: Value) -> Slot { Slot(Cell::new(v)) }
     /// A slot on the Rust stack, for builds that scan the machine stack (not `precise`); a precise build must park instead.
     #[inline(always)] pub fn stack_scanned(v: Value) -> Slot { assert!(!crate::gc::PRECISE, "Slot::stack_scanned in a precise build"); Slot::new(v) }
-    /// A slot holding nil that the callee only reads (a Value stored in it would be unrooted).
-    #[inline(always)] pub fn nil_unrooted() -> Slot { Slot::new(NIL) }
     #[inline(always)] pub fn get(&self) -> Value { self.0.get() }
 }
 impl std::ops::Deref for Slot { type Target = Cell<Value>; #[inline(always)] fn deref(&self) -> &Cell<Value> { &self.0 } }
