@@ -8,31 +8,41 @@ use crate::vm::Ctx;
 
 /// Recursion guard of inspect / hash / == (VM state only, no payload).  The entries are Values the
 /// collector visits (vm::visit_roots), so a moving collection rewrites them.
-pub fn recursion_enter(v: Value, tag: crate::value::Sym) -> bool {
-    let mut g = crate::vm::vm().recursive_guard.borrow_mut();
-    if g.iter().any(|&(x, y, t)| x == v && y == UNDEF && t == tag) { return false; }
-    g.push((v, UNDEF, tag));
-    true
+/// Past DEEP entries a set keyed by the raw Values makes the membership test O(1) (CRuby's rb_exec_recursive
+/// uses a Hash); a collection moves objects, so it marks the set stale and the next enter rebuilds it from `list`.
+pub struct RecGuard { pub list: Vec<(Value, Value, crate::value::Sym)>, set: std::collections::HashSet<(u64, u64, crate::value::Sym)>, synced: bool }
+const DEEP: usize = 64;
+impl RecGuard {
+    pub fn new() -> RecGuard { RecGuard { list: vec![], set: Default::default(), synced: false } }
+    /// A collection may have moved the entries.
+    pub fn moved(&mut self) { self.synced = false; }
+    fn key(a: Value, b: Value, t: crate::value::Sym) -> (u64, u64, crate::value::Sym) { (a.raw() as u64, b.raw() as u64, t) }
+    fn enter(&mut self, a: Value, b: Value, t: crate::value::Sym) -> bool {
+        if self.list.len() < DEEP {
+            self.synced = false;
+            if self.list.iter().any(|&(x, y, u)| x == a && y == b && u == t) { return false; }
+        } else {
+            if !self.synced { self.set.clear(); for &(x, y, u) in &self.list { self.set.insert(Self::key(x, y, u)); } self.synced = true; }
+            if !self.set.insert(Self::key(a, b, t)) { return false; }
+        }
+        self.list.push((a, b, t));
+        true
+    }
+    fn leave(&mut self, a: Value, b: Value, t: crate::value::Sym) {
+        // the innermost guard is the one leaving (properly nested enter / leave): no search, no shift
+        if self.list.last().is_some_and(|&(x, y, u)| x == a && y == b && u == t) { self.list.pop(); }
+        else if let Some(p) = self.list.iter().rposition(|&(x, y, u)| x == a && y == b && u == t) { self.list.remove(p); }
+        else { return; }
+        if self.synced { self.set.remove(&Self::key(a, b, t)); }
+    }
 }
+pub fn recursion_enter(v: Value, tag: crate::value::Sym) -> bool { crate::vm::vm().recursive_guard.borrow_mut().enter(v, UNDEF, tag) }
 /// rb_exec_recursive_paired's guard: the pair (a, b) under `tag`.
-pub fn recursion_enter_paired(a: Value, b: Value, tag: crate::value::Sym) -> bool {
-    let mut g = crate::vm::vm().recursive_guard.borrow_mut();
-    if g.iter().any(|&(x, y, t)| x == a && y == b && t == tag) { return false; }
-    g.push((a, b, tag));
-    true
-}
-pub fn recursion_leave_paired(a: Value, b: Value, tag: crate::value::Sym) {
-    let mut g = crate::vm::vm().recursive_guard.borrow_mut();
-    if let Some(p) = g.iter().rposition(|&(x, y, t)| x == a && y == b && t == tag) { g.remove(p); }
-}
+pub fn recursion_enter_paired(a: Value, b: Value, tag: crate::value::Sym) -> bool { crate::vm::vm().recursive_guard.borrow_mut().enter(a, b, tag) }
+pub fn recursion_leave_paired(a: Value, b: Value, tag: crate::value::Sym) { crate::vm::vm().recursive_guard.borrow_mut().leave(a, b, tag) }
 /// No recursion guard is active.
-pub fn recursion_idle() -> bool { crate::vm::vm().recursive_guard.borrow().is_empty() }
-pub fn recursion_leave(v: Value, tag: crate::value::Sym) {
-    let mut g = crate::vm::vm().recursive_guard.borrow_mut();
-    // the innermost guard is the one leaving (properly nested enter / leave): no search, no shift
-    if g.last().is_some_and(|&(x, y, t)| x == v && y == UNDEF && t == tag) { g.pop(); return; }
-    if let Some(p) = g.iter().rposition(|&(x, y, t)| x == v && y == UNDEF && t == tag) { g.remove(p); }
-}
+pub fn recursion_idle() -> bool { crate::vm::vm().recursive_guard.borrow().list.is_empty() }
+pub fn recursion_leave(v: Value, tag: crate::value::Sym) { crate::vm::vm().recursive_guard.borrow_mut().leave(v, UNDEF, tag) }
 
 // ---- boot-time class setup for builtins/boot.rs ----
 /// `m` becomes the metaclass of `k`.
