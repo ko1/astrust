@@ -19,7 +19,6 @@ impl RecGuard {
     fn key(a: Value, b: Value, t: crate::value::Sym) -> (u64, u64, crate::value::Sym) { (a.raw() as u64, b.raw() as u64, t) }
     fn enter(&mut self, a: Value, b: Value, t: crate::value::Sym) -> bool {
         if self.list.len() < DEEP {
-            self.synced = false;
             if self.list.iter().any(|&(x, y, u)| x == a && y == b && u == t) { return false; }
         } else {
             if !self.synced { self.set.clear(); for &(x, y, u) in &self.list { self.set.insert(Self::key(x, y, u)); } self.synced = true; }
@@ -33,7 +32,8 @@ impl RecGuard {
         if self.list.last().is_some_and(|&(x, y, u)| x == a && y == b && u == t) { self.list.pop(); }
         else if let Some(p) = self.list.iter().rposition(|&(x, y, u)| x == a && y == b && u == t) { self.list.remove(p); }
         else { return; }
-        if self.synced { self.set.remove(&Self::key(a, b, t)); }
+        // `synced` implies a list of DEEP or more entries (the small path inserts nothing into the set)
+        if self.synced { self.set.remove(&Self::key(a, b, t)); if self.list.len() < DEEP { self.synced = false; } }
     }
 }
 pub fn recursion_enter(v: Value, tag: crate::value::Sym) -> bool { crate::vm::vm().recursive_guard.borrow_mut().enter(v, UNDEF, tag) }
