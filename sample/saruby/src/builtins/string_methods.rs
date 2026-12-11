@@ -260,7 +260,7 @@ cfa!(s_eq, |c, a, b_| {
     Ok(FALSE)
 });
 cfa!(s_eql, |c, a, b_| Ok(Value::bool(is_string(a.arg(0).v(c)) && c.str_eq(a.recv().v(c), a.arg(0).v(c)))));
-cfa!(s_hash, |c, a, b_| Ok(Value::fix((c.str_hash(a.recv().v(c)) >> 2) as i64)));
+cfa!(s_hash, |c, a, b_| Ok(Value::fix(c.str_hash(a.recv().v(c)) as i64)));
 fn str_cmp_enc(c: &Ctx, a: Value, b: Value) -> i64 { c.str_cmp(a, b) as i64 }
 cfa!(s_cmp, |c, a, b_| {
     if is_string(a.arg(0).v(c)) { return Ok(Value::fix(str_cmp_enc(c, a.recv().v(c), a.arg(0).v(c)))); }

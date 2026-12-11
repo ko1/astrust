@@ -851,7 +851,7 @@ cfa!(int_s_try_convert, |c, a, blk| {
     let cls = class_name_for_err(c, a.arg(0).v(c));
     type_err(c, format!("can't convert {} into Integer ({}#to_int gives {})", cls, cls, class_name_for_err(c, r)))
 });
-cfa!(int_hash, |c, a, blk| Ok(Value::fix((crate::hash::key_hash(c, a.recv().v(c))? >> 2) as i64)));
+cfa!(int_hash, |c, a, blk| Ok(Value::fix(crate::hash::key_hash(c, a.recv().v(c))? as i64)));
 /// Kernel#Float semantics (rb_Float)
 pub fn rb_float(c: &mut Ctx, v: Value) -> Result<f64, Esc> {
     if let Some(f) = c.num_to_f64(v) { return Ok(f); }

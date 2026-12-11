@@ -110,7 +110,7 @@ impl Ctx {
     pub fn str_hash(&self, v: Value) -> u64 {
         let r = self.rstring(v);
         let h = crate::astrust::hash_bytes(&r.b);
-        if r.enc() == ENC_UTF8 { h } else { str_hash_enc(h, &r.b, r.enc()) }
+        (if r.enc() == ENC_UTF8 { h } else { str_hash_enc(h, &r.b, r.enc()) }) >> 2
     }
     /// String#to_sym: symbol::BAD_SYM for a broken String of an ASCII-compatible encoding other than UTF-8
     /// (sym_check_asciionly)
