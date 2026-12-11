@@ -20,7 +20,8 @@ const EMPTY: u32 = u32::MAX;
 #[inline(always)]
 fn imm_key(k: Value) -> bool { k.is_fixnum() || (k.is_special() && k != UNDEF) }
 
-fn mix(h: u64) -> u64 { crate::astrust::hash_u64(h) }
+// 62 bits: the table hash of a built-in key is exactly the Integer#hash value Ruby sees, so a user #hash that answers it collides with that key (as in CRuby)
+fn mix(h: u64) -> u64 { crate::astrust::hash_u64(h) >> 2 }
 // an object's from its id, which a move keeps (CRuby's rb_objid_hash)
 fn identity_hash(k: Value) -> u64 { if k.is_heap() { mix(crate::vm::object_id(k)) } else { mix(k.raw()) } }
 
@@ -195,15 +196,15 @@ impl Ctx {
     pub fn hash_iterating(&self, h: Value) -> bool { self.hash(h).iter_lev != 0 }
 }
 
-fn big_hash(c: &Ctx, v: Value) -> u64 { crate::astrust::hash_str(&c.big(v).to_string_radix(16)) }
+fn big_hash(c: &Ctx, v: Value) -> u64 { crate::astrust::hash_str(&c.big(v).to_string_radix(16)) >> 2 }
 
 /// Ruby `hash` of a key.
 pub fn key_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> {
-    match hash_of(c, k)? { Hv::Raw(h) => Ok(h), Hv::Ruby(r) => Ok(mix(r)) }
+    match hash_of(c, k)? { Hv::Raw(h) => Ok(h), Hv::Ruby(r) => Ok(r as u64 & ((1u64 << 62) - 1)) }
 }
 /// rb_hash: the value `k.hash` answers, as the bits an Integer#hash / Array#hash result has.
 pub fn ruby_hash(c: &mut Ctx, k: Value) -> Result<u64, Esc> {
-    match hash_of(c, k)? { Hv::Raw(h) => Ok(h >> 2), Hv::Ruby(r) => Ok(r) }
+    match hash_of(c, k)? { Hv::Raw(h) => Ok(h), Hv::Ruby(r) => Ok(r) }
 }
 /// A table hash computed here (whose #hash is it >> 2), or what a Ruby #hash returned.
 enum Hv { Raw(u64), Ruby(u64) }
@@ -260,7 +261,7 @@ pub fn ary_hash_r(c: &mut Ctx, k: impl Rooted) -> Result<u64, Esc> {
     let mut h = start;
     let mut i = 0;
     while i < c.ary_len(k.v(c)) { let x = c.ary_get(k.v(c), i); h = crate::astrust::hash_merge(h, ruby_hash(c, x)?); i += 1; }
-    Ok(h)
+    Ok(h >> 2)
 }
 thread_local! {
     static HASH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };

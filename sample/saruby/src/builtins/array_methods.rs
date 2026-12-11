@@ -940,7 +940,7 @@ cfa!(a_eql, |c, a, blk| {
     rec_leave(c, slf.v(c), s::eql_p);
     Ok(Value::bool(r?))
 });
-cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix((h >> 2) as i64)) });
+cfa!(a_hash, |c, a, blk| { let h = ary_hash(c, a.recv().v(c))?; Ok(Value::fix(h as i64)) });
 /// `a <=> b` for fixnum / flonum / plain String pairs whose <=> is the builtin (None: call it).  No GC point.
 #[inline(always)]
 fn cmp_quick(c: &Ctx, a: Value, b: Value) -> Option<Value> {

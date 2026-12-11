@@ -810,7 +810,7 @@ cfa!(t_eql, |c, a, _b| {
     let eq = ex_cmp(c, rt(c, a.recv().v(c)).w, rt(c, a.arg(0).v(c)).w) == Ordering::Equal;
     Ok(Value::bool(eq && is_integer(rt(c, a.recv().v(c)).w) == is_integer(rt(c, a.arg(0).v(c)).w)))
 });
-cfa!(t_hash, |c, a, _b| { let h = crate::hash::key_hash(c, rt(c, a.recv().v(c)).w)?; Ok(Value::fix((h >> 2) as i64)) });
+cfa!(t_hash, |c, a, _b| { let h = crate::hash::key_hash(c, rt(c, a.recv().v(c)).w)?; Ok(Value::fix(h as i64)) });
 /// the denominator of the rounding step; a fresh Value
 fn ndigits_den(c: &mut Ctx, a: Args) -> RV {
     a.check_argc(c, 0, 1)?;
