@@ -1278,7 +1278,7 @@ fn time_dump_p(c: &mut Ctx, ps: crate::gc::Park<'_>) -> RV {
 // the ivars taken off the String are held only here: slots nano_num nano_den submicro offset zone year ns t
 cfa!(time_load, |c, a, _b| {
     let str = expect_str(c, a.arg(0).v(c))?;
-    c.park(9, |c, p| {
+    c.park(13, |c, p| {
         p.set(8, str);
         for (i, n) in [&b"nano_num"[..], b"nano_den", b"submicro", b"offset", b"zone", b"year"].into_iter().enumerate() { p.set(i, ivar_remove(c, p.get(8), intern(n)).unwrap_or(NIL)); }
         time_load_p(c, a, p)
@@ -1301,9 +1301,8 @@ fn time_load_p(c: &mut Ctx, a: Args<'_>, ps: crate::gc::Park<'_>) -> RV {
         let gmt = (p >> 30) & 1 != 0;
         ps.set(5, if year_iv != NIL { year_iv } else { Value::fix(((p >> 14) & 0xffff) as i64 + 1900) });
         if b.len() > 8 {
-            // only reads bytes: the slots stay nil
-            let nils = [Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted(), Slot::nil_unrooted()]; // slot-audit: only read, never stored to
-            let mut l = Loader { src: &nils[0], data: b[8..].to_vec(), io: false, readable: 0, buf: vec![], boff: 0, pos: 0, syms: vec![], objs: &nils[1], partial: &nils[2], proc_: &nils[3], freeze: false };
+            // only reads bytes: park slots 9..12 stay nil
+            let mut l = Loader { src: ps.slot(9), data: b[8..].to_vec(), io: false, readable: 0, buf: vec![], boff: 0, pos: 0, syms: vec![], objs: ps.slot(10), partial: ps.slot(11), proc_: ps.slot(12), freeze: false };
             let ys = l.long(c)?;
             if ys < 0 || ys as usize > l.data.len() - l.pos { return type_err(c, "marshaled time format differ"); }
             let mut ext: i64 = 0;
