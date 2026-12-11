@@ -104,7 +104,17 @@ module Enumerable
   end
   def slice_when(&b)
     raise ArgumentError, "tried to create Proc object without a block" unless b
-    chunk_while { |a, c| !b.call(a, c) }
+    # not via #chunk_while: Lazy#chunk_while already wraps its result in a Lazy
+    src = self
+    Enumerator.new do |y|
+      cur = nil
+      __saruby__.__each(src) do |v|
+        if cur.nil? then cur = [v]
+        elsif !b.call(cur.last, v) then cur << v
+        else y << cur; cur = [v] end
+      end
+      y << cur if cur
+    end
   end
   def chunk(&b)
     return enum_for(:chunk) { __saruby__.__size(self) } unless b
@@ -223,14 +233,26 @@ module Enumerable
       end
       return nil
     end
-    a = []; __saruby__.__each(self) { |v| a << v }
+    # the others are read by #next as CRuby zip_i does: an abandoned one never runs its ensure
     others = others.map do |o|
       if (oa = Array.try_convert(o)) then oa
-      elsif o.respond_to?(:each) then o.to_enum(:each).first(a.size)
+      elsif o.respond_to?(:each) then o.to_enum(:each)
       else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
       end
     end
-    a.zip(*others, &b)
+    a = []; i = 0
+    __saruby__.__each(self) do |v|
+      row = [v]
+      others.each do |o|
+        if o.is_a?(Array) then row << o[i]
+        else
+          row << (begin o.next; rescue StopIteration; nil end)
+        end
+      end
+      i += 1
+      a << row
+    end
+    a
   end
   def uniq
     h = {}

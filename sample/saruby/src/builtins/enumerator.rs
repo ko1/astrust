@@ -152,6 +152,17 @@ pub fn enum_each_with_r(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     // the callers' Blocks (a cfunc block of collect_all, #take, #next) are on no frame yet: visited from here on
     with_block_held(c, blk, |c| enum_each_with_held(c, e, blk))
 }
+/// arith_seq_each's `num_idiv(num_minus(e, b), s)` for a non-Float, non-Fixnum step: a step without #div (Complex) raises
+/// NoMethodError there before anything is yielded.  The value is dropped; Range#step iterates.
+#[cold] #[inline(never)]
+fn arith_div_probe(c: &mut Ctx, e: impl Rooted) -> Result<(), Esc> {
+    let (b, en_, _, _) = arith_of(c, e);
+    let d = funcall(c, en_, intern(b"-"), &[b], std::ptr::null())?;
+    crate::args::rooted(c, d, |c, d| {
+        let st = arith_of(c, e).2;
+        funcall(c, d.get(), intern(b"div"), &[st], std::ptr::null()).map(|_| ())
+    })
+}
 fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
     let en = renum(c, e.v(c));
     if en.procs != NIL || en.lz & (crate::builtins::lazy::LZ_GEN | crate::builtins::lazy::LZ_UNINIT) != 0 {
@@ -162,6 +173,7 @@ fn enum_each_with_held(c: &mut Ctx, e: impl Rooted, blk: Blk) -> RV {
             arith_each_calls(c, b.as_fix(), en_.as_fix(), st.as_fix(), excl, blk)?;
             return Ok(e.v(c));
         }
+        if !st.is_fixnum() && en_ != NIL && !is_float(b) && !is_float(en_) && !is_float(st) { arith_div_probe(c, e)?; }
         // the block's Proc first: a caller's stack Block on no frame yet (collect_all) is not visited, so it is
         // copied before anything else can collect; then the Range, parked
         let bp = block_to_proc(c, blk)?;
@@ -760,7 +772,27 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     let all = collect_all(c, slf)?;
     funcall(c, all, intern(b"last"), &a.vals(c), blk)
 });
-cfa!(arith_first, |c, a, b| { a.check_argc(c, 0, 1)?; e_first::call(c, a.recv().v(c), &a.vals(c), b) });
+cfa!(arith_first, |c, a, b| {
+    a.check_argc(c, 0, 1)?;
+    if !a.is_empty() && is_arith_seq(c, a.recv().v(c)) { if let Some(r) = arith_take_nan(c, a.recv().v(c), a.arg(0).v(c))? { return Ok(r); } }
+    e_first::call(c, a.recv().v(c), &a.vals(c), b)
+});
+/// arith_seq_take on Floats with a NaN length: n values `i*step+begin` (NaN), where iterating (Range#step) yields none.
+#[cold] #[inline(never)]
+fn arith_take_nan(c: &mut Ctx, seq: Value, num: Value) -> Result<Option<Value>, Esc> {
+    let (b, e, st, x) = renum(c, seq).arith.unwrap();
+    if !(is_float(b) || is_float(e) || is_float(st)) { return Ok(None); }
+    let (Some(beg), Some(unit)) = (c.num_to_f64(b), c.num_to_f64(st)) else { return Ok(None) };
+    let end = if e == NIL { if unit < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY } } else { let Some(v) = c.num_to_f64(e) else { return Ok(None) }; v };
+    if !crate::builtins::numeric_methods::float_step_size(beg, end, unit, x).is_nan() { return Ok(None); }
+    let n = crate::builtins::numeric_methods::num_to_long(c, num)?;
+    if n < 0 { return arg_err(c, "attempt to take negative size"); }
+    let out = c.ary_new();
+    crate::args::rooted(c, out, |c, out| {
+        for i in 0..n { let d = i as f64 * unit + beg; let v = c.float_new(d); c.ary_push(out.get(), v); }
+        Ok(Some(out.get()))
+    })
+}
 
 #[cold] #[inline(never)]
 fn arith_nodup(c: &mut Ctx, klass: Value) -> Result<Option<Value>, Esc> { type_err(c, format!("allocator undefined for {}", class_path(c, klass))) }
