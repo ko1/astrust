@@ -1,0 +1,7 @@
+# Integer#ceil / floor with digits = -(2**31) returns at once (CRuby: -INT_MIN overflow path)
+p((12345.ceil(-(2**31)) rescue $!))
+p((12345.floor(-(2**31)) rescue $!))
+p((-12345.ceil(-(2**31)) rescue $!))
+p((-12345.floor(-(2**31)) rescue $!))
+p((12345.round(-(2**31)) rescue $!))
+p((12345.truncate(-(2**31)) rescue $!))
