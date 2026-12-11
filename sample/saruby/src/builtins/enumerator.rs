@@ -738,6 +738,15 @@ cfa!(arith_last, |c, a, blk| { a.check_argc(c, 0, 1)?;
     if arith_of(c, slf).1 == NIL { return err(c, c.vm().c_range_error.get(), "cannot get the last element of endless arithmetic sequence"); }
     // all-Integer: counted back from the end, not enumerated
     let (bg, e, st, _) = arith_of(c, slf);
+    // an infinite Float end / begin: CRuby's (end - begin).div(step) is a FloatDomainError; enumerating it never ends
+    if (is_float(bg) || is_float(e)) && num_obj(c, bg) && num_obj(c, e) && num_obj(c, st) {
+        let mut f = [0.0f64; 3];
+        for (i, v) in [bg, e, st].into_iter().enumerate() {
+            f[i] = if let Some(x) = c.num_to_f64(v) { x } else if crate::builtins::rational::is_rational(c, v) { crate::builtins::rational::rat_to_f(c, v) } else { 0.0 };
+        }
+        let q = (f[1] - f[0]) / f[2];
+        if q.is_infinite() { return err(c, c.vm().c_float_domain_error.get(), if q > 0.0 { "Infinity" } else { "-Infinity" }); }
+    }
     let all_int = is_integer(bg) && is_integer(e) && is_integer(st);
     if (all_int || (num_obj(c, bg) && num_obj(c, e) && num_obj(c, st) && (a.is_empty() || is_float(bg) || is_float(e) || is_float(st)))) && a.len() <= 1 {
         // q0 the length, q1 the index, q2 the result, q3 the count
