@@ -27,3 +27,6 @@ t("exit(1,2)") { exit(1, 2) }
   out = `#{RbConfig.ruby} -e 'exit!(#{s})' 2>&1`
   t("exit!(#{s})") { [out, $?.exitstatus] }
 end
+
+# success? reads the status as a wait status
+p [0, 1, 128, 255, 256, 65536, 3 << 16, 1 << 24, -256, -2147483648].map { |s| SystemExit.new(s).success? }

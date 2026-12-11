@@ -918,7 +918,8 @@ cfa!(sysexit_init, |c, a, _b| {
     Ok(NIL)
 });
 cfa!(sysexit_status, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(if v == NIL { Value::fix(0) } else { v }) });
-cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(Value::bool(v == NIL || v == Value::fix(0) || v == Value::fix(i32::MIN as i64))) });
+cfa!(sysexit_success, |c, a, _b| { let v = ivar_get(c, a.recv().v(c), s::status); Ok(Value::bool(v == NIL || (v.is_fixnum() && v.as_fix() as i32 & 0xff7f == 0))) });
+// CRuby's exit_success_p reads the status as a wait status: WIFEXITED && WEXITSTATUS == 0, so 128, 65536 and INT_MIN count as success
 // uncaught_throw_init: (tag, value, *exception's arguments)
 cfa!(uncaught_init, |c, a, b| {
     a.check_argc(c, 2, usize::MAX)?;
