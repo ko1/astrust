@@ -148,6 +148,7 @@ crate 全体 364（2026-11-21 d3400bc）。分類と経緯は `docs/safe_heap.md
 
 ## 3. CRuby 互換性
 
+- [ ] **長い 1 行に構文エラーが多いと SyntaxError の文が二乗で大きくなる（jissan から、2026-12-16）**: `v = 1; begin; eval("v" + " == v" * 400); rescue SyntaxError => e; p e.message.bytesize; end` は saruby 632856 / CRuby master 56016。`* 40000` では 4 GB を超えて落ちる（jissan で確認、CRuby は 0.07 s）。原因は vendor/prism（2.0.0.rc1）の `src/errors_format.c` が、印を行の桁まで空白で埋め、1 件ごとに行全体の UTF-8 を走査すること。prism 2.3.0（CRuby master）は 80 桁の窓で行を切る。jissan は 2.3.0 の書式を rc1 の API に合わせて移植した（jissan の commit「Merge synerr-1」、`crates/garuby/vendor/prism/src/errors_format.c`、テスト `crates/garuby/tests/rb/syntax_error_long_line.rb`）。prism を上げるか、その写しを使える
 - 全体（2026-11-24, 066161b, ~/ruby/src/trials/2026-11-24-saruby-compat-snapshot）: rubyspec core 21321/23005（CRuby 23144）、language 2757/2933（2934）、library 6204/6376（6401）。差の大きい順: core/module 249、core/kernel 231、core/string 182、library/openssl 173、language 169、core/process 145、core/io 121
 
 - [ ] [P2][M] `#write` はあるが `#puts` の無い `$stdout` への Kernel#puts が SystemStackError になる（無限再帰）。修正は branch pc-puts-recv（f218f1e）にあるが、出力先を変えた p が +1.0 %（redirect した puts ごとにメソッド探索 1 回）で予算超え。安い形を探す。
